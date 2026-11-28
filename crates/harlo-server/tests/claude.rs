@@ -1,7 +1,8 @@
 //! Claude Agent on a stand-in Claude Code: once connected, its models are
 //! offered; a session on one runs its turn through Claude Code, whose
 //! request to run a command waits for the person, and the next turn
-//! continues Claude Code's session.
+//! continues Claude Code's session. A question Claude Code asks is a card
+//! the person answers.
 //!
 //! The stand-in sits in the scratch folder and is named by
 //! `HARLO_CLAUDE_PATH`; the real Claude Code is never run.
@@ -178,6 +179,132 @@ async fn claude_code_runs_a_turn_that_asks_first_and_resumes() {
     assert!(turns[0].contains(r#""--effort", "high""#), "{log}");
     assert!(!turns[0].contains("--resume"));
     assert!(turns[1].contains(r#""--resume", "cc-1""#), "{log}");
+}
+
+/// A stand-in Claude Code that asks which colour, as the real one asks
+/// leave for its question tool, and says what came back in `answers`.
+const ASKER: &str = r#"#!/usr/bin/env python3
+import json, sys
+def say(v):
+    print(json.dumps(v), flush=True)
+asked = {"questions": [{"question": "Which colour?", "header": "Colour", "multiSelect": False,
+         "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": "Cool"}]}]}
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "control_request":
+        say({"type": "control_response", "response": {"subtype": "success",
+             "request_id": msg["request_id"], "response": {"models": [
+                 {"value": "opus", "displayName": "Opus", "supportedEffortLevels": []}]}}})
+        continue
+    if msg.get("type") != "user":
+        continue
+    say({"type": "system", "subtype": "init", "session_id": "cc-q"})
+    say({"type": "assistant", "message": {"id": "m1", "content": [
+        {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": asked}],
+        "usage": {"input_tokens": 5, "output_tokens": 2}}})
+    say({"type": "control_request", "request_id": "r1", "request": {
+        "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": asked,
+        "tool_use_id": "t1"}})
+    answer = json.loads(sys.stdin.readline())["response"]["response"]
+    if answer["behavior"] == "allow":
+        chosen = answer["updatedInput"].get("answers", {}).get("Which colour?", "nothing")
+        kept = answer["updatedInput"]["questions"] == asked["questions"]
+    else:
+        chosen, kept = "refused: " + answer.get("message", ""), False
+    say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1",
+        "content": "answered", "is_error": False}]}})
+    say({"type": "assistant", "message": {"id": "m2", "content": [
+        {"type": "text", "text": "Chosen: " + chosen + (", questions kept" if kept else "")}]}})
+    say({"type": "result", "subtype": "success", "is_error": False, "session_id": "cc-q",
+         "result": "done"})
+    break
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_codes_question_waits_for_the_person_and_gets_their_answer() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let claude = scratch.path().join("claude");
+    std::fs::write(&claude, ASKER).expect("stand-in");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let path = claude.to_str().expect("utf-8");
+    let sandbox = Sandbox::start_with_env(&[("HARLO_CLAUDE_PATH", path)]).await;
+    let client = sandbox.client();
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    client
+        .connect_external("claude-agent", "claude-login")
+        .await
+        .expect("connected");
+    let mut offered = false;
+    for _ in 0..200 {
+        let models = client.models(&folder).await.expect("models");
+        offered = models.iter().any(|m| m.provider_id == "claude-agent");
+        if offered {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(offered, "Claude Code's models are offered");
+    let session = client.create_session(&folder).await.expect("session");
+    let model = ModelRef {
+        provider_id: "claude-agent".into(),
+        id: "opus".into(),
+        variant: None,
+    };
+    client.set_model(&session.id, &model).await.expect("model");
+    client
+        .prompt(&session.id, &Prompt::new("ask me", Delivery::Queue))
+        .await
+        .expect("prompt");
+
+    // The question is a card to answer, not a call to allow.
+    let mut form = None;
+    for _ in 0..200 {
+        form = client
+            .forms(&session.id)
+            .await
+            .expect("forms")
+            .into_iter()
+            .next();
+        if form.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let form = form.expect("the question reaches the person");
+    assert!(
+        client
+            .permissions(&session.id)
+            .await
+            .expect("permissions")
+            .is_empty(),
+        "no leave is asked for a question"
+    );
+    let shown = format!("{form:?}");
+    assert!(
+        shown.contains("Which colour?") && shown.contains("Blue"),
+        "{shown}"
+    );
+    client
+        .reply_form(
+            &session.id,
+            &form.id,
+            &[(
+                form.fields[0].key.clone(),
+                harlo_client::Answer::Text("Blue".into()),
+            )],
+        )
+        .await
+        .expect("answered");
+
+    let mut all = String::new();
+    for _ in 0..200 {
+        all = said(&sandbox, &session.id).await;
+        if all.contains("Chosen:") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(all.contains("Chosen: Blue, questions kept"), "{all}");
 }
 
 /// A stand-in Claude Code for web searches: it connects, and for a search

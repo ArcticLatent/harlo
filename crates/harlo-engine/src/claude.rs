@@ -5,8 +5,9 @@
 //! back as the session's.
 //!
 //! Claude Code asks before acting; each request goes through the turn's
-//! permission rules and, when they say ask, to the person. Its session
-//! continues from turn to turn (`--resume`).
+//! permission rules and, when they say ask, to the person. Its questions
+//! reach the person the same way, and their answers go back with the
+//! request. Its session continues from turn to turn (`--resume`).
 //!
 //! It can also search the web for a turn on another model, with its own
 //! `WebSearch` tool and nothing else.
@@ -23,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::ModelRef;
 use crate::message::{Assistant, Cache, ErrorInfo, Part, StepTime, Tokens, ToolState, ToolTime};
+use crate::question::{Asked, Question};
 use crate::rules::{Effect, Rule, decide};
 use crate::turn::{Answer, Ask, Event, Gate, Outcome, Sink, now};
 use crate::{Error, id};
@@ -118,6 +120,39 @@ fn action_of(cwd: &std::path::Path, tool: &str, input: &Value) -> (String, Strin
         ),
         other => (other.to_owned(), "*".to_owned()),
     }
+}
+
+/// Claude Code's tool for asking the person.
+const QUESTION_TOOL: &str = "AskUserQuestion";
+
+/// The questions in a call of Claude Code's question tool.
+///
+/// They read as the engine's own do, except that picking several is
+/// `multiSelect`.
+fn questions_of(input: &Value) -> Result<Vec<Question>, String> {
+    let none = Map::new();
+    let mut questions = crate::question::parse(input.as_object().unwrap_or(&none))?;
+    for (question, asked) in questions
+        .iter_mut()
+        .zip(input["questions"].as_array().into_iter().flatten())
+    {
+        question.multiple = asked["multiSelect"].as_bool().unwrap_or(question.multiple);
+    }
+    Ok(questions)
+}
+
+/// The question tool's input with the person's answers, as Claude Code
+/// reads them: `answers`, each question's text with the labels chosen,
+/// several joined by commas.
+fn answered_input(input: &Value, questions: &[Question], answers: &[Vec<String>]) -> Value {
+    let chosen: Map<String, Value> = questions
+        .iter()
+        .zip(answers)
+        .map(|(q, a)| (q.question.clone(), Value::String(a.join(", "))))
+        .collect();
+    let mut input = input.as_object().cloned().unwrap_or_default();
+    input.insert("answers".to_owned(), Value::Object(chosen));
+    Value::Object(input)
 }
 
 /// The text of a tool result's content.
@@ -401,6 +436,9 @@ impl<S: Sink> Reading<'_, S> {
     ) -> (Value, bool) {
         let tool = request["tool_name"].as_str().unwrap_or_default();
         let input = &request["input"];
+        if tool == QUESTION_TOOL {
+            return self.question(request, gate, stop).await;
+        }
         let (action, resource) = action_of(&self.turn.cwd, tool, input);
         let allow = json!({ "behavior": "allow", "updatedInput": input });
         if self.always.contains(&(action.clone(), resource.clone())) {
@@ -462,6 +500,53 @@ impl<S: Sink> Reading<'_, S> {
 }
 
 impl<S: Sink> Reading<'_, S> {
+    /// Puts Claude Code's questions to the person and answers with their choices.
+    ///
+    /// Claude Code asks leave for its question tool like for any other, and
+    /// reads the answers from the input it's handed back: let through as it
+    /// came, the tool reports that nobody chose anything. Dismissed, the turn
+    /// stops, as a declined call without a reason does.
+    async fn question(
+        &mut self,
+        request: &Value,
+        gate: &impl Gate,
+        stop: &CancellationToken,
+    ) -> (Value, bool) {
+        let input = &request["input"];
+        let questions = match questions_of(input) {
+            Ok(questions) => questions,
+            Err(said) => return (json!({ "behavior": "deny", "message": said }), false),
+        };
+        let asked = Asked {
+            id: id::ascending_id("frm"),
+            message: self
+                .step
+                .as_ref()
+                .map(|s| s.assistant.id.clone())
+                .unwrap_or_default(),
+            call: request["tool_use_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            questions: questions.clone(),
+        };
+        let answers = tokio::select! {
+            a = gate.question(asked) => a,
+            () = stop.cancelled() => None,
+        };
+        let Some(answers) = answers else {
+            return (
+                json!({ "behavior": "deny", "message": "The person dismissed this question.",
+                        "interrupt": true }),
+                true,
+            );
+        };
+        (
+            json!({ "behavior": "allow", "updatedInput": answered_input(input, &questions, &answers) }),
+            false,
+        )
+    }
+
     /// Takes one event from Claude Code; how the turn ended, once it has.
     async fn take(
         &mut self,
@@ -830,5 +915,32 @@ mod tests {
             result_text(&json!([{ "type": "text", "text": "a" }, { "type": "text", "text": "b" }])),
             "a\nb"
         );
+    }
+
+    #[test]
+    fn questions_read_and_answers_go_back_by_question() {
+        let input = json!({ "questions": [
+            { "question": "Which colour?", "header": "Colour", "multiSelect": false,
+              "options": [{ "label": "Red" }, { "label": "Blue", "description": "Like the sea" }] },
+            { "question": "Which sizes?", "multiSelect": true,
+              "options": [{ "label": "S" }, { "label": "L" }] },
+        ] });
+        let questions = questions_of(&input).expect("questions");
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0].options[1].label, "Blue");
+        assert!(!questions[0].multiple);
+        assert!(questions[1].multiple, "multiSelect is picking several");
+
+        let answers = [
+            vec!["Blue".to_owned()],
+            vec!["S".to_owned(), "L".to_owned()],
+        ];
+        let back = answered_input(&input, &questions, &answers);
+        assert_eq!(back["questions"], input["questions"], "the questions stay");
+        assert_eq!(
+            back["answers"],
+            json!({ "Which colour?": "Blue", "Which sizes?": "S, L" })
+        );
+        questions_of(&json!({ "questions": [] })).expect_err("no question, nothing to ask");
     }
 }
