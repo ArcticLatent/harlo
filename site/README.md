@@ -6,14 +6,16 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
 
 - The front page: the headline in one line under the top bar, the app's picture in a window frame
   as large as the screen shows whole, then what Harlo is and the buttons, three figures, three
-  cards, the iPhone card with four of the avatars (`assets/avatar-*.webp`), and a footer.
+  cards, four feature cards (the feature in words beside its illustration, `assets/art-*.webp`,
+  and the app's own picture of it across the card), the iPhone card with four of the avatars
+  (`assets/avatar-*.webp`), and a footer.
 - The Observatory scene (`assets/observatory.webp`, `-light`) stays in the window on every page
   while the page scrolls over it: its sky under the top, its ground along the bottom. Behind pages
-  of text it is faint, and their footer carries it whole. The footer leaves room under its links,
-  so the end of a page shows the whole ground.
+  of text it is faint. The footer is centred, in the scene's empty middle just over its horizon.
+  The scene is as wide as the window, and its file is 1672 px wide: wider windows stretch it.
 - Pictures keep their names when they are taken again, and browsers keep them for a week
-  (`_headers`). The pages name them with a version, `?v=2`: raise it in every page when pictures
-  change, or returning visitors see the earlier ones.
+  (`_headers`). The pages name them with a version, such as `?v=2`: raise a picture's version in
+  every page when it changes, or returning visitors see the earlier one.
 - The logo: `assets/mark.svg` is the mark, `assets/wordmark.svg` the word, which `style.css` paints
   in the text's colour through a mask. `assets/logo.svg` and `logo-light.svg` are the whole logo.
   `assets/banner.webp` and `banner-light.webp` (the wordmark recoloured for light pages) are the

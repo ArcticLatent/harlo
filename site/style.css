@@ -123,17 +123,8 @@ body::after {
   mask-image: linear-gradient(to bottom, transparent, #000 12%);
 }
 /* Behind a page of running text the scene is faint, so the words stay easy
-   to read; the foot there is solid and carries the scene whole, which the
-   page's end brings to the same place. */
+   to read. */
 body:has(main.page) { --scene-show: 0.26; }
-body:has(main.page) footer.foot { position: relative; isolation: isolate; background: var(--bg); }
-body:has(main.page) footer.foot::before {
-  content: ""; position: absolute; z-index: -1; inset: 0;
-  background: var(--scene) no-repeat center bottom / var(--scene-w) auto;
-  -webkit-mask-image: linear-gradient(to bottom, transparent calc(100% - var(--scene-w) * 0.31), #000 calc(100% - var(--scene-w) * 0.28));
-  mask-image: linear-gradient(to bottom, transparent calc(100% - var(--scene-w) * 0.31), #000 calc(100% - var(--scene-w) * 0.28));
-  pointer-events: none;
-}
 img { max-width: 100%; height: auto; display: block; }
 a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 a:hover { text-decoration-thickness: 2px; }
@@ -241,14 +232,16 @@ nav.links a[aria-current] { text-decoration: underline; text-decoration-color: v
    the avatars. */
 /* A feature in a wide card: what it is on one side, the app's own picture
    of it on the other, the sides taking turns. */
-.feature { display: grid; grid-template-columns: minmax(0, 0.78fr) minmax(0, 1fr); gap: 44px; align-items: center; margin: 0 0 28px; padding: 40px; border-radius: 24px; scroll-margin-top: 104px; }
-.feature.flip { grid-template-columns: minmax(0, 1fr) minmax(0, 0.78fr); }
-.feature.flip > :first-child { order: 2; }
+.feature { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.82fr); gap: 32px 48px; align-items: center; margin: 0 0 28px; padding: 40px; border-radius: 24px; scroll-margin-top: 104px; }
+.feature.flip { grid-template-columns: minmax(0, 0.82fr) minmax(0, 1fr); }
+.feature.flip > .art { order: -1; }
+.feature .art { margin: 0; }
+.feature .art img { width: 100%; height: auto; }
 #more .feature:last-child { margin-bottom: 0; }
 #more + #iphone .phone-card { margin-top: 28px; }
 .feature h2 { margin: 12px 0 18px; line-height: 1.18; }
 .feature p.about { color: var(--text); font-size: 19px; line-height: 1.5; margin: 0 0 30px; }
-.feature .shot { margin: 0; border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; background: var(--bg); box-shadow: var(--shadow); }
+.feature .shot { grid-column: 1 / -1; margin: 0; border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; background: var(--bg); box-shadow: var(--shadow); }
 .feature .shot picture { display: block; }
 .feature .shot img { width: 100%; }
 .phone-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.95fr); gap: 24px; align-items: center; margin: 42px 0 48px; padding: 14px 36px; border-radius: 24px; }
@@ -337,14 +330,16 @@ th { color: var(--muted); font-weight: 600; }
 
 /* The foot: the logo and a line about it, the other pages at the end, and
    under them room for the whole scene, which the page's end uncovers. */
-footer.foot { padding-bottom: calc(var(--scene-w) * 0.3); }
-footer.foot .wrap > div { display: flex; flex-wrap: wrap; gap: 20px 40px; align-items: flex-start; justify-content: space-between; padding: 34px 0 44px; border-top: 1px solid var(--rule); color: var(--muted); font-size: 16px; }
-footer.foot .brand { gap: 14px; }
+/* The foot sits in the scene's empty middle, just over its horizon: room for
+   the whole ground under it would grow with the window into a gap. */
+footer.foot { padding-bottom: calc(var(--scene-w) * var(--foot-room, 0.1)); }
+footer.foot .wrap > div { display: flex; flex-direction: column; gap: 18px; align-items: center; text-align: center; padding: 26px 0 0; color: var(--muted); font-size: 16px; }
+footer.foot .brand { gap: 14px; justify-content: center; }
 footer.foot .brand img { height: 30px; }
 footer.foot .brand .word { height: 29px; }
 footer.foot p { margin: 12px 0 0; }
-footer.foot .foot-end { text-align: right; }
-footer.foot nav { display: flex; flex-wrap: wrap; gap: 0 16px; justify-content: flex-end; padding-top: 4px; }
+footer.foot .foot-end { text-align: center; }
+footer.foot nav { display: flex; flex-wrap: wrap; gap: 0 16px; justify-content: center; }
 footer.foot nav a { color: var(--text); text-decoration: none; }
 footer.foot nav a:hover { color: var(--fg); text-decoration: underline; }
 footer.foot nav a + a::before { content: "·"; margin-right: 16px; color: var(--faint); display: inline-block; }
@@ -365,7 +360,8 @@ footer.foot .foot-end p { font-size: 15px; }
   .cards { grid-template-columns: 1fr; }
   .card p { max-width: none; }
   .feature, .feature.flip { grid-template-columns: 1fr; gap: 28px; padding: 28px 24px 32px; }
-  .feature.flip > :first-child { order: 0; }
+  .feature.flip > .art { order: 0; }
+  .feature .art { max-width: 440px; justify-self: center; }
   .phone-card { grid-template-columns: 1fr; padding: 28px 24px 32px; }
   .phone-card p.about { margin-bottom: 28px; }
   .systems { grid-template-columns: 1fr; }
@@ -373,7 +369,7 @@ footer.foot .foot-end p { font-size: 15px; }
 @media (max-width: 620px) {
   /* A phone: the scene is drawn smaller, and the window is as wide as the
      screen and shows a taller picture (1280 by 1800). */
-  :root { --scene-w: max(100vw, 560px); }
+  :root { --scene-w: max(100vw, 560px); --foot-room: 0.22; }
   .hero h1 { padding: 18px 0; }
   .docs .toc ol { columns: 1; }
   .docs td:first-child, .docs td:has(kbd):not(:last-child) { white-space: normal; }
@@ -395,8 +391,6 @@ footer.foot .foot-end p { font-size: 15px; }
   .phone-stage .f1, .phone-stage .f2 { left: 2%; }
   .phone-stage .f3, .phone-stage .f4 { right: 2%; }
   code { white-space: normal; word-break: break-word; }
-  footer.foot .foot-end { text-align: left; }
-  footer.foot nav { justify-content: flex-start; }
 }
 
 /* Motion: one entrance, the first screen's, on load; the rest of the page is

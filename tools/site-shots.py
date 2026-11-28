@@ -421,6 +421,7 @@ def sitting(mode, size, only, keep):
 # points or None for all of it, the widths to write or None for the cut's own).
 # Each is written dark (`name.webp`) and light (`name-light.webp`).
 PANE = (498, 1160)       # Settings' page, wide
+SHEET = (271, 1169)      # Settings' whole sheet, wide
 PANE_NARROW = (282, 656)  # and narrow
 COLUMN_NARROW = (56, 696)  # between the rails of the narrow window
 CUTS = [
@@ -432,9 +433,9 @@ CUTS = [
     ("crop-providers", "wide", "settings-providers", (PANE[0], 436, PANE[1], 774), None),
     # The front page's feature cards.
     ("card-diff", "wide", "diff-wide", (56, 0, 1010, 312), None),
-    ("card-approval", "wide", "approval", (456, 222, 1272, 760), None),
-    ("card-models", "wide", "settings-local-models-list", (PANE[0], 126, PANE[1], 528), None),
-    ("card-memory", "wide", "settings-memory", (PANE[0], 168, PANE[1], 548), None),
+    ("card-approval", "wide", "approval", (346, 428, 1382, 754), None),
+    ("card-models", "wide", "settings-local-models-list", (SHEET[0], 150, SHEET[1], 408), None),
+    ("card-memory", "wide", "settings-memory", (SHEET[0], 250, SHEET[1], 563), None),
     ("card-memory-narrow", "narrow", "settings-memory", (PANE_NARROW[0], 205, PANE_NARROW[1], 668), None),
     ("crop-hero-narrow", "narrow", "chat", (COLUMN_NARROW[0], 36, COLUMN_NARROW[1], 936), None),
     ("crop-approval-narrow", "narrow", "approval", (COLUMN_NARROW[0], 236, COLUMN_NARROW[1], 796), None),
