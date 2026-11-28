@@ -1504,7 +1504,7 @@ struct MemorySwitch {
 }
 
 async fn memory(State(server): Shared) -> Answer {
-    ok(json!({ "enabled": server.memory_on() }))
+    ok(json!({ "enabled": server.memory_on(), "looks": server.looks() }))
 }
 
 async fn set_memory(State(server): Shared, axum::Json(switch): axum::Json<MemorySwitch>) -> Answer {

@@ -338,6 +338,8 @@ impl Store {
              CREATE TABLE IF NOT EXISTS project (id TEXT PRIMARY KEY, settings TEXT NOT NULL);
              CREATE VIRTUAL TABLE IF NOT EXISTS message_text
                  USING fts5(text, session UNINDEXED, message UNINDEXED);
+             CREATE VIRTUAL TABLE IF NOT EXISTS message_words
+                 USING fts5vocab(message_text, 'row');
              CREATE VIRTUAL TABLE IF NOT EXISTS note_text USING fts5(text, note UNINDEXED);
              CREATE TRIGGER IF NOT EXISTS note_text_added AFTER INSERT ON note BEGIN
                  INSERT INTO note_text (text, note)
@@ -492,6 +494,33 @@ impl Store {
             }
         }
         Ok(hits)
+    }
+
+    /// How many messages the index holds, and how many of them have each
+    /// of `words`: what says how common a word is. Every project's
+    /// messages are counted, the index being one for all of them.
+    ///
+    /// A word is looked up as it is written, lower case. The index also
+    /// takes accents off its words, so a word with one counts as said by
+    /// no message.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the read fails.
+    pub fn word_counts(&self, words: &[String]) -> Result<(u64, Vec<u64>), Error> {
+        let conn = self.conn();
+        // (A count is never negative.)
+        let counted = |n: i64| u64::try_from(n).unwrap_or(0);
+        let all: i64 = conn.query_row("SELECT count(*) FROM message_text_docsize", [], |r| {
+            r.get(0)
+        })?;
+        let mut said = conn.prepare("SELECT doc FROM message_words WHERE term = ?1")?;
+        let mut each = Vec::with_capacity(words.len());
+        for word in words {
+            let count: Option<i64> = said.query_row([word], |r| r.get(0)).optional()?;
+            each.push(counted(count.unwrap_or(0)));
+        }
+        Ok((counted(all), each))
     }
 
     /// The notes that match the words asked for, best first, at most
@@ -703,7 +732,7 @@ impl Store {
             source: proposal.source.clone(),
             created: at,
             superseded_by: None,
-            standing: false,
+            standing: proposal.standing,
         };
         all.execute(
             "INSERT INTO note (id, project, body) VALUES (?1, ?2, ?3)",
@@ -1307,6 +1336,32 @@ mod tests {
     }
 
     #[test]
+    fn words_are_counted_by_the_messages_that_have_them() {
+        let store = Store::in_memory().expect("store");
+        store.put_session(&session("ses_1")).expect("session");
+        for (id, text) in [
+            ("msg_1", "Apple pie, apple crumble"),
+            ("msg_2", "apple tart"),
+            ("msg_3", "plum tart"),
+        ] {
+            store
+                .put_message("ses_1", &prompt(id, text))
+                .expect("message");
+        }
+        let asked: Vec<String> = ["apple", "tart", "pear"].map(str::to_owned).into();
+        // (A message that says a word twice has it once.)
+        assert_eq!(
+            store.word_counts(&asked).expect("counts"),
+            (3, vec![2, 2, 0])
+        );
+        store.delete_session("ses_1").expect("deleted");
+        assert_eq!(
+            store.word_counts(&asked).expect("counts"),
+            (0, vec![0, 0, 0])
+        );
+    }
+
+    #[test]
     fn the_search_index_follows_the_messages() {
         let store = Store::in_memory().expect("store");
         for id in ["ses_1", "ses_2"] {
@@ -1573,6 +1628,7 @@ mod tests {
             replaces: Some(replaces.to_owned()),
             state: State::Pending,
             note: None,
+            standing: false,
         }
     }
 

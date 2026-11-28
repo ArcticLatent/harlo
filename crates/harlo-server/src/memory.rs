@@ -12,13 +12,15 @@
 //! whole words, and only the best few are listed.
 //!
 //! With `experimental.recall` on, a session's system prompt carries what
-//! the person said in the earlier sessions of the project that share the
-//! most words with the prompt that began it ([`Server::recall_prompt`]):
-//! a new task reads like an earlier request, and what was settled about
-//! it is in what the person said next. With
-//! `experimental.rankedNotes` on, the notes a prompt has no room for are
-//! chosen by that prompt too, not by age alone. Both are made once for a
-//! session and kept as the list below is, and no model is asked.
+//! the person said in the earlier sessions of the project that share
+//! enough uncommon words with the prompt that began it
+//! ([`Server::recall_prompt`]): a new task reads like an earlier request,
+//! and what was settled about it is in what the person said next. A
+//! prompt about something else gets nothing. Unless
+//! `experimental.rankedNotes` is turned off, the notes a prompt has no
+//! room for are chosen by that prompt too, not by age alone. Both are
+//! made once for a session and kept as the list below is, and no model
+//! is asked.
 //!
 //! With `experimental.recentSessions` on, a session's system prompt also
 //! lists the project's most recent sessions by title, so the agent knows
@@ -49,6 +51,8 @@ use crate::store::Asked;
 const SETTING: &str = "memory";
 /// The setting that says from which message on notes are on.
 const ON_FROM: &str = "memory/from";
+/// The setting that counts what looking for notes to propose has used.
+const LOOKS: &str = "memory/looks";
 /// The most messages a search lists.
 const HITS: usize = 20;
 /// How long a list of messages those with only some of the words are
@@ -81,9 +85,21 @@ const RECALL_AFTER: usize = 60;
 /// for: the first ones that say something. A prompt with a file pasted in
 /// would otherwise ask for every word of the file.
 const ASKED_WORDS: usize = 24;
-/// How many of those words a message must share to be recalled: one word
-/// in common is chance.
-const SHARED: usize = 2;
+/// How many things the person said before a match's request, and how
+/// many after it, a session is judged by: what was asked for there and
+/// what was settled. A session isn't judged by all it holds, or a long
+/// one would share words with every request.
+const RECALL_NEAR: usize = 2;
+/// What the words a request shares with a session must be worth for the
+/// session to be recalled, in rare words: a word that one message has
+/// counts 1, a common one next to nothing.
+///
+/// Measured over 24 tasks a decision applied to and 16 that nothing did,
+/// among 34 hand-written sessions (`tools/bench/memory-recall.py`): at
+/// two shared words of any kind, 5 of the 16 got a recall and 25 sessions
+/// that settled something else came with the 10 right ones; at this, none
+/// of the 16 did, and 7 others came with 8 right ones.
+const RECALL_WEIGHT: f64 = 1.75;
 /// How many messages are looked back through for the prompt that began
 /// a turn: it is the newest, or a few notices behind.
 const PROMPT_BACK: usize = 30;
@@ -125,6 +141,20 @@ const FILLER: &[&str] = &[
     "up", "us", "use", "want", "was", "we", "were", "what", "when", "where", "which", "while",
     "who", "why", "will", "with", "would", "you", "your",
 ];
+
+/// What the background looks for notes to propose have used: the model
+/// requests the memory itself makes, beside the sessions'.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Looks {
+    /// How many looks asked a model.
+    pub count: u64,
+    /// Input tokens not read from a cache.
+    pub input: u64,
+    /// Input tokens read from a cache.
+    pub cached: u64,
+    /// Output tokens, reasoning included.
+    pub output: u64,
+}
 
 /// The words of `text`, in lower case, each once, in the order they come.
 fn words(text: &str) -> Vec<String> {
@@ -246,6 +276,28 @@ impl Server {
         self.store.setting(ON_FROM).ok().flatten()
     }
 
+    /// What looking for notes to propose has used so far, on this
+    /// server: how many looks, and their tokens.
+    pub(crate) fn looks(&self) -> Looks {
+        let kept = self.store.setting(LOOKS).ok().flatten();
+        kept.and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Counts one look that used `tokens`.
+    pub(crate) fn count_look(&self, tokens: &harlo_engine::Tokens) {
+        // (Looks at two sessions can end together.)
+        let _live = crate::server::lock(&self.live);
+        let mut looks = self.looks();
+        looks.count += 1;
+        looks.input += tokens.input;
+        looks.cached += tokens.cache.read;
+        looks.output += tokens.output;
+        if let Ok(text) = serde_json::to_string(&looks) {
+            let _ = self.store.put_setting(LOOKS, &text);
+        }
+    }
+
     /// The user's notes and `project`'s, replaced ones included.
     pub(crate) fn notes(&self, project: Option<&str>) -> Result<Vec<Note>, Refusal> {
         Ok(self.store.notes(project)?)
@@ -272,11 +324,27 @@ impl Server {
             None => {}
         }
         if let Some(standing) = standing {
+            if standing && !note.standing && !self.standing_fits(&note) {
+                return Err(Refusal::Bad(
+                    "The standing conventions already take all the room every session has for \
+                     them. Unmark one first."
+                        .to_owned(),
+                ));
+            }
             note.standing = standing;
         }
         self.store.put_note(&note)?;
         self.refresh_prompts();
         Ok(note)
+    }
+
+    /// Whether `note` can be marked as a standing convention: whether
+    /// the marked notes a session is shown with it leave it room (see
+    /// [`harlo_engine::memory::standing_fits`]). Those are the user's
+    /// and its project's; for a user note, the user's.
+    pub(crate) fn standing_fits(&self, note: &Note) -> bool {
+        let beside = self.store.notes(note.project.as_deref());
+        beside.is_ok_and(|beside| harlo_engine::memory::standing_fits(&beside, note))
     }
 
     /// Forgets note `id`. Notes it replaced stay replaced.
@@ -322,10 +390,10 @@ impl Server {
             .unwrap_or_default()
     }
 
-    /// What the person said in session `session` at message `matched`
-    /// and after: the request that message belongs to, then what they
-    /// said next, each cut short.
-    fn said_from(&self, session: &str, matched: &str) -> Vec<String> {
+    /// What the person said in session `session` around message
+    /// `matched`: the request that message belongs to, what they said
+    /// before it (newest first) and what they said after it.
+    fn said_near(&self, session: &str, matched: &str) -> Near {
         let page = |newest_first: bool, limit: usize| {
             self.store
                 .message_page(session, newest_first, Some(matched), limit)
@@ -338,22 +406,34 @@ impl Server {
         };
         // The request: the message itself, or the one it answers.
         let own = self.store.message(matched).ok().flatten();
-        let request = own
-            .and_then(|(_, message)| person(message))
-            .or_else(|| page(true, NEAR).into_iter().find_map(person));
-        request
-            .into_iter()
-            .chain(page(false, RECALL_AFTER).into_iter().filter_map(person))
-            .take(RECALL_SAID)
-            .map(|text| {
-                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                let mut shown: String = text.chars().take(RECALL_CHARS).collect();
-                if shown.len() < text.len() {
-                    shown.push('…');
-                }
-                shown
-            })
-            .collect()
+        let own = own.and_then(|(_, message)| person(message));
+        let mut before = page(true, NEAR).into_iter().filter_map(person);
+        let request = own.or_else(|| before.next());
+        Near {
+            request,
+            before: before.take(RECALL_NEAR).collect(),
+            after: page(false, RECALL_AFTER)
+                .into_iter()
+                .filter_map(person)
+                .take(RECALL_SAID.max(RECALL_NEAR))
+                .collect(),
+        }
+    }
+
+    /// How much each of `words` says when a session shares it with a
+    /// request, in rare words: 1 for a word that one message has, less
+    /// the more messages have it (bm25's inverse document frequency).
+    fn rare_weights(&self, words: &[String]) -> Vec<f64> {
+        let Ok((all, each)) = self.store.word_counts(words) else {
+            return vec![0.0; words.len()];
+        };
+        let count = |n: u64| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
+        let weight = |said: u64| {
+            let said = count(said.min(all));
+            ((count(all) - said + 0.5) / (said + 0.5) + 1.0).ln()
+        };
+        let rare = weight(1).max(f64::EPSILON);
+        each.into_iter().map(|said| weight(said) / rare).collect()
     }
 
     /// The system prompt's section of what the person said in the earlier
@@ -362,17 +442,20 @@ impl Server {
     /// whose work was handed to it whole.
     ///
     /// The project's messages are asked for the prompt's first words that
-    /// say something, any of them. The sessions of the best matches that
-    /// share at least two words with it are the ones recalled, and of
-    /// each, what the person said from the match on: a task reads like
-    /// an earlier request, and what was settled is what they said next.
+    /// say something, any of them. A session of the best matches is
+    /// recalled when the words it shares with the prompt, in what the
+    /// person said around the match, are worth [`RECALL_WEIGHT`]: common
+    /// words alone don't make it, so a request that nothing earlier
+    /// bears on gets no section. Of each session recalled, what the
+    /// person said from the match on is shown: a task reads like an
+    /// earlier request, and what was settled is what they said next.
     /// Never the asking session's own, nor another project's.
     pub(crate) fn recall_prompt(&self, asking: &crate::store::Session, prompt: &str) -> String {
         if asking.parent_id.is_some() {
             return String::new();
         }
         let some = asked_by(prompt);
-        if some.len() < SHARED {
+        if some.is_empty() {
             return String::new();
         }
         let asked = Asked {
@@ -386,18 +469,27 @@ impl Server {
             .store
             .search(Some(&asking.project_id), Some(&asking.id), &asked)
             .unwrap_or_default();
-        let mut sessions: Vec<&crate::store::Hit> = Vec::new();
-        for hit in hits.iter().filter(|hit| hit.shared >= SHARED) {
-            if !sessions.iter().any(|first| first.session == hit.session) {
-                sessions.push(hit);
-            }
-        }
+        let weights = self.rare_weights(&some);
+        let mut seen: Vec<&str> = Vec::new();
         let mut out = String::new();
-        for hit in sessions.into_iter().take(RECALLED) {
-            let said = self.said_from(&hit.session, &hit.message);
+        let mut recalled = 0;
+        for hit in &hits {
+            if recalled == RECALLED {
+                break;
+            }
+            if seen.contains(&hit.session.as_str()) {
+                continue;
+            }
+            seen.push(&hit.session);
+            let near = self.said_near(&hit.session, &hit.message);
+            if near.shared(&some, &weights) < RECALL_WEIGHT {
+                continue;
+            }
+            let said = near.shown();
             if said.is_empty() {
                 continue;
             }
+            recalled += 1;
             let _ = writeln!(
                 out,
                 "Session \"{}\" ({}):",
@@ -501,6 +593,56 @@ impl Server {
     }
 }
 
+/// What the person said around a message of an earlier session.
+#[derive(Debug, Default)]
+struct Near {
+    /// The request the message belongs to: itself, or the one it answers.
+    request: Option<String>,
+    /// What they said before that, newest first.
+    before: Vec<String>,
+    /// What they said after the message, oldest first.
+    after: Vec<String>,
+}
+
+impl Near {
+    /// What recall shows: the request, then what they said next, each
+    /// cut short.
+    fn shown(&self) -> Vec<String> {
+        self.request
+            .iter()
+            .chain(&self.after)
+            .take(RECALL_SAID)
+            .map(|text| {
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut shown: String = text.chars().take(RECALL_CHARS).collect();
+                if shown.len() < text.len() {
+                    shown.push('…');
+                }
+                shown
+            })
+            .collect()
+    }
+
+    /// What the words it shares with `asked` are worth, each by its
+    /// place in `weights`: those in the request, in [`RECALL_NEAR`]
+    /// things said before it and as many after.
+    fn shared(&self, asked: &[String], weights: &[f64]) -> f64 {
+        let said: std::collections::HashSet<String> = self
+            .request
+            .iter()
+            .chain(self.before.iter().take(RECALL_NEAR))
+            .chain(self.after.iter().take(RECALL_NEAR))
+            .flat_map(|text| words(text))
+            .collect();
+        asked
+            .iter()
+            .zip(weights)
+            .filter(|(word, _)| said.contains(*word))
+            .map(|(_, weight)| weight)
+            .sum()
+    }
+}
+
 /// One session's memory: notes it keeps name it as their source.
 #[derive(Debug)]
 pub(crate) struct SessionMemory {
@@ -547,7 +689,7 @@ impl Memory for SessionMemory {
             }
             None => None,
         };
-        let note = Note {
+        let mut note = Note {
             id: ascending_id("not"),
             scope: draft.scope,
             project: (draft.scope == Scope::Project).then(|| self.project.clone()),
@@ -559,8 +701,22 @@ impl Memory for SessionMemory {
             },
             created: now(),
             superseded_by: None,
-            standing: draft.standing,
+            // (A convention that changes is still one, unless the agent
+            // says the new note isn't.)
+            standing: draft
+                .standing
+                .unwrap_or_else(|| replaced.as_ref().is_some_and(|old| old.standing)),
         };
+        // A mark past the conventions' share isn't made: every marked
+        // note is shown to every session, and that holds only within it.
+        // (The note it replaces gives its room up.)
+        if note.standing {
+            let mut beside = store
+                .notes(note.project.as_deref())
+                .map_err(|e| e.to_string())?;
+            beside.retain(|n| replaced.as_ref().is_none_or(|old| old.id != n.id));
+            note.standing = harlo_engine::memory::standing_fits(&beside, &note);
+        }
         store.put_note(&note).map_err(|e| e.to_string())?;
         if let Some(mut old) = replaced {
             old.superseded_by = Some(note.id.clone());

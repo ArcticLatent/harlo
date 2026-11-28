@@ -1,6 +1,6 @@
 """Settings → Memory: notes between sessions. Turned on, a note the agent
-keeps shows with the session it came from, and is corrected and then
-forgotten from Settings. A correction the agent didn't keep is suggested
+keeps shows with the session it came from, and is corrected, marked as a
+standing convention and unmarked, and then forgotten from Settings. A correction the agent didn't keep is suggested
 with the message it comes from, kept with its words changed, and another
 is dismissed."""
 
@@ -44,6 +44,22 @@ def run(h, s):
     h.wait_says("Cache in SQLite, one file per project.\nFrom", timeout=15)
     s.expect(not h.says("no server to run.\nFrom"), "the old text is gone")
     h.shot("corrected")
+
+    s.step("marked as a standing convention, and unmarked")
+    project = h.api("GET", f"/api/session/{session}")["data"]["projectID"]
+    marks = lambda: [bool(n.get("standing")) for n in h.api("GET", f"/harlo/notes?projectID={project}")["data"]]
+    h.click(None, role="Button", where=edit_button)
+    h.click("A standing convention", role="Checkbox")
+    h.until("the note marked", lambda: marks() == [True], timeout=15)
+    h.shot("marking")
+    h.click("Cancel")
+    h.wait_says("Standing convention", timeout=15)
+    h.shot("standing")
+    h.click(None, role="Button", where=edit_button)
+    h.click("A standing convention", role="Checkbox")
+    h.until("the note unmarked", lambda: marks() == [False], timeout=15)
+    h.click("Cancel")
+    h.until("the mark gone from its row", lambda: not h.says("Standing convention"), timeout=15)
 
     s.step("forgotten")
     h.click(None, role="Button", where=edit_button)

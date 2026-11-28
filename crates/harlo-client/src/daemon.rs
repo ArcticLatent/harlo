@@ -43,7 +43,7 @@ pub struct PhoneWanted {
 pub struct AvatarPick {
     /// Counts the picks since phone access started.
     pub serial: u64,
-    /// The avatar's name, such as `scarf`.
+    /// The avatar's name, such as `fox`.
     pub name: String,
 }
 
@@ -137,6 +137,10 @@ pub struct Note {
     /// The note that replaced it, if one did.
     #[serde(rename = "supersededBy", default)]
     pub superseded_by: Option<String>,
+    /// Whether it is a standing convention: one every task in its scope
+    /// has to follow, whatever the task is about.
+    #[serde(default)]
+    pub standing: bool,
 }
 
 /// What a provider tells of an account's use.
@@ -224,6 +228,9 @@ pub struct Proposal {
     /// The kept note it contradicts and would replace, if any.
     #[serde(default)]
     pub replaces: Option<String>,
+    /// Whether the note would be a standing convention.
+    #[serde(default)]
+    pub standing: bool,
 }
 
 /// Where a plugin stands on the server.
@@ -516,6 +523,18 @@ impl Client {
         let request = self
             .request(Method::PATCH, &format!("/harlo/notes/{id}"))
             .json(&serde_json::json!({ "text": text }));
+        Self::json(request).await.map(drop)
+    }
+
+    /// Marks note `id` as a standing convention, or as an ordinary note.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there's no such note.
+    pub async fn set_note_standing(&self, id: &str, standing: bool) -> Result<(), Error> {
+        let request = self
+            .request(Method::PATCH, &format!("/harlo/notes/{id}"))
+            .json(&serde_json::json!({ "standing": standing }));
         Self::json(request).await.map(drop)
     }
 

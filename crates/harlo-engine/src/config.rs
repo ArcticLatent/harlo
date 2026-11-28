@@ -266,14 +266,18 @@ pub struct Config {
     /// notes were followed everywhere at the same cost).
     pub recent_sessions: bool,
     /// Whether a session's system prompt carries what the person said
-    /// in the project's earlier sessions that share the most words with
-    /// its first prompt (`experimental.recall`, off unless turned on: it
-    /// adds 200 to 400 tokens, also when nothing earlier bears on the
-    /// prompt).
+    /// in the project's earlier sessions whose requests share enough
+    /// uncommon words with its first prompt (`experimental.recall`, off
+    /// unless turned on: a session recalled adds about 170 tokens, and
+    /// in a project whose sessions use the same words one is recalled
+    /// that has nothing to do with the prompt).
     pub recall: bool,
     /// Whether the notes a system prompt has no room for are chosen for
     /// the task, not by age alone, and `remember` can mark a standing
-    /// convention (`experimental.rankedNotes`, off unless turned on).
+    /// convention (`experimental.rankedNotes`, on unless turned off: with
+    /// 116 notes, three times what a prompt has room for, new sessions
+    /// followed 16 of 16 decisions only the notes held, against 6 of 16
+    /// with the newest notes alone).
     pub ranked_notes: bool,
     /// Extra skill folders (`skills`).
     pub skills: Vec<String>,
@@ -385,7 +389,9 @@ impl Config {
             todo: value["experimental"]["todo"].as_bool().unwrap_or(false),
             recent_sessions: value["experimental"]["recentSessions"] == true,
             recall: value["experimental"]["recall"] == true,
-            ranked_notes: value["experimental"]["rankedNotes"] == true,
+            ranked_notes: value["experimental"]["rankedNotes"]
+                .as_bool()
+                .unwrap_or(true),
             commands: value["commands"].clone(),
             agents: value["agents"].clone(),
             snapshots: value["snapshots"].as_bool().unwrap_or(true),
@@ -806,15 +812,15 @@ mod tests {
         let none = Config::load(empty.path()).expect("loaded");
         assert_eq!(none, Config::from_value(&Value::Null, None));
         assert!(none.outline && !none.script_tools && none.model.is_none());
-        assert!(!none.recent_sessions && !none.recall && !none.ranked_notes);
+        assert!(!none.recent_sessions && !none.recall && none.ranked_notes);
         let changed = Config::parse(
             r#"{ "experimental": { "outline": false, "scriptTools": true, "recentSessions": true,
-                 "recall": true, "rankedNotes": true } }"#,
+                 "recall": true, "rankedNotes": false } }"#,
             None,
         )
         .expect("parsed");
         assert!(!changed.outline && changed.script_tools && changed.recent_sessions);
-        assert!(changed.recall && changed.ranked_notes);
+        assert!(changed.recall && !changed.ranked_notes);
     }
 
     #[test]

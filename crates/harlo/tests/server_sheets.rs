@@ -168,10 +168,10 @@ fn settings_experimental_turns_the_servers_features_on_and_off_in_harlos_config(
         tasks.until(&ui, WAIT, |ui| ui.shows("Todo list")),
         "the features, once the config is read"
     );
-    // The server's defaults: only outlines.
+    // The server's defaults: outlines, and notes chosen for the task.
     assert_eq!(
         ui.app().sheets.experiments.on,
-        Load::Loaded(vec![Experiment::Outline])
+        Load::Loaded(vec![Experiment::Outline, Experiment::RankedNotes])
     );
     for name in [
         "File outlines",
@@ -213,7 +213,7 @@ fn settings_experimental_turns_the_servers_features_on_and_off_in_harlos_config(
     );
     assert_eq!(
         config::experiments(&folder).expect("read"),
-        [Experiment::Todo]
+        [Experiment::Todo, Experiment::RankedNotes]
     );
 
     // Back to the defaults, the settings go.
@@ -314,6 +314,82 @@ fn settings_git_reads_scratch_git_and_turns_snapshots_off_in_harlos_config() {
     assert!(ui.shows("Fake Writer · fake"));
     ui.press("Use the default");
     assert_eq!(ui.app().preferences.commit_model, None);
+}
+
+#[test]
+fn settings_memory_marks_a_note_as_a_standing_convention_and_unmarks_it() {
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let client = sandbox.client();
+    tasks.block_on(client.set_notes_on(true)).expect("notes on");
+    let session = tasks
+        .block_on(client.create_session(&sandbox.project_str()))
+        .expect("session");
+    tasks.block_on(turn_until_looked(
+        &sandbox,
+        &session.id,
+        r#"tool remember {"text":"Every change gets a changelog line.","scope":"user"} ;; say Kept."#,
+        1,
+    ));
+    let standing = |tasks: &mut Tasks| {
+        let notes = tasks.block_on(client.notes(None)).expect("notes");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        notes[0].standing
+    };
+    assert!(!standing(&mut tasks), "an ordinary note at first");
+
+    let ui = window(&sandbox);
+    let switch = |ui: &Ui| {
+        ui.find("A standing convention")
+            .into_iter()
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
+    };
+    let shown = |ui: &Ui| match &ui.app().sheets.memory.kept {
+        Load::Loaded(kept) => kept.notes.first().map(|n| n.standing),
+        _ => None,
+    };
+    ui.press("Settings");
+    ui.press("Memory");
+    assert!(
+        tasks.until(&ui, WAIT, |ui| shown(ui) == Some(false)),
+        "the note, once loaded"
+    );
+    // Its row says nothing of conventions, and has no switch until the
+    // note is opened.
+    assert!(!ui.shows("Standing convention"));
+    assert!(switch(&ui).is_none());
+    ui.press("Edit: Kept just now");
+    let off = switch(&ui).expect("the switch");
+    assert_eq!(off.accessible_checked(), Some(false));
+
+    // Marked: the server has it so, the switch is on, and the note stays
+    // open.
+    off.invoke_accessible_default_action();
+    assert!(
+        tasks.until(&ui, WAIT, |ui| shown(ui) == Some(true)),
+        "marked as standing"
+    );
+    assert!(standing(&mut tasks), "the server's note is marked");
+    let on = switch(&ui).expect("the switch, still shown");
+    assert_eq!(on.accessible_checked(), Some(true));
+    // Closed, its row says what it is.
+    ui.press("Cancel");
+    assert!(ui.shows("Standing convention"), "the row says so");
+
+    // Unmarked again, its words as they were.
+    ui.press("Edit: Kept just now");
+    switch(&ui)
+        .expect("the switch")
+        .invoke_accessible_default_action();
+    assert!(
+        tasks.until(&ui, WAIT, |ui| shown(ui) == Some(false)),
+        "unmarked"
+    );
+    assert!(!standing(&mut tasks), "the server's note is ordinary again");
+    ui.press("Cancel");
+    assert!(!ui.shows("Standing convention"));
+    let notes = tasks.block_on(client.notes(None)).expect("notes");
+    assert_eq!(notes[0].text, "Every change gets a changelog line.");
 }
 
 /// How many requests to propose notes `sandbox`'s scripted model answered.

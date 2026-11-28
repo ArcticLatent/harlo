@@ -249,6 +249,9 @@ pub enum Setting {
     Phone,
     /// [`Preferences::phone_relay`].
     PhoneRelay,
+    /// Whether the note being corrected is a standing convention: the
+    /// server's, changed there.
+    StandingNote,
     /// Whether the server keeps notes between sessions: the server's
     /// setting, not a preference.
     Notes,
@@ -264,7 +267,7 @@ pub enum Setting {
 
 impl Setting {
     /// Every setting, in the order the UI numbers them.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::ReopenTabs,
         Self::Glass,
         Self::StartAtLogin,
@@ -283,6 +286,7 @@ impl Setting {
         Self::Phone,
         Self::PhoneRelay,
         Self::Notes,
+        Self::StandingNote,
         Self::CheckUpdates,
         Self::Sandbox,
         Self::Experiment(Experiment::Todo),
@@ -965,6 +969,7 @@ impl App {
                 return self.schedule_event(super::ScheduleEvent::ToggleAllowed);
             }
             Setting::Notes => return self.memory_event(super::MemoryEvent::Toggle),
+            Setting::StandingNote => return self.memory_event(super::MemoryEvent::Standing),
             Setting::Sandbox => {
                 return self.approval_event(super::ApprovalEvent::ToggleSandbox);
             }
@@ -1079,6 +1084,7 @@ impl App {
             | Setting::Phone
             | Setting::PhoneRelay
             | Setting::Notes
+            | Setting::StandingNote
             | Setting::Sandbox
             | Setting::Experiment(_)
             | Setting::CheckUpdates => {

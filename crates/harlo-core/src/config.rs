@@ -347,7 +347,7 @@ impl Experiment {
     /// Whether the server has it on when the config doesn't say.
     #[must_use]
     pub const fn default_on(self) -> bool {
-        matches!(self, Self::Outline)
+        matches!(self, Self::Outline | Self::RankedNotes)
     }
 }
 

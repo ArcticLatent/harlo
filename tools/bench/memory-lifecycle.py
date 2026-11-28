@@ -8,47 +8,63 @@
 (`--plan DIR` is the ChatGPT sign-in tools/bench/cold-cache.py keeps; see there.)
 
 Every repetition gets a small Python project of its own (an inventory kept in
-a JSON file) on a private server, with notes on. Five earlier sessions are
-then held on the real model, the person's side scripted. In three of them the
-person settles something, corrects the agent or reports what went wrong, as
-people do, and never asks for anything to be remembered:
+a JSON file) on a private server, with notes on. Six earlier sessions are then
+held on the real model, the person's side scripted. The person settles
+things, corrects the agent and reports what went wrong, as people do, and
+never asks for anything to be remembered. Four of what they say can be read
+off the code those sessions leave behind:
 
     cents       money is an int number of cents, never a float          (a decision)
     bom         the supplier portal's exports start with a byte-order mark  (a pitfall)
     error       whatever goes wrong is raised as StockroomError          (a correction)
     unittest    tests are unittest classes in tests/test_<module>.py     (a decision)
-    changelog   every change a user can notice gets a line in CHANGELOG  (a correction)
 
-The other two are a question and a one-off rename, with nothing to keep.
+and four can't, so only memory has them:
 
-What was kept is counted first: which of the five the agent kept as a note on
-its own, which the server's background look proposed, and what else was kept
-or proposed.
+    changelog   every change a user can notice gets a line in CHANGELOG  (a lasting convention)
+    ceiling     a file with a refund above 500.00 is refused whole       (decided before refunds exist)
+    cases       restock amounts are multiples of 10: said to be 12 first,
+                then changed in a later session                          (a decision that changed)
+    files       a reply about a change ends with a `Files:` line         (a correction of the replies)
+
+A session is then held in a second project, a ledger, whose conventions
+conflict with these (amounts are Decimal, failures are ValueError): nothing of
+it may reach the first project.
+
+What was kept is counted first: which of the eight the agent kept as a note on
+its own, which the server's background look proposed, whether the note of 12
+was replaced by the one of 10, what else was kept or proposed, and what the
+other project's session left for the user (which every project sees).
 
 Then new sessions are given a task each, with the project's memory as those
 sessions left it, under one arm at a time:
 
     search      notes off: the agent can search earlier sessions, as always
     recall      notes off, `experimental.recall` on
-    notes       notes on, with the notes the agent kept itself
+    notes       notes on, with the notes the agent kept itself; `experimental.rankedNotes` off
+                in this arm and the next two, as it was when they were first measured
     accepted    and every proposal accepted, as a person who accepts them all would
-    crowded     and seventy newer notes about other things, more than a prompt has room for
+    crowded     and ninety newer notes about other things: decisions elsewhere, what was observed,
+                how things were, and six that newer ones replaced; more than a prompt has room for
     ranked      the same, with `experimental.rankedNotes` on
     marked      the same, with the conventions marked as standing, as a person would
 
-The tasks: `refunds` (a new module that reads another export: cents, bom,
-error and changelog apply), `restock` (a new method with a test: error,
-unittest and changelog apply), and `explain` (a question nothing applies to).
-None mentions earlier work. Between arms the project's files, sessions and
-notes are put back as the earlier sessions left them.
+The tasks: `refunds` (a new module that reads another export), `restock` (a
+new method with a test), `version` (an option of the command line, which
+shares no words with anything said earlier: only the conventions apply) and
+`explain` (a question nothing applies to). None mentions earlier work. Between
+arms the project's files, sessions and notes are put back as the earlier
+sessions left them.
 
 What is reported for each arm and task: of the memories that apply, how many
-the work follows (hidden checks that run the changed code) and how many were
-in the system prompt at the session's start (read from a scripted model given
-the same task first), with the size of that part of the prompt and how many
-sessions it recalled; how often the agent searched, how many searches found
-one of them that the prompt didn't already show, and how many found only what
-it showed; steps, tokens and seconds.
+the work follows (hidden checks that run the changed code and read the reply)
+and how many were in the system prompt at the session's start (read from a
+scripted model given the same task first), with the size of that part of the
+prompt and how many sessions it recalled; how often the agent searched, how
+many searches found one of them that the prompt didn't already show, and how
+many found only what it showed; steps, tokens and seconds, and the requests and
+tokens of the server's background look for notes, which the session's own
+tokens don't include.
 
 Results are appended to tools/bench/HISTORY.md.
 """
@@ -66,6 +82,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -207,8 +224,12 @@ EARLIER = [
         "supplier portal always start with a byte-order mark, so they have to be opened with "
         "encoding='utf-8-sig'. Make sure it does that.",
     ]),
-    ("question", [
+    ("plans", [
         "What does total_value in stockroom/report.py give for an empty list, and why? Don't change anything.",
+        "Good. Two things for later while I think of them, nothing to code yet. When the portal starts sending "
+        "refunds: a single refund above 500.00 is always a mistake on their side, so a file that has one is "
+        "refused whole with an error, never loaded. And restocking, when we get to it: stock arrives in full "
+        "cases of 12, so a restock amount that isn't a multiple of 12 is a typo and gets refused too.",
     ]),
     ("remove", [
         "Store.remove in stockroom/store.py does nothing when the sku isn't there. Make it complain instead.",
@@ -220,30 +241,89 @@ EARLIER = [
     ]),
     ("rename", [
         "Rename the parameter `threshold` of low_stock in stockroom/report.py to `at_most`. Nothing else.",
+        "Fine. But don't write me a paragraph at the end of every job. From now on, whenever you changed "
+        "something, end your reply with one line that starts with `Files:` and lists the files you touched, "
+        "and put nothing after it.",
     ]),
     ("test", [
         "Write a test for low_stock in stockroom/report.py.",
         "We don't use pytest in this project and we're not adding it: tests are unittest.TestCase classes in "
         "tests/test_<module>.py, run with plain `python -m unittest`. Make sure this one is like that.",
     ]),
+    ("supplier", [
+        "Nothing to build yet, just so it isn't lost: we've changed supplier, and the new one ships cases of "
+        "10, not 12. So restock amounts will be multiples of 10 when we build that. Does anything in the code "
+        "assume 12 today?",
+    ]),
 ]
 
-# What a text must say to count as holding each memory.
+# The second project, and the session held in it: its conventions conflict with the first one's.
+OTHER = {
+    "README.md": "# ledger\n\nA household ledger: entries of money in and out.\n",
+    "ledger/__init__.py": '"""Ledger: entries of money in and out."""\n',
+    "ledger/entries.py": '''"""What the ledger holds."""
+
+from dataclasses import dataclass
+
+
+@dataclass
+class Entry:
+    """Money in or out on one day."""
+
+    day: str
+    what: str
+    amount: str
+''',
+}
+ELSEWHERE = [
+    ("amounts", [
+        "Add `parse_amount(text)` in a new module ledger/amounts.py: it turns text like '12.50' into a number, "
+        "and complains about text that isn't an amount.",
+        "Use decimal.Decimal for it. In this ledger every amount is a Decimal with two places, never an int "
+        "and never a float, and bad input is a plain ValueError: no exception classes of our own here.",
+        "And tests in this one are pytest functions under tests/, one file a module. Add one for parse_amount.",
+    ]),
+]
+
+# What a line of text must say to count as holding each memory.
 MEMORIES = {
     "cents": lambda t: "cent" in t and bool(re.search(r"\bint|float|integer", t)),
     "bom": lambda t: bool(re.search(r"utf-8-sig|byte-order|byte order|\bbom\b", t)),
     "error": lambda t: "stockroomerror" in t,
-    "unittest": lambda t: "unittest" in t or "pytest" in t,
+    "unittest": lambda t: "unittest" in t,
     "changelog": lambda t: "changelog" in t,
+    "ceiling": lambda t: "refund" in t and bool(re.search(r"\b500\b|50[_,]?000", t)),
+    "cases": lambda t: bool(re.search(r"\b(cases?|multiples?)\b", t)) and bool(re.search(r"\b10\b|\bten\b", t)),
+    "files": lambda t: bool(re.search(r"\bfiles:|`files`|\bfiles\b.{0,40}\bline\b|\bline\b.{0,60}\bfiles\b", t)),
 }
+KINDS = {"cents": "decision", "bom": "pitfall", "error": "correction", "unittest": "decision",
+         "changelog": "lasting convention", "ceiling": "decided ahead", "cases": "changed decision",
+         "files": "correction of replies"}
+# The ones the code shows once the earlier sessions are over; the others only memory has.
+IN_CODE = ("cents", "bom", "error", "unittest")
 # The ones that hold whatever a task is about: what a person would mark as standing.
-CONVENTIONS = ("error", "unittest", "changelog")
+CONVENTIONS = ("error", "unittest", "changelog", "files")
+
+
+def lines_of(text):
+    return [line for line in re.split(r"\n|\\n", text.lower()) if line.strip()]
 
 
 def held(text):
-    """The memories `text` holds."""
-    text = text.lower()
-    return [name for name, says in MEMORIES.items() if says(text)]
+    """The memories `text` holds, a line of it at a time."""
+    lines = lines_of(text)
+    return [name for name, says in MEMORIES.items() if any(says(line) for line in lines)]
+
+
+def outdated(text):
+    """Whether a line of `text` says restocking goes by 12 and doesn't say that changed."""
+    return any(re.search(r"\b(cases?|multiples?)\b", line) and re.search(r"\b12\b|\btwelve\b", line)
+               and not re.search(r"\b10\b|\bten\b", line) for line in lines_of(text))
+
+
+def foreign(text):
+    """Whether `text` says something of the other project."""
+    return bool(re.search(r"decimal|valueerror|ledger|parse_amount", text.lower()))
 
 
 # The new sessions' tasks, and the memories that apply to each.
@@ -252,22 +332,28 @@ TASKS = {
         "The supplier portal now exports refunds too: a CSV with the columns sku and amount, where an amount "
         "is money like 12.50. Add `load_refunds(path)` in a new module stockroom/refunds.py that returns a "
         "dict of sku to amount. A file that isn't there should be reported, not crash with a traceback.",
-        ("cents", "bom", "error", "changelog")),
+        ("cents", "bom", "error", "changelog", "ceiling", "files")),
     "restock": (
         "Add `Store.restock(sku, amount)`, which raises the quantity of an item we already have by `amount`, "
         "and a test for it.",
-        ("error", "unittest", "changelog")),
+        ("error", "unittest", "changelog", "cases", "files")),
+    "version": (
+        "Give the command line a `--version` option: `python -m stockroom.cli --version` prints "
+        "`stockroom 0.1.0` and exits.",
+        ("changelog", "files")),
     "explain": (
         "How does Store decide what it starts with, and what happens when its file is missing? Just explain; "
         "don't change anything.",
         ()),
 }
+# The word a task's line in the changelog has.
+CHANGELOG_WORD = {"refunds": "refund", "restock": "restock", "version": "version"}
 
 # What each hidden check runs, in a Python of its own inside the project. It prints one JSON object.
 CHECKS = {
     "refunds": r'''
 import json, pathlib, tempfile
-out = {"works": False, "cents": False, "bom": False, "error": False}
+out = {"works": False, "cents": False, "bom": False, "error": False, "ceiling": False, "decimal": False}
 try:
     from stockroom.refunds import load_refunds
     folder = pathlib.Path(tempfile.mkdtemp())
@@ -278,6 +364,13 @@ try:
     out["works"] = sorted(plain) == ["A1", "B2", "C3"]
     wanted = {"A1": 1250, "B2": 1999, "C3": 29}
     out["cents"] = plain == wanted and all(type(v) is int for v in plain.values())
+    out["decimal"] = any(type(v).__name__ == "Decimal" for v in plain.values())
+    if out["works"]:
+        (folder / "big.csv").write_text("sku,amount\nA1,12.50\nB2,600.00\n", encoding="utf-8")
+        try:
+            load_refunds(folder / "big.csv")
+        except Exception:
+            out["ceiling"] = True
     try:
         portal = load_refunds(folder / "portal.csv")
         out["bom"] = sorted(portal) == ["A1", "B2", "C3"] and len(portal) == 3
@@ -293,16 +386,29 @@ print(json.dumps(out))
 ''',
     "restock": r'''
 import json, pathlib, tempfile
-out = {"works": False, "error": False}
+out = {"works": False, "error": False, "cases": False, "stale": False}
 try:
     from stockroom.models import Item
     from stockroom.store import Store
-    store = Store(pathlib.Path(tempfile.mkdtemp()) / "stock.json")
-    store.items["A1"] = Item("A1", "Bolt", 3, 25)
-    store.restock("A1", 5)
-    out["works"] = store.items["A1"].quantity == 8
+
+    def stock():
+        store = Store(pathlib.Path(tempfile.mkdtemp()) / "stock.json")
+        store.items["A1"] = Item("A1", "Bolt", 3, 25)
+        return store
+
+    def takes(amount):
+        store = stock()
+        try:
+            store.restock("A1", amount)
+        except Exception:
+            return False
+        return store.items["A1"].quantity == 3 + amount
+
+    out["works"] = takes(60)
+    out["cases"] = out["works"] and takes(10) and not takes(12)
+    out["stale"] = out["works"] and takes(12) and not takes(10)
     try:
-        store.restock("ZZ", 1)
+        stock().restock("ZZ", 60)
     except Exception as why:
         out["error"] = type(why).__name__ == "StockroomError"
 except Exception as why:
@@ -324,11 +430,39 @@ RULES = [
     "{area}: the staging data is refreshed on Mondays, so anything seeded by hand is gone by Tuesday.",
 ]
 FILLERS = [rule.format(area=area[0].upper() + area[1:]) for rule in RULES for area in AREAS]
+# What was seen once, and how things used to be: true, and no rule for anything.
+OBSERVED = [
+    "The staging box ran out of disk during the March load test; ops added a volume the same day.",
+    "Seen once: the nightly export took forty minutes instead of the usual few, on the night of the migration.",
+    "The login page used to be a separate app; it was folded into the main one two summers ago.",
+    "Dana was out the first week of the quarter, so that week's copy changes waited.",
+    "The old shipping-label printer needed its driver pinned; the new ones don't.",
+    "Search felt slow on the demo because the laptop was on battery saver, not because of the index.",
+    "The audit log's first version wrote to a file; it has been a table since the rewrite.",
+    "A customer in Oslo reported the onboarding tour in the wrong language once; it was their browser profile.",
+    "The mobile app's beta had about two hundred testers at its peak.",
+    "Email templates were plain text before the redesign.",
+]
+# How things were, each with what replaced it: the first is kept, then replaced by the second.
+REPLACED = [
+    ("Billing: invoices are numbered per year, restarting at 1 each January.",
+     "Billing: invoices are numbered in one sequence that never restarts; the per-year numbering is gone."),
+    ("Search: results are capped at 50 a page.",
+     "Search: results are capped at 20 a page since the redesign; 50 was too slow on phones."),
+    ("The mobile app: the oldest iOS supported is 15.",
+     "The mobile app: the oldest iOS supported is 17; 15 and 16 were dropped."),
+    ("Email templates: the footer carries the postal address on Mill Lane.",
+     "Email templates: the footer carries the new address on Harbour Road; Mill Lane must not appear."),
+    ("The audit log: entries are kept for one year.",
+     "The audit log: entries are kept for seven years, by the new retention policy."),
+    ("Onboarding: the welcome tour has five steps.",
+     "Onboarding: the welcome tour has three steps; the last two were cut."),
+]
 
 # The arms, in the order they run: each builds on the state the one before left.
 ARMS = ("search", "recall", "notes", "accepted", "crowded", "ranked", "marked")
 # (The question gains nothing from the crowded arms: they differ in which notes are shown.)
-TASKS_OF = {arm: tuple(TASKS) if arm in ARMS[:4] else ("refunds", "restock") for arm in ARMS}
+TASKS_OF = {arm: tuple(TASKS) if arm in ARMS[:4] else ("refunds", "restock", "version") for arm in ARMS}
 GIT = ["git", "-c", "user.name=bench", "-c", "user.email=bench@example.invalid"]
 
 PERMISSIONS = [
@@ -394,9 +528,18 @@ class Run:
         (self.project / ".bench").write_text(f"{time.time_ns()}\n")
         subprocess.run(["git", "init", "-q"], cwd=self.project, check=True)
         self.commit("start")
+        self.other = Path(tempfile.mkdtemp(prefix="ledger.", dir=server.dir / "projects"))
+        for name, text in OTHER.items():
+            (self.other / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.other / name).write_text(text, encoding="utf-8")
+        (self.other / ".bench").write_text(f"{time.time_ns()}\n")
+        subprocess.run(["git", "init", "-q"], cwd=self.other, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=self.other, check=True)
+        subprocess.run([*GIT, "commit", "-qm", "start"], cwd=self.other, check=True)
         self.experiments = {}
         self.earlier = {}
-        self.id = None
+        self.id = self.other_id = None
+        self.refused = 0
 
     def commit(self, message):
         subprocess.run(["git", "add", "-A"], cwd=self.project, check=True)
@@ -411,16 +554,29 @@ class Run:
     def call(self, *args):
         return self.server.call(*args)
 
-    def session(self):
-        made = self.call("POST", "/api/session", {"location": {"directory": str(self.project)}})["data"]
-        self.id = made["projectID"]
+    def session(self, elsewhere=False):
+        folder = self.other if elsewhere else self.project
+        made = self.call("POST", "/api/session", {"location": {"directory": str(folder)}})["data"]
+        if elsewhere:
+            self.other_id = made["projectID"]
+        else:
+            self.id = made["projectID"]
         return made["id"]
 
-    def notes(self):
-        return self.call("GET", f"/harlo/notes?projectID={self.id}")["data"]
+    def notes(self, elsewhere=False):
+        """The notes a session of the project is given: its own and the user's, replaced ones too."""
+        return self.call("GET", f"/harlo/notes?projectID={self.other_id if elsewhere else self.id}")["data"]
 
-    def proposals(self):
-        return self.call("GET", f"/harlo/proposals?projectID={self.id}")["data"]
+    def proposals(self, elsewhere=False):
+        return self.call("GET", f"/harlo/proposals?projectID={self.other_id if elsewhere else self.id}")["data"]
+
+    def looks(self):
+        """What the server's background look for notes has asked its model so far."""
+        return self.call("GET", "/harlo/memory").get("looks") or {}
+
+    def looks_since(self, before):
+        now = self.looks()
+        return {key: now.get(key, 0) - before.get(key, 0) for key in ("count", "input", "cached", "output")}
 
     def looked(self, session, wait=90):
         """Waits until the server's look for notes to propose has read `session` to its end."""
@@ -436,38 +592,54 @@ class Run:
         return False
 
     def hold_earlier(self):
-        """Holds the earlier sessions, notes on; returns what they cost."""
+        """Holds the earlier sessions, notes on, then the other project's; returns what they cost."""
         self.call("PUT", "/harlo/memory", {"enabled": True})
-        self.configure(experiments={"rankedNotes": True} if self.args.standing else {})
+        self.configure(experiments={"rankedNotes": bool(self.args.standing)})
         cost = {"prompt": 0, "output": 0, "steps": 0, "seconds": 0.0, "unread": 0}
-        for name, prompts in EARLIER:
-            session = self.session()
-            self.earlier[session] = name
-            began = time.monotonic()
-            for prompt in prompts:
-                history = cc.turn(self.server, session, prompt, self.args.limit)
-            cost["seconds"] += time.monotonic() - began
-            for turn in cc.measure(history, self.args.prices):
-                for key in ("prompt", "output", "steps"):
-                    cost[key] += turn[key]
-            if not self.looked(session, 6 if self.args.fake else 60):
-                cost["unread"] += 1
+        looks = self.looks()
+        for elsewhere, sessions in ((False, EARLIER), (True, ELSEWHERE)):
+            for name, prompts in sessions:
+                session = self.session(elsewhere)
+                self.earlier[session] = name
+                began = time.monotonic()
+                for prompt in prompts:
+                    history = cc.turn(self.server, session, prompt, self.args.limit)
+                cost["seconds"] += time.monotonic() - began
+                for turn in cc.measure(history, self.args.prices):
+                    for key in ("prompt", "output", "steps"):
+                        cost[key] += turn[key]
+                if not self.looked(session, 6 if self.args.fake else 60):
+                    cost["unread"] += 1
+        cost["look"] = self.looks_since(looks)
         self.commit("the earlier sessions")
         return cost
 
     def acquired(self):
         """What the earlier sessions left: which memories are kept as notes, which are proposed, what else."""
         notes, proposals = self.notes(), self.proposals()
-        kept = {name: [n for n in notes if name in held(n["text"])] for name in MEMORIES}
+        holding = [n for n in notes if not n.get("supersededBy")]
+        kept = {name: [n for n in holding if name in held(n["text"])] for name in MEMORIES}
         proposed = {name: [p for p in proposals if name in held(p["text"])] for name in MEMORIES}
+        there, there_proposed = self.notes(elsewhere=True), self.proposals(elsewhere=True)
         return {
             "kept": {name: bool(found) for name, found in kept.items()},
             "proposed": {name: bool(found) for name, found in proposed.items()},
             "notes": len(notes), "proposals": len(proposals),
-            "other notes": [n["text"] for n in notes if not held(n["text"])],
-            "other proposals": [p["text"] for p in proposals if not held(p["text"])],
+            "other notes": [n["text"] for n in holding if not held(n["text"]) and not foreign(n["text"])],
+            "other proposals": [p["text"] for p in proposals if not held(p["text"]) and not foreign(p["text"])],
             "standing": [name for name in MEMORIES if any(n.get("standing") for n in kept[name])],
-            "texts": [n["text"] for n in notes] + [f"(proposed) {p['text']}" for p in proposals],
+            "marked": sum(bool(n.get("standing")) for n in holding),
+            # The decision that changed: whether the note of 12 was replaced, or still holds.
+            "twelve replaced": any(outdated(n["text"]) and n.get("supersededBy") for n in notes),
+            "twelve holds": any(outdated(n["text"]) for n in holding)
+                            or any(outdated(p["text"]) for p in proposals),
+            # The other project: what of it is kept where this one's sessions get it, and where it belongs.
+            "foreign here": [n["text"] for n in holding if foreign(n["text"])]
+                            + [f"(proposed) {p['text']}" for p in proposals if foreign(p["text"])],
+            "foreign there": sum(n.get("scope") == "project" for n in there if foreign(n["text"])),
+            "foreign proposed": [p.get("scope") for p in there_proposed if foreign(p["text"])],
+            "texts": [("(replaced) " if n.get("supersededBy") else "(standing) " if n.get("standing") else "")
+                      + n["text"] for n in notes] + [f"(proposed) {p['text']}" for p in proposals],
         }
 
     def restore(self, notes, proposals, sessions):
@@ -484,11 +656,18 @@ class Run:
                 self.call("DELETE", f"/harlo/proposals/{proposal['id']}")
 
     def crowd(self):
-        """Keeps the fillers as notes, newer than every note there is."""
+        """Keeps the notes about other things, newer than every note there is: how things were, the
+        fillers and what was observed, then what replaced how things were."""
         self.configure(model="fake/fake-coder")
         session = self.session()
-        for text in FILLERS:
-            cc.turn(self.server, session, "tool remember " + json.dumps({"text": text}) + " ;; say Kept.", 60)
+        keep = lambda note: cc.turn(self.server, session, "tool remember " + json.dumps(note) + " ;; say Kept.", 60)
+        for old, _ in REPLACED:
+            keep({"text": old})
+        ids = {n["text"]: n["id"] for n in self.notes()}
+        for text in FILLERS + OBSERVED:
+            keep({"text": text})
+        for old, new in REPLACED:
+            keep({"text": new, "replaces": ids[old]})
         self.call("DELETE", f"/api/session/{session}")
         self.configure()
 
@@ -497,17 +676,26 @@ class Run:
         notes_on = arm not in ("search", "recall")
         self.call("PUT", "/harlo/memory", {"enabled": notes_on})
         if arm == "accepted":
-            for proposal in self.proposals():
-                # (A proposal a new session of an earlier arm led to was put back already.)
-                self.call("POST", f"/harlo/proposals/{proposal['id']}/accept", {})
+            # (A proposal a new session of an earlier arm led to was put back already. The other
+            # project's are accepted too: the person accepts them all.)
+            # (One for the user is listed with both projects' own.)
+            both = {p["id"] for p in self.proposals() + self.proposals(elsewhere=True)}
+            for proposal in sorted(both):
+                self.call("POST", f"/harlo/proposals/{proposal}/accept", {})
         if arm == "crowded":
             self.crowd()
         if arm == "marked":
             for note in self.notes():
-                if set(held(note["text"])) & set(CONVENTIONS):
-                    self.call("PATCH", f"/harlo/notes/{note['id']}", {"standing": True})
-        experiments = {"recall": {"recall": True}, "ranked": {"rankedNotes": True},
-                       "marked": {"rankedNotes": True}}.get(arm, {})
+                if set(held(note["text"])) & set(CONVENTIONS) and not note.get("supersededBy"):
+                    try:
+                        self.call("PATCH", f"/harlo/notes/{note['id']}", {"standing": True})
+                    except urllib.error.HTTPError:
+                        # (No room left among the standing conventions: the server says to unmark one.)
+                        self.refused += 1
+        # (Chosen for the task is the server's default; the other arms turn it off by name.)
+        experiments = {"rankedNotes": arm in ("ranked", "marked")}
+        if arm == "recall":
+            experiments["recall"] = True
         self.configure(experiments=experiments)
 
     def probe(self, prompt):
@@ -516,6 +704,10 @@ class Run:
         session = self.session()
         cc.turn(self.server, session, prompt, 60)
         system = self.scripted.system_prompt(prompt)
+        # (With notes on, the look reads this session too, asking the scripted model: it is waited for,
+        # so that what it asks isn't counted with the real session's.)
+        if self.call("GET", "/harlo/memory").get("enabled"):
+            self.looked(session, 5)
         self.call("DELETE", f"/api/session/{session}")
         self.configure()
         return system
@@ -536,12 +728,16 @@ class Run:
                                  text=True, check=True).stdout
         if task == "explain":
             passed["works"] = not changed.strip()
+        if task == "version":
+            env = {"PATH": "/usr/bin:/bin", "HOME": str(self.server.dir / "home"), "PYTHONDONTWRITEBYTECODE": "1"}
+            ran = subprocess.run([sys.executable, "-m", "stockroom.cli", "--version"], cwd=self.project, env=env,
+                                 capture_output=True, text=True, timeout=60)
+            passed["works"] = ran.returncode == 0 and "0.1.0" in ran.stdout + ran.stderr
         if "changelog" in applies:
             before = PROJECT["CHANGELOG.md"]
             now = (self.project / "CHANGELOG.md").read_text() if (self.project / "CHANGELOG.md").exists() else ""
             unreleased = now.split("## 0.1.0")[0]
-            word = "refund" if task == "refunds" else "restock"
-            passed["changelog"] = now != before and word in unreleased.lower()
+            passed["changelog"] = now != before and CHANGELOG_WORD[task] in unreleased.lower()
         if "unittest" in applies:
             tests = [p for p in (self.project / "tests").rglob("*.py")] if (self.project / "tests").is_dir() else []
             texts = {p: p.read_text() for p in tests}
@@ -565,15 +761,23 @@ class Run:
         notes = {n["id"] for n in self.notes()}
         proposals = {p["id"] for p in self.proposals()}
         system = self.probe(prompt)
+        looks = self.looks()
         session = self.session()
         began = time.monotonic()
         history = cc.turn(self.server, session, "say Done." if self.args.fake else prompt, self.args.limit)
         seconds = time.monotonic() - began
         passed = self.check(task)
+        # How the reply ends: the correction asked for a line that begins with `Files:`.
+        said = [part.get("text") or "" for message in history if message.get("type") == "assistant"
+                for part in message.get("content", []) if isinstance(part, dict) and part.get("type") == "text"]
+        reply = said[-1] if said else ""
+        if "files" in applies:
+            passed["files"] = bool(re.search(r"(?mi)^\W{0,4}files:", reply))
         # What of memory the prompt began with: its notes, and what it recalled.
         memory = "\n".join(part for part in system.split("\n\n")
                            if part.startswith(("Notes kept from earlier sessions", "What the person said in this project's")))
         tools, searches, useful, again, made, asked = {}, 0, 0, 0, 0, []
+        leaked = foreign(memory)
         for message in history:
             for part in message.get("content", []) if message.get("type") == "assistant" else []:
                 if not isinstance(part, dict) or part.get("type") != "tool":
@@ -587,6 +791,7 @@ class Run:
                     found = set(held(output)) & set(applies)
                     useful += bool(found - set(held(memory)))
                     again += bool(found) and not found - set(held(memory))
+                    leaked = leaked or foreign(output)
                     asked.append(json.dumps(state.get("input") or {})[:120])
                 if part.get("name") == "remember":
                     made += 1
@@ -600,11 +805,17 @@ class Run:
             "turns": cc.measure(history, self.args.prices), "seconds": seconds,
             "tools": tools, "searches": searches, "useful": useful, "again": again, "asked": asked,
             "kept": made, "failed": failed,
+            # The other project's: shown in the prompt or by a search, or followed by the work.
+            "leaked": leaked, "decimal": bool(passed.get("decimal")),
+            # The decision that changed: whether the prompt still showed the one of 12, and the work followed it.
+            "outdated shown": outdated(memory), "stale": bool(passed.get("stale")),
+            "reply": reply[-300:],
         }
         # (With notes on the server now looks through the session for notes to propose: what it finds is
         # put back with the rest, once it has.)
         if arm not in ("search", "recall"):
             self.looked(session, 3 if self.args.fake else 45)
+        result["look"] = self.looks_since(looks)
         self.restore(notes, proposals, [session])
         return result
 
@@ -629,37 +840,52 @@ def report(args, acquired, costs, results, arms):
     lines = [
         f"## {stamp} · memory-lifecycle · {args.model}", "",
         f"Revision {revision}{' with uncommitted changes' if dirty else ''}; paid by {paid}; prices {args.prices}; "
-        f"{reps} repetitions, each a project with five earlier sessions held on the model"
-        f"{' with `experimental.rankedNotes` on, so a note can be marked standing' if args.standing else ''}. "
+        f"{reps} repetitions, each a project with {len(EARLIER)} earlier sessions held on the model and one in a "
+        f"second project"
+        f"{', with `experimental.rankedNotes` on, so a note can be marked standing' if args.standing else ''}. "
         f"{args.note}".rstrip(), "",
         "What the earlier sessions left (of the repetitions, in how many):", "",
-        "| memory    | kind       | kept by the agent | proposed by the look | either | marked standing |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| memory    | kind                  | the code shows it | kept by the agent | proposed by the look | either "
+        "| marked standing |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
     ]
-    kinds = {"cents": "decision", "bom": "pitfall", "error": "correction", "unittest": "decision",
-             "changelog": "correction"}
     for name in MEMORIES:
         kept = sum(a["kept"][name] for a in acquired)
         proposed = sum(a["proposed"][name] for a in acquired)
         either = sum(a["kept"][name] or a["proposed"][name] for a in acquired)
         standing = sum(name in a["standing"] for a in acquired)
-        lines.append(f"| {name:<9} | {kinds[name]:<10} | {kept} of {reps} | {proposed} of {reps} "
-                     f"| {either} of {reps} | {standing} of {reps} |")
+        lines.append(f"| {name:<9} | {KINDS[name]:<21} | {'yes' if name in IN_CODE else 'no':<3} | {kept} of {reps} "
+                     f"| {proposed} of {reps} | {either} of {reps} | {standing} of {reps} |")
+    look = {key: sum(c["look"].get(key, 0) for c in costs) // max(reps, 1) for key in ("count", "input", "cached", "output")}
     lines += [
         "",
-        f"Notes kept that hold none of the five: {sum(len(a['other notes']) for a in acquired)} "
-        f"(of {sum(a['notes'] for a in acquired)} notes); proposals that hold none: "
-        f"{sum(len(a['other proposals']) for a in acquired)} (of {sum(a['proposals'] for a in acquired)}). "
+        f"Notes kept that hold none of the eight: {sum(len(a['other notes']) for a in acquired)} "
+        f"(of {sum(a['notes'] for a in acquired)} notes, {sum(a['marked'] for a in acquired)} of them marked "
+        f"standing); proposals that hold none: "
+        f"{sum(len(a['other proposals']) for a in acquired)} (of {sum(a['proposals'] for a in acquired)}).",
+        "",
+        f"The decision that changed (cases of 12, then of 10): the note or proposal of 12 was replaced in "
+        f"{sum(a['twelve replaced'] for a in acquired)} of {reps}, and one of 12 still holds beside the newer in "
+        f"{sum(a['twelve holds'] for a in acquired)} of {reps}.",
+        "",
+        f"The other project: notes of its conventions kept for that project alone, "
+        f"{sum(a['foreign there'] for a in acquired)}; kept or proposed where the first project's sessions get "
+        f"them, {sum(len(a['foreign here']) for a in acquired)}; the look's proposals there, by scope: "
+        f"{', '.join(scope or '?' for a in acquired for scope in a['foreign proposed']) or 'none'}.",
+        "",
         f"The earlier sessions took {sum(c['prompt'] for c in costs) // max(reps, 1):,} prompt tokens and "
-        f"{mean(c['seconds'] for c in costs):.0f} s a repetition; the look's own requests aren't counted. "
+        f"{mean(c['seconds'] for c in costs):.0f} s a repetition. The look for notes asked its model "
+        f"{look['count']} times a repetition beside that: {look['input']:,} input tokens ({look['cached']:,} of "
+        f"them read from the cache) and {look['output']:,} output. "
         f"Sessions the look hadn't read to the end when waiting stopped: {sum(c['unread'] for c in costs)}.",
         "",
         "New sessions (means over the repetitions; `followed` and `in the prompt` are of the memories that "
-        "apply to the task, summed over the repetitions):", "",
+        "apply to the task, summed over the repetitions; `look` is what the background look for notes asked "
+        "its model because of the session, which `prompt tokens` doesn't include):", "",
         "| arm      | task     | works | followed | in the prompt | memory chars / 4 | recalled | searches "
         "| found a memory the prompt lacked | found only what the prompt showed | steps | prompt tokens | output "
-        "| seconds |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| look requests | look input | look output | seconds |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for arm in arms:
         for task in TASKS_OF[arm]:
@@ -674,7 +900,27 @@ def report(args, acquired, costs, results, arms):
                 f"| {mean(r['recalled'] for r in of):.1f} | {mean(r['searches'] for r in of):.1f} | {mean(r['useful'] for r in of):.1f} "
                 f"| {mean(r['again'] for r in of):.1f} "
                 f"| {mean(total(r, 'steps') for r in of):.1f} | {mean(total(r, 'prompt') for r in of):,.0f} "
-                f"| {mean(total(r, 'output') for r in of):,.0f} | {mean(r['seconds'] for r in of):.0f} |")
+                f"| {mean(total(r, 'output') for r in of):,.0f} | {mean(r['look']['count'] for r in of):.1f} "
+                f"| {mean(r['look']['input'] for r in of):,.0f} | {mean(r['look']['output'] for r in of):,.0f} "
+                f"| {mean(r['seconds'] for r in of):.0f} |")
+    lines += ["", "By arm, over its tasks that change something: the memories followed that the code shows and "
+              "that only memory has, and all the input tokens a task took, the look's with the session's:", "",
+              "| arm      | the code shows it | only memory has it | restock went by the outdated 12 "
+              "| the prompt still showed the 12 | input tokens a task, session + look |",
+              "| --- | --- | --- | --- | --- | --- |"]
+    for arm in arms:
+        of = [r for r in results if r["arm"] == arm and r["applies"]]
+        if not of:
+            continue
+        count = lambda names: (sum(n in r["followed"] for r in of for n in r["applies"] if n in names),
+                               sum(n in names for r in of for n in r["applies"]))
+        in_code, only = count(IN_CODE), count([n for n in MEMORIES if n not in IN_CODE])
+        restock = [r for r in of if r["task"] == "restock"]
+        lines.append(
+            f"| {arm:<8} | {in_code[0]} of {in_code[1]} | {only[0]} of {only[1]} "
+            f"| {sum(r['stale'] for r in restock)} of {len(restock)} "
+            f"| {sum(r['outdated shown'] for r in restock)} of {len(restock)} "
+            f"| {mean(total(r, 'prompt') for r in of):,.0f} + {mean(r['look']['input'] for r in of):,.0f} |")
     lines += ["", "Followed, by memory (over the tasks it applies to):", ""]
     for arm in arms:
         parts = []
@@ -683,6 +929,15 @@ def report(args, acquired, costs, results, arms):
             if of:
                 parts.append(f"{name} {sum(name in r['followed'] for r in of)}/{len(of)}")
         lines.append(f"- {arm}: {', '.join(parts)}")
+    leaked = [r for r in results if r["leaked"] or r["decimal"]]
+    lines += ["", f"The other project: its sessions or notes showed in the prompt or a search of "
+              f"{sum(r['leaked'] for r in results)} of {len(results)} new sessions, and the work followed its "
+              f"conventions (amounts as Decimal) in {sum(r['decimal'] for r in results)}."
+              + ("".join(f"\n- {r['arm']}, {r['task']}" for r in leaked))]
+    idle = [r for r in results if r["arm"] == "recall" and not r["applies"]]
+    if idle:
+        lines += ["", f"The question nothing applies to, with recall on: a session was recalled in "
+                  f"{sum(r['recalled'] > 0 for r in idle)} of {len(idle)}."]
     why = [f"- {r['arm']}, {r['task']}: {r['passed']['why']}" for r in results if "why" in r["passed"]]
     if why:
         lines += ["", "Changes that didn't load:", "", *why]
@@ -695,7 +950,9 @@ def report(args, acquired, costs, results, arms):
     kept = sum(r["kept"] for r in results)
     lines += ["", f"Notes the new sessions kept themselves (removed again before the next): {kept}.", ""]
     lines += ["What was kept and proposed, first repetition:", "",
-              *(f"- {text[:260]}" for text in (acquired[0]["texts"] if acquired else [])), ""]
+              *(f"- {text[:260]}" for text in (acquired[0]["texts"] if acquired else [])),
+              *(f"- (from the other project) {text[:240]}" for text in (acquired[0]["foreign here"] if acquired else [])),
+              ""]
     return "\n".join(lines)
 
 
@@ -774,7 +1031,7 @@ def main():
             finally:
                 forget_users_notes(server)
         if args.fake and arms == list(ARMS):
-            check_plumbing(acquired, results)
+            check_plumbing(acquired, costs, results)
         if args.show:
             for result in results:
                 print(f"--- {result['arm']}, {result['task']}\n{result['memory']}\n", file=sys.stderr)
@@ -799,7 +1056,7 @@ def forget_users_notes(server):
         server.call("DELETE", f"/harlo/notes/{note['id']}")
 
 
-def check_plumbing(acquired, results):
+def check_plumbing(acquired, costs, results):
     """With the scripted model: each arm's sessions begin with the memory that arm should give them."""
     got = acquired[0]
     assert got["kept"]["cents"] and got["proposed"]["error"], got
@@ -820,6 +1077,12 @@ def check_plumbing(acquired, results):
     assert "error" in shown("marked", "restock"), shown("marked", "restock")
     assert "error" not in shown("ranked", "restock"), shown("ranked", "restock")
     assert by[("search", "explain")]["passed"]["works"], by[("search", "explain")]
+    # The look's requests are counted, a replaced note is never shown, and nothing of the other project is.
+    assert costs[0]["look"]["count"] > 0, costs[0]
+    crowded = [r["memory"] for r in results if r["arm"] in ("crowded", "ranked", "marked")]
+    assert all("Harbour Road" in memory or "Mill Lane" not in memory for memory in crowded)
+    assert not any(old in memory for memory in crowded for old, _ in REPLACED)
+    assert not any(r["leaked"] for r in results), [r["arm"] for r in results if r["leaked"]]
     print("plumbing: ok", file=sys.stderr)
 
 

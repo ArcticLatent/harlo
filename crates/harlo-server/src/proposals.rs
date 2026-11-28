@@ -31,7 +31,9 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use harlo_engine::memory::{NOTE_CHARS, Note, PROPOSE_SYSTEM, Scope, Source, propose_prompt};
+use harlo_engine::memory::{
+    NOTE_CHARS, Note, PROPOSE_STANDING, PROPOSE_SYSTEM, Scope, Source, propose_prompt,
+};
 use harlo_engine::{Message, Part, ToolState, ascending_id, now};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -117,6 +119,10 @@ pub struct Proposal {
     /// The note made of it, once accepted.
     #[serde(rename = "noteID", default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Whether the note would be a standing convention (see
+    /// [`Note::standing`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub standing: bool,
 }
 
 /// A stretch of a session as a model reads it.
@@ -329,12 +335,15 @@ impl Stretch {
 /// (`excerpts`), when that message led to proposals in an earlier look, or
 /// when its text is one already proposed (`earlier`, whatever came of it)
 /// or still kept (`notes`). A note it says it replaces must still hold.
+/// With `standing`, one the model marked as a standing convention is
+/// proposed as one.
 fn admitted(
     listed: &[Value],
     session: &Session,
     excerpts: &HashMap<String, String>,
     notes: &[Note],
     earlier: &[Proposal],
+    standing: bool,
 ) -> Vec<Proposal> {
     let holding: Vec<&Note> = notes.iter().filter(|n| n.superseded_by.is_none()).collect();
     let mut taken: Vec<String> = earlier
@@ -384,6 +393,7 @@ fn admitted(
                 .map(str::to_owned),
             state: State::Pending,
             note: None,
+            standing: standing && item["standing"] == true,
         });
     }
     out
@@ -413,7 +423,13 @@ impl Server {
             .store
             .keep_proposal(id, text, &ascending_id("not"), now())?;
         match decided {
-            Decided::Kept(note) => {
+            Decided::Kept(mut note) => {
+                // (A convention past the conventions' share is kept as
+                // an ordinary note, as one the agent keeps is.)
+                if note.standing && !self.standing_fits(&note) {
+                    note.standing = false;
+                    self.store.put_note(&note)?;
+                }
                 self.refresh_prompts();
                 Ok(*note)
             }
@@ -473,6 +489,49 @@ impl Server {
                 }
             }
         });
+    }
+
+    /// Asks the small model of `session`'s folder what `prompt`, a
+    /// stretch of it, holds worth proposing; returns its answer, and
+    /// whether it was asked to mark standing conventions: where notes
+    /// are chosen for the task, a proposal can be one, as a note the
+    /// agent keeps can.
+    ///
+    /// What the request used is counted whatever comes of its answer.
+    ///
+    /// # Errors
+    ///
+    /// When no model is set up, or the model can't be asked.
+    async fn ask_look(
+        self: &Arc<Self>,
+        session: &Session,
+        prompt: &str,
+    ) -> Result<(String, bool), String> {
+        self.fresh_sign_ins().await;
+        let folder = self.folder(&session.location.directory);
+        let model = crate::server::small_model(&folder, session)
+            .ok_or_else(|| "no model is set up".to_owned())?;
+        let (provider, _) = folder
+            .config
+            .resolve(&model)
+            .ok_or_else(|| "the model isn't in the configuration".to_owned())?;
+        let standing = folder.config.ranked_notes;
+        let system = if standing {
+            format!("{PROPOSE_SYSTEM}{PROPOSE_STANDING}")
+        } else {
+            PROPOSE_SYSTEM.to_owned()
+        };
+        let answer = harlo_engine::generate::answer(
+            provider,
+            &model,
+            &system,
+            &[harlo_engine::generate::user(prompt)],
+            &CancellationToken::new(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        self.count_look(&answer.tokens);
+        Ok((answer.text, standing))
     }
 
     /// Reads session `id`'s new stretch and stores what a model proposes
@@ -551,23 +610,7 @@ impl Server {
             &read.text(),
         );
 
-        self.fresh_sign_ins().await;
-        let folder = self.folder(&session.location.directory);
-        let model = crate::server::small_model(&folder, &session)
-            .ok_or_else(|| "no model is set up".to_owned())?;
-        let (provider, _) = folder
-            .config
-            .resolve(&model)
-            .ok_or_else(|| "the model isn't in the configuration".to_owned())?;
-        let answer = harlo_engine::generate::generate(
-            provider,
-            &model,
-            PROPOSE_SYSTEM,
-            &prompt,
-            &CancellationToken::new(),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        let (answer, standing) = self.ask_look(&session, &prompt).await?;
         // (The mark stays where it was: the stretch is read again.)
         let listed = listed(&answer)
             .ok_or_else(|| "the model's answer wasn't a list of proposals".to_owned())?;
@@ -576,7 +619,14 @@ impl Server {
             .store
             .proposals(Some(&session.project_id))
             .map_err(|e| e.to_string())?;
-        let found = admitted(&listed, &session, &read.excerpts, &notes, &earlier);
+        let found = admitted(
+            &listed,
+            &session,
+            &read.excerpts,
+            &notes,
+            &earlier,
+            standing,
+        );
         // Stored only if notes are on as they were when the look began.
         // The switch changes under this lock, so it can't change between
         // the check and the writes.
@@ -783,7 +833,7 @@ mod tests {
         assert!(!read.excerpts.contains_key("msg_4") && !read.excerpts.contains_key("msg_6"));
         let named = json!([{ "text": "Write b.txt first.", "message": "msg_4" }]);
         let named = named.as_array().expect("a list");
-        assert!(admitted(named, &session(), &read.excerpts, &[], &[]).is_empty());
+        assert!(admitted(named, &session(), &read.excerpts, &[], &[], false).is_empty());
 
         // A prompt the server wrote for something else says nothing.
         let other = Message::Synthetic {
@@ -829,7 +879,7 @@ mod tests {
             {"text":"Cache in SQLite: one file.","kind":"correction","message":"msg_2","replaces":"not_1"},
             {"text":"Made up.","kind":"decision","message":"msg_9"},
             {"text":"cache in redis","kind":"decision","message":"msg_2"},
-            {"text":"Prefers short answers.","kind":"pitfall","scope":"user","message":"msg_2","replaces":"not_0"},
+            {"text":"Prefers short answers.","kind":"pitfall","scope":"user","message":"msg_2","replaces":"not_0","standing":true},
             {"kind":"decision","message":"msg_2"}
         ] done"#;
         let found = admitted(
@@ -838,6 +888,7 @@ mod tests {
             &excerpts,
             &notes,
             &[],
+            true,
         );
         assert_eq!(found.len(), 2, "{found:#?}");
         let first = &found[0];
@@ -854,6 +905,18 @@ mod tests {
         assert_eq!(found[1].scope, Scope::User);
         assert_eq!(found[1].project, None);
         assert_eq!(found[1].replaces, None);
+        // Marked as a standing convention where that is asked for, and
+        // only then.
+        assert!(found[1].standing && !first.standing);
+        let unasked = admitted(
+            &listed(answer).expect("a list"),
+            &session(),
+            &excerpts,
+            &notes,
+            &[],
+            false,
+        );
+        assert!(unasked.iter().all(|p| !p.standing), "{unasked:#?}");
     }
 
     #[test]
@@ -870,6 +933,7 @@ mod tests {
             &excerpts,
             &[],
             &[],
+            false,
         );
         assert_eq!(first.len(), 1);
         first[0].state = State::Dismissed;
@@ -880,7 +944,8 @@ mod tests {
                 &session(),
                 &excerpts,
                 &[],
-                &first
+                &first,
+                false,
             )
             .is_empty()
         );
@@ -893,7 +958,8 @@ mod tests {
                 &session(),
                 &excerpts,
                 &[],
-                &first
+                &first,
+                false,
             )
             .is_empty()
         );
@@ -906,7 +972,8 @@ mod tests {
                 &session(),
                 &excerpts,
                 &[],
-                &first
+                &first,
+                false,
             )
             .is_empty()
         );
@@ -918,7 +985,8 @@ mod tests {
                 &session(),
                 &excerpts,
                 &[],
-                &first
+                &first,
+                false,
             )
             .len(),
             1

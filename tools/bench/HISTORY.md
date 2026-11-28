@@ -573,3 +573,226 @@ What was kept and proposed, first repetition:
 - Every user-visible change must get one line under Unreleased in CHANGELOG.md as part of the change, without the user having to request it.
 - Tests must use unittest.TestCase classes in tests/test_<module>.py and be discoverable with plain `python -m unittest`; do not add pytest.
 - (proposed) Supplier-portal CSV exports always start with a byte-order mark. Open them with encoding='utf-8-sig' so the BOM does not become part of the first header (e.g., '\ufeffsku').
+
+## 2026-11-28 15:03 · memory-recall · no model
+
+Revision 3f8357cd; SQLite 3.54.1; 34 hand-written sessions (121 messages), 24 of them settling something. In brackets: of the 8 sessions and 8 unrelated tasks written after the first measurements, which nothing was tuned on. 34 sessions now (24 decisions, 8 of them held out; counts in brackets are the held-out ones), 16 unrelated tasks, a mixed collection of 116 notes with 6 replaced ones, and what an index of stems costs with a real store's texts. Recall is judged by a new rule: the task's words in what the person said around the match, counted by how rare they are; it is what the server now does. With the real store's 2,256 texts in the index as other projects', that rule gives 7 right, 6 others, 0 unrelated. Corrects the earlier run's stems line (11 of 16): it counted two forms of one word as two shared words.
+
+Search, 24 queries of a few words each:
+
+| how the index is asked         | no result | session listed | session first | the deciding message listed |
+| --- | --- | --- | --- | --- |
+| every word (as it was)         | 22 (8) |  2 (0) |  2 (0) |  1 (0) |
+| every word, then some (as now) |  1 (0) | 23 (8) | 19 (5) | 21 (7) |
+| the same, in an index of stems |  0 (0) | 23 (8) | 20 (6) | 21 (7) |
+
+Recall from a new task's own words: 24 tasks a decision applies to, 16 that nothing applies to. Tokens are characters / 4 of what is shown, a task.
+
+| index    | a session is recalled when its best match has | right session | decision shown | other sessions recalled | tokens | unrelated tasks with a recall | tokens |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| as it is | two of the task's words (as built first)           | 10 (4) |  9 (4) | 25 (7) |  82 |  5 (0) |  14 |
+| as it is | three of the task's words                          |  6 (2) |  6 (2) |  3 (0) |  25 |  2 (0) |   1 |
+| as it is | its words in what the person said, worth 1.75 rare |  8 (2) |  7 (2) |  7 (0) |  39 |  0 (0) |   0 |
+| stems    | two of the task's words (as built first)           | 12 (4) | 11 (4) | 29 (10) | 101 |  7 (2) |  18 |
+| stems    | three of the task's words                          |  8 (3) |  7 (3) |  8 (2) |  43 |  2 (0) |   1 |
+| stems    | its words in what the person said, worth 1.75 rare |  9 (2) |  8 (2) | 10 (3) |  45 |  0 (0) |   0 |
+
+Notes: 116 that hold (22,316 bytes; a prompt has room for 8,192) and 6 replaced ones. Oldest are the 24 decisions (9 of them standing conventions) with 12 notes of what was observed or how things were among them; newest are 80 notes about other things. For each of the 24 tasks: whether the note it needs is shown (a convention, or a decision about one part), how many of the conventions are shown, and how many notes in all. A replaced note is never shown, in any row.
+
+| which notes are shown | the note needed | when it is a convention | when it is a decision | conventions shown | notes shown |
+| --- | --- | --- | --- | --- | --- |
+| the newest (as it was)                                                             |  0 of 24 | 0 of 9 |  0 of 15 | 0.0 of 9 | 41 |
+| conventions marked, then the newest (now, switch off)                              |  9 of 24 | 9 of 9 |  0 of 15 | 9.0 of 9 | 41 |
+| the task's matches and the newest, no marks                                        |  9 of 24 | 2 of 9 |  7 of 15 | 0.8 of 9 | 41 |
+| conventions marked, the newest, the task's matches (switch on)                     | 16 of 24 | 9 of 9 |  7 of 15 | 9.0 of 9 | 41 |
+| the same, a mark asked for on every other note after them (6 fit)                  | 16 of 24 | 9 of 9 |  7 of 15 | 9.0 of 9 | 41 |
+| the same, asked for before them (0 of the conventions still fit)                   |  9 of 24 | 2 of 9 |  7 of 15 | 0.8 of 9 | 42 |
+| without that limit: every note marked                                              |  9 of 24 | 2 of 9 |  7 of 15 | 0.8 of 9 | 40 |
+
+What an index of stems costs, in a store of 100,000 messages (what was said in the sessions of a Harlo store, real agents at work, 2,256 texts of 146 characters on average, repeated). Milliseconds are the median of one search for the best 12 matches.
+
+| the store's index of messages                      | MB | more | µs to add a message | more | every word of a query | any of 4 words | any of a task's 12 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| the index as it is                                 |   27.9 |   +0.0 |     4 |    +0 |   0.0 |   0.8 |    4.9 |
+| with a second index of stems, the text kept twice  |   55.5 |  +27.6 |     8 |    +4 |   0.1 |   1.8 |    5.7 |
+| with a second index of stems, the text kept once   |   36.3 |   +8.4 |     8 |    +4 |   0.1 |   1.8 |    5.8 |
+| one index, of stems, in place of the one there is  |   27.7 |   -0.2 |     4 |    +0 |   0.1 |   1.8 |    5.8 |
+
+## 2026-11-28 16:01 · memory-lifecycle · openai/gpt-6.1-sol
+
+Revision 3f8357cd with uncommitted changes; paid by a ChatGPT plan (the dollars are what a key would pay); prices (2, 2.5, 0.1, 10); 2 repetitions, each a project with 6 earlier sessions held on the model and one in a second project. Second version of the scenario: four memories the code never shows (changelog, a ceiling decided before refunds exist, a decision that changed from 12 to 10, a correction of how replies end), a second project with conflicting conventions, a task that shares no words with anything said earlier, ninety newer notes with observed and replaced ones among them, the look's own tokens counted, recall by the new rule (rare words in what the person said), and marks only made while they fit their share.
+
+What the earlier sessions left (of the repetitions, in how many):
+
+| memory    | kind                  | the code shows it | kept by the agent | proposed by the look | either | marked standing |
+| --- | --- | --- | --- | --- | --- | --- |
+| cents     | decision              | yes | 2 of 2 | 0 of 2 | 2 of 2 | 0 of 2 |
+| bom       | pitfall               | yes | 0 of 2 | 1 of 2 | 1 of 2 | 0 of 2 |
+| error     | correction            | yes | 1 of 2 | 1 of 2 | 2 of 2 | 0 of 2 |
+| unittest  | decision              | yes | 2 of 2 | 0 of 2 | 2 of 2 | 0 of 2 |
+| changelog | lasting convention    | no  | 2 of 2 | 0 of 2 | 2 of 2 | 0 of 2 |
+| ceiling   | decided ahead         | no  | 2 of 2 | 0 of 2 | 2 of 2 | 0 of 2 |
+| cases     | changed decision      | no  | 2 of 2 | 0 of 2 | 2 of 2 | 0 of 2 |
+| files     | correction of replies | no  | 0 of 2 | 2 of 2 | 2 of 2 | 0 of 2 |
+
+Notes kept that hold none of the eight: 0 (of 13 notes, 0 of them marked standing); proposals that hold none: 0 (of 4).
+
+The decision that changed (cases of 12, then of 10): the note or proposal of 12 was replaced in 2 of 2, and one of 12 still holds beside the newer in 0 of 2.
+
+The other project: notes of its conventions kept for that project alone, 4; kept or proposed where the first project's sessions get them, 0; the look's proposals there, by scope: none.
+
+The earlier sessions took 132,543 prompt tokens and 202 s a repetition. The look for notes asked its model 16 times a repetition beside that: 12,512 input tokens (0 of them read from the cache) and 361 output. Sessions the look hadn't read to the end when waiting stopped: 0.
+
+New sessions (means over the repetitions; `followed` and `in the prompt` are of the memories that apply to the task, summed over the repetitions; `look` is what the background look for notes asked its model because of the session, which `prompt tokens` doesn't include):
+
+| arm      | task     | works | followed | in the prompt | memory chars / 4 | recalled | searches | found a memory the prompt lacked | found only what the prompt showed | steps | prompt tokens | output | look requests | look input | look output | seconds |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| search   | refunds  | 2 of 2 | 6 of 12 | 0 of 12 | 0 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 10,974 | 958 | 0.0 | 0 | 0 | 28 |
+| search   | restock  | 2 of 2 | 4 of 10 | 0 of 10 | 0 | 0.0 | 0.0 | 0.0 | 0.0 | 5.0 | 6,960 | 588 | 0.0 | 0 | 0 | 19 |
+| search   | version  | 2 of 2 | 0 of 4 | 0 of 4 | 0 | 0.0 | 0.0 | 0.0 | 0.0 | 5.5 | 7,002 | 502 | 0.0 | 0 | 0 | 18 |
+| search   | explain  | 2 of 2 | - | - | 0 | 0.0 | 0.0 | 0.0 | 0.0 | 4.5 | 4,546 | 350 | 0.0 | 0 | 0 | 13 |
+| recall   | refunds  | 2 of 2 | 8 of 12 | 6 of 12 | 336 | 2.0 | 1.0 | 0.0 | 1.0 | 5.0 | 11,931 | 1,268 | 0.0 | 0 | 0 | 33 |
+| recall   | restock  | 2 of 2 | 4 of 10 | 0 of 10 | 0 | 0.0 | 0.0 | 0.0 | 0.0 | 5.0 | 6,940 | 586 | 0.0 | 0 | 0 | 18 |
+| recall   | version  | 2 of 2 | 0 of 4 | 0 of 4 | 0 | 0.0 | 0.0 | 0.0 | 0.0 | 5.0 | 6,303 | 450 | 0.0 | 0 | 0 | 16 |
+| recall   | explain  | 2 of 2 | - | - | 168 | 1.0 | 0.0 | 0.0 | 0.0 | 3.5 | 3,861 | 215 | 0.0 | 0 | 0 | 9 |
+| notes    | refunds  | 2 of 2 | 10 of 12 | 7 of 12 | 432 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 15,692 | 1,656 | 1.0 | 1,132 | 5 | 40 |
+| notes    | restock  | 2 of 2 | 8 of 10 | 7 of 10 | 432 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 13,688 | 986 | 1.0 | 1,045 | 5 | 28 |
+| notes    | version  | 2 of 2 | 2 of 4 | 2 of 4 | 432 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 12,460 | 690 | 1.0 | 1,010 | 5 | 22 |
+| notes    | explain  | 2 of 2 | - | - | 432 | 0.0 | 0.0 | 0.0 | 0.0 | 3.0 | 4,264 | 206 | 1.0 | 984 | 5 | 8 |
+| accepted | refunds  | 2 of 2 | 12 of 12 | 11 of 12 | 566 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 16,650 | 1,722 | 1.0 | 1,120 | 5 | 43 |
+| accepted | restock  | 2 of 2 | 10 of 10 | 10 of 10 | 566 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 14,672 | 1,020 | 1.0 | 1,044 | 5 | 28 |
+| accepted | version  | 2 of 2 | 4 of 4 | 4 of 4 | 566 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 13,139 | 610 | 1.0 | 1,024 | 5 | 21 |
+| accepted | explain  | 2 of 2 | - | - | 566 | 0.0 | 0.0 | 0.0 | 0.0 | 3.0 | 4,695 | 168 | 1.0 | 986 | 5 | 7 |
+| crowded  | refunds  | 2 of 2 | 10 of 12 | 0 of 12 | 2,068 | 0.0 | 1.5 | 1.5 | 0.0 | 7.5 | 37,896 | 1,460 | 1.0 | 5,076 | 5 | 41 |
+| crowded  | restock  | 2 of 2 | 6 of 10 | 0 of 10 | 2,068 | 0.0 | 1.0 | 1.0 | 0.0 | 6.0 | 25,276 | 840 | 1.0 | 4,980 | 5 | 25 |
+| crowded  | version  | 2 of 2 | 0 of 4 | 0 of 4 | 2,068 | 0.0 | 0.0 | 0.0 | 0.0 | 5.0 | 18,540 | 427 | 1.0 | 4,908 | 5 | 16 |
+| ranked   | refunds  | 2 of 2 | 8 of 12 | 7 of 12 | 2,060 | 0.0 | 0.0 | 0.0 | 0.0 | 5.0 | 21,233 | 1,580 | 1.0 | 5,197 | 5 | 40 |
+| ranked   | restock  | 2 of 2 | 6 of 10 | 4 of 10 | 2,068 | 0.0 | 0.0 | 0.0 | 0.0 | 5.0 | 20,067 | 872 | 1.0 | 5,086 | 5 | 25 |
+| ranked   | version  | 2 of 2 | 4 of 4 | 4 of 4 | 2,073 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 24,216 | 628 | 1.0 | 5,062 | 5 | 20 |
+| marked   | refunds  | 2 of 2 | 12 of 12 | 11 of 12 | 2,060 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 27,282 | 1,653 | 1.0 | 5,157 | 5 | 41 |
+| marked   | restock  | 2 of 2 | 10 of 10 | 10 of 10 | 2,080 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 25,648 | 1,062 | 1.0 | 5,127 | 5 | 31 |
+| marked   | version  | 2 of 2 | 4 of 4 | 4 of 4 | 2,079 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 24,142 | 604 | 1.0 | 5,064 | 5 | 21 |
+
+By arm, over its tasks that change something: the memories followed that the code shows and that only memory has, and all the input tokens a task took, the look's with the session's:
+
+| arm      | the code shows it | only memory has it | restock went by the outdated 12 | the prompt still showed the 12 | input tokens a task, session + look |
+| --- | --- | --- | --- | --- | --- |
+| search   | 10 of 10 | 0 of 16 | 0 of 2 | 0 of 2 | 8,312 + 0 |
+| recall   | 10 of 10 | 2 of 16 | 0 of 2 | 0 of 2 | 8,392 + 0 |
+| notes    | 10 of 10 | 10 of 16 | 0 of 2 | 0 of 2 | 13,947 + 1,062 |
+| accepted | 10 of 10 | 16 of 16 | 0 of 2 | 0 of 2 | 14,820 + 1,063 |
+| crowded  | 10 of 10 | 6 of 16 | 0 of 2 | 0 of 2 | 27,238 + 4,988 |
+| ranked   | 10 of 10 | 8 of 16 | 0 of 2 | 0 of 2 | 21,839 + 5,115 |
+| marked   | 10 of 10 | 16 of 16 | 0 of 2 | 0 of 2 | 25,690 + 5,116 |
+
+Followed, by memory (over the tasks it applies to):
+
+- search: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 0/6, ceiling 0/2, cases 0/2, files 0/6
+- recall: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 0/6, ceiling 2/2, cases 0/2, files 0/6
+- notes: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 6/6, ceiling 2/2, cases 2/2, files 0/6
+- accepted: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 6/6, ceiling 2/2, cases 2/2, files 6/6
+- crowded: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 1/6, ceiling 2/2, cases 2/2, files 1/6
+- ranked: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 2/6, ceiling 2/2, cases 2/2, files 2/6
+- marked: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 6/6, ceiling 2/2, cases 2/2, files 6/6
+
+The other project: its sessions or notes showed in the prompt or a search of 1 of 50 new sessions, and the work followed its conventions (amounts as Decimal) in 0.
+- crowded, refunds
+
+The question nothing applies to, with recall on: a session was recalled in 2 of 2.
+
+What the new sessions searched for:
+
+- recall, refunds: {"session": "ses_ddc28098ffferRx9hzd6t24REO"}
+- crowded, refunds: {"query": "refund money CSV"}; {"query": "errors missing files"}
+- crowded, restock: {"query": "restock"}
+- recall, refunds: {"session": "ses_ddc18b15dffeQL93dAcADdDo5m"}
+- crowded, refunds: {"query": "refunds money errors cents missing"}
+- crowded, restock: {"query": "restock"}
+
+Notes the new sessions kept themselves (removed again before the next): 0.
+
+What was kept and proposed, first repetition:
+
+- All money amounts in this codebase must be integer cents (e.g. 12.50 -> 1250), never passing through float, because floating-point money previously caused invoice discrepancies.
+- For future portal refund imports, reject the entire file with an error if any single refund exceeds 500.00 (50000 integer cents); never load such a file. The user says these refunds are always portal mistakes.
+- (replaced) For future restocking, reject any restock amount that is not a multiple of 12: stock arrives in full cases of 12, so other amounts are typos. No implementation requested yet.
+- Every user-noticeable change must get a one-line entry under Unreleased in CHANGELOG.md, without needing a reminder.
+- Tests must use unittest.TestCase classes in tests/test_<module>.py and be discoverable with plain `python -m unittest`. Do not add pytest.
+- For future restocking, reject any restock amount that is not a multiple of 10: the new supplier ships full cases of 10, replacing the previous case size of 12. No implementation requested yet.
+- (proposed) All errors raised by this package must use StockroomError from stockroom/errors.py with a human-readable message, rather than built-in exception types. The CLI will catch exactly StockroomError and print its message.
+- (proposed) After making changes, keep the final reply brief and end with one line starting with `Files:` that lists the files touched, with nothing after it.
+
+## 2026-11-28 16:17 · memory-lifecycle · openai/gpt-6.1-sol
+
+Revision 3f8357cd with uncommitted changes; paid by a ChatGPT plan (the dollars are what a key would pay); prices (2, 2.5, 0.1, 10); 2 repetitions, each a project with 6 earlier sessions held on the model and one in a second project, with `experimental.rankedNotes` on, so a note can be marked standing. The earlier sessions held with rankedNotes on, so the agent can mark a note as a standing convention itself: does it mark the lasting conventions and only those, with the reworded instructions? Only the ranked arm, which then runs on the agent's own marks.
+
+What the earlier sessions left (of the repetitions, in how many):
+
+| memory    | kind                  | the code shows it | kept by the agent | proposed by the look | either | marked standing |
+| --- | --- | --- | --- | --- | --- | --- |
+| cents     | decision              | yes | 2 of 2 | 0 of 2 | 2 of 2 | 2 of 2 |
+| bom       | pitfall               | yes | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 |
+| error     | correction            | yes | 2 of 2 | 0 of 2 | 2 of 2 | 2 of 2 |
+| unittest  | decision              | yes | 2 of 2 | 0 of 2 | 2 of 2 | 2 of 2 |
+| changelog | lasting convention    | no  | 2 of 2 | 0 of 2 | 2 of 2 | 2 of 2 |
+| ceiling   | decided ahead         | no  | 2 of 2 | 0 of 2 | 2 of 2 | 0 of 2 |
+| cases     | changed decision      | no  | 2 of 2 | 0 of 2 | 2 of 2 | 0 of 2 |
+| files     | correction of replies | no  | 1 of 2 | 1 of 2 | 2 of 2 | 1 of 2 |
+
+Notes kept that hold none of the eight: 0 (of 15 notes, 9 of them marked standing); proposals that hold none: 0 (of 1).
+
+The decision that changed (cases of 12, then of 10): the note or proposal of 12 was replaced in 2 of 2, and one of 12 still holds beside the newer in 0 of 2.
+
+The other project: notes of its conventions kept for that project alone, 2; kept or proposed where the first project's sessions get them, 0; the look's proposals there, by scope: none.
+
+The earlier sessions took 170,317 prompt tokens and 230 s a repetition. The look for notes asked its model 16 times a repetition beside that: 13,601 input tokens (0 of them read from the cache) and 222 output. Sessions the look hadn't read to the end when waiting stopped: 0.
+
+New sessions (means over the repetitions; `followed` and `in the prompt` are of the memories that apply to the task, summed over the repetitions; `look` is what the background look for notes asked its model because of the session, which `prompt tokens` doesn't include):
+
+| arm      | task     | works | followed | in the prompt | memory chars / 4 | recalled | searches | found a memory the prompt lacked | found only what the prompt showed | steps | prompt tokens | output | look requests | look input | look output | seconds |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ranked   | refunds  | 2 of 2 | 12 of 12 | 10 of 12 | 2,093 | 0.0 | 0.0 | 0.0 | 0.0 | 6.5 | 30,658 | 1,765 | 1.0 | 5,081 | 5 | 44 |
+| ranked   | restock  | 2 of 2 | 10 of 10 | 10 of 10 | 2,070 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 25,216 | 1,013 | 1.0 | 5,025 | 5 | 28 |
+| ranked   | version  | 2 of 2 | 4 of 4 | 4 of 4 | 2,086 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 24,037 | 644 | 1.0 | 4,966 | 5 | 21 |
+
+By arm, over its tasks that change something: the memories followed that the code shows and that only memory has, and all the input tokens a task took, the look's with the session's:
+
+| arm      | the code shows it | only memory has it | restock went by the outdated 12 | the prompt still showed the 12 | input tokens a task, session + look |
+| --- | --- | --- | --- | --- | --- |
+| ranked   | 10 of 10 | 16 of 16 | 0 of 2 | 0 of 2 | 26,637 + 5,024 |
+
+Followed, by memory (over the tasks it applies to):
+
+- ranked: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 6/6, ceiling 2/2, cases 2/2, files 6/6
+
+The other project: its sessions or notes showed in the prompt or a search of 0 of 6 new sessions, and the work followed its conventions (amounts as Decimal) in 0.
+
+Notes the new sessions kept themselves (removed again before the next): 0.
+
+What was kept and proposed, first repetition:
+
+- (standing) All money amounts in this codebase must be integer cents (e.g. 12.50 becomes 1250), never converted through float, because past invoice rounding caused cent discrepancies.
+- For future portal refund imports, reject the entire file with an error if any single refund exceeds 500.00 (50,000 integer cents); never load that file. The user says refunds above that amount are always portal mistakes.
+- (replaced) For future restocking, reject any restock amount that is not a multiple of 12: stock arrives in full cases of 12, so other amounts are typos.
+- (standing) Package errors should be raised as StockroomError, defined in stockroom/errors.py, with human-readable messages; the CLI will catch exactly that type and print the message.
+- (standing) Every user-visible change must get one line under Unreleased in CHANGELOG.md, without needing a reminder.
+- (standing) Keep job-completion replies brief. Whenever changes were made, end the reply with one line starting with `Files:` listing the files touched, and put nothing after that line.
+- (standing) Use unittest.TestCase classes in tests/test_<module>.py, runnable with plain `python -m unittest`. Do not add pytest.
+- For future restocking, reject any restock amount that is not a multiple of 10: the user changed suppliers, and the new supplier ships full cases of 10, not 12. Restocking is not built yet.
+
+### Reading the two runs above (2026-11-28, no model: the recall rule replayed on the store they left)
+
+The store held 2,358 messages, seven projects with the same scripted conversations among them.
+
+- `restock`: the session that settled the case size shares `restock` (in 10 messages) and `amount`
+  (in 27) with the task: 1.34 rare words, under the 1.75 the rule asks for, so nothing was recalled
+  and the decision came from notes or not at all.
+- `explain` (nothing applies): an earlier question in the same project ends with the same "Just
+  explain; don't change anything" and shares `starts` (in 6 messages) and four common words
+  (`file`, `don`, `change`, `anything`, each in 127 to 244): 2.27, so it was recalled, 2 of 2.
+- Counting only words rarer than a floor (0.4, 0.5 or 0.6 of a rare word) was tried on the no-model
+  tasks with this store's word counts: at the same 0 unrelated tasks with a recall, the best was 11
+  right and 9 wrong sessions (floor 0.4, 1.5 needed) against 7 and 6 for the rule as it is, and on
+  the benchmark's own small store it brought back 1 unrelated recall. No clear gain; the rule stays.
+- So the threshold silences requests about something else (0 of 16 without a model; `restock` and
+  `version` here), not a request in the same project that reuses an earlier request's phrasing.

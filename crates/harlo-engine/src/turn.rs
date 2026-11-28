@@ -1243,6 +1243,36 @@ fn planned(turn: &Turn, name: &str, input: &Map<String, Value>) -> Result<Plan, 
     }
 }
 
+/// Keeps `draft` in `memory` for step `message`; what the call returns.
+///
+/// It says so when a note asked for as a standing convention was kept as
+/// an ordinary one, so the agent doesn't count on the mark.
+fn remembered(
+    memory: &dyn crate::memory::Memory,
+    draft: crate::memory::Draft,
+    message: &str,
+) -> Result<tools::Output, String> {
+    let asked = draft.standing == Some(true);
+    memory.remember(draft, message).map(|note| tools::Output {
+        text: if asked && !note.standing {
+            format!(
+                "Kept as note {}, as an ordinary note: the standing conventions kept so far \
+                 take all the room every session has for them. The person chooses which notes \
+                 are standing in Settings → Memory.",
+                note.id
+            )
+        } else {
+            format!("Kept as note {}.", note.id)
+        },
+        metadata: json!({ "note": note })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        changed: Vec::new(),
+        pictures: Vec::new(),
+    })
+}
+
 /// Decides whether a planned call may run, asking the person where the
 /// rules say to; the error is how the call ends when it may not.
 async fn admit(
@@ -1635,17 +1665,7 @@ async fn run_plan(
     stop: &CancellationToken,
 ) -> Result<tools::Output, String> {
     match (plan, turn.memory.as_ref()) {
-        (Plan::Remember { draft }, Some(memory)) => {
-            memory.remember(draft, message).map(|note| tools::Output {
-                text: format!("Kept as note {}.", note.id),
-                metadata: json!({ "note": note })
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-                changed: Vec::new(),
-                pictures: Vec::new(),
-            })
-        }
+        (Plan::Remember { draft }, Some(memory)) => remembered(memory.as_ref(), draft, message),
         (Plan::SearchSessions { lookup }, Some(memory)) => {
             memory.look(&lookup).map(|text| tools::Output {
                 text,

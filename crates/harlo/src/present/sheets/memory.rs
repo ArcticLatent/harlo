@@ -134,6 +134,13 @@ fn proposal_rows(
     if let Some(old) = replaced {
         rows.push(pair("Keeping it replaces", &format!("“{old}”"), 4));
     }
+    if proposal.standing {
+        rows.push(pair(
+            "Kept as a standing convention",
+            "Every session gets it, whatever its task. Edit the note to change that.",
+            3,
+        ));
+    }
     let mut dismiss = pair("Dismiss this suggestion", "It won't be suggested again", 3);
     dismiss.action = "Dismiss".into();
     dismiss.setting = window::DISMISS_PROPOSAL;
@@ -161,6 +168,15 @@ fn note_rows(app: &App, notes: &[(usize, &KeptNote)], empty: &str, rows: &mut Ve
             text.action = "Save".into();
             text.saves = false;
             rows.push(text);
+            // (A replaced note reaches no session, marked or not.)
+            if kept.superseded_by.is_none() {
+                rows.push(switch(
+                    Setting::StandingNote,
+                    "A standing convention",
+                    "Every session gets it, whatever its task. For the few rules all work here follows.",
+                    kept.standing,
+                ));
+            }
             let mut forget = pair("Forget this note", "No session will see it again", 3);
             forget.action = "Forget".into();
             forget.setting = window::FORGET_NOTE;
@@ -190,7 +206,12 @@ fn note_rows(app: &App, notes: &[(usize, &KeptNote)], empty: &str, rows: &mut Ve
         rows.push(SheetRow {
             kind: LINED,
             name: kept_ago(kept.created).into(),
-            hint: if replaced.is_some() { "Replaced" } else { "" }.into(),
+            hint: match (&replaced, kept.standing) {
+                (Some(_), _) => "Replaced",
+                (None, true) => "Standing convention",
+                (None, false) => "",
+            }
+            .into(),
             value: value.into(),
             action: "Edit".into(),
             setting: window::EDIT_NOTE,

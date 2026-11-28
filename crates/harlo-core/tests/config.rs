@@ -166,10 +166,11 @@ fn experimental_features_follow_the_servers_defaults_until_set() {
 
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let folder = scratch.path();
-    // Only outlines are on when nothing says otherwise.
+    // Outlines and notes chosen for the task are on when nothing says
+    // otherwise.
     assert_eq!(
         config::experiments(folder).expect("no file yet"),
-        [Experiment::Outline]
+        [Experiment::Outline, Experiment::RankedNotes]
     );
     let before = "{\n  // mine\n  \"model\": \"a/one\"\n}\n";
     fs::write(folder.join("harlo.json"), before).expect("a file");
@@ -185,7 +186,7 @@ fn experimental_features_follow_the_servers_defaults_until_set() {
     );
     assert_eq!(
         config::experiments(folder).expect("read"),
-        [Experiment::Todo]
+        [Experiment::Todo, Experiment::RankedNotes]
     );
 
     // A default takes its setting away, and the empty object with the last.
@@ -199,7 +200,7 @@ fn experimental_features_follow_the_servers_defaults_until_set() {
     assert!(text.contains("\"model\": \"a/one\""), "{text}");
 
     // What the file names in the server's own spelling is read as it is.
-    let named = "{ \"experimental\": { \"scriptTools\": true, \"cachedInstructions\": true, \"recentSessions\": true, \"recall\": true, \"rankedNotes\": true } }";
+    let named = "{ \"experimental\": { \"scriptTools\": true, \"cachedInstructions\": true, \"recentSessions\": true, \"recall\": true, \"rankedNotes\": false } }";
     fs::write(folder.join("harlo.json"), named).expect("a file");
     assert_eq!(
         config::experiments(folder).expect("read"),
@@ -208,8 +209,7 @@ fn experimental_features_follow_the_servers_defaults_until_set() {
             Experiment::ScriptTools,
             Experiment::CachedInstructions,
             Experiment::RecentSessions,
-            Experiment::Recall,
-            Experiment::RankedNotes
+            Experiment::Recall
         ]
     );
 }

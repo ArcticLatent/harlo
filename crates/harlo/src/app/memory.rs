@@ -61,6 +61,9 @@ pub enum MemoryEvent {
     OpenSource,
     /// The note being corrected is to be forgotten.
     Forget,
+    /// The note being corrected is marked as a standing convention, or
+    /// as an ordinary note when it was one.
+    Standing,
     /// A change was made, or failed; the notes load again.
     Changed(Result<(), String>),
 }
@@ -155,11 +158,31 @@ impl App {
                 };
                 self.change(move |client| async move { client.forget_note(&id).await })
             }
+            MemoryEvent::Standing => self.mark_standing(),
             MemoryEvent::Changed(result) => {
                 memory.error = result.err();
                 self.load_memory()
             }
         }
+    }
+
+    /// Marks the note being corrected as a standing convention, or as an
+    /// ordinary note when it was one. The note stays open: its switch
+    /// shows what it is once the notes are loaded again.
+    fn mark_standing(&self) -> Task<Message> {
+        let memory = &self.sheets.memory;
+        let marked = match (&memory.kept, &memory.editing) {
+            (Load::Loaded(kept), Some(id)) => kept
+                .notes
+                .iter()
+                .find(|n| n.id == *id)
+                .map(|n| (n.id.clone(), !n.standing)),
+            _ => None,
+        };
+        let Some((id, standing)) = marked else {
+            return Task::none();
+        };
+        self.change(move |client| async move { client.set_note_standing(&id, standing).await })
     }
 
     /// Loads whether the server keeps notes, whether they're on, and the
