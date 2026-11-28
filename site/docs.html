@@ -352,14 +352,14 @@
 <p>Providers list many models. <span class="ui">Settings → Models</span> chooses which of them the model menus offer; until you choose, the ones you used recently show. The model new sessions start with is set in <span class="ui">Settings → General</span>, and a project can have its own in <span class="ui">Settings → Projects</span>. A model picked under the message box wins over both.</p>
 
 <h3 id="local-models">Models on your own computer</h3>
-<p><span class="ui">Settings → Local models</span> sets up a model that runs on this computer, with no account and nothing sent anywhere:</p>
+<p><span class="ui">Settings → Local models</span> sets up a model that runs on your own computer, with no account and nothing sent anywhere:</p>
 <ol>
-  <li>Choose the program that runs models: <b>Ollama</b>, which gets models by name, or <b>llama.cpp</b>, which runs one model file and is the quickest. Press <span class="ui">Install</span>.</li>
-  <li>The page reads your graphics card and memory and lists the models that fit, the most capable first. Download one.</li>
-  <li>Press <span class="ui">Serve</span> (llama.cpp) or <span class="ui">Start</span> the server (Ollama).</li>
-  <li><span class="ui">Add to the model menu</span>, and pick the model under the message box.</li>
+  <li>Choose the engine that runs models. <b>Ollama</b> is the easiest: it gets a model by name and does the rest. <b>llama.cpp</b> runs one model file, the quickest way on one computer. <b>vLLM</b> is the fastest when several sessions run at once, on an NVIDIA card. <b>Strata</b>, <b>Basalt</b> and <b>NInfer</b> are each made for particular models and cards; the page lists the ones that don’t suit your computer apart. Press <span class="ui">Install</span>.</li>
+  <li>The page reads your graphics card and memory and lists the models that fit, the most capable first. Press <span class="ui">Get</span> on one.</li>
+  <li>Press <span class="ui">Serve</span> on the model, or <span class="ui">Start</span> on the engine’s server.</li>
+  <li>Its models are in the model menu by themselves: pick one under the message box.</li>
 </ol>
-<p>Models Harlo started run only while Harlo is open.</p>
+<p>A model server belongs to Harlo’s server, not to the window: it keeps running after Harlo closes, until you press <span class="ui">Stop</span> on this page, and everything that follows the same server sees its models. When you follow a server on another computer, the page sets up that computer’s models.</p>
 </section>
 
 <section id="agents">
