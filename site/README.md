@@ -4,9 +4,16 @@ The website: plain HTML and CSS, no build step. Cloudflare serves this folder
 as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
 `_redirects`, `_headers`; `/download` is `download.html`; this file isn't served).
 
-- The front page follows the design in the mockups: the Observatory scene behind the headline
-  (`assets/observatory.webp`, `-light`), the app's picture in a window frame, three figures, three
+- The front page: the headline in one line under the top bar, the app's picture in a window frame
+  as large as the screen shows whole, then what Harlo is and the buttons, three figures, three
   cards, the iPhone card with four of the avatars (`assets/avatar-*.webp`), and a footer.
+- The Observatory scene (`assets/observatory.webp`, `-light`) stays in the window on every page
+  while the page scrolls over it: its sky under the top, its ground along the bottom. Behind pages
+  of text it is faint, and their footer carries it whole. The footer leaves room under its links,
+  so the end of a page shows the whole ground.
+- Pictures keep their names when they are taken again, and browsers keep them for a week
+  (`_headers`). The pages name them with a version, `?v=2`: raise it in every page when pictures
+  change, or returning visitors see the earlier ones.
 - The logo: `assets/mark.svg` is the mark, `assets/wordmark.svg` the word, which `style.css` paints
   in the text's colour through a mask. `assets/logo.svg` and `logo-light.svg` are the whole logo.
   `assets/banner.webp` and `banner-light.webp` (the wordmark recoloured for light pages) are the
@@ -20,6 +27,9 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
   its theme (the top bar's button, else the system's).
   - `assets/desktop-*.webp`: whole windows at 1440×900 (the README's), and
     `desktop-hero*` 1102 px wide, with `-2x` at full size, for the first screen.
+  - `assets/card-*.webp`: the pictures in the front page's feature cards (the diff, an approval,
+    the local models that fit, the notes in Settings → Memory); on a phone a card shows the
+    narrow cut of the same thing.
   - `assets/crop-*.webp`: the part of a window a section of the documentation is
     about, cut at full size so its text stays readable: the diff, the approval
     under the files just changed and Settings → Providers. `crop-*-narrow` is a

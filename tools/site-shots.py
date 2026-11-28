@@ -259,6 +259,7 @@ def scene_sessions(s):
          [("tool", 'shell {"command":"gh run list --limit 5","description":"List the last runs"}')],
          [("say", "The key has the run's number in it, so it never matches.")]])
     editor = session(h, webapp, "Upgrade the editor to React 19")
+    s.editor = editor
     ask(h, editor, "Upgrade the editor package to React 19.",
         [[("say", "Upgraded. The editor builds and its tests pass on React 19.")]])
     limits = session(h, webapp, "Add rate limiting to the API client")
@@ -331,10 +332,47 @@ def scene_settings(s):
         settings(h, section)
         h.settle(1.2)
         s.cap("settings-" + section.lower().replace(" ", "-"))
+        if section == "Local models":
+            # The list of models that fit, further down the page.
+            h.scroll("Graphics", -150 if s.narrow else -440)
+            h.settle(1.0)
+            s.cap("settings-local-models-list")
     leave_settings(h)
 
 
-SCENES = [("sessions", scene_sessions), ("hero", scene_hero), ("diff", scene_diff), ("settings", scene_settings)]
+# The notes the webapp project's sessions keep: the text, the session it
+# comes from, and whether it is a standing convention.
+NOTES = [
+    ("Every fix comes with a test in test/, and the tests run with npm test.", "fix", True),
+    ("Redirects keep only paths on this site: returnTo is decoded, then checked.", "fix", False),
+    ("The editor is on React 19. Don't add a library that still needs 18.", "editor", False),
+    ("API calls go through src/api/client.ts, which retries twice before failing.", "editor", False),
+]
+
+
+def scene_memory(s):
+    """Settings → Memory, with notes two sessions kept and one of them marked
+    as a standing convention."""
+    h = s.h
+    h.api("PUT", "/harlo/memory", {"enabled": True})
+    project_id = h.api("GET", f"/api/session/{s.fix}")["data"]["projectID"]
+    kept = lambda: h.api("GET", f"/harlo/notes?projectID={project_id}")["data"]
+    for n, (text, source, _) in enumerate(NOTES):
+        ask(h, getattr(s, source), f"Keep that for later sessions ({n + 1}).",
+            [[("tool", "remember " + json.dumps({"text": text}))], [("say", "Kept.")]])
+        h.until(f"note {n + 1}", lambda: len(kept()) > n, timeout=40)
+    for note in kept():
+        if any(note["text"] == text and standing for text, _, standing in NOTES):
+            h.api("PATCH", f"/harlo/notes/{note['id']}", {"standing": True})
+    settings(h, "Memory")
+    h.wait_says(NOTES[0][0], timeout=15)
+    h.settle(1.2)
+    s.cap("settings-memory")
+    leave_settings(h)
+
+
+SCENES = [("sessions", scene_sessions), ("hero", scene_hero), ("diff", scene_diff), ("settings", scene_settings),
+          ("memory", scene_memory)]
 
 
 def sitting(mode, size, only, keep):
@@ -392,6 +430,12 @@ CUTS = [
     ("crop-diff", "wide", "diff-wide", (437, 36, 1384, 310), None),
     ("crop-approval", "wide", "approval", (456, 111, 1272, 760), None),
     ("crop-providers", "wide", "settings-providers", (PANE[0], 436, PANE[1], 774), None),
+    # The front page's feature cards.
+    ("card-diff", "wide", "diff-wide", (56, 0, 1010, 312), None),
+    ("card-approval", "wide", "approval", (456, 222, 1272, 760), None),
+    ("card-models", "wide", "settings-local-models-list", (PANE[0], 126, PANE[1], 528), None),
+    ("card-memory", "wide", "settings-memory", (PANE[0], 168, PANE[1], 548), None),
+    ("card-memory-narrow", "narrow", "settings-memory", (PANE_NARROW[0], 205, PANE_NARROW[1], 668), None),
     ("crop-hero-narrow", "narrow", "chat", (COLUMN_NARROW[0], 36, COLUMN_NARROW[1], 936), None),
     ("crop-approval-narrow", "narrow", "approval", (COLUMN_NARROW[0], 236, COLUMN_NARROW[1], 796), None),
     ("crop-diff-narrow", "narrow", "diff", (352, 36, 698, 690), None),

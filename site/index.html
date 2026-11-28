@@ -8,10 +8,10 @@
 <meta name="theme-color" content="#201c29">
 <link rel="canonical" href="https://harlo.run/">
 <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=2">
 <meta property="og:title" content="Harlo · A native desktop app for coding agents">
 <meta property="og:description" content="A truly native workspace for coding agents on Linux. No Electron, no account required, free and open source.">
-<meta property="og:image" content="https://harlo.run/assets/og.png">
+<meta property="og:image" content="https://harlo.run/assets/og.png?v=2">
 <meta property="og:url" content="https://harlo.run/">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="/fonts/Fredoka-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -26,7 +26,7 @@
     <a class="brand" href="/" aria-label="Harlo, the home page"><img src="/assets/mark.svg" width="124" height="128" alt=""><span class="word"></span></a>
     <nav class="links" aria-label="Harlo">
       <a class="hide-small" href="#features">Features</a>
-      <a class="hide-small" href="/docs#models">Models</a>
+      <a class="hide-small" href="/#models">Models</a>
       <a class="hide-small" href="/docs#extensions">Plugins</a>
       <a class="hide-small" href="#iphone">iPhone</a>
       <a href="/docs">Docs</a>
@@ -40,9 +40,20 @@
 
 <main id="main">
 <div class="hero">
-  <div class="hero-head">
+  <h1>Your coding agents, <span class="tint">at home on Linux.</span></h1>
+  <figure class="window">
+    <figcaption><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>Harlo <span aria-hidden="true">·</span> Workspace</figcaption>
+      <picture class="only-dark">
+        <source media="(max-width: 620px)" srcset="/assets/crop-hero-narrow.webp?v=2" width="1280" height="1800">
+        <img src="/assets/desktop-hero.webp?v=2" srcset="/assets/desktop-hero.webp?v=2 1102w, /assets/desktop-hero-2x.webp?v=2 2204w" width="1102" height="689" alt="Harlo with a session that fixed a login redirect: the agent’s answer in the middle, its two changed files in the Changes panel, and the other sessions in the sidebar, one still working and one waiting for a yes." sizes="(max-width: 1132px) calc(100vw - 32px), 1100px" fetchpriority="high">
+      </picture>
+      <picture class="only-light">
+        <source media="(max-width: 620px)" srcset="/assets/crop-hero-narrow-light.webp?v=2" width="1280" height="1800">
+        <img src="/assets/desktop-hero-light.webp?v=2" srcset="/assets/desktop-hero-light.webp?v=2 1102w, /assets/desktop-hero-light-2x.webp?v=2 2204w" width="1102" height="689" alt="Harlo with a session that fixed a login redirect: the agent’s answer in the middle, its two changed files in the Changes panel, and the other sessions in the sidebar, one still working and one waiting for a yes." sizes="(max-width: 1132px) calc(100vw - 32px), 1100px">
+      </picture>
+  </figure>
+  <div class="hero-about">
     <p class="pill"><span class="dot"></span>Native Rust <span aria-hidden="true">·</span> Open source</p>
-    <h1>Your coding agents, <span class="tint">at home on Linux.</span></h1>
     <p class="lead">A truly native workspace. Choose your models, review every change, and keep agents working across your machines.</p>
     <div class="cta">
       <a class="btn primary big" href="/download">Download for Linux</a>
@@ -50,17 +61,6 @@
     </div>
     <p class="note">No Electron. No account required. Free and open source.</p>
   </div>
-  <figure class="window">
-    <figcaption><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>Harlo <span aria-hidden="true">·</span> Workspace</figcaption>
-      <picture class="only-dark">
-        <source media="(max-width: 620px)" srcset="/assets/crop-hero-narrow.webp" width="1280" height="1800">
-        <img src="/assets/desktop-hero.webp" srcset="/assets/desktop-hero.webp 1102w, /assets/desktop-hero-2x.webp 2204w" width="1102" height="689" alt="Harlo with a session that fixed a login redirect: the agent’s answer in the middle, its two changed files in the Changes panel, and the other sessions in the sidebar, one still working and one waiting for a yes." sizes="(max-width: 1200px) 100vw, 1102px" fetchpriority="high">
-      </picture>
-      <picture class="only-light">
-        <source media="(max-width: 620px)" srcset="/assets/crop-hero-narrow-light.webp" width="1280" height="1800">
-        <img src="/assets/desktop-hero-light.webp" srcset="/assets/desktop-hero-light.webp 1102w, /assets/desktop-hero-light-2x.webp 2204w" width="1102" height="689" alt="Harlo with a session that fixed a login redirect: the agent’s answer in the middle, its two changed files in the Changes panel, and the other sessions in the sidebar, one still working and one waiting for a yes." sizes="(max-width: 1200px) 100vw, 1102px">
-      </picture>
-  </figure>
 </div>
 
 <div class="wrap">
@@ -97,6 +97,87 @@
   </div>
 </section>
 
+<section id="more">
+  <div class="wrap">
+    <div class="section-head">
+      <h2>Everything in one window.</h2>
+      <p>The parts of the work you would otherwise leave the app for.</p>
+    </div>
+    <div class="card feature" id="review">
+      <div>
+        <p class="pill green">Diffs and Git</p>
+        <h2>See every change <span class="tint">before you keep it.</span></h2>
+        <p class="about">Each edit shows as a diff, file by file. Comment on a line to send it back, undo a whole turn, then commit and push from the same panel.</p>
+        <a class="btn" href="/docs#changes">How review works</a>
+      </div>
+      <figure class="shot">
+        <picture class="only-dark">
+          <source media="(max-width: 620px)" srcset="/assets/crop-diff-narrow.webp?v=2" width="692" height="1308">
+          <img src="/assets/card-diff.webp?v=2" width="1908" height="624" loading="lazy" alt="The Changes panel: the two files a session changed, and the diff of one, with the lines taken out and the lines added.">
+        </picture>
+        <picture class="only-light">
+          <source media="(max-width: 620px)" srcset="/assets/crop-diff-narrow-light.webp?v=2" width="692" height="1308">
+          <img src="/assets/card-diff-light.webp?v=2" width="1908" height="624" loading="lazy" alt="The Changes panel: the two files a session changed, and the diff of one, with the lines taken out and the lines added.">
+        </picture>
+      </figure>
+    </div>
+    <div class="card feature flip" id="approvals">
+      <div>
+        <p class="pill green">Approvals</p>
+        <h2>Agents ask <span class="tint">before they act.</span></h2>
+        <p class="about">The card shows the command or the edit, and you allow it once, always, or deny it with a reason. A sandbox confines the commands agents run: they can change the project and temporary folders, and can’t read your keys or sign-ins.</p>
+        <a class="btn" href="/docs#approvals">Approvals and the sandbox</a>
+      </div>
+      <figure class="shot">
+        <picture class="only-dark">
+          <source media="(max-width: 620px)" srcset="/assets/crop-approval-narrow.webp?v=2" width="1280" height="1120">
+          <img src="/assets/card-approval.webp?v=2" width="1632" height="1076" loading="lazy" alt="A session waiting for a yes: under the test file the agent just wrote, the command it wants to run, with Allow once, Always allow and Deny.">
+        </picture>
+        <picture class="only-light">
+          <source media="(max-width: 620px)" srcset="/assets/crop-approval-narrow-light.webp?v=2" width="1280" height="1120">
+          <img src="/assets/card-approval-light.webp?v=2" width="1632" height="1076" loading="lazy" alt="A session waiting for a yes: under the test file the agent just wrote, the command it wants to run, with Allow once, Always allow and Deny.">
+        </picture>
+      </figure>
+    </div>
+    <div class="card feature" id="models">
+      <div>
+        <p class="pill green">Models</p>
+        <h2>Your models, <span class="tint">cloud or local.</span></h2>
+        <p class="about">Connect the providers and plans you already have, or run open models on your own graphics card. Harlo lists the ones that fit your computer, the most capable first, and gets them for you.</p>
+        <a class="btn" href="/docs#models">Models and providers</a>
+      </div>
+      <figure class="shot">
+        <picture class="only-dark">
+          <source media="(max-width: 620px)" srcset="/assets/crop-providers-narrow.webp?v=2" width="748" height="704">
+          <img src="/assets/card-models.webp?v=2" width="1324" height="804" loading="lazy" alt="Settings, Local models: the models that fit this computer, each with its size and a Get button.">
+        </picture>
+        <picture class="only-light">
+          <source media="(max-width: 620px)" srcset="/assets/crop-providers-narrow-light.webp?v=2" width="748" height="704">
+          <img src="/assets/card-models-light.webp?v=2" width="1324" height="804" loading="lazy" alt="Settings, Local models: the models that fit this computer, each with its size and a Get button.">
+        </picture>
+      </figure>
+    </div>
+    <div class="card feature flip" id="memory">
+      <div>
+        <p class="pill green">Memory</p>
+        <h2>It remembers <span class="tint">what you decided.</span></h2>
+        <p class="about">Turn notes on and agents keep your decisions and corrections, each with the session it came from. A new session starts with the ones that matter for its task, and you can edit or forget any of them.</p>
+        <a class="btn" href="/docs#memory">How memory works</a>
+      </div>
+      <figure class="shot">
+        <picture class="only-dark">
+          <source media="(max-width: 620px)" srcset="/assets/card-memory-narrow.webp?v=2" width="748" height="926">
+          <img src="/assets/card-memory.webp?v=2" width="1324" height="760" loading="lazy" alt="Settings, Memory: four notes a project’s sessions kept, one marked as a standing convention.">
+        </picture>
+        <picture class="only-light">
+          <source media="(max-width: 620px)" srcset="/assets/card-memory-narrow-light.webp?v=2" width="748" height="926">
+          <img src="/assets/card-memory-light.webp?v=2" width="1324" height="760" loading="lazy" alt="Settings, Memory: four notes a project’s sessions kept, one marked as a standing convention.">
+        </picture>
+      </figure>
+    </div>
+  </div>
+</section>
+
 <section id="iphone">
   <div class="wrap">
     <div class="card phone-card">
@@ -107,12 +188,12 @@
         <a class="btn" href="/docs#iphone">Explore the iPhone app</a>
       </div>
       <div class="phone-stage">
-        <img class="phone only-dark" src="/assets/iphone-dashboard.webp" width="660" height="1435" loading="lazy" alt="The iPhone app’s Dashboard: recent sessions, one running, two that need you and one done.">
-        <img class="phone only-light" src="/assets/iphone-dashboard-light.webp" width="660" height="1435" loading="lazy" alt="The iPhone app’s Dashboard: recent sessions, one running, two that need you and one done.">
-        <img class="face f1" src="/assets/avatar-dragon.webp" width="128" height="128" loading="lazy" alt="">
-        <img class="face f2" src="/assets/avatar-owl.webp" width="128" height="128" loading="lazy" alt="">
-        <img class="face f3" src="/assets/avatar-frog.webp" width="128" height="128" loading="lazy" alt="">
-        <img class="face f4" src="/assets/avatar-rabbit.webp" width="128" height="128" loading="lazy" alt="">
+        <img class="phone only-dark" src="/assets/iphone-dashboard.webp?v=2" width="660" height="1435" loading="lazy" alt="The iPhone app’s Dashboard: recent sessions, one running, two that need you and one done.">
+        <img class="phone only-light" src="/assets/iphone-dashboard-light.webp?v=2" width="660" height="1435" loading="lazy" alt="The iPhone app’s Dashboard: recent sessions, one running, two that need you and one done.">
+        <img class="face f1" src="/assets/avatar-dragon.webp?v=2" width="128" height="128" loading="lazy" alt="">
+        <img class="face f2" src="/assets/avatar-owl.webp?v=2" width="128" height="128" loading="lazy" alt="">
+        <img class="face f3" src="/assets/avatar-frog.webp?v=2" width="128" height="128" loading="lazy" alt="">
+        <img class="face f4" src="/assets/avatar-rabbit.webp?v=2" width="128" height="128" loading="lazy" alt="">
       </div>
     </div>
   </div>
