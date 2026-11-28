@@ -28,8 +28,9 @@
   --peach: #e7b18d;
   --code-bg: #1a1722;
   --scene-w: max(100vw, 1100px);
-  --scene: url("/assets/observatory.webp");
-  --scene-sky: #1f1828;
+  --scene-dark: url("/assets/scene-dark-1920.webp");
+  --scene-light: url("/assets/scene-light-1920.webp");
+  --scene: var(--scene-dark);
   --shadow: 0 30px 70px -36px rgb(0 0 0 / 0.7);
   --radius: 12px;
   --wide: 1316px;
@@ -55,8 +56,7 @@
     --green: #296a45;
     --peach: #8b492a;
     --code-bg: #f2e9e0;
-    --scene: url("/assets/observatory-light.webp");
-    --scene-sky: #fbf1e9;
+    --scene: var(--scene-light);
     --shadow: 0 30px 70px -40px rgb(63 53 67 / 0.45);
   }
 }
@@ -77,9 +77,16 @@
   --green: #296a45;
   --peach: #8b492a;
   --code-bg: #f2e9e0;
-  --scene: url("/assets/observatory-light.webp");
-  --scene-sky: #fbf1e9;
+  --scene: var(--scene-light);
   --shadow: 0 30px 70px -40px rgb(63 53 67 / 0.45);
+}
+/* The scene is as wide as the window: a wide or a dense screen gets the
+   larger picture. */
+@media (min-width: 1921px), (min-width: 1100px) and (min-resolution: 1.5dppx) {
+  :root {
+    --scene-dark: url("/assets/scene-dark-3840.webp");
+    --scene-light: url("/assets/scene-light-3840.webp");
+  }
 }
 
 /* What shows in one theme only: the app's pictures, the theme button's icon. */
@@ -117,7 +124,7 @@ body::before {
   mask-image: linear-gradient(to bottom, #000 82%, transparent);
 }
 body::after {
-  bottom: 0; height: calc(var(--scene-w) * 0.3);
+  bottom: 0; height: calc(var(--scene-w) * 0.32);
   background: var(--scene) no-repeat center bottom / var(--scene-w) auto;
   -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12%);
   mask-image: linear-gradient(to bottom, transparent, #000 12%);
@@ -369,7 +376,8 @@ footer.foot .foot-end p { font-size: 15px; }
 @media (max-width: 620px) {
   /* A phone: the scene is drawn smaller, and the window is as wide as the
      screen and shows a taller picture (1280 by 1800). */
-  :root { --scene-w: max(100vw, 560px); --foot-room: 0.22; }
+  /* A phone has no empty middle for the words to pass over: the scene is faint. */
+  :root { --scene-w: max(100vw, 560px); --foot-room: 0.22; --scene-show: 0.3; }
   .hero h1 { padding: 18px 0; }
   .docs .toc ol { columns: 1; }
   .docs td:first-child, .docs td:has(kbd):not(:last-child) { white-space: normal; }

@@ -9,10 +9,11 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
   cards, four feature cards (the feature in words beside its illustration, `assets/art-*.webp`,
   and the app's own picture of it across the card), the iPhone card with four of the avatars
   (`assets/avatar-*.webp`), and a footer.
-- The Observatory scene (`assets/observatory.webp`, `-light`) stays in the window on every page
+- The Observatory scene (`assets/scene-dark-1920.webp`, `scene-light-1920.webp`, and `-3840` of
+  each for wide or dense screens) stays in the window on every page
   while the page scrolls over it: its sky under the top, its ground along the bottom. Behind pages
   of text it is faint. The footer is centred, in the scene's empty middle just over its horizon.
-  The scene is as wide as the window, and its file is 1672 px wide: wider windows stretch it.
+  The scene is as wide as the window. Its background is the page's own colour, so it has no edge.
 - Pictures keep their names when they are taken again, and browsers keep them for a week
   (`_headers`). The pages name them with a version, such as `?v=2`: raise a picture's version in
   every page when it changes, or returning visitors see the earlier one.
