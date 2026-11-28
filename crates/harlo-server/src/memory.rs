@@ -6,6 +6,27 @@
 //! session from its start. Asked to look everywhere, it does the same in
 //! every project's conversations, which asks the person first.
 //!
+//! A search lists what has every word asked for, best first, and fills a
+//! short list with what has some of them: a decision is seldom put in
+//! the words it is later asked for by. Notes are found the same way, by
+//! whole words, and only the best few are listed.
+//!
+//! With `experimental.recall` on, a session's system prompt carries what
+//! the person said in the earlier sessions of the project that share the
+//! most words with the prompt that began it ([`Server::recall_prompt`]):
+//! a new task reads like an earlier request, and what was settled about
+//! it is in what the person said next. With
+//! `experimental.rankedNotes` on, the notes a prompt has no room for are
+//! chosen by that prompt too, not by age alone. Both are made once for a
+//! session and kept as the list below is, and no model is asked.
+//!
+//! With `experimental.recentSessions` on, a session's system prompt also
+//! lists the project's most recent sessions by title, so the agent knows
+//! what there is to look for. The list is made once for a session and kept
+//! with its notes and date (see `Server::steady_parts`): nothing in it
+//! changes while a provider may hold the conversation, and no model is
+//! asked for it.
+//!
 //! Notes are off until the person turns them on (the `memory` setting).
 //! When on, the turn also gets the `remember` tool, searches find notes
 //! too, and the system prompt lists the notes that hold for the session's
@@ -22,6 +43,7 @@ use harlo_engine::{Message, ascending_id, now};
 
 use crate::server::{Refusal, Server};
 use crate::stats::day;
+use crate::store::Asked;
 
 /// The setting that turns notes on.
 const SETTING: &str = "memory";
@@ -29,8 +51,47 @@ const SETTING: &str = "memory";
 const ON_FROM: &str = "memory/from";
 /// The most messages a search lists.
 const HITS: usize = 20;
+/// How long a list of messages those with only some of the words are
+/// added to. Measured over 48 questions among 2,772 texts: the answer
+/// was in the first five for 45 and seldom further down, and each line
+/// is about 25 tokens.
+const FILLED: usize = 10;
 /// The most sessions a search lists by title: the newest that match.
 const TITLES: usize = 10;
+/// The most notes a search lists. Measured over the same questions among
+/// 240 notes: the best five held the answer as often as every match did,
+/// which was 49 notes a question.
+const NOTES_FOUND: usize = 5;
+/// Words of a message a search shows around what matched.
+const PART: u8 = 16;
+/// The most earlier sessions the system prompt recalls.
+const RECALLED: usize = 2;
+/// How many of the best matching messages are looked through for those.
+const RECALL_LOOKED: usize = 12;
+/// How many things the person said are shown of each: the request that
+/// matched and what they said next, where corrections are.
+const RECALL_SAID: usize = 3;
+/// Characters shown of each: a decision said in a sentence or two,
+/// about 60 tokens. Two sessions are then some 400 tokens at most.
+const RECALL_CHARS: usize = 240;
+/// How many messages after the one that matched are looked through for
+/// what the person said next: a few turns, steps and all.
+const RECALL_AFTER: usize = 60;
+/// The most words of a prompt that earlier sessions and notes are asked
+/// for: the first ones that say something. A prompt with a file pasted in
+/// would otherwise ask for every word of the file.
+const ASKED_WORDS: usize = 24;
+/// How many of those words a message must share to be recalled: one word
+/// in common is chance.
+const SHARED: usize = 2;
+/// How many messages are looked back through for the prompt that began
+/// a turn: it is the newest, or a few notices behind.
+const PROMPT_BACK: usize = 30;
+/// The most sessions the system prompt lists as recent: a screenful of
+/// titles is about 150 tokens, and older ones are found by searching.
+const RECENT: usize = 8;
+/// Characters of a title the list of recent sessions shows.
+const TITLE_CHARS: usize = 80;
 /// How many messages are read from each end of a session read whole.
 ///
 /// A session's start says what was asked and its end what came of it; a
@@ -52,6 +113,73 @@ const NEAR: usize = 12;
 /// Characters of the message read that are shown, and of each beside it.
 const READ_CHARS: usize = 12_000;
 const BESIDE_CHARS: usize = 2_000;
+
+/// Words that say nothing of what a sentence is about: left out of what
+/// earlier sessions and notes are asked for when other words remain.
+const FILLER: &[&str] = &[
+    "a", "about", "after", "all", "also", "an", "and", "any", "are", "as", "at", "be", "been",
+    "but", "by", "can", "could", "did", "do", "does", "for", "from", "had", "has", "have", "how",
+    "i", "if", "in", "into", "is", "it", "its", "just", "let", "like", "make", "me", "my", "need",
+    "no", "not", "now", "of", "on", "one", "or", "our", "out", "please", "s", "should", "so",
+    "some", "t", "that", "the", "their", "them", "then", "there", "these", "they", "this", "to",
+    "up", "us", "use", "want", "was", "we", "were", "what", "when", "where", "which", "while",
+    "who", "why", "will", "with", "would", "you", "your",
+];
+
+/// The words of `text`, in lower case, each once, in the order they come.
+fn words(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        let word = word.to_lowercase();
+        if !out.contains(&word) {
+            out.push(word);
+        }
+    }
+    out
+}
+
+/// The ones of `words` that say what a sentence is about; all of them
+/// when none does.
+fn telling(words: &[String]) -> Vec<String> {
+    let kept: Vec<String> = words
+        .iter()
+        .filter(|w| w.chars().count() > 1 && !FILLER.contains(&w.as_str()))
+        .cloned()
+        .collect();
+    if kept.is_empty() {
+        words.to_vec()
+    } else {
+        kept
+    }
+}
+
+/// What earlier sessions and notes are asked for on behalf of a prompt:
+/// its first words that say something.
+fn asked_by(prompt: &str) -> Vec<String> {
+    let mut words = telling(&words(prompt));
+    words.truncate(ASKED_WORDS);
+    words
+}
+
+/// A note as a search lists it.
+fn found_note(note: &Note) -> String {
+    let state = note
+        .superseded_by
+        .as_deref()
+        .map_or_else(String::new, |by| format!(" (replaced by {by})"));
+    let from = note
+        .source
+        .title
+        .as_deref()
+        .map_or_else(String::new, |t| format!(", kept in \"{t}\""));
+    format!(
+        "- [{}]{state} {}{from} ({}, message {})",
+        note.id, note.text, note.source.session, note.source.message
+    )
+}
 
 /// `message` as a conversation read back shows it, at most `limit`
 /// characters of it; nothing when it says nothing.
@@ -123,16 +251,29 @@ impl Server {
         Ok(self.store.notes(project)?)
     }
 
-    /// Corrects note `id`'s text.
-    pub(crate) fn correct_note(&self, id: &str, text: &str) -> Result<Note, Refusal> {
+    /// Corrects note `id`: its `text`, or whether it is a `standing`
+    /// convention, or both.
+    pub(crate) fn correct_note(
+        &self,
+        id: &str,
+        text: Option<&str>,
+        standing: Option<bool>,
+    ) -> Result<Note, Refusal> {
         let mut note = self
             .store
             .note(id)?
             .ok_or_else(|| Refusal::NotFound(format!("No note {id}.")))?;
-        if text.trim().is_empty() {
-            return Err(Refusal::Bad("A note needs text.".to_owned()));
+        match text.map(str::trim) {
+            Some("") => return Err(Refusal::Bad("A note needs text.".to_owned())),
+            Some(text) => text.clone_into(&mut note.text),
+            None if standing.is_none() => {
+                return Err(Refusal::Bad("Say what to change.".to_owned()));
+            }
+            None => {}
         }
-        text.trim().clone_into(&mut note.text);
+        if let Some(standing) = standing {
+            note.standing = standing;
+        }
         self.store.put_note(&note)?;
         self.refresh_prompts();
         Ok(note)
@@ -149,26 +290,214 @@ impl Server {
     }
 
     /// The memory for a turn of `session`: search of earlier sessions,
-    /// and notes when they're on.
-    pub(crate) fn memory_for(self: &Arc<Self>, session: &crate::store::Session) -> Arc<dyn Memory> {
+    /// and notes when they're on. With `standing`, a note it keeps can be
+    /// marked as a standing convention.
+    pub(crate) fn memory_for(
+        self: &Arc<Self>,
+        session: &crate::store::Session,
+        standing: bool,
+    ) -> Arc<dyn Memory> {
         Arc::new(SessionMemory {
             server: Arc::clone(self),
             session: session.id.clone(),
             project: session.project_id.clone(),
             title: session.title.clone(),
             notes: self.memory_on(),
+            standing,
         })
     }
 
+    /// What the person last asked of session `id`: the prompt its turn
+    /// began with. Empty when there is none to read.
+    pub(crate) fn asked_of(&self, id: &str) -> String {
+        let newest = self.store.message_page(id, true, None, PROMPT_BACK);
+        newest
+            .map(|(page, _)| page)
+            .unwrap_or_default()
+            .into_iter()
+            .find_map(|m| match m {
+                Message::User { text, .. } => Some(text),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// What the person said in session `session` at message `matched`
+    /// and after: the request that message belongs to, then what they
+    /// said next, each cut short.
+    fn said_from(&self, session: &str, matched: &str) -> Vec<String> {
+        let page = |newest_first: bool, limit: usize| {
+            self.store
+                .message_page(session, newest_first, Some(matched), limit)
+                .map(|(page, _)| page)
+                .unwrap_or_default()
+        };
+        let person = |message: Message| match message {
+            Message::User { text, .. } if !text.trim().is_empty() => Some(text),
+            _ => None,
+        };
+        // The request: the message itself, or the one it answers.
+        let own = self.store.message(matched).ok().flatten();
+        let request = own
+            .and_then(|(_, message)| person(message))
+            .or_else(|| page(true, NEAR).into_iter().find_map(person));
+        request
+            .into_iter()
+            .chain(page(false, RECALL_AFTER).into_iter().filter_map(person))
+            .take(RECALL_SAID)
+            .map(|text| {
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut shown: String = text.chars().take(RECALL_CHARS).collect();
+                if shown.len() < text.len() {
+                    shown.push('…');
+                }
+                shown
+            })
+            .collect()
+    }
+
+    /// The system prompt's section of what the person said in the earlier
+    /// sessions of `asking`'s project that bear on `prompt`, the prompt
+    /// its turn began with: nothing when none does, or for a subagent,
+    /// whose work was handed to it whole.
+    ///
+    /// The project's messages are asked for the prompt's first words that
+    /// say something, any of them. The sessions of the best matches that
+    /// share at least two words with it are the ones recalled, and of
+    /// each, what the person said from the match on: a task reads like
+    /// an earlier request, and what was settled is what they said next.
+    /// Never the asking session's own, nor another project's.
+    pub(crate) fn recall_prompt(&self, asking: &crate::store::Session, prompt: &str) -> String {
+        if asking.parent_id.is_some() {
+            return String::new();
+        }
+        let some = asked_by(prompt);
+        if some.len() < SHARED {
+            return String::new();
+        }
+        let asked = Asked {
+            every: &[],
+            some: &some,
+            limit: RECALL_LOOKED,
+            fill: RECALL_LOOKED,
+            part: PART,
+        };
+        let hits = self
+            .store
+            .search(Some(&asking.project_id), Some(&asking.id), &asked)
+            .unwrap_or_default();
+        let mut sessions: Vec<&crate::store::Hit> = Vec::new();
+        for hit in hits.iter().filter(|hit| hit.shared >= SHARED) {
+            if !sessions.iter().any(|first| first.session == hit.session) {
+                sessions.push(hit);
+            }
+        }
+        let mut out = String::new();
+        for hit in sessions.into_iter().take(RECALLED) {
+            let said = self.said_from(&hit.session, &hit.message);
+            if said.is_empty() {
+                continue;
+            }
+            let _ = writeln!(
+                out,
+                "Session \"{}\" ({}):",
+                hit.title.as_deref().unwrap_or("untitled"),
+                hit.session
+            );
+            for text in said {
+                let _ = writeln!(out, "- {text}");
+            }
+        }
+        if out.is_empty() {
+            return out;
+        }
+        format!(
+            "What the person said in this project's earlier sessions that share the most words \
+             with their request now. It may not bear on the task; where it does, follow what \
+             was settled. search_sessions reads a session whole by its `session`:\n{out}"
+        )
+    }
+
+    /// The system prompt's list of the recent sessions of `asking`'s
+    /// project, newest first: nothing when there are none, or for a
+    /// subagent, whose work was handed to it whole.
+    ///
+    /// Listed are the project's own sessions that have a title and aren't
+    /// archived, never `asking` itself nor a subagent's: each with its ID,
+    /// which `search_sessions` reads it by, and the day it was last active.
+    ///
+    /// The words above the list ask for a session to be read only when
+    /// the person points at earlier work. Asking for every session whose
+    /// title bears on the task was measured too: decisions the prompt
+    /// didn't mention were then followed, and a small task that needed
+    /// none of them took twice the prompt tokens.
+    pub(crate) fn recent_prompt(&self, asking: &crate::store::Session) -> String {
+        if asking.parent_id.is_some() {
+            return String::new();
+        }
+        let sessions = self.store.sessions().unwrap_or_default();
+        let lines: Vec<String> = sessions
+            .iter()
+            .filter(|s| {
+                s.id != asking.id
+                    && s.project_id == asking.project_id
+                    && s.parent_id.is_none()
+                    && s.time.archived.is_none()
+            })
+            .filter_map(|s| {
+                let title = s
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())?;
+                let mut shown: String = title.chars().take(TITLE_CHARS).collect();
+                if shown.len() < title.len() {
+                    shown.push('…');
+                }
+                Some(format!(
+                    "- \"{shown}\" ({}), {}\n",
+                    s.id,
+                    day(s.time.updated)
+                ))
+            })
+            .take(RECENT)
+            .collect();
+        if lines.is_empty() {
+            return String::new();
+        }
+        let mut out = String::from(
+            "This project's recent sessions, newest first, with the day each was last active. \
+             They aren't part of this conversation. When the person refers to earlier work or \
+             the task goes on from one of them, read it with search_sessions (its `session`), \
+             or search for older ones; otherwise leave them unread:\n",
+        );
+        out.extend(lines);
+        out
+    }
+
     /// The system prompt's notes section for `project`, when notes are on.
-    pub(crate) fn notes_prompt(&self, project: &str) -> String {
+    ///
+    /// With a `prompt` to choose by, the notes the section has no room
+    /// for are chosen for it (see [`harlo_engine::memory::render_chosen`]);
+    /// with none, the newest are shown.
+    pub(crate) fn notes_prompt(&self, project: &str, prompt: Option<&str>) -> String {
         if !self.memory_on() {
             return String::new();
         }
-        self.store
-            .notes(Some(project))
-            .map(|notes| harlo_engine::memory::render(&notes))
+        let Ok(notes) = self.store.notes(Some(project)) else {
+            return String::new();
+        };
+        let Some(prompt) = prompt else {
+            return harlo_engine::memory::render(&notes);
+        };
+        let matching: Vec<String> = self
+            .store
+            .find_notes(Some(project), &[], &asked_by(prompt), notes.len())
             .unwrap_or_default()
+            .into_iter()
+            .map(|note| note.id)
+            .collect();
+        harlo_engine::memory::render_chosen(&notes, &matching)
     }
 }
 
@@ -181,11 +510,17 @@ pub(crate) struct SessionMemory {
     title: Option<String>,
     /// Whether notes are on.
     notes: bool,
+    /// Whether a note kept can be marked as a standing convention.
+    standing: bool,
 }
 
 impl Memory for SessionMemory {
     fn notes(&self) -> bool {
         self.notes
+    }
+
+    fn standing(&self) -> bool {
+        self.standing
     }
 
     fn look(&self, lookup: &Lookup) -> Result<String, String> {
@@ -224,6 +559,7 @@ impl Memory for SessionMemory {
             },
             created: now(),
             superseded_by: None,
+            standing: draft.standing,
         };
         store.put_note(&note).map_err(|e| e.to_string())?;
         if let Some(mut old) = replaced {
@@ -253,101 +589,106 @@ impl SessionMemory {
         }
     }
 
-    /// The sessions whose titles have every word of `words`, newest
-    /// first: this project's, or every project's; never the asking one,
-    /// nor a subagent's.
-    fn titled(&self, words: &[String], everywhere: bool) -> Result<Vec<String>, String> {
+    /// The sessions found by their titles, as lines: those whose title
+    /// has every word of `every`, newest first, then those whose title
+    /// has a word that begins with one of `some`, the ones with the most
+    /// of them first; this project's, or every project's; never the
+    /// asking one, nor a subagent's.
+    ///
+    /// Returns the lines and how many of them have every word.
+    fn titled(
+        &self,
+        every: &[String],
+        some: &[String],
+        everywhere: bool,
+    ) -> Result<(Vec<String>, usize), String> {
         let mut sessions = self.server.store.sessions().map_err(|e| e.to_string())?;
         sessions.retain(|s| {
-            let title = s.title.as_deref().unwrap_or_default().to_lowercase();
             s.id != self.session
                 && s.parent_id.is_none()
                 && (everywhere || s.project_id == self.project)
-                && words.iter().all(|w| title.contains(w.as_str()))
+                && s.title.as_deref().is_some_and(|t| !t.trim().is_empty())
         });
         sessions.sort_by_key(|s| std::cmp::Reverse(s.time.updated));
-        Ok(sessions
-            .iter()
-            .take(TITLES)
+        let title =
+            |s: &crate::store::Session| s.title.as_deref().unwrap_or_default().to_lowercase();
+        let (whole, rest): (Vec<_>, Vec<_>) = sessions.iter().partition(|s| {
+            let title = title(s);
+            every.iter().all(|w| title.contains(w.as_str()))
+        });
+        // Of the rest, how many of the words begin a word of the title.
+        let mut partly: Vec<(usize, &crate::store::Session)> = rest
+            .into_iter()
             .map(|s| {
-                let folder = if everywhere {
-                    format!(", folder {}", s.location.directory)
-                } else {
-                    String::new()
-                };
-                format!(
-                    "- \"{}\" ({}){folder}, last active {}",
-                    s.title.as_deref().unwrap_or("untitled"),
-                    s.id,
-                    day(s.time.updated)
-                )
+                let named = words(&title(s));
+                let shared = some
+                    .iter()
+                    .filter(|w| named.iter().any(|n| n.starts_with(w.as_str())))
+                    .count();
+                (shared, s)
             })
-            .collect())
+            .filter(|(shared, _)| *shared > 0)
+            .collect();
+        // (A stable sort: the newest first among those with as many.)
+        partly.sort_by_key(|(shared, _)| std::cmp::Reverse(*shared));
+        let exact = whole.len().min(TITLES);
+        Ok((
+            whole
+                .into_iter()
+                .chain(partly.into_iter().map(|(_, s)| s))
+                .take(TITLES)
+                .map(|s| {
+                    let folder = if everywhere {
+                        format!(", folder {}", s.location.directory)
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "- \"{}\" ({}){folder}, last active {}",
+                        s.title.as_deref().unwrap_or("untitled"),
+                        s.id,
+                        day(s.time.updated)
+                    )
+                })
+                .collect(),
+            exact,
+        ))
     }
 
-    fn search(&self, query: &str, everywhere: bool) -> Result<String, String> {
-        let words: Vec<String> = query
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect();
-        if words.is_empty() {
-            return Err("search_sessions needs words to look for.".to_owned());
+    /// The notes a search for `every` word lists, or for `some` of them:
+    /// the best few, those that still hold before replaced ones.
+    fn noted(&self, every: &[String], some: &[String]) -> Result<String, String> {
+        if !self.notes {
+            return Ok(String::new());
         }
-        let store = &self.server.store;
-        let mut out = String::new();
-        let notes = if self.notes {
-            store
-                .notes(Some(&self.project))
-                .map_err(|e| e.to_string())?
-        } else {
-            Vec::new()
-        };
-        let matching: Vec<&Note> = notes
-            .iter()
-            .filter(|n| {
-                let text = n.text.to_lowercase();
-                words.iter().any(|w| text.contains(w.as_str()))
-            })
-            .collect();
-        if !matching.is_empty() {
-            out.push_str("Notes:\n");
-            for n in matching {
-                let state = n
-                    .superseded_by
-                    .as_deref()
-                    .map_or_else(String::new, |by| format!(" (replaced by {by})"));
-                let from = n
-                    .source
-                    .title
-                    .as_deref()
-                    .map_or_else(String::new, |t| format!(", kept in \"{t}\""));
-                let _ = writeln!(
-                    out,
-                    "- [{}]{state} {}{from} ({}, message {})",
-                    n.id, n.text, n.source.session, n.source.message
-                );
-            }
-        }
-        let titled = self.titled(&words, everywhere)?;
-        if !titled.is_empty() {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str("Sessions by title:\n");
-            for line in titled {
-                let _ = writeln!(out, "{line}");
-            }
-        }
-        let project = (!everywhere).then_some(self.project.as_str());
-        // (Not the asking session's own messages: the question just
-        // asked has the very words, and the model has it already.)
-        let hits = store
-            .search(project, Some(&self.session), &words, HITS)
+        // (One more than is listed, to say when there are more.)
+        let mut found = self
+            .server
+            .store
+            .find_notes(Some(&self.project), every, some, NOTES_FOUND + 1)
             .map_err(|e| e.to_string())?;
-        // Grouped by session, in the order sessions first match.
+        if found.is_empty() {
+            return Ok(String::new());
+        }
+        let more = found.len() > NOTES_FOUND;
+        found.truncate(NOTES_FOUND);
+        // (A stable sort: the best first among those that hold.)
+        found.sort_by_key(|n| n.superseded_by.is_some());
+        let mut out = String::from("Notes:\n");
+        for note in &found {
+            let _ = writeln!(out, "{}", found_note(note));
+        }
+        if more {
+            out.push_str("(More notes match less well. Other words find them.)\n");
+        }
+        Ok(out)
+    }
+
+    /// The messages a search found, as lines under their sessions, in
+    /// the order sessions first match.
+    fn conversations(hits: &[&crate::store::Hit], everywhere: bool) -> String {
         let mut sessions: Vec<(&crate::store::Hit, Vec<String>)> = Vec::new();
-        for hit in &hits {
+        for hit in hits {
             let line = format!("  {}: {}", hit.message, hit.snippet.replace('\n', " "));
             match sessions
                 .iter_mut()
@@ -357,31 +698,76 @@ impl SessionMemory {
                 None => sessions.push((hit, vec![line])),
             }
         }
-        if !sessions.is_empty() {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str("Conversations:\n");
-            for (first, lines) in sessions {
-                let folder = match (&first.directory, everywhere) {
-                    (Some(directory), true) => format!(", folder {directory}"),
-                    _ => String::new(),
-                };
-                let _ = writeln!(
-                    out,
-                    "Session \"{}\" ({}){folder}:",
-                    first.title.as_deref().unwrap_or("untitled"),
-                    first.session
-                );
-                for line in lines {
-                    let _ = writeln!(out, "{line}");
-                }
+        let mut out = String::new();
+        for (first, lines) in sessions {
+            let folder = match (&first.directory, everywhere) {
+                (Some(directory), true) => format!(", folder {directory}"),
+                _ => String::new(),
+            };
+            let _ = writeln!(
+                out,
+                "Session \"{}\" ({}){folder}:",
+                first.title.as_deref().unwrap_or("untitled"),
+                first.session
+            );
+            for line in lines {
+                let _ = writeln!(out, "{line}");
             }
         }
-        if out.is_empty() {
+        out
+    }
+
+    fn search(&self, query: &str, everywhere: bool) -> Result<String, String> {
+        let every = words(query);
+        if every.is_empty() {
+            return Err("search_sessions needs words to look for.".to_owned());
+        }
+        let some = telling(&every);
+        let store = &self.server.store;
+        let mut sections: Vec<String> = Vec::new();
+        sections.push(self.noted(&every, &some)?);
+        let (titled, exact) = self.titled(&every, &some, everywhere)?;
+        for (head, lines) in [
+            ("Sessions by title:", &titled[..exact]),
+            (
+                "Sessions with some of the words in their title:",
+                &titled[exact..],
+            ),
+        ] {
+            if !lines.is_empty() {
+                sections.push(format!("{head}\n{}\n", lines.join("\n")));
+            }
+        }
+        let project = (!everywhere).then_some(self.project.as_str());
+        let asked = Asked {
+            every: &every,
+            some: &some,
+            limit: HITS,
+            fill: FILLED,
+            part: PART,
+        };
+        // (Not the asking session's own messages: the question just
+        // asked has the very words, and the model has it already.)
+        let hits = store
+            .search(project, Some(&self.session), &asked)
+            .map_err(|e| e.to_string())?;
+        let (whole, partly): (Vec<_>, Vec<_>) = hits.iter().partition(|hit| hit.every);
+        for (head, hits) in [
+            ("Conversations:", whole),
+            ("Conversations with some of the words:", partly),
+        ] {
+            if !hits.is_empty() {
+                sections.push(format!(
+                    "{head}\n{}",
+                    Self::conversations(&hits, everywhere)
+                ));
+            }
+        }
+        sections.retain(|section| !section.is_empty());
+        if sections.is_empty() {
             return Ok("Nothing found.".to_owned());
         }
-        Ok(out.trim_end().to_owned())
+        Ok(sections.join("\n").trim_end().to_owned())
     }
 
     fn read(&self, message: &str, everywhere: bool) -> Result<String, String> {

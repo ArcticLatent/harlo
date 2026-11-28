@@ -387,7 +387,10 @@ fn all(turn: &Turn) -> Vec<Value> {
         definitions.push(crate::skills::definition(&offered));
     }
     if let Some(memory) = &turn.memory {
-        definitions.extend(crate::memory::definitions(memory.notes()));
+        definitions.extend(crate::memory::definitions(
+            memory.notes(),
+            memory.standing(),
+        ));
     }
     definitions.extend(crate::web::definitions(turn.search.is_some()));
     if let Some(catalog) = &turn.code {

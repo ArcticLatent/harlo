@@ -7,6 +7,11 @@
 //! `search_sessions`; the notes that still hold are in every session's
 //! system prompt, each with its ID so the agent can cite it.
 //!
+//! The prompt has room for about fifty notes. Past that the newest are
+//! shown ([`render`]), or, where the caller asks for it, a choice made
+//! for the task at hand ([`render_chosen`]): the notes marked as standing
+//! conventions, the newest, and those whose words the task shares.
+//!
 //! Where notes live is the caller's business: it implements [`Memory`].
 
 // Rust guideline compliant 2026-10-09
@@ -72,6 +77,10 @@ pub struct Note {
         skip_serializing_if = "Option::is_none"
     )]
     pub superseded_by: Option<String>,
+    /// Whether it is a standing convention: one that every task in its
+    /// scope has to follow, whatever the task is about.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub standing: bool,
 }
 
 /// A note the agent asks to keep.
@@ -83,6 +92,8 @@ pub struct Draft {
     pub scope: Scope,
     /// The note it replaces, if it replaces one.
     pub replaces: Option<String>,
+    /// Whether it is a standing convention (see [`Note::standing`]).
+    pub standing: bool,
 }
 
 /// What `search_sessions` is asked to find.
@@ -132,6 +143,13 @@ pub trait Memory: Send + Sync + std::fmt::Debug {
     /// search finds conversations only.
     fn notes(&self) -> bool;
 
+    /// Whether `remember` may mark a note as a standing convention: only
+    /// where notes are chosen for the prompt, which is what the mark is
+    /// read by.
+    fn standing(&self) -> bool {
+        false
+    }
+
     /// Keeps `draft`, kept by step `message`; returns the note.
     ///
     /// # Errors
@@ -153,9 +171,10 @@ pub trait Memory: Send + Sync + std::fmt::Debug {
 }
 
 /// The memory tools' definitions, as a model is told about them:
-/// `search_sessions`, and with `notes` kept, `remember`.
+/// `search_sessions`, and with `notes` kept, `remember`, which with
+/// `standing` can mark a note as a standing convention.
 #[must_use]
-pub fn definitions(notes: bool) -> Vec<Value> {
+pub fn definitions(notes: bool, standing: bool) -> Vec<Value> {
     let searched = if notes {
         "earlier conversations and notes, including replaced notes,"
     } else {
@@ -174,18 +193,22 @@ pub fn definitions(notes: bool) -> Vec<Value> {
     if !notes {
         return vec![search];
     }
-    vec![
-        json!({
-            "name": "remember",
-            "description": "Keeps a decision for later sessions: what was decided and why, in a sentence or two. Project notes reach every session of this project, in any worktree; user notes reach all of the person's sessions. Keep only decisions the person made or agreed to. To change a decision, keep the new one with `replaces` set to the old note's ID.",
-            "parameters": { "type": "object", "properties": {
-                "text": { "type": "string", "description": "The decision and its reason." },
-                "scope": { "type": "string", "enum": ["project", "user"], "description": "Default: project." },
-                "replaces": { "type": "string", "description": "The ID of the note this one replaces." }
-            }, "required": ["text"] }
-        }),
-        search,
-    ]
+    let mut remember = json!({
+        "name": "remember",
+        "description": "Keeps a decision for later sessions: what was decided and why, in a sentence or two. Project notes reach every session of this project, in any worktree; user notes reach all of the person's sessions. Keep only decisions the person made or agreed to. To change a decision, keep the new one with `replaces` set to the old note's ID.",
+        "parameters": { "type": "object", "properties": {
+            "text": { "type": "string", "description": "The decision and its reason." },
+            "scope": { "type": "string", "enum": ["project", "user"], "description": "Default: project." },
+            "replaces": { "type": "string", "description": "The ID of the note this one replaces." }
+        }, "required": ["text"] }
+    });
+    if standing {
+        remember["parameters"]["properties"]["standing"] = json!({
+            "type": "boolean",
+            "description": "True for a convention every task here must follow, whatever it is about."
+        });
+    }
+    vec![remember, search]
 }
 
 /// How the request to propose notes begins.
@@ -274,6 +297,44 @@ pub const NOTE_CHARS: usize = 1_000;
 /// paid on every request. The newest notes come first to that.
 const NOTES_BYTES: usize = 8 * 1024;
 
+/// Of that room, what notes marked as standing conventions may take
+/// when notes are chosen for a task: three eighths, about twenty notes.
+/// More of them than that and the newest are the ones shown.
+const STANDING_BYTES: usize = NOTES_BYTES * 3 / 8;
+
+/// And what the newest notes take whatever the task is about: a quarter,
+/// about ten notes. What was settled last is the likeliest to bear on
+/// what is done next, in words the task needn't share.
+const NEWEST_BYTES: usize = NOTES_BYTES / 4;
+
+/// A note's line in the system prompt.
+fn line(note: &Note) -> String {
+    let from = note
+        .source
+        .title
+        .as_deref()
+        .map_or_else(String::new, |t| format!(", from \"{t}\""));
+    let mut text: String = note.text.chars().take(NOTE_CHARS).collect();
+    if text.len() < note.text.len() {
+        text.push('…');
+    }
+    format!(
+        "- [{}] ({} note{from}) {text}\n",
+        note.id,
+        note.scope.as_str()
+    )
+}
+
+/// How the notes section begins.
+///
+/// It says the notes need no looking up. An earlier wording ended with
+/// "use `search_sessions` to see why one was kept", and sessions then searched for
+/// the notes they had just been shown: two searches a task where this
+/// wording had none (`tools/bench/memory-lifecycle.py`, 2026-11-28).
+const NOTES_HEAD: &str = "Notes kept from earlier sessions. Follow them as written unless the person says otherwise, \
+     and cite a note by its ID when you rely on it. They need no looking up; search_sessions shows why one was kept, \
+     for when a note leaves you unsure what it asks:\n";
+
 /// The system prompt's section for `notes` (those still holding), or
 /// nothing when there are none.
 ///
@@ -288,20 +349,7 @@ pub fn render(notes: &[Note]) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut size = 0;
     for note in holding.iter().rev() {
-        let from = note
-            .source
-            .title
-            .as_deref()
-            .map_or_else(String::new, |t| format!(", from \"{t}\""));
-        let mut text: String = note.text.chars().take(NOTE_CHARS).collect();
-        if text.len() < note.text.len() {
-            text.push('…');
-        }
-        let line = format!(
-            "- [{}] ({} note{from}) {text}\n",
-            note.id,
-            note.scope.as_str()
-        );
+        let line = line(note);
         // (The newest note is shown whatever its size.)
         if !lines.is_empty() && size + line.len() > NOTES_BYTES {
             break;
@@ -309,10 +357,7 @@ pub fn render(notes: &[Note]) -> String {
         size += line.len();
         lines.push(line);
     }
-    let mut out = String::from(
-        "Notes kept from earlier sessions. Follow them unless the person says otherwise, cite a \
-         note by its ID when you rely on it, and use search_sessions to see why one was kept:\n",
-    );
+    let mut out = String::from(NOTES_HEAD);
     out.extend(lines.iter().rev().map(String::as_str));
     let left_out = holding.len() - lines.len();
     if left_out > 0 {
@@ -321,6 +366,73 @@ pub fn render(notes: &[Note]) -> String {
             "({left_out} older notes aren't shown here; search_sessions finds them.)"
         );
     }
+    out
+}
+
+/// The system prompt's section for `notes`, chosen for a task when they
+/// are more than the prompt has room for.
+///
+/// `notes` come oldest first, and `matching` names those whose words the
+/// task shares, the best match first. Notes that all fit are shown as
+/// [`render`] shows them. Of more, three kinds are shown, each newest or
+/// best first until its share of the room is used:
+///
+/// 1. those marked as standing conventions, which hold whatever the task
+///    is about and seldom share its words;
+/// 2. the newest;
+/// 3. the best matches, which get what room is left; when they are few,
+///    the newest get the rest.
+///
+/// They are listed in the order they were kept, and the section says how
+/// many others there are.
+#[must_use]
+pub fn render_chosen(notes: &[Note], matching: &[String]) -> String {
+    let holding: Vec<&Note> = notes.iter().filter(|n| n.superseded_by.is_none()).collect();
+    let lines: Vec<String> = holding.iter().map(|n| line(n)).collect();
+    if lines.iter().map(String::len).sum::<usize>() <= NOTES_BYTES {
+        return render(notes);
+    }
+    let mut shown = vec![false; holding.len()];
+    let mut size = 0;
+    // Takes the notes of `order` that are still out, while `room` lasts
+    // for the kind and the section's lasts for all.
+    let mut take = |order: &mut dyn Iterator<Item = usize>, room: usize| {
+        let mut used = 0;
+        for at in order {
+            if shown[at] {
+                continue;
+            }
+            let length = lines[at].len();
+            // (The first note is shown whatever its size.)
+            if size > 0 && (used + length > room || size + length > NOTES_BYTES) {
+                break;
+            }
+            shown[at] = true;
+            used += length;
+            size += length;
+        }
+    };
+    let newest = || (0..holding.len()).rev();
+    take(
+        &mut newest().filter(|&at| holding[at].standing),
+        STANDING_BYTES,
+    );
+    take(&mut newest(), NEWEST_BYTES);
+    let place = |id: &String| holding.iter().position(|n| n.id == *id);
+    take(&mut matching.iter().filter_map(place), NOTES_BYTES);
+    take(&mut newest(), NOTES_BYTES);
+    let mut out = String::from(NOTES_HEAD);
+    out.extend(
+        lines
+            .iter()
+            .zip(&shown)
+            .filter_map(|(line, shown)| shown.then_some(line.as_str())),
+    );
+    let left_out = shown.iter().filter(|shown| !**shown).count();
+    let _ = writeln!(
+        out,
+        "({left_out} other notes aren't shown here; search_sessions finds them.)"
+    );
     out
 }
 
@@ -341,7 +453,63 @@ mod tests {
             },
             created: 1,
             superseded_by: superseded_by.map(str::to_owned),
+            standing: false,
         }
+    }
+
+    #[test]
+    fn notes_past_the_prompts_room_are_chosen_for_the_task() {
+        // Few notes: all of them, as ever, whatever matches.
+        let few = [note("not_1", "Use SQLite.", None)];
+        assert_eq!(render_chosen(&few, &[]), render(&few));
+
+        // A hundred, each about a fortieth of the room.
+        let mut many: Vec<Note> = (0..100)
+            .map(|n| note(&format!("not_{n:03}"), &"decided. ".repeat(20), None))
+            .collect();
+        many[2].standing = true;
+        many[4].standing = true;
+        // (A replaced note is never shown, standing or not.)
+        many[6].standing = true;
+        many[6].superseded_by = Some("not_050".into());
+        let matching = ["not_010".to_owned(), "not_020".to_owned()];
+        let text = render_chosen(&many, &matching);
+        assert!(text.len() < NOTES_BYTES + 400, "{}", text.len());
+        let has = |id: &str| text.contains(&format!("[{id}]"));
+        // The standing conventions, old as they are; the newest; and the
+        // ones the task's words match.
+        assert!(
+            has("not_002") && has("not_004") && !has("not_006"),
+            "{text}"
+        );
+        assert!(has("not_099") && has("not_098"), "{text}");
+        assert!(has("not_010") && has("not_020"), "{text}");
+        // What room is left goes to the newest, and the oldest stay out.
+        assert!(!has("not_000") && !has("not_011"), "{text}");
+        let shown = text.matches("- [not_").count();
+        assert!(shown > 30, "{shown} shown");
+        assert!(
+            text.ends_with(&format!(
+                "({} other notes aren't shown here; search_sessions finds them.)\n",
+                99 - shown
+            )),
+            "{text}"
+        );
+        // In the order they were kept.
+        let at = |id: &str| text.find(&format!("[{id}]"));
+        assert!(at("not_002") < at("not_010") && at("not_010") < at("not_099"));
+
+        // More standing conventions than their share: the newest of them,
+        // and the task's matches still get in.
+        for note in &mut many {
+            note.standing = true;
+        }
+        let text = render_chosen(&many, &matching);
+        let has = |id: &str| text.contains(&format!("[{id}]"));
+        assert!(has("not_099") && has("not_010") && has("not_020"), "{text}");
+        assert!(!has("not_000"), "{text}");
+        // The same notes and matches give the same section, to the letter.
+        assert_eq!(text, render_chosen(&many, &matching));
     }
 
     #[test]

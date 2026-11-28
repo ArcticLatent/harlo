@@ -264,7 +264,7 @@ pub enum Setting {
 
 impl Setting {
     /// Every setting, in the order the UI numbers them.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 27] = [
         Self::ReopenTabs,
         Self::Glass,
         Self::StartAtLogin,
@@ -289,6 +289,9 @@ impl Setting {
         Self::Experiment(Experiment::Outline),
         Self::Experiment(Experiment::ScriptTools),
         Self::Experiment(Experiment::CachedInstructions),
+        Self::Experiment(Experiment::RecentSessions),
+        Self::Experiment(Experiment::Recall),
+        Self::Experiment(Experiment::RankedNotes),
     ];
 }
 

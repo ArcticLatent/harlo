@@ -1517,10 +1517,14 @@ async fn notes(State(server): Shared, Query(q): Params) -> Answer {
     ok(json!({ "data": notes }))
 }
 
-/// A note's corrected text.
+/// What to change of a note: its text, or whether it is a standing
+/// convention.
 #[derive(Debug, serde::Deserialize)]
 struct Correction {
-    text: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    standing: Option<bool>,
 }
 
 async fn correct_note(
@@ -1528,7 +1532,7 @@ async fn correct_note(
     Path(id): Path<String>,
     axum::Json(c): axum::Json<Correction>,
 ) -> Answer {
-    let note = server.correct_note(&id, &c.text)?;
+    let note = server.correct_note(&id, c.text.as_deref(), c.standing)?;
     ok(json!({ "data": note }))
 }
 

@@ -396,6 +396,498 @@ async fn earlier_sessions_are_found_and_read_with_notes_off() {
     assert!(!offered.contains("\"remember\""), "{offered}");
 }
 
+/// A session in `folder` that said something and is titled `title`.
+async fn earlier(client: &Client, folder: &str, title: &str) -> harlo_client::Session {
+    let session = client.create_session(folder).await.expect("session");
+    turn(client, &session.id, &format!("say About {title}.")).await;
+    client.set_title(&session.id, title).await.expect("titled");
+    session
+}
+
+/// How many requests the scripted model has had, of every kind.
+fn requests(sandbox: &Sandbox) -> usize {
+    std::fs::read_to_string(sandbox.dir.path().join("model.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_is_told_the_projects_recent_sessions_when_asked_to() {
+    const LIST: &str = "This project's recent sessions";
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let here = sandbox.project().to_str().expect("utf-8").to_owned();
+    let other = sandbox.dir.path().join("other-project");
+    std::fs::create_dir_all(&other).expect("the other project");
+    let storage = earlier(&client, &here, "Storage layout").await;
+    let login = earlier(&client, &here, "Login page").await;
+    let gone = earlier(&client, &here, "Thrown away").await;
+    client.set_archived(&gone.id, true).await.expect("archived");
+    let elsewhere = earlier(&client, other.to_str().expect("utf-8"), "Elsewhere").await;
+
+    // Off unless turned on.
+    let plain = earlier(&client, &here, "Plain").await;
+    assert!(!system_prompt_for(&sandbox, "say About Plain.").contains(LIST));
+
+    turn_on(&sandbox, &["recentSessions"]);
+
+    // Turned on: this project's titled sessions, newest first, each with
+    // the ID it is read by; not its own, an archived one or another
+    // project's.
+    let before = requests(&sandbox);
+    let b = client.create_session(&here).await.expect("B");
+    turn(&client, &b.id, "say First here.").await;
+    let began = system_prompt_for(&sandbox, "say First here.");
+    let at = |id: &str| began.find(&format!("({id})"));
+    let places = [at(&plain.id), at(&login.id), at(&storage.id)];
+    assert!(began.contains(LIST), "{began}");
+    assert!(places.iter().all(Option::is_some), "{began}");
+    assert!(places.is_sorted(), "newest first: {began}");
+    assert!(began.contains("\"Login page\""), "{began}");
+    for left_out in [&gone.id, &elsewhere.id, &b.id] {
+        assert!(!began.contains(left_out.as_str()), "{began}");
+    }
+
+    // A session made since doesn't reach it: it goes on with the prompt it
+    // began with, to the letter, as a provider's cache needs.
+    let c = earlier(&client, &here, "Made since").await;
+    turn(&client, &b.id, "say Second here.").await;
+    assert_eq!(system_prompt_for(&sandbox, "say Second here."), began);
+    // And no model was asked for the list: B's two steps and its title,
+    // C's step and its title.
+    let asked = requests(&sandbox) - before;
+    assert!((3..=5).contains(&asked), "{asked} requests");
+
+    // The session made since is told of B; a subagent is told of none.
+    let call = r#"{"agent":"explore","description":"Find the file","prompt":"say Found a.txt."}"#;
+    turn(
+        &client,
+        &c.id,
+        &format!("tool subagent {call} ;; say Parent done."),
+    )
+    .await;
+    let parents = system_prompt_for(&sandbox, "tool subagent");
+    assert!(parents.contains(&format!("({})", b.id)), "{parents}");
+    let subagents: Vec<String> = support::turn_requests(sandbox.dir.path())
+        .into_iter()
+        .filter(|r| {
+            r["messages"]
+                .to_string()
+                .contains(harlo_engine::subagent::PREAMBLE)
+        })
+        .filter_map(|r| r["messages"][0]["content"].as_str().map(str::to_owned))
+        .collect();
+    assert!(!subagents.is_empty(), "the subagent asked its model");
+    assert!(subagents.iter().all(|system| !system.contains(LIST)));
+}
+
+/// Turns `experiments` on in the sandbox's configuration.
+fn turn_on(sandbox: &Sandbox, experiments: &[&str]) {
+    let path = sandbox.dir.path().join("config/harlo/harlo.json");
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("config")).expect("JSON");
+    for experiment in experiments {
+        config["experimental"][experiment] = true.into();
+    }
+    std::fs::write(&path, config.to_string()).expect("config");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_lists_what_has_some_of_the_words_after_what_has_them_all() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let here = sandbox.project().to_str().expect("utf-8").to_owned();
+    let other = sandbox.dir.path().join("other-project");
+    std::fs::create_dir_all(&other).expect("the other project");
+    let a = client.create_session(&here).await.expect("A");
+    turn(&client, &a.id, "say The cache goes in SQLite.").await;
+    turn(&client, &a.id, "say And the queue goes in Postgres.").await;
+    client
+        .set_title(&a.id, "Storage layout")
+        .await
+        .expect("titled");
+    let login = earlier(&client, &here, "Login page").await;
+    let elsewhere = client
+        .create_session(other.to_str().expect("utf-8"))
+        .await
+        .expect("elsewhere");
+    turn(&client, &elsewhere.id, "say Their cache is Redis.").await;
+    client
+        .set_title(&elsewhere.id, "Storage elsewhere")
+        .await
+        .expect("titled");
+
+    let b = client.create_session(&here).await.expect("B");
+    let found = |query: &'static str| {
+        let (client, sandbox, b) = (&client, &sandbox, &b);
+        async move {
+            let script = format!(r#"tool search_sessions {{"query":"{query}"}} ;; say Found."#);
+            turn(client, &b.id, &script).await;
+            tool_outputs(sandbox, &b.id).await.pop().expect("an output")
+        }
+    };
+
+    // No message has all three words: the ones with some of them are
+    // listed, and said to be that. Never another project's.
+    let some = found("cache postgres redis").await;
+    assert!(!some.contains("Conversations:\n"), "{some}");
+    let (_, partly) = some
+        .split_once("Conversations with some of the words:\n")
+        .unwrap_or_else(|| panic!("{some}"));
+    assert!(partly.contains("[cache]") && partly.contains("[Postgres]"));
+    assert!(partly.contains(&format!("({})", a.id)), "{some}");
+    assert!(!some.contains(&elsewhere.id) && !some.contains("Redis"));
+
+    // A message with every word comes first, under its own heading; one
+    // with some of them follows.
+    let both = found("queue Postgres cache").await;
+    assert!(!both.contains("Conversations:\n"), "{both}");
+    let whole = found("the cache goes in").await;
+    let (first, rest) = whole
+        .split_once("Conversations with some of the words:\n")
+        .unwrap_or_else(|| panic!("{whole}"));
+    assert!(first.contains("Conversations:\n") && first.contains("SQLite"));
+    // (Of the words that say something, which "the" and "in" don't.)
+    assert!(
+        rest.contains("queue") && !first.contains("queue"),
+        "{whole}"
+    );
+
+    // Titles too: by every word, then by a word one of them begins.
+    let titled = found("storage plans").await;
+    assert!(
+        titled.contains(&format!(
+            "Sessions with some of the words in their title:\n- \"Storage layout\" ({})",
+            a.id
+        )),
+        "{titled}"
+    );
+    assert!(!titled.contains("Sessions by title:"), "{titled}");
+    assert!(!titled.contains(&login.id) && !titled.contains(&elsewhere.id));
+    let exact = found("login").await;
+    assert!(
+        exact.contains(&format!(
+            "Sessions by title:\n- \"Login page\" ({})",
+            login.id
+        )),
+        "{exact}"
+    );
+    assert_eq!(found("zebra").await, "Nothing found.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_lists_the_notes_that_match_best_by_whole_words() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    call(
+        &sandbox,
+        reqwest::Method::PUT,
+        "/harlo/memory",
+        Some(json!({ "enabled": true })),
+    )
+    .await;
+    let a = client.create_session(&folder).await.expect("A");
+    let texts = [
+        "Deploys go through the staging box first.",
+        "Concatenate the logs nightly.",
+        "Money is counted in whole cents.",
+        "The staging box is rebuilt on Mondays.",
+        "Tests are unittest classes.",
+        "The box for builds is the big one.",
+        "A box of spare disks is in the rack.",
+        "Every box is patched weekly.",
+        "The old box was retired.",
+    ];
+    for text in texts {
+        let script = format!(r#"tool remember {{"text":"{text}"}} ;; say Kept."#);
+        turn(&client, &a.id, &script).await;
+    }
+    let kept = notes(&sandbox, &a.project_id).await;
+    let id = |text: &str| {
+        kept.iter()
+            .find(|n| n["text"] == text)
+            .and_then(|n| n["id"].as_str())
+            .unwrap_or_else(|| panic!("no note {text}"))
+            .to_owned()
+    };
+    // One of them is replaced.
+    let replace = format!(
+        r#"tool remember {{"text":"Deploys go straight to production.","replaces":"{}"}} ;; say Changed."#,
+        id(texts[0])
+    );
+    turn(&client, &a.id, &replace).await;
+    let kept = notes(&sandbox, &a.project_id).await;
+    let id = |text: &str| {
+        kept.iter()
+            .find(|n| n["text"] == text)
+            .and_then(|n| n["id"].as_str())
+            .unwrap_or_else(|| panic!("no note {text}"))
+            .to_owned()
+    };
+
+    let b = client.create_session(&folder).await.expect("B");
+    let found = |query: &'static str| {
+        let (client, sandbox, b) = (&client, &sandbox, &b);
+        async move {
+            let script = format!(r#"tool search_sessions {{"query":"{query}"}} ;; say Found."#);
+            turn(client, &b.id, &script).await;
+            let all = tool_outputs(sandbox, &b.id).await.pop().expect("an output");
+            // (The notes section alone.)
+            all.split("\n\n").next().unwrap_or_default().to_owned()
+        }
+    };
+
+    // The note with both words is first; one with either follows; the
+    // replaced one is listed last and says what replaced it.
+    let staging = found("staging rebuilt").await;
+    let lines: Vec<&str> = staging.lines().collect();
+    assert_eq!(lines[0], "Notes:", "{staging}");
+    assert!(lines[1].contains("rebuilt on Mondays"), "{staging}");
+    assert!(
+        lines.last().expect("a line").contains(&format!(
+            "[{}] (replaced by {}) Deploys go through the staging box first.",
+            id(texts[0]),
+            id("Deploys go straight to production.")
+        )),
+        "{staging}"
+    );
+    assert_eq!(lines.len(), 3, "{staging}");
+
+    // Whole words: "cat" isn't in "Concatenate", nor "test" in "Tests".
+    assert!(!found("cat").await.contains("Notes:"));
+    assert!(!found("test").await.contains("Notes:"));
+    assert!(found("TESTS").await.contains("unittest classes"));
+
+    // Many match: the best few, and word that there are more.
+    let boxes = found("box").await;
+    assert_eq!(boxes.matches("\n- [not_").count(), 5, "{boxes}");
+    assert!(
+        boxes.ends_with("(More notes match less well. Other words find them.)"),
+        "{boxes}"
+    );
+
+    // A corrected note is found by its new words and no longer its old;
+    // a forgotten one not at all.
+    call(
+        &sandbox,
+        reqwest::Method::PATCH,
+        &format!("/harlo/notes/{}", id(texts[2])),
+        Some(json!({ "text": "Money is counted in pennies." })),
+    )
+    .await;
+    assert!(found("pennies").await.contains("counted in pennies"));
+    assert!(!found("cents").await.contains("Notes:"));
+    call(
+        &sandbox,
+        reqwest::Method::DELETE,
+        &format!("/harlo/notes/{}", id(texts[4])),
+        None,
+    )
+    .await;
+    assert!(!found("unittest").await.contains("Notes:"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_past_the_prompts_room_are_chosen_for_the_task_when_asked_to() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    turn_on(&sandbox, &["rankedNotes"]);
+    call(
+        &sandbox,
+        reqwest::Method::PUT,
+        "/harlo/memory",
+        Some(json!({ "enabled": true })),
+    )
+    .await;
+
+    // Three old notes: one the task's words will match, one marked as a
+    // standing convention, one neither.
+    let a = client.create_session(&folder).await.expect("A");
+    for kept in [
+        r#"{"text":"Money amounts are whole cents, never floats."}"#,
+        r#"{"text":"Failures are raised as AppError.","standing":true}"#,
+        r#"{"text":"The staging box is in Frankfurt."}"#,
+    ] {
+        turn(
+            &client,
+            &a.id,
+            &format!("tool remember {kept} ;; say Kept."),
+        )
+        .await;
+    }
+    // The tool says how to mark one.
+    let offered = support::turn_requests(sandbox.dir.path())
+        .last()
+        .map(|r| r["tools"].to_string())
+        .expect("a request");
+    assert!(offered.contains("\"standing\""), "{offered}");
+    // Then newer ones, more than the prompt has room for.
+    let b = client.create_session(&folder).await.expect("B");
+    for n in 0..10 {
+        let filler = format!("Filler decision {n}: {}", "padding ".repeat(115));
+        turn(
+            &client,
+            &b.id,
+            &format!(r#"tool remember {{"text":"{filler}"}} ;; say Kept {n}."#),
+        )
+        .await;
+    }
+
+    // A new session's prompt: the convention, the newest, and the one
+    // its request shares words with; not the rest.
+    let before = requests(&sandbox);
+    let c = client.create_session(&folder).await.expect("C");
+    turn(&client, &c.id, "say Add up the amounts in cents.").await;
+    let began = system_prompt_for(&sandbox, "say Add up the amounts in cents.");
+    // (After a note's source, which is a session's title: here its
+    // first prompt, whose words must not be taken for a note's.)
+    for shown in [
+        ") Money amounts are whole cents",
+        ") Failures are raised as AppError.",
+        ") Filler decision 9",
+    ] {
+        assert!(began.contains(shown), "{shown}: {began}");
+    }
+    assert!(!began.contains("Frankfurt"), "{began}");
+    assert!(
+        began.contains("other notes aren't shown here; search_sessions finds them."),
+        "{began}"
+    );
+    // It stays as it is for the session, whatever is asked next, and no
+    // model was asked to choose: C's two steps, its title, and the look
+    // for notes to propose that notes bring.
+    turn(&client, &c.id, "say Where is the staging box?").await;
+    assert_eq!(
+        system_prompt_for(&sandbox, "say Where is the staging box?"),
+        began
+    );
+    let asked = requests(&sandbox) - before;
+    assert!((2..=4).contains(&asked), "{asked} requests");
+
+    // The person marks another as standing: later sessions get it too.
+    let kept = notes(&sandbox, &a.project_id).await;
+    let frankfurt = kept
+        .iter()
+        .find(|n| n["text"] == "The staging box is in Frankfurt.")
+        .expect("the note");
+    assert!(frankfurt.get("standing").is_none(), "{frankfurt}");
+    let marked = call(
+        &sandbox,
+        reqwest::Method::PATCH,
+        &format!("/harlo/notes/{}", frankfurt["id"].as_str().expect("id")),
+        Some(json!({ "standing": true })),
+    )
+    .await;
+    assert_eq!(marked["data"]["standing"], true, "{marked}");
+    assert_eq!(marked["data"]["text"], "The staging box is in Frankfurt.");
+    let d = client.create_session(&folder).await.expect("D");
+    turn(&client, &d.id, "say Rename the README.").await;
+    let later = system_prompt_for(&sandbox, "say Rename the README.");
+    assert!(later.contains("Frankfurt") && later.contains("AppError"));
+    // (Nothing of its request matches: the newest fill the room.)
+    assert!(
+        !later.contains(") Money amounts are whole cents"),
+        "{later}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_recalls_what_earlier_ones_said_of_its_task_when_asked_to() {
+    const RECALL: &str = "What the person said in this project's earlier sessions";
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let here = sandbox.project().to_str().expect("utf-8").to_owned();
+    let other = sandbox.dir.path().join("other-project");
+    std::fs::create_dir_all(&other).expect("the other project");
+    let money = client.create_session(&here).await.expect("money");
+    turn(&client, &money.id, "say Add a total to the invoice prices.").await;
+    turn(&client, &money.id, "say No floats: money is whole cents.").await;
+    turn(&client, &money.id, "say And a line in the changelog.").await;
+    turn(&client, &money.id, "say Thanks.").await;
+    client
+        .set_title(&money.id, "Money in invoices")
+        .await
+        .expect("titled");
+    earlier(&client, &here, "Login page").await;
+    let elsewhere = client
+        .create_session(other.to_str().expect("utf-8"))
+        .await
+        .expect("elsewhere");
+    turn(
+        &client,
+        &elsewhere.id,
+        "say Invoice prices are stored as decimals over there.",
+    )
+    .await;
+
+    // Off unless turned on.
+    let plain = client.create_session(&here).await.expect("plain");
+    turn(&client, &plain.id, "say Total the invoice prices.").await;
+    assert!(!system_prompt_for(&sandbox, "say Total the invoice prices.").contains(RECALL));
+    client.delete_session(&plain.id).await.expect("deleted");
+
+    // On: the session of this project that shares the request's words,
+    // and what the person said in it from there on, a few things at most;
+    // nothing of another project's.
+    turn_on(&sandbox, &["recall"]);
+    let before = requests(&sandbox);
+    let b = client.create_session(&here).await.expect("B");
+    turn(&client, &b.id, "say Add the invoice prices up.").await;
+    let began = system_prompt_for(&sandbox, "say Add the invoice prices up.");
+    let (_, recalled) = began
+        .split_once(RECALL)
+        .unwrap_or_else(|| panic!("{began}"));
+    assert!(
+        recalled.contains(&format!(
+            "Session \"Money in invoices\" ({}):\n\
+             - say Add a total to the invoice prices.\n\
+             - say No floats: money is whole cents.\n\
+             - say And a line in the changelog.\n",
+            money.id
+        )),
+        "{began}"
+    );
+    assert!(!began.contains("decimals") && !began.contains("Login page"));
+    assert!(!recalled.contains("Thanks"), "{began}");
+
+    // It stays as it is for the session, and no model was asked for it:
+    // B's two steps and its title.
+    turn(&client, &b.id, "say And the login page?").await;
+    assert_eq!(
+        system_prompt_for(&sandbox, "say And the login page?"),
+        began
+    );
+    let asked = requests(&sandbox) - before;
+    assert!((2..=3).contains(&asked), "{asked} requests");
+
+    // A request that shares no two words with anything said recalls
+    // nothing; neither does a subagent.
+    let c = client.create_session(&here).await.expect("C");
+    turn(&client, &c.id, "say Rename the README.").await;
+    assert!(!system_prompt_for(&sandbox, "say Rename the README.").contains(RECALL));
+    let call = r#"{"agent":"explore","description":"Find the prices","prompt":"say Invoice prices are in a.txt."}"#;
+    turn(
+        &client,
+        &c.id,
+        &format!("tool subagent {call} ;; say Parent done."),
+    )
+    .await;
+    let subagents: Vec<String> = support::turn_requests(sandbox.dir.path())
+        .into_iter()
+        .filter(|r| {
+            r["messages"]
+                .to_string()
+                .contains(harlo_engine::subagent::PREAMBLE)
+        })
+        .filter_map(|r| r["messages"][0]["content"].as_str().map(str::to_owned))
+        .collect();
+    assert!(!subagents.is_empty(), "the subagent asked its model");
+    assert!(subagents.iter().all(|system| !system.contains(RECALL)));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn another_projects_sessions_are_read_only_when_the_person_allows() {
     let sandbox = Sandbox::start().await;

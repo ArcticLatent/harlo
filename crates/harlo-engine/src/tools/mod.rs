@@ -1063,6 +1063,7 @@ fn remember(input: &Map<String, Value>) -> Result<Plan, String> {
                 .and_then(Value::as_str)
                 .filter(|r| !r.is_empty())
                 .map(str::to_owned),
+            standing: input.get("standing").and_then(Value::as_bool) == Some(true),
         },
     })
 }

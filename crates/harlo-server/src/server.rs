@@ -133,6 +133,13 @@ pub(crate) struct Live {
 #[derive(Debug)]
 struct Steady {
     notes: String,
+    /// The project's recent sessions, as the system prompt lists them;
+    /// empty when it lists none.
+    recent: String,
+    /// What earlier sessions said that bears on the prompt the session's
+    /// turn began with, as the system prompt carries it; empty when it
+    /// carries none.
+    recall: String,
     date: String,
     /// The instruction files as the system prompt carries them.
     instructions: Vec<Instruction>,
@@ -141,6 +148,15 @@ struct Steady {
     told: Vec<Instruction>,
     /// When a turn last used it, in Unix milliseconds.
     used: i64,
+}
+
+/// What of a system prompt stays as it is while a session is warm.
+struct SteadyParts {
+    notes: String,
+    recent: String,
+    recall: String,
+    date: String,
+    instructions: Vec<Instruction>,
 }
 
 /// How long after a session's last turn a provider may still hold its
@@ -1172,9 +1188,7 @@ impl Server {
         } = chosen;
         let directory = session.location.directory.clone();
         let links = self.mcp_ready(&directory).await;
-        let mut system = self
-            .system_prompt(&directory, &folder, Some(&session.id))
-            .await;
+        let mut system = self.system_prompt(&directory, &folder, Some(session)).await;
         if let Some(own) = &agent.system {
             system = format!("{own}\n\n{system}");
         }
@@ -1188,7 +1202,7 @@ impl Server {
             rules,
             history,
             shadow: folder.config.snapshots.then(|| self.shadow(&directory)),
-            memory: Some(self.memory_for(session)),
+            memory: Some(self.memory_for(session, folder.config.ranked_notes)),
             jobs: Some(Arc::new(crate::shell::SessionJobs {
                 server: Arc::clone(self),
                 session: session.id.clone(),
@@ -1335,7 +1349,7 @@ impl Server {
             )
         })?;
         let mut system = self
-            .system_prompt(&session.location.directory, &folder, Some(&session.id))
+            .system_prompt(&session.location.directory, &folder, Some(session))
             .await;
         if let Some(own) = &agent.system {
             system = format!("{own}\n\n{system}");
@@ -1386,44 +1400,78 @@ impl Server {
         .map_err(|e| Refusal::Bad(e.to_string()))
     }
 
-    /// The notes section, the date and the instruction files for the
-    /// system prompt of `session` (none: a prompt of its own) in
-    /// `project`, where the files now read `found`.
+    /// The notes section, what `config` asks for of earlier sessions (a
+    /// list of the recent ones, what they said that bears on the task),
+    /// the date and the instruction files for the system prompt of
+    /// `session` (none: a prompt of its own) in `project`, where the
+    /// files now read `found`.
     ///
     /// A session gets the ones its last turn got, while that turn is
-    /// recent enough for a provider to still hold the conversation.
+    /// recent enough for a provider to still hold the conversation. So
+    /// what is chosen by a prompt is chosen by the one a session began
+    /// with, or went on with after a long rest, and stays as it is.
     fn steady_parts(
         &self,
-        session: Option<&str>,
+        session: Option<&Session>,
         project: &str,
+        config: &harlo_engine::Config,
         found: Vec<Instruction>,
-    ) -> (String, String, Vec<Instruction>) {
+    ) -> SteadyParts {
         let Some(session) = session else {
-            return (self.notes_prompt(project), today(), found);
+            return SteadyParts {
+                notes: self.notes_prompt(project, None),
+                recent: String::new(),
+                recall: String::new(),
+                date: today(),
+                instructions: found,
+            };
         };
         let time = now();
-        if let Some(kept) = lock(&self.live).steady.get_mut(session)
+        if let Some(kept) = lock(&self.live).steady.get_mut(&session.id)
             && time - kept.used < WARM_MS
         {
             kept.used = time;
-            return (
-                kept.notes.clone(),
-                kept.date.clone(),
-                kept.instructions.clone(),
-            );
+            return SteadyParts {
+                notes: kept.notes.clone(),
+                recent: kept.recent.clone(),
+                recall: kept.recall.clone(),
+                date: kept.date.clone(),
+                instructions: kept.instructions.clone(),
+            };
         }
-        let (notes, date) = (self.notes_prompt(project), today());
+        let asked = if config.recall || config.ranked_notes {
+            self.asked_of(&session.id)
+        } else {
+            String::new()
+        };
+        let parts = SteadyParts {
+            notes: self.notes_prompt(project, config.ranked_notes.then_some(asked.as_str())),
+            recent: if config.recent_sessions {
+                self.recent_prompt(session)
+            } else {
+                String::new()
+            },
+            recall: if config.recall {
+                self.recall_prompt(session, &asked)
+            } else {
+                String::new()
+            },
+            date: today(),
+            instructions: found,
+        };
         lock(&self.live).steady.insert(
-            session.to_owned(),
+            session.id.clone(),
             Steady {
-                notes: notes.clone(),
-                date: date.clone(),
-                instructions: found.clone(),
-                told: found.clone(),
+                notes: parts.notes.clone(),
+                recent: parts.recent.clone(),
+                recall: parts.recall.clone(),
+                date: parts.date.clone(),
+                instructions: parts.instructions.clone(),
+                told: parts.instructions.clone(),
                 used: time,
             },
         );
-        (notes, date, found)
+        parts
     }
 
     /// Queues, for session `session`, word of instruction files that
@@ -1523,17 +1571,28 @@ impl Server {
 
     /// The system prompt for `session` (none: a prompt of its own) in
     /// `directory`: the agent's prompt, the project's instructions, the
-    /// notes, then the environment and the date.
+    /// notes, what the configuration asks for of the project's earlier
+    /// sessions, then the environment and the date.
     async fn system_prompt(
         &self,
         directory: &str,
         folder: &crate::folder::Folder,
-        session: Option<&str>,
+        session: Option<&Session>,
     ) -> String {
         let root = git::toplevel(directory).await;
         let found = self.instructions(directory, folder).await;
-        let (notes, date, found) =
-            self.steady_parts(session, &git::project_id(directory).await, found);
+        let SteadyParts {
+            notes,
+            recent,
+            recall,
+            date,
+            instructions: found,
+        } = self.steady_parts(
+            session,
+            &git::project_id(directory).await,
+            &folder.config,
+            found,
+        );
         let mut prompt = BASE_PROMPT.to_owned();
         if self.confining() {
             prompt.push_str("\n\n");
@@ -1546,6 +1605,12 @@ impl Server {
         if !notes.is_empty() {
             prompt.push_str("\n\n");
             prompt.push_str(notes.trim_end());
+        }
+        for section in [&recent, &recall] {
+            if !section.is_empty() {
+                prompt.push_str("\n\n");
+                prompt.push_str(section.trim_end());
+            }
         }
         let _ = write!(
             prompt,

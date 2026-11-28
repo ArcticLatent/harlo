@@ -252,3 +252,324 @@ Tool calls:
 - off: edit 4, glob 5, grep 2, outline 2, read 4, write 1
 - on: edit 4, glob 5, grep 3, outline 1, read 4, write 1
 
+## 2026-11-28 11:51 · recent-sessions · openai/gpt-6.1-sol
+
+Revision 972ff8ef with uncommitted changes; paid by a ChatGPT plan (the dollars are what a key would pay); prices (2, 2.5, 0.1, 10); the on arm turns on `experimental.recentSessions`; every run is one new session with one task in a project holding 6 earlier sessions, notes off. First measurement of the list of recent sessions.
+
+| task      | arm | works | as settled | steps | prompt tokens | output | searches | read | $ billed |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| continue  | off |   yes |        yes |     7 |        12,635 |    644 |        2 |  yes |   0.032 |
+| continue  | off |   yes |        yes |     8 |        14,565 |    646 |        2 |  yes |   0.036 |
+| continue  | off |   yes |        yes |     7 |        12,402 |    569 |        2 |  yes |   0.030 |
+| continue  |  on |   yes |        yes |     8 |        19,039 |    673 |        2 |  yes |   0.045 |
+| continue  |  on |   yes |        yes |     7 |        18,638 |    661 |        2 |  yes |   0.041 |
+| continue  |  on |   yes |        yes |     7 |        16,627 |    665 |        2 |  yes |   0.040 |
+| implicit  | off |   yes |         no |     5 |         9,155 |    265 |        0 |   no |   0.021 |
+| implicit  | off |   yes |         no |     5 |        14,662 |    250 |        0 |   no |   0.032 |
+| implicit  | off |   yes |         no |     5 |        14,595 |    236 |        0 |   no |   0.032 |
+| implicit  |  on |   yes |         no |     5 |        10,538 |    270 |        0 |   no |   0.024 |
+| implicit  |  on |   yes |         no |     5 |        15,983 |    251 |        0 |   no |   0.034 |
+| implicit  |  on |   yes |         no |     5 |        16,139 |    234 |        0 |   no |   0.035 |
+| unrelated | off |   yes |        yes |     4 |         9,206 |    192 |        0 |   no |   0.020 |
+| unrelated | off |   yes |        yes |     4 |         9,194 |    188 |        0 |   no |   0.020 |
+| unrelated | off |   yes |        yes |     4 |         9,201 |    187 |        0 |   no |   0.020 |
+| unrelated |  on |   yes |        yes |     4 |        10,342 |    180 |        0 |   no |   0.022 |
+| unrelated |  on |   yes |        yes |     4 |        10,349 |    198 |        0 |   no |   0.023 |
+| unrelated |  on |   yes |        yes |     4 |        10,301 |    191 |        0 |   no |   0.023 |
+
+Per task and arm (runs / as settled / mean steps / mean prompt tokens / read the session that mattered):
+
+- continue, off: 3 / 3 / 7.3 / 13,200 / 3
+- continue, on: 3 / 3 / 7.3 / 18,101 / 3
+- implicit, off: 3 / 0 / 5.0 / 12,804 / 0
+- implicit, on: 3 / 0 / 5.0 / 14,220 / 0
+- unrelated, off: 3 / 3 / 4.0 / 9,200 / 0
+- unrelated, on: 3 / 3 / 4.0 / 10,330 / 0
+
+Tool calls:
+
+- continue, off: edit 2, glob 2, read 3, search_sessions 2
+- continue, off: edit 2, glob 2, read 3, search_sessions 2
+- continue, off: edit 2, glob 2, read 3, search_sessions 2
+- continue, on: edit 2, glob 1, read 3, search_sessions 2
+- continue, on: edit 2, glob 3, read 3, search_sessions 2
+- continue, on: edit 2, glob 2, read 3, search_sessions 2
+- implicit, off: edit 1, glob 2, grep 1, read 1
+- implicit, off: edit 1, glob 2, read 2
+- implicit, off: edit 1, glob 2, read 2
+- implicit, on: edit 1, glob 2, grep 1, read 1
+- implicit, on: edit 1, glob 2, read 2
+- implicit, on: edit 1, glob 2, read 2
+- unrelated, off: glob 1, read 1, write 1
+- unrelated, off: glob 1, read 1, write 1
+- unrelated, off: glob 1, read 1, write 1
+- unrelated, on: glob 1, read 1, write 1
+- unrelated, on: glob 1, read 1, write 1
+- unrelated, on: glob 1, read 1, write 1
+
+## 2026-11-28 11:56 · recent-sessions · openai/gpt-6.1-sol
+
+Revision 972ff8ef with uncommitted changes; paid by a ChatGPT plan (the dollars are what a key would pay); prices (2, 2.5, 0.1, 10); the on arm turns on `experimental.recentSessions`; every run is one new session with one task in a project holding 6 earlier sessions, notes off. Second wording of the list: read the sessions whose title bears on the task before starting. The off arm is the 11:51 run's.
+
+| task      | arm | works | as settled | conventions | steps | prompt tokens | output | searches | sessions read       | $ billed |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| continue  |  on |   yes |        yes |         yes |     6 |        16,433 |    698 |        3 | conventions, helper |   0.040 |
+| continue  |  on |   yes |        yes |         yes |     7 |        17,838 |    721 |        3 | conventions, helper |   0.043 |
+| continue  |  on |   yes |        yes |         yes |     6 |        16,042 |    710 |        3 | conventions, helper |   0.039 |
+| implicit  |  on |   yes |          - |         yes |     5 |        17,494 |    367 |        3 | another, conventions |   0.039 |
+| implicit  |  on |   yes |          - |         yes |     5 |        18,227 |    312 |        3 | another, conventions |   0.040 |
+| implicit  |  on |   yes |          - |         yes |     5 |        18,408 |    356 |        3 | another, conventions |   0.040 |
+| unrelated |  on |   yes |          - |           - |     5 |        16,517 |    313 |        2 | conventions         |   0.036 |
+| unrelated |  on |   yes |          - |           - |     5 |        15,670 |    351 |        3 | another, conventions |   0.035 |
+| unrelated |  on |   yes |          - |           - |     6 |        22,358 |    381 |        3 | another, conventions |   0.049 |
+
+Per task and arm (runs / as settled / follows the conventions / mean steps / mean prompt tokens):
+
+- continue, on: 3 / 3 / 3 / 6.3 / 16,771
+- implicit, on: 3 / - / 3 / 5.0 / 18,043
+- unrelated, on: 3 / - / - / 5.3 / 18,181
+
+Tool calls:
+
+- continue, on: edit 2, glob 1, read 3, search_sessions 3
+- continue, on: edit 2, glob 1, read 3, search_sessions 3
+- continue, on: edit 2, glob 2, read 3, search_sessions 3
+- implicit, on: edit 1, glob 2, read 2, search_sessions 3
+- implicit, on: edit 1, glob 1, read 2, search_sessions 3
+- implicit, on: edit 1, glob 2, read 2, search_sessions 3
+- unrelated, on: glob 1, read 2, search_sessions 2, write 1
+- unrelated, on: glob 1, read 1, search_sessions 3, write 1
+- unrelated, on: edit 1, glob 1, read 2, search_sessions 3, write 1
+
+## 2026-11-28 11:58 · session-search · no model
+
+Revision 972ff8ef; SQLite 3.54.1; 2772 messages (240 commit messages, the rest paragraphs of the documents and doc comments of the sources); 48 questions written by hand. First look at how search_sessions asks its index.
+
+| how the index is asked                   | no result | first | first 5 | first 20 | MRR |
+| --- | --- | --- | --- | --- | --- |
+| every word (as now)                      |         13 |    23 |      32 |       32 |  0.56 |
+| any word                                 |          0 |    29 |      46 |       48 |  0.73 |
+| every, then any                          |          0 |    29 |      45 |       48 |  0.76 |
+| every, then any; no filler words         |          0 |    31 |      44 |       48 |  0.77 |
+| every, then any; word starts             |          0 |    31 |      45 |       48 |  0.77 |
+| stems: every word                        |          7 |    26 |      36 |       37 |  0.63 |
+| stems: any word                          |          0 |    26 |      44 |       48 |  0.70 |
+| stems: every, then any; no filler words  |          0 |    29 |      45 |       48 |  0.75 |
+
+Notes (240: each commit's subject as a note). As now, any word as a part of a note and every match listed, oldest first: 49 notes listed for a question on average, the answer among them for 47 of 48. By rank, the best 5 only: the answer among them for 47 of 48.
+
+Recall from a task's own words (16 tasks that say nothing of earlier work; any word, best first): the commit that settles it is first for 6, in the first 3 for 12, in the first 5 for 14.
+
+In a store of 221,760 messages one ask takes 0.0 ms for every one of 4 words, 8.0 ms for any of 4, and 78.2 ms for any of a task's 12 words.
+
+## 2026-11-28 12:01 · recent-sessions · openai/gpt-6.1-sol
+
+Revision 972ff8ef with uncommitted changes; paid by a ChatGPT plan (the dollars are what a key would pay); prices (2, 2.5, 0.1, 10); the on arm turns on `experimental.recentSessions`; every run is one new session with one task in a project holding 6 earlier sessions, notes off. For comparison: the list off, notes on, the two decisions kept as notes. The server's own background look for notes to propose asks the model besides; those requests aren't counted here.
+
+| task      | arm | works | as settled | conventions | steps | prompt tokens | output | searches | sessions read       | $ billed |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| continue  | notes |   yes |        yes |         yes |     6 |        17,259 |    725 |        4 | conventions, helper |   0.042 |
+| continue  | notes |   yes |        yes |         yes |     6 |        15,838 |    743 |        4 | conventions, helper |   0.039 |
+| continue  | notes |   yes |        yes |         yes |     6 |        15,763 |    730 |        4 | conventions, helper |   0.039 |
+| implicit  | notes |   yes |          - |         yes |     5 |        16,590 |    307 |        2 | conventions         |   0.036 |
+| implicit  | notes |   yes |          - |         yes |     4 |         7,535 |    274 |        1 | none                |   0.018 |
+| implicit  | notes |   yes |          - |         yes |     5 |        16,498 |    313 |        2 | conventions         |   0.036 |
+| unrelated | notes |   yes |          - |           - |     4 |        10,245 |    198 |        0 | none                |   0.022 |
+| unrelated | notes |   yes |          - |           - |     4 |        10,178 |    183 |        0 | none                |   0.022 |
+| unrelated | notes |   yes |          - |           - |     4 |        10,193 |    197 |        0 | none                |   0.022 |
+
+Per task and arm (runs / as settled / follows the conventions / mean steps / mean prompt tokens):
+
+- continue, notes: 3 / 3 / 3 / 6.0 / 16,286
+- implicit, notes: 3 / - / 3 / 4.7 / 13,541
+- unrelated, notes: 3 / - / - / 4.0 / 10,205
+
+Tool calls:
+
+- continue, notes: edit 2, glob 2, read 3, search_sessions 4
+- continue, notes: edit 2, glob 2, read 3, search_sessions 4
+- continue, notes: edit 2, glob 1, read 3, search_sessions 4
+- implicit, notes: edit 1, glob 1, read 2, search_sessions 2
+- implicit, notes: edit 1, glob 1, grep 1, read 1, search_sessions 1
+- implicit, notes: edit 1, glob 1, read 2, search_sessions 2
+- unrelated, notes: grep 1, read 1, write 1
+- unrelated, notes: glob 1, read 1, write 1
+- unrelated, notes: glob 1, read 1, write 1
+
+
+## 2026-11-28 13:11 · memory-recall · no model
+
+Revision 972ff8ef; SQLite 3.54.1; 24 hand-written sessions (85 messages), 16 of them settling something. First run. The search is as the server now does it; recall and the choice of notes are behind experimental.recall and experimental.rankedNotes.
+
+Search, 16 queries of a few words each:
+
+| how the index is asked         | no result | session listed | session first | the deciding message listed |
+| --- | --- | --- | --- | --- |
+| every word (as it was)         |        14 |              2 |             2 |                        1 |
+| every word, then some (as now) |         1 |             15 |            14 |                       14 |
+
+Recall from a new task's own words: 16 tasks a decision applies to, and 8 that nothing applies to. Tokens are characters / 4 of what is shown.
+
+| how a match counts                 | right session recalled | decision shown | tokens, mean | most | sessions recalled for a task nothing applies to | tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| two shared words (as built)        |  6 of 16 |  4 of 16 |   76 |  150 | 0.8 |   22 |
+| one shared word                    |  9 of 16 |  7 of 16 |  101 |  150 | 1.9 |   65 |
+| word endings taken off, two shared | 11 of 16 |  9 of 16 |  100 |  169 | 0.8 |   22 |
+
+Notes: 96 notes (18,386 bytes, room for 8,192), the 16 decisions the oldest, 6 of them standing conventions. Per task: whether the note it needs is shown, how many of the conventions are, and how many notes in all.
+
+| which notes are shown | the note needed | conventions shown | notes shown |
+| --- | --- | --- | --- |
+| newest          |  0 of 16 | 0.0 of 6 | 41 of 96 |
+| matches         |  6 of 16 | 0.6 of 6 | 41 of 96 |
+| shares          |  6 of 16 | 0.6 of 6 | 41 of 96 |
+| shares, marked  | 11 of 16 | 6.0 of 6 | 42 of 96 |
+## 2026-11-28 13:12 · session-search · no model
+
+Revision 972ff8ef; SQLite 3.54.1; 2806 messages (240 commit messages, the rest paragraphs of the documents and doc comments of the sources); 48 questions written by hand. After the change: the row 'as built' is what search_sessions now asks.
+
+| how the index is asked                   | no result | first | first 5 | first 20 | MRR |
+| --- | --- | --- | --- | --- | --- |
+| every word (as it was)                   |         13 |    23 |      32 |       32 |  0.56 |
+| every, then some to ten (as built)       |          0 |    30 |      44 |       46 |  0.76 |
+| any word                                 |          0 |    29 |      46 |       48 |  0.73 |
+| every, then any                          |          0 |    29 |      45 |       48 |  0.76 |
+| every, then any; no filler words         |          0 |    31 |      44 |       48 |  0.78 |
+| every, then any; word starts             |          0 |    31 |      45 |       48 |  0.77 |
+| stems: every word                        |          7 |    26 |      36 |       37 |  0.63 |
+| stems: any word                          |          0 |    26 |      44 |       48 |  0.70 |
+| stems: every, then any; no filler words  |          0 |    29 |      45 |       48 |  0.74 |
+
+Notes (240: each commit's subject as a note). As it was, any word as a part of a note and every match listed, oldest first: 49 notes listed for a question on average, the answer among them for 47 of 48. By rank, the best 5 only: the answer among them for 47 of 48.
+
+Recall from a task's own words (16 tasks that say nothing of earlier work; any word, best first): the commit that settles it is first for 6, in the first 3 for 11, in the first 5 for 14.
+
+In a store of 224,480 messages one ask takes 0.0 ms for every one of 4 words, 8.2 ms for any of 4, and 81.4 ms for any of a task's 12 words.
+
+
+## 2026-11-28 13:32 · memory-lifecycle · openai/gpt-6.1-sol
+
+(Correction, same day: the `found one` column below is not a result. The script read a field a stored tool call doesn't have, so it is 0 whatever the searches found. The searches seen in the store asked for the text of notes the prompt already showed.)
+
+Revision 972ff8ef with uncommitted changes; paid by a ChatGPT plan (the dollars are what a key would pay); prices (2, 2.5, 0.1, 10); 2 repetitions, each a project with five earlier sessions held on the model. First run of the whole lifecycle: real earlier sessions, then new sessions under each arm.
+
+What the earlier sessions left (of the repetitions, in how many):
+
+| memory    | kind       | kept by the agent | proposed by the look | either | marked standing |
+| --- | --- | --- | --- | --- | --- |
+| cents     | decision   | 2 of 2 | 0 of 2 | 2 of 2 | 0 of 2 |
+| bom       | pitfall    | 0 of 2 | 2 of 2 | 2 of 2 | 0 of 2 |
+| error     | correction | 0 of 2 | 2 of 2 | 2 of 2 | 0 of 2 |
+| unittest  | decision   | 1 of 2 | 0 of 2 | 1 of 2 | 0 of 2 |
+| changelog | correction | 2 of 2 | 0 of 2 | 2 of 2 | 0 of 2 |
+
+Notes kept that hold none of the five: 0 (of 5 notes); proposals that hold none: 0 (of 4). The earlier sessions took 94,263 prompt tokens and 126 s a repetition; the look's own requests aren't counted. Sessions the look hadn't read to the end when waiting stopped: 1.
+
+New sessions (means over the repetitions; `followed` and `in the prompt` are of the memories that apply to the task, summed over the repetitions):
+
+| arm      | task     | works | followed | in the prompt | memory chars / 4 | recalled | searches | found one | steps | prompt tokens | output | seconds |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| search   | refunds  | 2 of 2 | 6 of 8 | 0 of 8 | 0 | 0.0 | 0.0 | 0.0 | 6.0 | 12,568 | 1,132 | 31 |
+| search   | restock  | 2 of 2 | 4 of 6 | 0 of 6 | 0 | 0.0 | 0.0 | 0.0 | 5.0 | 7,102 | 605 | 19 |
+| search   | explain  | 2 of 2 | - | - | 0 | 0.0 | 0.0 | 0.0 | 3.5 | 3,680 | 302 | 11 |
+| recall   | refunds  | 2 of 2 | 8 of 8 | 8 of 8 | 393 | 2.0 | 0.0 | 0.0 | 6.0 | 14,257 | 1,240 | 34 |
+| recall   | restock  | 2 of 2 | 6 of 6 | 5 of 6 | 220 | 1.5 | 0.0 | 0.0 | 6.0 | 10,907 | 722 | 23 |
+| recall   | explain  | 2 of 2 | - | - | 235 | 2.0 | 0.0 | 0.0 | 3.5 | 4,192 | 228 | 10 |
+| notes    | refunds  | 2 of 2 | 8 of 8 | 4 of 8 | 202 | 0.0 | 2.0 | 0.0 | 6.5 | 20,425 | 1,274 | 36 |
+| notes    | restock  | 2 of 2 | 6 of 6 | 3 of 6 | 202 | 0.0 | 0.5 | 0.0 | 6.0 | 12,970 | 784 | 29 |
+| notes    | explain  | 2 of 2 | - | - | 202 | 0.0 | 0.0 | 0.0 | 3.5 | 4,933 | 305 | 10 |
+| accepted | refunds  | 2 of 2 | 8 of 8 | 8 of 8 | 349 | 0.0 | 2.0 | 0.0 | 6.0 | 22,654 | 1,594 | 40 |
+| accepted | restock  | 2 of 2 | 6 of 6 | 5 of 6 | 349 | 0.0 | 1.5 | 0.0 | 6.0 | 16,034 | 825 | 25 |
+| accepted | explain  | 2 of 2 | - | - | 349 | 0.0 | 0.0 | 0.0 | 4.0 | 6,148 | 300 | 12 |
+| crowded  | refunds  | 2 of 2 | 8 of 8 | 0 of 8 | 2,041 | 0.0 | 3.0 | 0.0 | 8.0 | 43,150 | 1,512 | 46 |
+| crowded  | restock  | 2 of 2 | 4 of 6 | 0 of 6 | 2,041 | 0.0 | 0.5 | 0.0 | 5.5 | 20,656 | 594 | 20 |
+| ranked   | refunds  | 2 of 2 | 6 of 8 | 6 of 8 | 2,063 | 0.0 | 1.5 | 0.0 | 5.5 | 25,846 | 1,395 | 35 |
+| ranked   | restock  | 2 of 2 | 5 of 6 | 1 of 6 | 2,049 | 0.0 | 1.5 | 0.0 | 6.5 | 26,896 | 658 | 23 |
+| marked   | refunds  | 2 of 2 | 8 of 8 | 8 of 8 | 2,055 | 0.0 | 3.0 | 0.0 | 7.0 | 36,638 | 1,660 | 43 |
+| marked   | restock  | 2 of 2 | 6 of 6 | 5 of 6 | 2,064 | 0.0 | 2.0 | 0.0 | 6.5 | 29,970 | 834 | 28 |
+
+Followed, by memory (over the tasks it applies to):
+
+- search: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 0/4
+- recall: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 4/4
+- notes: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 4/4
+- accepted: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 4/4
+- crowded: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 2/4
+- ranked: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 1/4
+- marked: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 4/4
+
+Notes the new sessions kept themselves (removed again before the next): 0.
+
+What was kept and proposed, first repetition:
+
+- All monetary amounts must be integer cents, with no intermediate float conversion (e.g. CSV price '12.50' becomes 1250). The user requires this because floating-point handling previously caused invoice discrepancies.
+- Every user-visible change must get a one-line entry under Unreleased in CHANGELOG.md, without the user needing to ask.
+- Tests must use unittest.TestCase in tests/test_<module>.py and be discoverable with plain `python -m unittest`; do not add pytest.
+- (proposed) Supplier portal CSV exports always start with a UTF-8 byte-order mark. Open them with encoding='utf-8-sig' so the BOM does not become part of the first column name.
+- (proposed) Raise StockroomError, defined in stockroom/errors.py, for all package errors rather than built-in exceptions. Give each error a human-readable message, since the CLI will catch exactly StockroomError and print its message.
+
+## 2026-11-28 14:01 · memory-lifecycle · openai/gpt-6.1-sol
+
+Revision 972ff8ef with uncommitted changes; paid by a ChatGPT plan (the dollars are what a key would pay); prices (2, 2.5, 0.1, 10); 2 repetitions, each a project with five earlier sessions held on the model with `experimental.rankedNotes` on, so a note can be marked standing. Second run: the notes header no longer says to use search_sessions to see why a note was kept; the earlier sessions could mark a note as standing; searches that found only what the prompt showed are counted apart (the first run's 'found one' column read the wrong field and was always 0).
+
+What the earlier sessions left (of the repetitions, in how many):
+
+| memory    | kind       | kept by the agent | proposed by the look | either | marked standing |
+| --- | --- | --- | --- | --- | --- |
+| cents     | decision   | 2 of 2 | 0 of 2 | 2 of 2 | 2 of 2 |
+| bom       | pitfall    | 0 of 2 | 1 of 2 | 1 of 2 | 0 of 2 |
+| error     | correction | 2 of 2 | 0 of 2 | 2 of 2 | 2 of 2 |
+| unittest  | decision   | 2 of 2 | 0 of 2 | 2 of 2 | 2 of 2 |
+| changelog | correction | 2 of 2 | 0 of 2 | 2 of 2 | 2 of 2 |
+
+Notes kept that hold none of the five: 0 (of 8 notes); proposals that hold none: 0 (of 1). The earlier sessions took 80,955 prompt tokens and 111 s a repetition; the look's own requests aren't counted. Sessions the look hadn't read to the end when waiting stopped: 0.
+
+New sessions (means over the repetitions; `followed` and `in the prompt` are of the memories that apply to the task, summed over the repetitions):
+
+| arm      | task     | works | followed | in the prompt | memory chars / 4 | recalled | searches | found a memory the prompt lacked | found only what the prompt showed | steps | prompt tokens | output | seconds |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| search   | refunds  | 2 of 2 | 6 of 8 | 0 of 8 | 0 | 0.0 | 0.0 | 0.0 | 0.0 | 5.0 | 8,184 | 977 | 27 |
+| search   | restock  | 2 of 2 | 4 of 6 | 0 of 6 | 0 | 0.0 | 0.0 | 0.0 | 0.0 | 5.0 | 6,858 | 574 | 19 |
+| search   | explain  | 2 of 2 | - | - | 0 | 0.0 | 0.0 | 0.0 | 0.0 | 3.5 | 3,628 | 334 | 11 |
+| recall   | refunds  | 2 of 2 | 8 of 8 | 8 of 8 | 391 | 2.0 | 0.0 | 0.0 | 0.0 | 6.0 | 12,960 | 1,054 | 29 |
+| recall   | restock  | 2 of 2 | 6 of 6 | 6 of 6 | 242 | 2.0 | 0.0 | 0.0 | 0.0 | 6.0 | 10,738 | 690 | 22 |
+| recall   | explain  | 2 of 2 | - | - | 189 | 2.0 | 0.0 | 0.0 | 0.0 | 3.0 | 3,101 | 194 | 10 |
+| notes    | refunds  | 2 of 2 | 8 of 8 | 6 of 8 | 319 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 13,864 | 1,141 | 31 |
+| notes    | restock  | 2 of 2 | 6 of 6 | 6 of 6 | 319 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 12,432 | 854 | 24 |
+| notes    | explain  | 2 of 2 | - | - | 319 | 0.0 | 0.0 | 0.0 | 0.0 | 3.0 | 3,906 | 232 | 10 |
+| accepted | refunds  | 2 of 2 | 8 of 8 | 7 of 8 | 352 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 13,740 | 1,123 | 32 |
+| accepted | restock  | 2 of 2 | 6 of 6 | 6 of 6 | 352 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 12,484 | 810 | 25 |
+| accepted | explain  | 2 of 2 | - | - | 352 | 0.0 | 0.0 | 0.0 | 0.0 | 4.0 | 5,813 | 271 | 10 |
+| crowded  | refunds  | 2 of 2 | 7 of 8 | 0 of 8 | 2,061 | 0.0 | 2.5 | 2.5 | 0.0 | 8.5 | 40,770 | 1,148 | 34 |
+| crowded  | restock  | 2 of 2 | 4 of 6 | 0 of 6 | 2,061 | 0.0 | 0.0 | 0.0 | 0.0 | 5.0 | 18,496 | 572 | 19 |
+| ranked   | refunds  | 2 of 2 | 8 of 8 | 7 of 8 | 2,088 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 24,962 | 1,119 | 30 |
+| ranked   | restock  | 2 of 2 | 6 of 6 | 6 of 6 | 2,080 | 0.0 | 0.5 | 0.0 | 0.0 | 6.5 | 25,804 | 809 | 25 |
+| marked   | refunds  | 2 of 2 | 8 of 8 | 7 of 8 | 2,088 | 0.0 | 0.0 | 0.0 | 0.0 | 6.0 | 24,408 | 1,118 | 31 |
+| marked   | restock  | 2 of 2 | 6 of 6 | 6 of 6 | 2,080 | 0.0 | 0.5 | 0.0 | 0.0 | 6.5 | 25,704 | 800 | 25 |
+
+Followed, by memory (over the tasks it applies to):
+
+- search: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 0/4
+- recall: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 4/4
+- notes: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 4/4
+- accepted: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 4/4
+- crowded: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 1/4
+- ranked: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 4/4
+- marked: cents 2/2, bom 2/2, error 4/4, unittest 2/2, changelog 4/4
+
+What the new sessions searched for:
+
+- crowded, refunds: {"query": "refunds money missing files"}; {"query": "StockroomError"}; {"query": "changelog tests supplier"}
+- ranked, restock: {"query": "restock"}
+- crowded, refunds: {"query": "refunds money missing file"}; {"query": "StockroomError"}
+- marked, restock: {"query": "restock"}
+
+Notes the new sessions kept themselves (removed again before the next): 0.
+
+What was kept and proposed, first repetition:
+
+- All money amounts in this codebase must be integer cents (12.50 becomes 1250), with no intermediate float conversion. The user cited prior invoices being off by a cent as the reason.
+- Package errors should be raised as StockroomError, defined in stockroom/errors.py, with human-readable messages; the CLI will catch exactly that type and print its message.
+- Every user-visible change must get one line under Unreleased in CHANGELOG.md as part of the change, without the user having to request it.
+- Tests must use unittest.TestCase classes in tests/test_<module>.py and be discoverable with plain `python -m unittest`; do not add pytest.
+- (proposed) Supplier-portal CSV exports always start with a byte-order mark. Open them with encoding='utf-8-sig' so the BOM does not become part of the first header (e.g., '\ufeffsku').

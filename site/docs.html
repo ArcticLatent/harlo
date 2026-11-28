@@ -417,6 +417,11 @@ what it is for, how it is used, and what to read next.</code></pre>
 <h3 id="memory">Notes the agent keeps</h3>
 <p>The agent keeps the decisions you make as notes, each with the session it came from. A project’s notes reach every session of that project; your own reach all your sessions. <span class="ui">Settings → Memory</span> lists them, lets you edit or forget one, and turns the whole thing on or off.</p>
 <p>With notes on, Harlo also reads what a session did once its run ends, and suggests notes the agent didn’t keep: a correction you gave, a decision about the project, or something that went wrong and will again. Suggestions wait under <span class="ui">Suggested</span> in <span class="ui">Settings → Memory</span>, each with the session and the message it comes from, and the note it would replace if it contradicts one. Nothing suggested reaches a session until you keep it; you can change its words first, or dismiss it, and a dismissed suggestion doesn’t come back. Each look is one small request to a model.</p>
+<p>The instructions a session starts with have room for a few dozen notes. When there are more, the newest are the ones it gets, and the agent finds the others by searching.</p>
+
+<h3 id="earlier">Earlier sessions</h3>
+<p>Whether notes are on or off, an agent can search the project’s earlier sessions: by their titles, by what was said in them and, with notes on, the notes. It does so when you point at earlier work (“as we settled it last week”), and it can read a session it found from its start.</p>
+<p>A search lists what has every word asked for first, then what has some of the words, so something is found even when it was said in other words than the agent asks with. Notes are matched by whole words, and the best five are listed. Only this project’s sessions are searched; looking in every project’s is something the agent has to ask you for.</p>
 
 <h3 id="websearch">Web search</h3>
 <p>The first time an agent wants to search the web, Harlo asks whether to allow it. <span class="ui">Settings → Tools</span> chooses the search service: Exa, Firecrawl, Parallel, Tavily or TinyFish. Each works without a key within its free limits, and a key of yours lifts them. While the service you chose is at its limit, a search goes to one of the others, and the result says which answered. With a Claude subscription connected, searches can go through it instead.</p>
@@ -527,7 +532,11 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td>File outlines</td><td>On</td><td>Agents list what a source file declares, its functions and types with their lines, and read only the part they need.</td></tr>
   <tr><td>Session tools in scripts</td><td>Off</td><td>The scripts agents write can also read, search, edit and run commands, each under its own rules. On small jobs this cost more tokens.</td></tr>
   <tr><td>Cached instructions</td><td>Off</td><td>For OpenAI’s GPT-6.2 and later: sends the instructions at the start of the conversation, where the provider’s cache keeps them.</td></tr>
+  <tr><td>Recent sessions</td><td>Off</td><td>A new session’s instructions list the titles of the project’s last eight sessions, so the agent knows what there is to read. On work that needed no earlier session this used about an eighth more tokens.</td></tr>
+  <tr><td>Recall</td><td>Off</td><td>A new session’s instructions carry what you said in the one or two earlier sessions of the project that share the most words with your request: what you asked for there and what you said next, where corrections are. It adds about 200 to 400 tokens to the instructions, also when nothing earlier bears on the request.</td></tr>
+  <tr><td>Notes chosen for the task</td><td>Off</td><td>With more notes than the instructions have room for, a session gets the notes marked as standing conventions, the newest ones, and the ones that share words with your request, in place of the newest alone. While it is on, an agent that keeps a note says whether it is a standing convention: one every task in the project must follow, whatever the task is about.</td></tr>
 </table>
+<p>What the last three add is made once, when a session starts, and stays as it is while the session goes on, so a provider’s cache keeps working. No model is asked for any of it.</p>
 </div>
 <p>When Harlo follows a server on another computer, these are set in that computer’s <a href="#config">config file</a>.</p>
 
@@ -589,7 +598,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td><code>snapshots</code></td><td><code>false</code> stops recording the files for undo.</td></tr>
   <tr><td><code>automations</code></td><td><code>false</code> turns schedules off.</td></tr>
   <tr><td><code>compaction</code></td><td><code>limit</code>: the context size, in tokens, at which a session is summarized.</td></tr>
-  <tr><td><code>experimental</code></td><td>The switches of <a href="#experimental">Settings → Experimental</a>: <code>todo</code>, <code>outline</code>, <code>scriptTools</code> and <code>cachedInstructions</code>, each <code>true</code> or <code>false</code>.</td></tr>
+  <tr><td><code>experimental</code></td><td>The switches of <a href="#experimental">Settings → Experimental</a>: <code>todo</code>, <code>outline</code>, <code>scriptTools</code>, <code>cachedInstructions</code>, <code>recentSessions</code>, <code>recall</code> and <code>rankedNotes</code>, each <code>true</code> or <code>false</code>.</td></tr>
 </table>
 </div>
 

@@ -60,5 +60,17 @@ fn words(experiment: Experiment) -> (&'static str, &'static str) {
             "Cached instructions",
             "For OpenAI's GPT-6.2 and later: instructions go where the cache keeps them.",
         ),
+        Experiment::RecentSessions => (
+            "Recent sessions",
+            "A new session is told the titles of the project's last sessions. Costs more tokens.",
+        ),
+        Experiment::Recall => (
+            "Recall",
+            "A new session is shown what earlier ones said about its task. Costs more tokens.",
+        ),
+        Experiment::RankedNotes => (
+            "Notes chosen for the task",
+            "With more notes than fit, a session gets the ones that bear on its task.",
+        ),
     }
 }

@@ -199,14 +199,17 @@ fn experimental_features_follow_the_servers_defaults_until_set() {
     assert!(text.contains("\"model\": \"a/one\""), "{text}");
 
     // What the file names in the server's own spelling is read as it is.
-    let named = "{ \"experimental\": { \"scriptTools\": true, \"cachedInstructions\": true } }";
+    let named = "{ \"experimental\": { \"scriptTools\": true, \"cachedInstructions\": true, \"recentSessions\": true, \"recall\": true, \"rankedNotes\": true } }";
     fs::write(folder.join("harlo.json"), named).expect("a file");
     assert_eq!(
         config::experiments(folder).expect("read"),
         [
             Experiment::Outline,
             Experiment::ScriptTools,
-            Experiment::CachedInstructions
+            Experiment::CachedInstructions,
+            Experiment::RecentSessions,
+            Experiment::Recall,
+            Experiment::RankedNotes
         ]
     );
 }

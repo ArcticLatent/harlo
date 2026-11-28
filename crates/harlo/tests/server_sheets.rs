@@ -177,6 +177,9 @@ fn settings_experimental_turns_the_servers_features_on_and_off_in_harlos_config(
         "File outlines",
         "Session tools in scripts",
         "Cached instructions",
+        "Recent sessions",
+        "Recall",
+        "Notes chosen for the task",
     ] {
         assert!(ui.shows(name), "{name} has its switch");
     }

@@ -139,12 +139,62 @@ pub struct Hit {
     pub message: String,
     /// The matching part, with the words in brackets.
     pub snippet: String,
+    /// Whether it has every word asked for, not only some of them.
+    pub every: bool,
+    /// How many of the words asked for are in the matching part.
+    pub shared: usize,
     /// The session's title, if it has one.
     pub title: Option<String>,
     /// When the session was made, in Unix milliseconds.
     pub created: Option<i64>,
     /// The session's folder.
     pub directory: Option<String>,
+}
+
+/// What a search asks the index of messages for.
+#[derive(Debug, Clone, Copy)]
+pub struct Asked<'a> {
+    /// The words a match has every one of; none to skip such matches.
+    pub every: &'a [String],
+    /// The words a match that fills the list has at least one of; none
+    /// to list only what has every word.
+    pub some: &'a [String],
+    /// The most matches listed that have every word.
+    pub limit: usize,
+    /// How long a list matches with only some of the words are added
+    /// to; no more than `limit`.
+    pub fill: usize,
+    /// How many words of a message its matching part shows, 64 at most.
+    pub part: u8,
+}
+
+/// The index's query for the texts with every one of `words` (joined by
+/// a space) or any of them (by ` OR `).
+///
+/// Each word is quoted, so punctuation can't make a query of it.
+fn query(words: &[String], join: &str) -> String {
+    words
+        .iter()
+        .map(|w| format!("\"{}\"", w.replace('"', "")))
+        .collect::<Vec<_>>()
+        .join(join)
+}
+
+/// What marks the start and the end of a word asked for in a matching
+/// part while it is counted: characters no text has.
+const MARKS: (char, char) = ('\u{1}', '\u{2}');
+
+/// How many different words are marked in `part`.
+fn marked(part: &str) -> usize {
+    let mut words: Vec<String> = part
+        .split(MARKS.0)
+        .skip(1)
+        .filter_map(|after| after.split(MARKS.1).next())
+        .map(str::to_lowercase)
+        .collect();
+    words.sort_unstable();
+    words.dedup();
+    words.len()
 }
 
 /// A stored event: its sequence number, the session (or other thing) it
@@ -287,7 +337,23 @@ impl Store {
              CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS project (id TEXT PRIMARY KEY, settings TEXT NOT NULL);
              CREATE VIRTUAL TABLE IF NOT EXISTS message_text
-                 USING fts5(text, session UNINDEXED, message UNINDEXED);",
+                 USING fts5(text, session UNINDEXED, message UNINDEXED);
+             CREATE VIRTUAL TABLE IF NOT EXISTS note_text USING fts5(text, note UNINDEXED);
+             CREATE TRIGGER IF NOT EXISTS note_text_added AFTER INSERT ON note BEGIN
+                 INSERT INTO note_text (text, note)
+                     VALUES (json_extract(new.body, '$.text'), new.id);
+             END;
+             CREATE TRIGGER IF NOT EXISTS note_text_changed AFTER UPDATE ON note BEGIN
+                 DELETE FROM note_text WHERE note = old.id;
+                 INSERT INTO note_text (text, note)
+                     VALUES (json_extract(new.body, '$.text'), new.id);
+             END;
+             CREATE TRIGGER IF NOT EXISTS note_text_removed AFTER DELETE ON note BEGIN
+                 DELETE FROM note_text WHERE note = old.id;
+             END;
+             INSERT INTO note_text (text, note)
+                 SELECT json_extract(body, '$.text'), id FROM note
+                 WHERE id NOT IN (SELECT note FROM note_text);",
         )?;
         Self::make_approvals(&conn)?;
         Self::make_automations(&conn)?;
@@ -355,9 +421,14 @@ impl Store {
         }
     }
 
-    /// The messages whose text has every word of `words`, best first, at
-    /// most `limit`: of `project`'s sessions, or of every project's, and
-    /// never of session `asking`.
+    /// The messages that match what is `asked`, best first: of
+    /// `project`'s sessions, or of every project's, and never of session
+    /// `asking`.
+    ///
+    /// The messages with every word come first. When they are fewer than
+    /// the list is filled to, the ones with some of the words follow,
+    /// those with the most and the rarest of them first: a decision is
+    /// seldom put in the words it is later asked for by.
     ///
     /// # Errors
     ///
@@ -366,18 +437,11 @@ impl Store {
         &self,
         project: Option<&str>,
         asking: Option<&str>,
-        words: &[String],
-        limit: usize,
+        asked: &Asked<'_>,
     ) -> Result<Vec<Hit>, Error> {
-        // Each word quoted, so punctuation can't make a query of it.
-        let query = words
-            .iter()
-            .map(|w| format!("\"{}\"", w.replace('"', "")))
-            .collect::<Vec<_>>()
-            .join(" ");
         let conn = self.reader();
         let mut stmt = conn.prepare(
-            "SELECT t.session, t.message, snippet(message_text, 0, '[', ']', '…', 16),
+            "SELECT t.session, t.message, snippet(message_text, 0, ?5, ?6, '…', ?7),
                     json_extract(s.info, '$.title'), json_extract(s.info, '$.time.created'),
                     json_extract(s.info, '$.location.directory')
              FROM message_text t JOIN session s ON s.id = t.session
@@ -386,18 +450,92 @@ impl Store {
                AND (?4 IS NULL OR t.session != ?4)
              ORDER BY rank LIMIT ?3",
         )?;
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        stmt.query_map(params![query, project, limit, asking], |r| {
-            Ok(Hit {
-                session: r.get(0)?,
-                message: r.get(1)?,
-                snippet: r.get(2)?,
-                title: r.get(3)?,
-                created: r.get(4)?,
-                directory: r.get(5)?,
-            })
-        })?
-        .collect()
+        let (start, end) = (MARKS.0.to_string(), MARKS.1.to_string());
+        let mut matching = |query: String, limit: usize, every: bool| -> Result<Vec<Hit>, Error> {
+            let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+            stmt.query_map(
+                params![query, project, limit, asking, start, end, asked.part],
+                |r| {
+                    let part: String = r.get(2)?;
+                    Ok(Hit {
+                        session: r.get(0)?,
+                        message: r.get(1)?,
+                        shared: marked(&part),
+                        snippet: part.replace(MARKS.0, "[").replace(MARKS.1, "]"),
+                        every,
+                        title: r.get(3)?,
+                        created: r.get(4)?,
+                        directory: r.get(5)?,
+                    })
+                },
+            )?
+            .collect()
+        };
+        let mut hits = if asked.every.is_empty() {
+            Vec::new()
+        } else {
+            matching(query(asked.every, " "), asked.limit, true)?
+        };
+        // (One word asked for: what has some of the words has every one.)
+        let more = asked.some != asked.every || asked.every.len() > 1;
+        if hits.len() < asked.fill && !asked.some.is_empty() && more {
+            // Asked for as many as would fill the list were all the
+            // matches so far among them, which the best ones are.
+            let some = matching(query(asked.some, " OR "), asked.fill, false)?;
+            for hit in some {
+                if hits.len() >= asked.fill {
+                    break;
+                }
+                if !hits.iter().any(|h| h.message == hit.message) {
+                    hits.push(hit);
+                }
+            }
+        }
+        Ok(hits)
+    }
+
+    /// The notes that match the words asked for, best first, at most
+    /// `limit`: the user's and `project`'s, replaced ones included.
+    ///
+    /// Those with every word of `every` come first, then those with at
+    /// least one of `some`, the ones with the most and the rarest of them
+    /// first. Words match whole, never as a part of a longer one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the read fails.
+    pub fn find_notes(
+        &self,
+        project: Option<&str>,
+        every: &[String],
+        some: &[String],
+        limit: usize,
+    ) -> Result<Vec<Note>, Error> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT n.body FROM note_text t JOIN note n ON n.id = t.note
+             WHERE note_text MATCH ?1 AND (n.project IS NULL OR n.project = ?2)
+             ORDER BY rank LIMIT ?3",
+        )?;
+        let most = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut notes: Vec<Note> = Vec::new();
+        for (words, join) in [(every, " "), (some, " OR ")] {
+            if words.is_empty() || notes.len() >= limit {
+                continue;
+            }
+            let found = stmt
+                .query_map(params![query(words, join), project, most], |r| {
+                    r.get::<_, String>(0)
+                })?
+                .map(|b| serde_json::from_str::<Note>(&b?).map_err(json_error))
+                .collect::<Result<Vec<_>, _>>()?;
+            for note in found {
+                if notes.len() < limit && !notes.iter().any(|n| n.id == note.id) {
+                    notes.push(note);
+                }
+            }
+        }
+        Ok(notes)
     }
 
     /// Saves a note, new or changed.
@@ -565,6 +703,7 @@ impl Store {
             source: proposal.source.clone(),
             created: at,
             superseded_by: None,
+            standing: false,
         };
         all.execute(
             "INSERT INTO note (id, project, body) VALUES (?1, ?2, ?3)",
@@ -1145,8 +1284,16 @@ mod tests {
 
     /// The messages search finds for `word`, and how many rows its index has.
     fn found(store: &Store, word: &str) -> (Vec<String>, i64) {
+        let words = [word.to_owned()];
+        let asked = Asked {
+            every: &words,
+            some: &[],
+            limit: 10,
+            fill: 0,
+            part: 16,
+        };
         let mut hits: Vec<String> = store
-            .search(Some("p"), None, &[word.to_owned()], 10)
+            .search(Some("p"), None, &asked)
             .expect("search")
             .into_iter()
             .map(|hit| hit.message)
@@ -1449,6 +1596,69 @@ mod tests {
     }
 
     #[test]
+    fn notes_kept_before_they_were_indexed_are_found_once_the_store_opens() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("store.db");
+        let note = |id: &str, project: &str, text: &str| Note {
+            id: id.to_owned(),
+            scope: harlo_engine::memory::Scope::Project,
+            project: Some(project.to_owned()),
+            text: text.to_owned(),
+            source: harlo_engine::memory::Source {
+                session: "ses_0".to_owned(),
+                message: "msg_0".to_owned(),
+                title: None,
+            },
+            created: 0,
+            superseded_by: None,
+            standing: false,
+        };
+        let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
+        let store = Store::open(&path).expect("store");
+        store
+            .put_note(&note("not_1", "p", "Cache in Redis."))
+            .expect("kept");
+        store
+            .put_note(&note("not_2", "q", "Cache in memory."))
+            .expect("kept");
+        // As a store from before notes were indexed has it.
+        store
+            .conn()
+            .execute("DELETE FROM note_text", [])
+            .expect("emptied");
+        let found = store.find_notes(Some("p"), &words("cache"), &[], 5);
+        assert_eq!(found.expect("read"), []);
+        drop(store);
+        let store = Store::open(&path).expect("store");
+        let found = |every: &str, some: &str| -> Vec<String> {
+            let (every, some) = (words(every), words(some));
+            let every = if every[0].is_empty() { &[][..] } else { &every };
+            store
+                .find_notes(Some("p"), every, &some, 5)
+                .expect("read")
+                .into_iter()
+                .map(|n| n.id)
+                .collect()
+        };
+        // The project's own, by a whole word, in whatever case.
+        assert_eq!(found("cache", "cache"), ["not_1"]);
+        assert_eq!(found("cach", "cach"), [] as [&str; 0]);
+        // Changed, it is found by its new words only; forgotten, not at all.
+        store
+            .put_note(&note("not_1", "p", "Cache in SQLite."))
+            .expect("changed");
+        assert_eq!(found("", "redis sqlite"), ["not_1"]);
+        assert_eq!(found("redis", "redis"), [] as [&str; 0]);
+        let rows: i64 = store
+            .conn()
+            .query_row("SELECT count(*) FROM note_text", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(rows, 2);
+        assert!(store.delete_note("not_1").expect("forgotten"));
+        assert_eq!(found("", "sqlite cache"), [] as [&str; 0]);
+    }
+
+    #[test]
     fn of_two_decisions_on_a_proposal_at_once_one_wins() {
         let dir = tempfile::tempdir().expect("scratch");
         let store = Store::open(&dir.path().join("store.db")).expect("store");
@@ -1464,6 +1674,7 @@ mod tests {
             },
             created: 0,
             superseded_by: None,
+            standing: false,
         };
         for round in 0..40 {
             store.put_note(&old).expect("the old note");

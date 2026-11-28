@@ -645,6 +645,7 @@ mod tests {
             },
             created: 0,
             superseded_by: superseded_by.map(str::to_owned),
+            standing: false,
         }
     }
 

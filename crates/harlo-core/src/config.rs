@@ -307,15 +307,27 @@ pub enum Experiment {
     /// The system prompt opens the conversation, where a provider's cache
     /// keeps it (`cachedInstructions`).
     CachedInstructions,
+    /// A new session's system prompt lists the project's recent sessions
+    /// by title (`recentSessions`).
+    RecentSessions,
+    /// A new session's system prompt carries what earlier sessions said
+    /// in the words of its first request (`recall`).
+    Recall,
+    /// The notes a system prompt has no room for are chosen for the
+    /// task (`rankedNotes`).
+    RankedNotes,
 }
 
 impl Experiment {
     /// Every experimental feature, in the order Settings lists them.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::Todo,
         Self::Outline,
         Self::ScriptTools,
         Self::CachedInstructions,
+        Self::RecentSessions,
+        Self::Recall,
+        Self::RankedNotes,
     ];
 
     /// Its key under `experimental` in the config file.
@@ -326,6 +338,9 @@ impl Experiment {
             Self::Outline => "outline",
             Self::ScriptTools => "scriptTools",
             Self::CachedInstructions => "cachedInstructions",
+            Self::RecentSessions => "recentSessions",
+            Self::Recall => "recall",
+            Self::RankedNotes => "rankedNotes",
         }
     }
 
