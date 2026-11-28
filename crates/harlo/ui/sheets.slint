@@ -210,12 +210,109 @@ component ThemeHeading inherits Text {
     accessible-role: AccessibleRole.text;
 }
 
+/// The options of a choice, in a frame: in one line with room for it,
+/// in as many as it takes without.
+component Choices inherits Rectangle {
+    in property <SheetRow> entry;
+    border-radius: Size.radius + 2px;
+    border-width: 1px;
+    border-color: Theme.control-edge;
+    FlexboxLayout {
+        padding: 2px;
+        spacing: 2px;
+        for option[index] in root.entry.options: ChoiceButton {
+            text: option;
+            label: root.entry.name == "" ? option : root.entry.name + ": " + option;
+            selected: root.entry.setting == index;
+            clicked => { Logic.choose(root.entry.choice, index); }
+        }
+    }
+}
+
+/// A choice's name, and what it means under it.
+component ChoiceLabel inherits VerticalLayout {
+    in property <SheetRow> entry;
+    alignment: center;
+    spacing: 2px;
+    Text {
+        text: root.entry.name;
+        font-size: Size.small;
+        color: Theme.text-base;
+        accessible-role: AccessibleRole.text;
+    }
+    if root.entry.value != "": Text {
+        text: root.entry.value;
+        font-size: Size.small;
+        color: Theme.text-weak;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.text;
+    }
+}
+
+/// A choice among a few options. With room, its name is beside the
+/// options; without, the options go under it. Without a name it's a row
+/// of tabs, at the start.
+component ChoiceRow inherits Rectangle {
+    in property <SheetRow> entry;
+    /// The width it has. It comes from the page, not from the row's own
+    /// width, which would depend on what the row shows.
+    in property <length> room;
+    property <bool> beside: root.entry.name != ""
+        && root.room >= 180px + 16px + line.preferred-width;
+
+    // The options in one line, never shown: how wide that is.
+    line := HorizontalLayout {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        padding: 2px;
+        spacing: 2px;
+        for option in root.entry.options: Rectangle {
+            min-width: max(70px, word.preferred-width + 20px);
+            word := Text {
+                text: option;
+                font-size: Size.small;
+                accessible-role: none;
+            }
+        }
+    }
+    VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 8px;
+        if root.beside: HorizontalLayout {
+            spacing: 16px;
+            ChoiceLabel {
+                horizontal-stretch: 1;
+                entry: root.entry;
+            }
+            VerticalLayout {
+                alignment: center;
+                Choices {
+                    width: line.preferred-width;
+                    entry: root.entry;
+                }
+            }
+        }
+        if !root.beside && root.entry.name != "": ChoiceLabel { entry: root.entry; }
+        if !root.beside: HorizontalLayout {
+            Choices {
+                width: min(line.preferred-width, root.room);
+                entry: root.entry;
+            }
+            Rectangle { }
+        }
+    }
+}
+
 /// One row: a heading, a name with its value, a note, a switch with what
 /// it does, or the light-or-dark choice.
 /// What a row shows, by its kind.
 component RowBody inherits VerticalLayout {
     in property <SheetRow> entry;
     in property <bool> first;
+    /// The width its content has, as the page gives it.
+    in property <length> room;
     // A field just saved says so for a moment.
     property <bool> saved;
 
@@ -501,48 +598,9 @@ component RowBody inherits VerticalLayout {
         wrap: word-wrap;
         accessible-role: AccessibleRole.text;
     }
-    if root.entry.kind == 4: HorizontalLayout {
-        padding-top: 6px;
-        padding-bottom: 6px;
-        spacing: 16px;
-        if root.entry.name != "": VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-            Text {
-                text: root.entry.name;
-                font-size: Size.small;
-                color: Theme.text-base;
-                accessible-role: AccessibleRole.text;
-            }
-            if root.entry.value != "": Text {
-                text: root.entry.value;
-                font-size: Size.small;
-                color: Theme.text-weak;
-                wrap: word-wrap;
-                accessible-role: AccessibleRole.text;
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                border-radius: Size.radius + 2px;
-                border-width: 1px;
-                border-color: Theme.control-edge;
-                HorizontalLayout {
-                    padding: 2px;
-                    spacing: 2px;
-                    for option[index] in root.entry.options: ChoiceButton {
-                        text: option;
-                        label: root.entry.name == "" ? option : root.entry.name + ": " + option;
-                        selected: root.entry.setting == index;
-                        clicked => { Logic.choose(root.entry.choice, index); }
-                    }
-                }
-            }
-        }
-        // Without a name it's a row of tabs, at the start.
-        if root.entry.name == "": Rectangle { horizontal-stretch: 1; }
+    if root.entry.kind == 4: ChoiceRow {
+        entry: root.entry;
+        room: root.room;
     }
     if root.entry.kind == 8: HorizontalLayout {
         padding-top: 6px;
@@ -768,6 +826,8 @@ component Row inherits Rectangle {
     in property <SheetRow> entry;
     /// Whether it's the page's first row, which needs no room above it.
     in property <bool> first;
+    /// The width the page has for a row.
+    in property <length> room;
     property <bool> carded: root.entry.place > 0;
     property <bool> top: root.entry.place == 1 || root.entry.place == 2;
     property <bool> bottom: root.entry.place == 1 || root.entry.place == 4;
@@ -790,6 +850,7 @@ component Row inherits Rectangle {
     RowBody {
         entry: root.entry;
         first: root.first;
+        room: root.room - (root.carded ? 24px : 0px);
         padding-left: root.carded ? 14px : 0;
         padding-right: root.carded ? 10px : 0;
         padding-top: root.carded ? (root.top ? 7px : root.entry.kind == 2 ? 0 : 5px)
@@ -865,6 +926,8 @@ component SheetHead inherits HorizontalLayout {
 
 /// The page's note and rows.
 component SheetRows inherits VerticalLayout {
+    /// The width the page has for its rows.
+    in property <length> room;
     spacing: 6px;
     if State.sheet-note != "": Text {
         text: State.sheet-note;
@@ -878,6 +941,7 @@ component SheetRows inherits VerticalLayout {
         for entry[index] in State.sheet-rows: Row {
             entry: entry;
             first: index == 0;
+            room: root.room;
         }
     }
 }
@@ -1246,7 +1310,7 @@ export component SheetLayer inherits Rectangle {
         if State.sheet == 1: VerticalLayout {
             SheetHead { }
             HLine { }
-            QuietScroll {
+            stats-scroll := QuietScroll {
                 vertical-stretch: 1;
                 VerticalLayout {
                     alignment: start;
@@ -1254,7 +1318,7 @@ export component SheetLayer inherits Rectangle {
                     padding-top: 4px;
                     spacing: 6px;
                     StatsHead { }
-                    SheetRows { }
+                    SheetRows { room: stats-scroll.visible-width - 40px; }
                 }
             }
         }
@@ -1268,7 +1332,7 @@ export component SheetLayer inherits Rectangle {
                 horizontal-stretch: 1;
                 SheetHead { }
                 HLine { }
-                QuietScroll {
+                settings-scroll := QuietScroll {
                     vertical-stretch: 1;
                     // Another page, such as a provider's sign-in, starts
                     // at its top.
@@ -1279,7 +1343,7 @@ export component SheetLayer inherits Rectangle {
                         padding: 20px;
                         padding-top: 4px;
                         spacing: 6px;
-                        SheetRows { }
+                        SheetRows { room: settings-scroll.visible-width - 40px; }
                         // The last section, About, ends with Slint's notice.
                         if State.settings-section == State.settings-sections.length - 1
                             && State.settings-query == "": HorizontalLayout {
@@ -1313,14 +1377,14 @@ export component SheetLayer inherits Rectangle {
                 horizontal-stretch: 1;
                 SheetHead { }
                 HLine { }
-                QuietScroll {
+                steps-scroll := QuietScroll {
                     vertical-stretch: 1;
                     VerticalLayout {
                         alignment: start;
                         padding: 20px;
                         padding-top: 12px;
                         spacing: 6px;
-                        SheetRows { }
+                        SheetRows { room: steps-scroll.visible-width - 40px; }
                     }
                 }
                 HLine { }
