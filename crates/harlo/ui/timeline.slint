@@ -7,6 +7,7 @@ import { Icons } from "icons.slint";
 import { State, Logic, Shape, TimelineRow, DiffLine, Chip, PromptMark } from "data.slint";
 import { Icon, Press, HLine, Breathing, Spinner } from "widgets.slint";
 import { ThumbStrip } from "pictures.slint";
+import { Avatars, AvatarFace } from "rails.slint";
 
 /// The timeline column's widest size.
 export global Column {
@@ -136,7 +137,8 @@ component Prose inherits StyledText {
     link-clicked(url) => { Logic.link(url); }
 }
 
-/// A prompt's bubble, with Undo in its corner while the pointer is on it.
+/// A prompt: who sent it on a line of its own, as an agent's turn starts,
+/// then its bubble, with Undo in its corner while the pointer is on it.
 component PromptRow inherits Rectangle {
     in property <TimelineRow> item;
     // A prompt that just arrived fades in, rising a little.
@@ -149,12 +151,43 @@ component PromptRow inherits Rectangle {
         root.shown = 1;
     }
 
-    height: bubble.preferred-height;
+    height: hover.y + bubble.preferred-height;
     opacity: root.shown;
+
+    // The user's avatar and "You", or the agent that handed a subagent
+    // its work, with an agent's mark.
+    who := HorizontalLayout {
+        y: (1 - root.shown) * Motion.rise;
+        height: Column.line;
+        alignment: start;
+        spacing: 7px;
+        if root.item.detail == "": VerticalLayout {
+            alignment: center;
+            AvatarFace {
+                picture: Avatars.small[State.avatar];
+                side: 16px;
+            }
+        }
+        if root.item.detail != "": Icon {
+            text: Icons.bot;
+            font-size: 13px;
+            color: Theme.agent-ink;
+        }
+        Text {
+            text: root.item.detail != "" ? root.item.detail : "You";
+            vertical-alignment: center;
+            font-size: Size.small;
+            font-weight: 500;
+            color: root.item.detail != "" ? Theme.agent-ink : Theme.accent-ink;
+            accessible-role: none;
+        }
+    }
 
     // The bubble and its Undo sit inside, so the pointer over either
     // counts as on the prompt.
     hover := TouchArea {
+        y: who.height + 4px;
+        height: bubble.preferred-height;
         bubble := Rectangle {
             y: (1 - root.shown) * Motion.rise;
             // Read out as the prompt; its Prose reads out nothing itself.
@@ -172,27 +205,10 @@ component PromptRow inherits Rectangle {
                 // the words don't move when they show.
                 padding-right: root.item.undo ? 148px : 16px;
                 spacing: 8px;
-                if root.item.label != "": HorizontalLayout {
-                    spacing: 12px;
-                    // Who said it, set apart from what was said.
-                    VerticalLayout {
-                        alignment: start;
-                        // "You", or the agent that handed a subagent its work.
-                        Text {
-                            height: Size.answer * 1.4;
-                            text: root.item.detail != "" ? root.item.detail : "You";
-                            vertical-alignment: center;
-                            font-size: Size.small;
-                            font-weight: 500;
-                            color: root.item.detail != "" ? Theme.agent-ink : Theme.accent-ink;
-                            accessible-role: none;
-                        }
-                    }
-                    Prose {
-                        horizontal-stretch: 1;
-                        text: root.item.text;
-                        default-color: Theme.text-strong;
-                    }
+                // Only what was said.
+                if root.item.label != "": Prose {
+                    text: root.item.text;
+                    default-color: Theme.text-strong;
                 }
                 if root.item.pictures.length > 0: ThumbStrip {
                     pictures: root.item.pictures;
@@ -837,17 +853,14 @@ export component Timeline inherits ListView {
     /// chains those rounds within one frame.
     callback end-moved();
 
-    /// How far below the first row's top the view is, and the first row in
-    /// view, placed as the list places rows (each counts as the average
-    /// height). Both are kept as the reader scrolls.
-    property <length> top-offset;
+    /// The first row in view, placed as the list places rows (each counts
+    /// as the average height). Kept as the reader scrolls.
     property <int> top-row;
     /// How far to go down from the row `rows-came-above` put at the top.
     property <length> still-down;
 
     scrolled => {
         root.following = self.content-y <= root.end + 4px;
-        root.top-offset = -self.content-y;
         root.top-row = self.content-height > 0
             ? floor(-self.content-y / self.content-height * State.timeline.length)
             : 0;
@@ -870,9 +883,11 @@ export component Timeline inherits ListView {
         if root.following {
             return;
         }
-        if root.top-offset <= self.visible-height * 1.5 {
+        // Read now, not kept from the last scroll: the list moves its rows
+        // as it measures them, and says nothing of it.
+        if -self.content-y <= self.visible-height * 1.5 {
+            root.still-down = -self.content-y;
             root.jump-to(count);
-            root.still-down = root.top-offset;
         } else {
             root.jump-to(count + root.top-row);
             root.still-down = 0;

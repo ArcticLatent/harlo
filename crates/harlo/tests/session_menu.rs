@@ -98,6 +98,7 @@ fn lexer(tasks: &mut Tasks, sandbox: &Sandbox) -> (Ui, String) {
         client: client.clone(),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
         snapshot,
     }))));
     let ui = ui(app);

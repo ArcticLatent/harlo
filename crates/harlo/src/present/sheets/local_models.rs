@@ -1,34 +1,60 @@
-//! Settings → Local models: this computer, the two engines with their
-//! servers, and the models that fit.
+//! Settings → Local models: the server's computer, the engine chosen
+//! with its install, its server and the models it can serve, and how the
+//! other engines stand.
 
 // Rust guideline compliant 2026-10-09
 
-use harlo_core::local_models::{Engine, Suggestion, newer};
+use std::fmt::Write as _;
 
-use super::{choice, heading, int, note, pair};
-use crate::app::{App, ServerState, SettingChoice};
+use harlo_core::server::{
+    LocalEngine, LocalJob, LocalJobKind, LocalModel, LocalModelState, LocalServerState, Location,
+};
+use slint::{ModelRc, SharedString, VecModel};
+
+use super::{field, heading, int, note, pair};
+use crate::app::{App, Field, SettingChoice};
 use crate::ui::SheetRow;
 use crate::window;
 
 /// The section's rows.
 pub(super) fn local_rows(app: &App) -> Vec<SheetRow> {
     let local = &app.local;
-    let mut rows = vec![heading("This computer")];
-    if !app.local_models_apply() {
-        rows.push(note(
-            "Harlo is following a server on another computer, which can't reach models run \
-             here. Follow this computer's server to use them.",
-        ));
+    let here = matches!(app.location, Location::Local);
+    let mut rows = vec![heading(if here {
+        "This computer"
+    } else {
+        "The server's computer"
+    })];
+    if local.unsupported {
+        rows.push(note(if here {
+            // Harlo never stops the server, which outlives the window.
+            "Harlo's server on this computer was started before this update and doesn't run \
+             models yet. The new one takes over the next time it starts, such as after you log \
+             in again."
+        } else {
+            "The server Harlo is following is from before it ran models. Update Harlo on its \
+             computer to set them up from here."
+        }));
         return rows;
     }
-    match &local.computer {
+    let Some(state) = &local.state else {
+        rows.push(pair("Graphics", "Looking…", 3));
+        if let Some(why) = &local.error {
+            rows.push(pair("Not done", why, 2));
+        }
+        return rows;
+    };
+    match &state.computer {
         Some(computer) => {
-            rows.push(pair("Graphics", &computer.gpu_words(), 3));
-            rows.push(pair("Memory", &format!("{:.0} GB", computer.ram_gb), 3));
+            rows.push(pair("Graphics", &computer.graphics, 3));
+            rows.push(pair("Memory", &computer.memory, 3));
+            if let Some(disk) = &computer.disk {
+                rows.push(pair("Disk", disk, 3));
+            }
         }
         None => rows.push(pair("Graphics", "Looking…", 3)),
     }
-    let Some(engines) = &local.engines else {
+    let Some(folder) = &state.folder else {
         rows.push(note(
             "This system has no folder for app data, so nothing can be installed.",
         ));
@@ -38,83 +64,163 @@ pub(super) fn local_rows(app: &App) -> Vec<SheetRow> {
         rows.push(pair("Not done", why, 2));
     }
     rows.push(note(&format!(
-        "Kept in {}. They run only while Harlo is open.",
-        engines
-            .folder()
-            .parent()
-            .unwrap_or(engines.folder())
-            .display()
+        "Kept in {folder}{}. A model server keeps running after Harlo closes, until it's \
+         stopped here, and its models are in the model menu by themselves. Everything that \
+         follows this server sees them.",
+        if here { "" } else { " on that computer" }
     )));
 
-    rows.push(heading("Ollama"));
-    rows.push(note(
-        "Gets models by name. Harlo's server finds it by itself.",
-    ));
-    engine_rows(app, Engine::Ollama, &mut rows);
-
-    rows.push(heading("llama.cpp"));
-    rows.push(note(
-        "Runs one model file, the quickest way on this computer.",
-    ));
-    engine_rows(app, Engine::LlamaCpp, &mut rows);
-    provider_rows(app, &mut rows);
-
-    model_rows(app, &mut rows);
+    if state.computer.is_none() {
+        return rows;
+    }
+    let id = app.local_engine();
+    let chosen = state
+        .engines
+        .iter()
+        .enumerate()
+        .find(|(_, engine)| engine.suits && engine.id == id);
+    if let Some((index, engine)) = chosen {
+        rows.push(heading("Engine"));
+        let suited: Vec<&LocalEngine> = local.suited().collect();
+        rows.push(choose(
+            SettingChoice::LocalEngine,
+            "",
+            "",
+            suited.iter().map(|e| e.name.clone()).collect(),
+            suited.iter().position(|e| e.id == id).unwrap_or_default(),
+        ));
+        rows.push(note(&about(engine)));
+        engine_rows(engine, int(index), &mut rows);
+        model_rows(app, engine, &mut rows);
+    }
+    other_rows(app, &id, &mut rows);
     rows
 }
 
-/// `engine`'s install and server rows.
-fn engine_rows(app: &App, engine: Engine, rows: &mut Vec<SheetRow>) {
-    let state = app.local.state(engine);
-    let item = int(Engine::ALL
-        .iter()
-        .position(|e| *e == engine)
-        .unwrap_or_default());
-    let mut row = match (&state.installing, &state.installed) {
-        (Some(Some(fraction)), _) => {
-            let mut row = pair(
-                "Program",
-                &format!("Downloading… {}%", percent(*fraction)),
-                3,
-            );
+/// The engines that aren't the one shown: how each stands in a line, then
+/// the ones this computer can't run with why.
+fn other_rows(app: &App, shown: &str, rows: &mut Vec<SheetRow>) {
+    let Some(state) = &app.local.state else {
+        return;
+    };
+    let mut first = true;
+    for (index, engine) in state.engines.iter().enumerate() {
+        if !engine.suits || engine.id == shown {
+            continue;
+        }
+        if std::mem::take(&mut first) {
+            rows.push(heading("The other engines"));
+        }
+        let ready = engine.server.state == LocalServerState::Ready && engine.job.is_none();
+        let mut row = pair(&engine.name, &standing(engine), if ready { 1 } else { 3 });
+        // A running server can be stopped without turning to its engine.
+        if ready {
+            row.action = "Stop".into();
+            row.setting = window::ENGINE_SERVER;
+            row.choice = int(index);
+        }
+        rows.push(row);
+    }
+    let unsuited: Vec<&LocalEngine> = state.engines.iter().filter(|e| !e.suits).collect();
+    if !unsuited.is_empty() {
+        rows.push(heading("Not for this computer"));
+        for engine in unsuited {
+            rows.push(pair(&engine.name, &engine.why, 3));
+        }
+    }
+}
+
+/// How `engine` stands, in a line: its program, then its server when one
+/// runs.
+fn standing(engine: &LocalEngine) -> String {
+    let program = match (&engine.job, &engine.installed) {
+        (Some(job), _) => return job_words(job),
+        (None, Some(installed)) if installed.own => installed.version.clone(),
+        (None, Some(_)) => "Outside Harlo".to_owned(),
+        (None, None) => "Not installed".to_owned(),
+    };
+    let server = &engine.server;
+    match server.state {
+        LocalServerState::Ready => match &server.model {
+            Some(model) => format!("{program} · serves {model} at {}", server.address),
+            None => format!("{program} · running at {}", server.address),
+        },
+        LocalServerState::Elsewhere => {
+            format!("Running at {}, started outside Harlo", server.address)
+        }
+        LocalServerState::Starting => format!("{program} · starting…"),
+        LocalServerState::Failed => format!("{program} · its server stopped"),
+        LocalServerState::Stopped => program,
+    }
+}
+
+/// What `engine` is, with what to know when the computer only just runs
+/// it.
+fn about(engine: &LocalEngine) -> String {
+    if engine.why.is_empty() {
+        engine.about.clone()
+    } else {
+        format!("{} {}", engine.about, engine.why)
+    }
+}
+
+/// What a job says of itself: its step, how far it is, and its last
+/// words.
+fn job_words(job: &LocalJob) -> String {
+    let mut words = format!("{}…", job.step.trim_end_matches('…'));
+    if let Some(fraction) = job.progress {
+        // Writing to a `String` can't fail.
+        let _ = write!(words, " {}%", percent(fraction));
+    }
+    if !job.detail.is_empty() {
+        words.push_str(" · ");
+        words.push_str(&job.detail);
+    }
+    words
+}
+
+/// `engine`'s install and server rows; its buttons carry `item`.
+fn engine_rows(engine: &LocalEngine, item: i32, rows: &mut Vec<SheetRow>) {
+    let installing = engine
+        .job
+        .as_ref()
+        .filter(|job| job.kind == LocalJobKind::Install);
+    let mut row = match (installing, &engine.installed) {
+        (Some(job), _) => {
+            let mut row = pair("Program", &job_words(job), 3);
             row.action = "Stop".into();
             row.setting = window::STOP_ENGINE_INSTALL;
             row
         }
-        (Some(None), _) => pair("Program", "Unpacking…", 3),
         (None, Some(installed)) if !installed.own => {
             pair("Program", "Outside Harlo, on this computer", 1)
         }
-        (None, Some(installed)) => {
-            let update = match &state.latest {
-                Some(Ok(latest)) if newer(&latest.version, &installed.version) => {
-                    Some(latest.version.clone())
-                }
-                _ => None,
-            };
-            match update {
-                Some(version) => {
-                    let mut row = pair(
-                        "Program",
-                        &format!("{}, and {version} is out", installed.version),
-                        4,
-                    );
-                    row.action = "Update".into();
-                    row.setting = window::INSTALL_ENGINE;
-                    row
-                }
-                None => pair("Program", &installed.version, 1),
+        (None, Some(installed)) => match engine.latest.as_ref().filter(|_| engine.update) {
+            Some(latest) => {
+                let mut row = pair(
+                    "Program",
+                    &format!("{}, and {} is out", installed.version, latest.version),
+                    4,
+                );
+                row.action = "Update".into();
+                row.setting = window::INSTALL_ENGINE;
+                row
             }
-        }
+            None => pair("Program", &installed.version, 1),
+        },
         (None, None) => {
             let mut row = pair("Program", "Not installed", 3);
-            match &state.latest {
-                Some(Ok(latest)) => {
-                    let size: u64 = latest.assets.iter().map(|a| a.size).sum();
-                    row.action = format!("Install {} MB", size.div_ceil(1_000_000)).into();
+            match &engine.latest {
+                Some(latest) => {
+                    row.action = if latest.size > 0 {
+                        format!("Install {} MB", latest.size.div_ceil(1_000_000))
+                    } else {
+                        format!("Install {}", latest.version)
+                    }
+                    .into();
                     row.setting = window::INSTALL_ENGINE;
                 }
-                Some(Err(_)) => {}
+                None if engine.latest_error.is_some() => {}
                 None => row.value = "Looking for the newest release…".into(),
             }
             row
@@ -122,152 +228,209 @@ fn engine_rows(app: &App, engine: Engine, rows: &mut Vec<SheetRow>) {
     };
     row.choice = item;
     rows.push(row);
-    if let Some(Err(why)) = &state.latest {
+    if let Some(why) = &engine.latest_error {
         rows.push(pair("No release", why, 2));
     }
-    if let Some(why) = &state.error {
-        rows.push(pair("Couldn't install", why, 2));
+    if let Some(why) = &engine.error {
+        rows.push(pair("Not done", why, 2));
     }
-
-    if state.installed.is_some() || state.server == ServerState::Elsewhere {
-        server_rows(app, engine, item, rows);
+    if engine.installed.is_some() || engine.server.state == LocalServerState::Elsewhere {
+        server_rows(engine, item, rows);
     }
 }
 
 /// `engine`'s server: how it stands, with Start or Stop.
-fn server_rows(app: &App, engine: Engine, item: i32, rows: &mut Vec<SheetRow>) {
-    let state = app.local.state(engine);
-    let port = app.local.base(engine);
-    let address = port.trim_start_matches("http://");
-    let mut server = match &state.server {
-        ServerState::Stopped => {
-            let mut row = pair("Server", "Stopped", 3);
-            row.action = "Start".into();
+fn server_rows(engine: &LocalEngine, item: i32, rows: &mut Vec<SheetRow>) {
+    let server = &engine.server;
+    let address = &server.address;
+    let working = engine
+        .job
+        .as_ref()
+        .filter(|job| matches!(job.kind, LocalJobKind::Start | LocalJobKind::Stop));
+    let mut row = match (working, server.state) {
+        (Some(job), _) if job.kind == LocalJobKind::Stop => pair("Server", "Stopping…", 3),
+        (Some(job), _) => {
+            let mut row = pair("Server", &job_words(job), 3);
+            row.action = "Stop".into();
             row
         }
-        ServerState::Starting => pair("Server", "Starting…", 3),
-        ServerState::Ready => {
+        (None, LocalServerState::Starting) => pair("Server", "Starting…", 3),
+        (None, LocalServerState::Ready) => {
             let mut row = pair("Server", &format!("Running at {address}"), 1);
             row.action = "Stop".into();
             row
         }
-        ServerState::Elsewhere => pair(
+        (None, LocalServerState::Elsewhere) => pair(
             "Server",
             &format!("Running at {address}, started outside Harlo"),
             1,
         ),
-        ServerState::Failed(why) => {
-            let mut row = pair("Server", why, 2);
+        (None, LocalServerState::Failed) => {
+            let mut row = pair("Server", &server.why, 2);
+            row.action = "Start".into();
+            row
+        }
+        // Ollama serves all it has; the others need a model first.
+        (None, LocalServerState::Stopped) if server.model.is_none() && engine.id != "ollama" => {
+            pair("Server", "Stopped; get a model below and press Serve", 3)
+        }
+        (None, LocalServerState::Stopped) => {
+            let mut row = pair("Server", "Stopped", 3);
             row.action = "Start".into();
             row
         }
     };
-    if !server.action.is_empty() {
-        server.setting = window::ENGINE_SERVER;
-        server.choice = item;
+    if !row.action.is_empty() {
+        row.setting = window::ENGINE_SERVER;
+        row.choice = item;
     }
-    if engine == Engine::LlamaCpp {
-        if let Some(served) = app.served() {
-            rows.push(pair("Serves", &served.title, 3));
-        } else if state.server == ServerState::Stopped {
-            server.value = "Stopped; get a model below and press Serve".into();
-            server.action = "".into();
-        }
-    }
-    rows.push(server);
-}
-
-/// Whether the server's config has llama.cpp's server, with Add or Remove.
-fn provider_rows(app: &App, rows: &mut Vec<SheetRow>) {
-    let local = &app.local;
-    if app.global_config().is_none() || app.served().is_none() {
-        return;
-    }
-    let mut row = if local.in_config {
-        pair("In the model menu", "Added", 1)
-    } else {
-        pair("In the model menu", "Not added", 3)
-    };
-    row.action = if local.in_config {
-        "Take out"
-    } else {
-        "Add to the model menu"
-    }
-    .into();
-    row.setting = window::LOCAL_PROVIDER;
-    row.choice = i32::from(!local.in_config);
     rows.push(row);
-    if let Some(done) = &local.done {
-        rows.push(pair("", done, 1));
+    if let Some(model) = &server.model {
+        rows.push(pair("Serves", model, 3));
     }
 }
 
-/// The models that fit, for the chosen engine.
-fn model_rows(app: &App, rows: &mut Vec<SheetRow>) {
-    let local = &app.local;
-    rows.push(heading("Models that fit"));
-    rows.push(choice(
-        app,
-        SettingChoice::LocalEngine,
-        "Get them for",
-        "The engine that runs them.",
-    ));
-    if local.computer.is_none() {
-        return;
+/// A context in tokens, as Settings names it.
+fn context_name(tokens: u32) -> String {
+    if tokens == 0 {
+        "As much as fits".to_owned()
+    } else {
+        format!("{}k", tokens / 1024)
     }
-    if local.suggestions.is_empty() {
-        rows.push(note(
-            "None of the models suited to agents fit this computer's memory.",
+}
+
+/// A row that chooses among `options`, `chosen` of them taken, for
+/// `choice`.
+fn choose(
+    choice: SettingChoice,
+    name: &str,
+    what: &str,
+    options: Vec<String>,
+    chosen: usize,
+) -> SheetRow {
+    let options: Vec<SharedString> = options.into_iter().map(Into::into).collect();
+    SheetRow {
+        kind: 4,
+        name: name.into(),
+        value: what.into(),
+        setting: int(chosen),
+        options: ModelRc::new(VecModel::from(options)),
+        choice: int(SettingChoice::ALL
+            .iter()
+            .position(|c| *c == choice)
+            .unwrap_or_default()),
+        ..SheetRow::default()
+    }
+}
+
+/// The models `engine`, the one shown, can serve, with the context its
+/// server gets.
+fn model_rows(app: &App, engine: &LocalEngine, rows: &mut Vec<SheetRow>) {
+    let local = &app.local;
+    let id = &engine.id;
+    rows.push(heading("Models"));
+    if engine.contexts.len() > 1 {
+        rows.push(choose(
+            SettingChoice::LocalContext,
+            "Context",
+            "How much its server keeps in mind, from the next time it starts.",
+            engine.contexts.iter().map(|c| context_name(*c)).collect(),
+            engine
+                .contexts
+                .iter()
+                .position(|c| *c == engine.context)
+                .unwrap_or_default(),
         ));
+    }
+    if engine.searches {
+        rows.push(field(
+            Field::LocalSearch,
+            "Search",
+            &local.search,
+            "A model's name on Hugging Face",
+        ));
+    }
+    if let Some(why) = &local.offers_error {
+        rows.push(pair("No list", why, 2));
         return;
     }
-    rows.push(note(
-        "Most capable first, each in the largest size that fits.",
-    ));
-    let engine = app.local_engine();
-    for (index, suggestion) in local.suggestions.iter().enumerate() {
-        rows.push(suggestion_row(app, engine, index, suggestion));
+    let listed = local
+        .offered
+        .as_ref()
+        .is_some_and(|(engine, search)| engine == id && *search == local.search);
+    if !listed {
+        rows.push(pair("", "Looking…", 3));
+        return;
     }
-    if let Some(why) = &local.get_error {
-        rows.push(pair("Not downloaded", why, 2));
+    if local.offers.is_empty() {
+        rows.push(note(if local.search.is_empty() {
+            "None of its models fit this computer's memory."
+        } else {
+            "Nothing by that name that it can serve."
+        }));
+        return;
+    }
+    rows.push(note(match engine.id.as_str() {
+        "strata" => "It downloads a model itself the first time it starts with it.",
+        "vllm" => "The most downloaded that fit the card; search for any other.",
+        "basalt" | "ninfer" => "Each is tens of GB to download.",
+        _ => "Most capable first, each in the largest size that fits.",
+    }));
+    for (index, offer) in local.offers.iter().enumerate() {
+        rows.push(offer_row(engine, index, offer));
     }
 }
 
-/// A suggested model, with Get, its progress, or Serve.
-fn suggestion_row(app: &App, engine: Engine, index: usize, s: &Suggestion) -> SheetRow {
-    let local = &app.local;
-    let about = format!("{} · {:.1} GB · {}", s.quant, s.memory_gb, s.fit.words());
-    let mut row = pair(&s.title, &about, 3);
+/// An offered model, with Get, its progress, or Serve.
+fn offer_row(engine: &LocalEngine, index: usize, offer: &LocalModel) -> SheetRow {
+    let about = &offer.about;
+    let mut row = pair(&offer.title, about, 3);
     row.choice = int(index);
-    if let Some(getting) = local
-        .getting
-        .filter(|g| g.index == index && g.engine == engine)
-    {
-        row.value = format!("{about} · Downloading… {}%", percent(getting.progress)).into();
+    let job = engine.job.as_ref().filter(|job| job.model == offer.id);
+    let getting = job.filter(|job| job.kind == LocalJobKind::Get);
+    if let Some(job) = getting {
+        // Ollama's server starts first when it doesn't run.
+        let words = if job.step.starts_with("Downloading") {
+            format!("Downloading… {}%", job.progress.map_or(0, percent))
+        } else {
+            format!("{}…", job.step.trim_end_matches('…'))
+        };
+        row.value = format!("{about} · {words}").into();
         row.action = "Stop".into();
         row.setting = window::STOP_LOCAL_MODEL;
         return row;
     }
-    let ready = match engine {
-        Engine::Ollama => local.pulled(s),
-        Engine::LlamaCpp => local.downloaded.contains_key(&s.repo),
-    };
-    if !ready {
-        row.action = "Get".into();
-        row.setting = window::GET_LOCAL_MODEL;
+    if job.is_some_and(|job| job.kind == LocalJobKind::Start) {
+        row.value = format!("{about} · Starting…").into();
         return row;
     }
-    row.tone = 1;
-    if engine == Engine::LlamaCpp {
-        if app.served().is_some_and(|served| served.repo == s.repo) {
-            row.value = format!("{about} · Served").into();
-        } else {
-            row.value = format!("{about} · Downloaded").into();
-            row.action = "Serve".into();
-            row.setting = window::SERVE_LOCAL_MODEL;
+    match offer.state {
+        LocalModelState::None | LocalModelState::Getting => {
+            if App::local_gets(offer) {
+                row.action = "Get".into();
+                row.setting = window::GET_LOCAL_MODEL;
+            }
         }
-    } else {
-        row.value = format!("{about} · Ready").into();
+        LocalModelState::Served => {
+            row.tone = 1;
+            row.value = format!("{about} · Served").into();
+        }
+        // Ollama serves whatever it has.
+        LocalModelState::Ready if engine.id == "ollama" => {
+            row.tone = 1;
+            row.value = format!("{about} · Ready").into();
+        }
+        LocalModelState::Ready => {
+            // Strata's models aren't here until it gets them itself.
+            if engine.id != "strata" {
+                row.tone = 1;
+                row.value = format!("{about} · Downloaded").into();
+            }
+            if engine.installed.is_some() && engine.job.is_none() && offer.fits {
+                row.action = "Serve".into();
+                row.setting = window::SERVE_LOCAL_MODEL;
+            }
+        }
     }
     row
 }

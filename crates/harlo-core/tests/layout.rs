@@ -143,8 +143,6 @@ fn preferences_load_back_beside_the_layout() {
         check_updates: false,
         update_announced: "2.1.0".to_owned(),
         local_engine: "llamacpp".to_owned(),
-        local_servers: vec!["llamacpp".to_owned()],
-        llamacpp_model: "/models/tiny.gguf".to_owned(),
         computers: vec!["-p 2222 me@buildbox".to_owned()],
         phone: true,
         phone_relay: true,

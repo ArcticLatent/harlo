@@ -162,10 +162,11 @@ class Server:
     """A private Harlo server in a scratch folder.
 
     `keep` names a folder that outlives the server (a plan's sign-in is kept
-    there); without it the folder is a new one, removed on close.
+    there); without it the folder is a new one, removed on close. `env`
+    changes the server's environment: a name set to None is left out.
     """
 
-    def __init__(self, env_key=None, fake=False, keep=None):
+    def __init__(self, env_key=None, fake=False, keep=None, env=None):
         self.kept = keep is not None
         self.dir = Path(keep) if keep else Path(tempfile.mkdtemp(prefix="harlo-bench."))
         self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -185,17 +186,25 @@ class Server:
         self.configure({})
         self.password = secrets.token_hex(16)
         self.port = free_port()
+        extra = env
         env = {"PATH": os.environ["PATH"], "HOME": str(self.dir / "home"),
                "XDG_CONFIG_HOME": str(self.dir / "config"), "XDG_DATA_HOME": str(self.dir / "data"),
                "XDG_STATE_HOME": str(self.dir / "state"), "XDG_CACHE_HOME": str(self.dir / "cache"),
                "HARLO_SERVER_PASSWORD": self.password,
                "HARLO_CLAUDE_PATH": str(self.dir / "bin/claude"),
                "HARLO_RELAY": "http://127.0.0.1:9",
+               # No engine downloads, and no model server this computer runs.
+               "HARLO_MODEL_SOURCES": "http://127.0.0.1:9", "HARLO_LOCAL_PORT_BASE": "9",
                "HARLO_UPDATE_MANIFEST_URL": "http://127.0.0.1:9",
                "HARLO_UPDATE_CHANGELOG_URL": "http://127.0.0.1:9",
                "DBUS_SESSION_BUS_ADDRESS": f"unix:path={self.dir}/no-bus"}
         if env_key:
             env[env_key] = os.environ[env_key]
+        for name, value in (extra or {}).items():
+            if value is None:
+                env.pop(name, None)
+            else:
+                env[name] = value
         log = open(self.dir / "server.log", "a")
         self.server = subprocess.Popen(
             [str(SERVER), "serve", "--hostname", "127.0.0.1", "--port", str(self.port)],

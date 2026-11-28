@@ -91,6 +91,7 @@ fn a_goal_shows_above_the_composer_and_resumes_and_dismisses_from_there() {
         client: client.clone(),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
         snapshot,
     }))));
     let ui = ui(app);

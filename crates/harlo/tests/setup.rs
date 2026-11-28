@@ -166,6 +166,7 @@ fn an_unreachable_server_says_why() {
         reason: "Harlo's server isn't installed (no `harlo-server` beside Harlo or on PATH)"
             .to_owned(),
         retry_in: Duration::from_secs(5),
+        absent: false,
     }));
     assert!(ui.shows("Harlo's server isn't installed (no `harlo-server` beside Harlo or on PATH)"));
     assert!(!ui.shows("Install OpenCode"));

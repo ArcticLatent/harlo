@@ -202,6 +202,19 @@ async fn an_appimage_updates_from_a_signed_release() {
 }
 
 #[test]
+fn another_computer_gets_the_build_for_older_systems_when_there_is_one() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let own = folder.path().join("harlo-server");
+    std::fs::write(&own, b"built here").expect("this computer's server");
+    // A server built here is what there is to send.
+    assert_eq!(harlo_core::server::portable_beside(&own), own);
+    // One built for older systems beside it runs on more computers.
+    let portable = folder.path().join("harlo-server-portable");
+    std::fs::write(&portable, b"built for older systems").expect("the other build");
+    assert_eq!(harlo_core::server::portable_beside(&own), portable);
+}
+
+#[test]
 fn an_appimages_server_runs_from_a_copy_of_its_own() {
     let home = tempfile::tempdir().expect("a folder");
     let bundled = home.path().join("mount/usr/bin/harlo-server");

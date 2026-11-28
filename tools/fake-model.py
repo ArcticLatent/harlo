@@ -24,6 +24,8 @@ by " | " and run in order:
     tool <name> <json>    a tool call (ends the step with tool_calls)
     long <n>              n blocks of Markdown: prose, a code block, a list
     pace <ms>             delay between streamed chunks from here on
+    cut                   the connection breaks off there, mid-reply, as a
+                          network that drops does (chat completions only)
     fail <code> <text>    an HTTP error with that status and message instead;
                           with `stream <kind>` for the code, an error of that
                           kind reported inside a stream that began with 200
@@ -64,6 +66,8 @@ test can see which tools the server offered and what it sent back.
 
 import json
 import os
+import socket
+import struct
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -226,7 +230,7 @@ def plan(messages):
     ):
         return [("say", SUMMARY)]
     steps = [s.strip() for s in script.split(";;") if s.strip()]
-    known = ("think ", "say ", "tool ", "long ", "pace ", "fail ", "flaky ")
+    known = ("think ", "say ", "tool ", "long ", "pace ", "fail ", "flaky ", "cut")
     if not steps or not any(steps[0].startswith(k) for k in known):
         return [("say", "ok.")]
     done = sum(1 for m in messages[last_user + 1 :] if m.get("role") == "tool")
@@ -413,6 +417,9 @@ class Handler(BaseHTTPRequestHandler):
                     text = long_markdown(int(rest)) if word == "long" else rest
                     for p in pieces(text):
                         self.send(chunk({"content": p}), pace)
+                elif word == "cut":
+                    self.cut()
+                    return
                 elif word == "tool":
                     call = self.call(calls, rest)
                     args = call["function"]["arguments"]
@@ -427,6 +434,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def cut(self):
+        """Breaks the connection off, once what was sent has arrived: a
+        reset, which the reader takes for a broken stream and not its end."""
+        self.wfile.flush()
+        time.sleep(0.2)
+        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        self.connection.close()
 
     def open_stream(self):
         self.send_response(200)

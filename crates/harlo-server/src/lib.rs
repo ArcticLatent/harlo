@@ -21,6 +21,7 @@ mod forms;
 mod fs;
 mod git;
 mod goals;
+mod local;
 mod mcp;
 mod mcp_auth;
 mod memory;

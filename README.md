@@ -49,7 +49,7 @@ Many agent apps are a web page in an Electron window. Harlo is a desktop app:
 | | |
 |---|---|
 | **Your models** | Anthropic, OpenAI (an API key, or your ChatGPT plan), OpenRouter, OpenCode Go, Vercel's AI Gateway, Cohere and any OpenAI-compatible server. Settings → Providers puts the popular ones up front, checks keys as you add them, and signs in to OpenRouter and ChatGPT in the browser. |
-| **Local models** | Settings → Local models installs Ollama or llama.cpp, runs their servers, and gets models that fit your computer. |
+| **Local models** | Settings → Local models installs the engine that suits your computer (Ollama, llama.cpp, vLLM, Strata, Basalt or NInfer), gets models that fit it and runs their servers, which keep running after the window closes. Following a server on another computer, the same page sets up that computer. |
 | **Agents that do the work** | They read and edit files, run commands and background jobs, search the web, use MCP servers (OAuth sign-ins included), skills, commands and plugins, run subagents, and carry notes from one session to the next. |
 | **A native chat** | Your prompts and each agent's turn, real lists and tables, code coloured by language, pictures with a viewer, and jumps between earlier prompts. Long conversations are summarized as they grow. |
 | **You stay in charge** | Approvals with permission modes, saved approvals, and questions the agent asks you. The commands an agent runs are confined to the project by the kernel, and can't read your SSH keys, your sign-ins or Harlo's own files. Undo a turn, one file at a time. Fork, move, archive, export and import sessions; side questions with `/btw`, goals with `/goal`, shell commands with `!`. |
@@ -97,7 +97,7 @@ target/release/harlo
 cargo test --workspace
 ```
 
-On Arch, `cd packaging/aur/harlo-git && makepkg -si` builds the latest commit. A Harlo built from source doesn't update itself. The release packages are built by `packaging/linux/bundle.sh`; see [docs/releasing.md](docs/releasing.md).
+On Arch, `cd packaging/aur/harlo-git && makepkg -si` builds the latest commit. A Harlo built from source doesn't update itself, and its server runs only on systems as new as the one it was built on: `tools/portable-server.sh` builds one for older systems beside it (in the release's Ubuntu 22.04 environment, with Podman), which **Install Harlo's server there** then sends to your other computers. The release packages are built by `packaging/linux/bundle.sh`; see [docs/releasing.md](docs/releasing.md).
 
 <details>
 <summary><b>Using Harlo: a quick tour</b></summary>
@@ -106,7 +106,7 @@ On Arch, `cd packaging/aur/harlo-git && makepkg -si` builds the latest commit. A
 - **The composer.** Enter sends, Shift+Enter adds a line, `/` lists commands and skills, `@` mentions files and MCP resources, and Tab picks the next agent. While the agent works, Enter queues a message and Ctrl+Enter steers it. Ctrl+V pastes a picture; Ctrl+Shift+D dictates. Under it: the permissions shield, the agent, the model and its effort.
 - **Approvals.** Alt+A allows the action once, Alt+D denies it; a denial can say what to do instead.
 - **Panels.** Changes, Files, Context, Todos, Notes and the terminal open from the rail on the right. Ctrl+, opens Settings, where Shortcuts lists every key. The ring on the left rail shows how much of the last used provider's limits is gone, where the provider tells: a Claude plan's 5-hour session and week, an OpenRouter key's limit and budget, a DeepSeek balance.
-- **The server.** Harlo starts its server in the background on this computer. `harlo-server service start` starts it without the window; `harlo --server <url>` follows one elsewhere, with its password in `HARLO_SERVER_PASSWORD`. Settings → Server adds servers on your other computers over SSH and imports sessions from OpenCode; the menu at the top of the sidebar switches between servers.
+- **The server.** Harlo starts its server in the background on this computer. `harlo-server service start` starts it without the window; `harlo --server <url>` follows one elsewhere, with its password in `HARLO_SERVER_PASSWORD`. Settings → Server adds servers on your other computers over SSH (each needs `harlo-server` in its `~/.local/bin` or on its `PATH`, where Harlo starts it; a computer of the same kind without one gets this computer's with **Install Harlo's server there**, and **Update Harlo's server there** replaces one Harlo installed with this computer's newer one and restarts it) and imports sessions from OpenCode; the menu at the top of the sidebar switches between servers.
 
 </details>
 

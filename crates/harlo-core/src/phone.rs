@@ -173,6 +173,10 @@ pub(crate) struct Server {
     pub(crate) client: Client,
     pub(crate) workspace: Mutex<Workspace>,
     pub(crate) local: bool,
+    /// The home folder of the computer the server runs on, where a session
+    /// without a project starts; unknown for an earlier server on another
+    /// computer that doesn't tell it.
+    pub(crate) home: Option<String>,
 }
 
 /// What every phone connection shares.
@@ -619,16 +623,24 @@ async fn follow(hub: Arc<Hub>, location: Location) {
     while let Some(update) = updates.next().await {
         match update {
             Update::Connected(connected) => {
+                // The server's computer's, which is this one's only when it
+                // runs here.
+                let home = connected.home.clone().or_else(|| {
+                    local
+                        .then(dirs::home_dir)
+                        .flatten()
+                        .map(|h| h.to_string_lossy().into_owned())
+                });
                 let mut workspace = Workspace::new(Vec::new());
                 workspace.set_hidden(hub.hidden().to_vec());
                 // As on the desktop: sessions started without a project.
-                workspace
-                    .set_other_folder(dirs::home_dir().map(|h| h.to_string_lossy().into_owned()));
+                workspace.set_other_folder(home.clone());
                 workspace.resync(connected.snapshot.clone());
                 hub.server.send_replace(Some(Arc::new(Server {
                     client: connected.client.clone(),
                     workspace: Mutex::new(workspace),
                     local,
+                    home,
                 })));
                 Hub::bump(&hub.sessions);
             }

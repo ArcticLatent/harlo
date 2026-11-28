@@ -30,13 +30,15 @@ pub use harlo_client::{
     Agent, Answer, Attachment, AttemptStatus, Automation, AutomationAction, AutomationStatus,
     AutomationTrigger, Choice, Client, Command, Condition, Connection, Day, Delivery, Effect,
     Endpoint, Error, Field, FieldKind, FileChange, FileDiff, FileMatch, Form, Goal, GoalStatus,
-    Integration, Job, JobKind, JobStatus, McpResource, McpServer, McpStatus, Mention, Model,
-    ModelUsage, NewAction, NewAutomation, Note, NoteScope, NoteSource, OAuthAttempt,
-    PROJECT_COLORS, PermissionReply, PhoneDevice, PhoneRelay, PhoneState as ServerPhone,
-    PhoneWanted, Picture, Plugin, PluginSetting, PluginState, ProjectChange, Prompt, Proposal,
-    ProposalKind, Provider, ProviderUsage, Pty, PtyInput, PtyOutput, PublishedPlugin, Rule,
-    SavedApproval, ScriptCall, SessionContext, ShellRun, ShellStatus, SignInMethod, Skill, Stats,
-    Tokens, UsageAmount, UsageLimit, WebSearch, message_id,
+    Integration, Job, JobKind, JobStatus, LocalComputer, LocalEngine, LocalInstalled, LocalJob,
+    LocalJobKind, LocalModel, LocalModelState, LocalModels, LocalRelease, LocalServer,
+    LocalServerState, McpResource, McpServer, McpStatus, Mention, Model, ModelUsage, NewAction,
+    NewAutomation, Note, NoteScope, NoteSource, OAuthAttempt, PROJECT_COLORS, PermissionReply,
+    PhoneDevice, PhoneRelay, PhoneState as ServerPhone, PhoneWanted, Picture, Plugin,
+    PluginSetting, PluginState, ProjectChange, Prompt, Proposal, ProposalKind, Provider,
+    ProviderUsage, Pty, PtyInput, PtyOutput, PublishedPlugin, Rule, SavedApproval, ScriptCall,
+    SessionContext, ShellRun, ShellStatus, SignInMethod, Skill, Stats, Tokens, UsageAmount,
+    UsageLimit, WebSearch, message_id,
 };
 
 /// The longest wait between reconnection attempts.
@@ -121,6 +123,9 @@ pub struct Connected {
     pub server: String,
     /// Its version.
     pub version: String,
+    /// The home folder on its computer, when it tells it: another
+    /// computer's is not this one's.
+    pub home: Option<String>,
     /// Projects, worktrees and sessions at the moment of connecting.
     pub snapshot: Snapshot,
 }
@@ -143,6 +148,9 @@ pub enum Update {
         reason: String,
         /// How long until the next attempt.
         retry_in: Duration,
+        /// Whether it is that Harlo's server isn't installed on the other
+        /// computer, which [`ssh::install_server`] can change.
+        absent: bool,
     },
 }
 
@@ -211,20 +219,43 @@ async fn run(location: Location, tx: mpsc::UnboundedSender<Update>) {
         if tx.send(Update::Connecting { attempt }).is_err() {
             return;
         }
-        let reason = match session(&location, &tx, &mut started_service).await {
+        let (reason, absent) = match session(&location, &tx, &mut started_service).await {
             Ok(Ok(reason)) => {
                 // It was connected, so the next loss starts the backoff over.
                 attempt = 1;
-                reason
+                (reason, false)
             }
-            Ok(Err(reason)) => reason,
+            Ok(Err(why)) => (why.reason, why.absent),
             Err(Detached) => return,
         };
         let retry_in = backoff(attempt);
-        if tx.send(Update::Lost { reason, retry_in }).is_err() {
+        let lost = Update::Lost {
+            reason,
+            retry_in,
+            absent,
+        };
+        if tx.send(lost).is_err() {
             return;
         }
         tokio::time::sleep(retry_in).await;
+    }
+}
+
+/// Why a connection never got going.
+#[derive(Debug)]
+struct Unreached {
+    /// Why, in words for the user.
+    reason: String,
+    /// Whether Harlo's server isn't installed on the other computer.
+    absent: bool,
+}
+
+impl From<String> for Unreached {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            absent: false,
+        }
     }
 }
 
@@ -237,19 +268,25 @@ async fn session(
     location: &Location,
     tx: &mpsc::UnboundedSender<Update>,
     started_service: &mut bool,
-) -> Result<Result<String, String>, Detached> {
+) -> Result<Result<String, Unreached>, Detached> {
     // A tunnel to another computer stays open while the connection lasts.
     let (client, _tunnel) = match reach(location, started_service).await {
         Ok(reached) => reached,
-        Err(reason) => return Ok(Err(reason)),
+        Err(why) => return Ok(Err(why)),
     };
-    let (server, version) = match client.info().await {
-        Ok(info) => (info.name, info.version),
-        Err(e) => return Ok(Err(describe(&e))),
+    let (server, version, home) = match client.info().await {
+        Ok(info) => (info.name, info.version, info.home),
+        Err(e) => return Ok(Err(describe(&e).into())),
+    };
+    // A server from before servers told their home is asked over SSH;
+    // without an answer, sessions there need a folder chosen for them.
+    let home = match (home, location) {
+        (None, Location::Ssh { target }) => ssh::home(target).await.ok(),
+        (home, _) => home,
     };
     let mut events = match client.events().await {
         Ok(events) => events,
-        Err(e) => return Ok(Err(describe(&e))),
+        Err(e) => return Ok(Err(describe(&e).into())),
     };
     // Drain the stream at once into a channel that never pushes back.
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
@@ -262,12 +299,13 @@ async fn session(
     }));
     let snapshot = match load(&client).await {
         Ok(snapshot) => snapshot,
-        Err(e) => return Ok(Err(describe(&e))),
+        Err(e) => return Ok(Err(describe(&e).into())),
     };
     let connected = Connected {
         client,
         server,
         version,
+        home,
         snapshot,
     };
     tx.send(Update::Connected(Arc::new(connected)))
@@ -286,7 +324,7 @@ async fn session(
 async fn reach(
     location: &Location,
     started_service: &mut bool,
-) -> Result<(Client, Option<ssh::Tunnel>), String> {
+) -> Result<(Client, Option<ssh::Tunnel>), Unreached> {
     match location {
         Location::Server { url, password } => Ok((
             Client::new(Endpoint::new(url.clone(), password.clone())),
@@ -304,12 +342,23 @@ async fn reach(
                     return Ok((client, None));
                 }
             }
-            Err("Harlo's server isn't running".to_owned())
+            Err("Harlo's server isn't running".to_owned().into())
         }
         Location::Ssh { target } => {
             let mut service = ssh::registered(target).await?;
             // Started there as here, once; never stopped.
             if service.is_none() && !*started_service {
+                // Asked on every try: it may be put there meanwhile.
+                if !ssh::installed(target).await? {
+                    return Err(Unreached {
+                        reason: format!(
+                            "Harlo's server isn't installed on {}: put harlo-server in \
+                             ~/.local/bin there, and Harlo starts it",
+                            ssh::destination(target)
+                        ),
+                        absent: true,
+                    });
+                }
                 *started_service = true;
                 ssh::start_service(target).await?;
                 service = ssh::registered(target).await?;
@@ -318,7 +367,8 @@ async fn reach(
                 return Err(format!(
                     "Harlo's server isn't running on {}",
                     ssh::destination(target)
-                ));
+                )
+                .into());
             };
             let tunnel = ssh::Tunnel::open(target, service.endpoint.url()).await?;
             let client = Client::new(service.endpoint.at(tunnel.url()));
@@ -337,6 +387,7 @@ pub async fn reach_local() -> Result<Client, String> {
     reach(&Location::Local, &mut false)
         .await
         .map(|(client, _)| client)
+        .map_err(|why| why.reason)
 }
 
 /// Returns a client for Harlo's registered server, if it answers.
@@ -393,6 +444,43 @@ pub fn server_program() -> PathBuf {
         }
     }
     beside
+}
+
+/// The file of the `harlo-server` program on this computer, the one
+/// [`server_program`] names; none when there isn't one.
+#[must_use]
+pub fn server_file() -> Option<PathBuf> {
+    let program = server_program();
+    if program.is_file() {
+        return Some(program);
+    }
+    which::which(&program).ok()
+}
+
+/// The name of a `harlo-server` built for older systems than this one,
+/// beside this computer's own.
+const PORTABLE_SERVER: &str = "harlo-server-portable";
+
+/// The `harlo-server` to install on other computers.
+///
+/// A server built from source runs only where the C library is at least
+/// as new as this computer's. `tools/portable-server.sh` builds one for
+/// older systems beside it, which is the one to send when it's there; a
+/// released Harlo's own server is such a build already.
+#[must_use]
+pub fn server_for_others() -> Option<PathBuf> {
+    server_file().map(|own| portable_beside(&own))
+}
+
+/// The build for older systems beside the server `own`, else `own`.
+#[must_use]
+pub fn portable_beside(own: &Path) -> PathBuf {
+    let portable = own.with_file_name(PORTABLE_SERVER);
+    if portable.is_file() {
+        portable
+    } else {
+        own.to_owned()
+    }
 }
 
 /// `bundled`, copied into `folder/<version>/harlo-server` unless it's there.

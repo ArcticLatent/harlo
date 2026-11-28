@@ -39,6 +39,8 @@ pub struct Sandbox {
     model: Child,
     pub url: String,
     pub password: String,
+    /// What the server's environment gets beyond the scratch folders.
+    env: Vec<(String, String)>,
 }
 
 /// The `harlo-server` the tests run: `HARLO_SERVER_BIN`, else this
@@ -70,7 +72,13 @@ pub fn binary() -> PathBuf {
 }
 
 /// Starts `program serve` for the sandbox in `root`.
-fn spawn_server(program: &Path, root: &Path, port: u16, password: &str) -> Child {
+fn spawn_server(
+    program: &Path,
+    root: &Path,
+    port: u16,
+    password: &str,
+    env: &[(String, String)],
+) -> Child {
     let project = root.join("project");
     let mut server = Command::new(program);
     scratch_env(&mut server, root, password);
@@ -82,6 +90,7 @@ fn spawn_server(program: &Path, root: &Path, port: u16, password: &str) -> Child
             "--port",
             &port.to_string(),
         ])
+        .envs(env.iter().map(|(name, value)| (name, value)))
         .env("PWD", &project)
         .current_dir(&project)
         .stdout(
@@ -147,6 +156,12 @@ fn start_model(log: &Path) -> (Child, u16) {
 impl Sandbox {
     /// Starts the scripted model and a private `harlo-server`.
     pub async fn start() -> Self {
+        Self::start_with_env(Vec::new()).await
+    }
+
+    /// Starts the scripted model and a private `harlo-server` whose
+    /// environment also gets `env`.
+    pub async fn start_with_env(env: Vec<(String, String)>) -> Self {
         let program = binary();
         assert!(program.exists(), "no server at {}", program.display());
         let dir = tempfile::Builder::new()
@@ -162,7 +177,7 @@ impl Sandbox {
         let password = format!("test-{}", harlo_client::message_id());
         prepare(root, model_port);
 
-        let server = spawn_server(&program, root, port, &password);
+        let server = spawn_server(&program, root, port, &password, &env);
         let url = format!("http://127.0.0.1:{port}");
         let sandbox = Self {
             dir,
@@ -171,6 +186,7 @@ impl Sandbox {
             model,
             url,
             password,
+            env,
         };
         sandbox.wait_until_up().await;
         sandbox
@@ -200,7 +216,13 @@ impl Sandbox {
             .next()
             .and_then(|p| p.parse().ok())
             .expect("the URL ends in a port");
-        self.server = spawn_server(&self.program, self.dir.path(), port, &self.password);
+        self.server = spawn_server(
+            &self.program,
+            self.dir.path(),
+            port,
+            &self.password,
+            &self.env,
+        );
         self.wait_until_up().await;
     }
 
@@ -291,6 +313,12 @@ fn scratch_env(cmd: &mut Command, root: &Path, password: &str) {
         // provider; a test that checks keys sets its own stand-in.
         .env("HARLO_KEY_CHECK_BASE", "http://127.0.0.1:9")
         .env("HARLO_USAGE_BASE", "http://127.0.0.1:9")
+        // So are the sites engines and models come from, and the ports
+        // model servers would be looked for at: never a real download, and
+        // never a model server this computer really runs. A test of local
+        // models sets its own stand-ins.
+        .env("HARLO_MODEL_SOURCES", "http://127.0.0.1:9")
+        .env("HARLO_LOCAL_PORT_BASE", "9")
         // So is the list of published plugins, never GitHub.
         .env("HARLO_PLUGIN_GALLERY_BASE", "http://127.0.0.1:9")
         // So is the phone relay, unless a test sets its own.

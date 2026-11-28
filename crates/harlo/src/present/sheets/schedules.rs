@@ -334,7 +334,7 @@ pub(super) fn project_name(app: &App, folder: &str) -> String {
     app.projects
         .iter()
         .find(|p| p.directory == folder)
-        .map_or_else(|| home_relative(folder), |p| p.name.clone())
+        .map_or_else(|| home_relative(app, folder), |p| p.name.clone())
 }
 
 /// The icon a schedule's row shows for its status.

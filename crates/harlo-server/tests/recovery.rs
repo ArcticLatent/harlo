@@ -1,6 +1,8 @@
 //! Recovering from a server that dies mid-answer: what the model had
 //! streamed is kept, the step is marked as stopped, the run is over, and
-//! the session answers its next prompt.
+//! the session answers its next prompt. The same for a reply whose
+//! stream breaks off, one its reader stops, and one the server's own
+//! stop breaks: what had streamed stays.
 
 // Rust guideline compliant 2026-10-09
 
@@ -8,8 +10,9 @@ mod support;
 
 use std::time::Duration;
 
+use harlo_client::EventKind;
 use serde_json::Value;
-use support::Sandbox;
+use support::{Sandbox, until};
 
 /// `GET path` on the sandbox's server, as JSON.
 async fn get(sandbox: &Sandbox, path: &str) -> Value {
@@ -125,4 +128,128 @@ async fn a_step_cut_short_by_a_crash_keeps_its_text_and_ends() {
         }
     }
     assert!(answered, "{:?}", messages(&sandbox, &id).await);
+}
+
+/// A new session in the sandbox's project.
+async fn session(sandbox: &Sandbox) -> String {
+    let project = sandbox.project();
+    sandbox
+        .client()
+        .create_session(project.to_str().expect("utf-8"))
+        .await
+        .expect("session")
+        .id
+}
+
+/// Sends `script` to session `id` for the scripted model.
+async fn prompt(sandbox: &Sandbox, id: &str, script: &str) {
+    post(
+        sandbox,
+        &format!("/api/session/{id}/prompt"),
+        &serde_json::json!({ "text": script }),
+    )
+    .await;
+}
+
+/// Session `id`'s reply to its first prompt once `ready` says so.
+async fn reply(sandbox: &Sandbox, id: &str, ready: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..200 {
+        if let Some(step) = messages(sandbox, id).await.get(1)
+            && ready(step)
+        {
+            return step.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no such reply: {:?}", messages(sandbox, id).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_that_breaks_off_keeps_what_it_had_streamed() {
+    const SAID: &str = "Kept so far, every word of it, though the line dropped.";
+    let sandbox = Sandbox::start().await;
+    let id = session(&sandbox).await;
+    prompt(&sandbox, &id, &format!("pace 20 | say {SAID} | cut")).await;
+
+    // The step failed, and says why, under the text its reader saw.
+    let step = reply(&sandbox, &id, |step| step["error"].is_object()).await;
+    assert_eq!(step["error"]["type"], "provider", "{step}");
+    let why = step["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("stream broke"), "{step}");
+    assert_eq!(text(&step), SAID, "{step}");
+
+    // The session goes on from there.
+    prompt(&sandbox, &id, "say Back again.").await;
+    let mut answered = false;
+    for _ in 0..200 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let all = messages(&sandbox, &id).await;
+        if all.iter().any(|m| text(m) == "Back again.") {
+            answered = true;
+            break;
+        }
+    }
+    assert!(answered, "{:?}", messages(&sandbox, &id).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_its_reader_stops_keeps_what_it_had_streamed() {
+    let sandbox = Sandbox::start().await;
+    let id = session(&sandbox).await;
+    let mut events = sandbox.client().events().await.expect("events");
+    prompt(&sandbox, &id, "pace 40 | long 6").await;
+    // Stopped once a good part of it is out.
+    let mut streamed = String::new();
+    while !streamed.contains("Section 1") {
+        streamed.push_str(
+            &until(&mut events, |kind| match kind {
+                EventKind::TextDelta { delta, .. } => Some(delta),
+                _ => None,
+            })
+            .await,
+        );
+    }
+    post(
+        &sandbox,
+        &format!("/api/session/{id}/interrupt"),
+        &Value::Null,
+    )
+    .await;
+
+    let step = reply(&sandbox, &id, |step| step["error"].is_object()).await;
+    assert_eq!(step["error"]["type"], "aborted", "{step}");
+    assert!(text(&step).starts_with(&streamed), "{step}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_the_servers_own_stop_breaks_is_ended_as_stopped() {
+    // About a second of streaming, then the line drops: inside the moment
+    // a server that was asked to stop gives its requests.
+    let said = "Told to stop while saying this. ".repeat(15);
+    let said = said.trim();
+    let mut sandbox = Sandbox::start().await;
+    let id = session(&sandbox).await;
+    // (Following its events also keeps the server from leaving at once.)
+    let mut events = sandbox.client().events().await.expect("events");
+    prompt(&sandbox, &id, &format!("pace 50 | say {said} | cut")).await;
+    until(&mut events, |kind| match kind {
+        EventKind::TextDelta { .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    sandbox.restart_asked().await;
+
+    // Not a failure of the run's: the step was stopped by the server, and
+    // all that streamed before the end is there.
+    let after = messages(&sandbox, &id).await;
+    assert_eq!(after.len(), 2, "{after:?}");
+    let step = &after[1];
+    assert_eq!(step["error"]["type"], "aborted", "{step}");
+    assert_eq!(
+        step["error"]["message"], "The server stopped before this step ended.",
+        "{step}"
+    );
+    assert_eq!(text(step), said, "{step}");
+    let outcome = get(&sandbox, &format!("/api/session/{id}")).await;
+    assert_eq!(outcome["data"]["outcome"], "interrupted", "{outcome}");
 }

@@ -62,6 +62,7 @@ fn a_remote_server_signs_in_from_its_page() {
         client: sandbox.client(),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
         snapshot: demo::snapshot(),
     }))));
     app.new_folder = Some(folder.clone());

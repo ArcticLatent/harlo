@@ -98,7 +98,9 @@ async fn a_bad_password_is_reported_and_retried() {
         password: Some("wrong".to_owned()),
     });
     let (reason, retry_in) = next(&mut updates, |u| match u {
-        Update::Lost { reason, retry_in } => Some((reason, retry_in)),
+        Update::Lost {
+            reason, retry_in, ..
+        } => Some((reason, retry_in)),
         _ => None,
     })
     .await;

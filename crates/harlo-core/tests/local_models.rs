@@ -11,14 +11,21 @@ use std::path::Path;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
-use harlo_core::config::{self, LocalProvider, OPENAI_COMPATIBLE};
 use harlo_core::download::Download;
 use harlo_core::local_models::{
-    Build, Engine, Engines, Fit, Install, ModelFiles, Suggestion, driver_major, newer,
+    Build, Engine, Engines, Fit, Install, ModelFiles, Sources, Suggestion, driver_major, newer,
     ollama_models, ollama_pull, suggest,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+/// The sites engines come from, with GitHub's API at `api`.
+fn sources(api: &str) -> Sources {
+    Sources {
+        github: api.to_owned(),
+        ..Sources::at(api)
+    }
+}
 
 /// A file the test server gives at a path: its type and bytes.
 type Files = HashMap<String, (&'static str, Vec<u8>)>;
@@ -136,7 +143,7 @@ async fn the_right_build_is_chosen_for_each_computer() {
     );
     let api = serve(files);
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let engines = Engines::new(scratch.path(), &api);
+    let engines = Engines::new(scratch.path(), sources(&api));
     let names = |release: harlo_core::local_models::Release| -> Vec<String> {
         release.assets.into_iter().map(|a| a.name).collect()
     };
@@ -219,7 +226,7 @@ async fn install(engines_at: &Path, version: &str, digest: Option<String>) -> Ve
             sha256: Some(digest),
         }],
     };
-    Engines::new(engines_at, "http://unused")
+    Engines::new(engines_at, sources("http://unused"))
         .install(Engine::LlamaCpp, release)
         .collect()
         .await
@@ -228,7 +235,7 @@ async fn install(engines_at: &Path, version: &str, digest: Option<String>) -> Ve
 #[tokio::test]
 async fn an_engine_installs_updates_and_refuses_a_damaged_download() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let engines = Engines::new(scratch.path(), "http://unused");
+    let engines = Engines::new(scratch.path(), sources("http://unused"));
     assert!(engines.own(Engine::LlamaCpp).is_none());
 
     let steps = install(scratch.path(), "b100", None).await;
@@ -297,7 +304,7 @@ async fn ollama_installs_from_its_zstd_archive() {
         }],
     };
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let engines = Engines::new(scratch.path(), "http://unused");
+    let engines = Engines::new(scratch.path(), sources("http://unused"));
     let steps: Vec<Install> = engines.install(Engine::Ollama, release).collect().await;
     let Some(Install::Done(Ok(installed))) = steps.last() else {
         panic!("installed, not {steps:?}");
@@ -459,36 +466,4 @@ fn suggestions_fit_the_memory_there_is() {
         assert!(s.repo.contains('/') && !s.quant.is_empty(), "{s:?}");
         assert!(s.ollama_tag().starts_with("hf.co/"));
     }
-}
-
-#[test]
-fn a_local_provider_is_written_to_harlos_config() {
-    let scratch = tempfile::tempdir().expect("a scratch folder");
-    std::fs::write(
-        scratch.path().join("harlo.jsonc"),
-        "{\n  // mine\n  \"model\": \"x/y\"\n}\n",
-    )
-    .expect("a config");
-    assert!(!config::has_provider(scratch.path(), "llamacpp").expect("read"));
-    let provider = LocalProvider {
-        id: "llamacpp".to_owned(),
-        name: "llama.cpp on this computer".to_owned(),
-        base_url: "http://127.0.0.1:8080/v1".to_owned(),
-        models: vec![("tiny-coder".to_owned(), "Tiny-Coder".to_owned(), 8192)],
-    };
-    config::set_provider(scratch.path(), &provider).expect("written");
-    assert!(config::has_provider(scratch.path(), "llamacpp").expect("read"));
-    let text = std::fs::read_to_string(scratch.path().join("harlo.jsonc")).expect("the file");
-    assert!(text.contains("// mine"), "comments stay: {text}");
-    let plain: String = text
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect();
-    let value: Value = serde_json::from_str(&plain).expect("valid JSON");
-    let entry = &value["providers"]["llamacpp"];
-    assert_eq!(entry["package"], OPENAI_COMPATIBLE);
-    assert_eq!(entry["settings"]["baseURL"], "http://127.0.0.1:8080/v1");
-    assert_eq!(entry["models"]["tiny-coder"]["limit"]["context"], 8192);
-    config::remove_provider(scratch.path(), "llamacpp").expect("removed");
-    assert!(!config::has_provider(scratch.path(), "llamacpp").expect("read"));
 }

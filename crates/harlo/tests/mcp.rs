@@ -88,6 +88,7 @@ fn ones_own_server_is_added_connected_turned_off_and_removed() {
         client: sandbox.client(),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
         snapshot: tasks.block_on(load(&sandbox.client())).expect("snapshot"),
     }))));
     app.new_folder = Some(sandbox.project_str());
@@ -146,6 +147,8 @@ fn ones_own_server_is_added_connected_turned_off_and_removed() {
         "{:?}",
         status(&ui)
     );
+    // Offered once the page has what the server says of it now.
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Connect")));
     ui.press("Connect");
     assert!(
         tasks.until(&ui, WAIT, |ui| status(ui) == Some(McpStatus::Connected)),

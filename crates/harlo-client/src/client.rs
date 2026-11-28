@@ -114,7 +114,12 @@ impl Client {
         let v = Self::json(self.request(Method::GET, "/api/info")).await?;
         // Harlo's own server says so among its capabilities.
         let harlo = v["capabilities"]["server"] == "harlo";
+        let home = v["paths"]["home"]
+            .as_str()
+            .filter(|home| !home.is_empty())
+            .map(str::to_owned);
         let mut info: ServerInfo = serde_json::from_value::<g::ServerInfo>(v)?.into();
+        info.home = home;
         if harlo {
             "Harlo".clone_into(&mut info.name);
         }

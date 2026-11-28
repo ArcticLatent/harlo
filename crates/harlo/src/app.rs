@@ -72,7 +72,7 @@ pub use changes::{
 };
 pub use claude::{Action as ClaudeAction, Claude, Event as ClaudeEvent};
 pub use commit_message::{clean_message, commit_prompt};
-pub use computers::ComputerEvent;
+pub use computers::{ComputerEvent, ServerInstall};
 pub use context::{
     ContextView, Event as ContextEvent, Facts as ContextFacts, Loaded as ContextLoaded,
 };
@@ -84,7 +84,7 @@ pub use goals::{GoalAction, GoalEvent};
 pub use hosting::{HostingEvent, HostingState, SigningIn};
 pub use jobs::JobEvent;
 pub use line_comments::{Commenting, LineComment, LineRef, comments_message};
-pub use local_models::{EngineState, Getting, LocalEvent, LocalModels, ServerState};
+pub use local_models::{LocalEvent, LocalPage};
 pub use mcp::{McpEvent, McpServers, McpView};
 pub use memory::{Kept, Memory, MemoryEvent};
 pub use meter::{Meter, MeterEvent};
@@ -274,6 +274,9 @@ pub enum Status {
         reason: String,
         /// How long until the next attempt, when it was reported.
         retry_in: Duration,
+        /// Whether it is that Harlo's server isn't installed on the other
+        /// computer, which Settings → Server offers to change.
+        absent: bool,
     },
 }
 
@@ -638,6 +641,9 @@ pub struct App {
     /// The home folder: where sessions outside a project work. Tests set a
     /// scratch folder.
     pub home: String,
+    /// The home folder on the server's computer, when the server tells
+    /// it: on another computer it is not this one's.
+    server_home: Option<String>,
     /// The server's global config folder on this computer, which Settings may
     /// change for the background service. Only the running app sets it;
     /// tests give a scratch folder or none.
@@ -645,6 +651,12 @@ pub struct App {
     /// The SSH config whose hosts Settings → Server offers; none in tests
     /// unless they give one.
     pub ssh_config: Option<std::path::PathBuf>,
+    /// This computer's `harlo-server` program, which Settings → Server can
+    /// install on another computer; none in tests unless they give one.
+    pub server_program: Option<std::path::PathBuf>,
+    /// Harlo's server being installed on another computer, or why it
+    /// wasn't.
+    pub server_install: Option<ServerInstall>,
     /// Starting Harlo at login. Only the running app sets it; tests give a
     /// scratch folder or none.
     pub autostart: Option<Autostart>,
@@ -760,7 +772,7 @@ pub struct App {
     /// Dictation into the composer.
     pub voice: Voice,
     /// Local models: engines, their servers and downloads.
-    pub local: LocalModels,
+    pub local: LocalPage,
     /// Phone access: paired phones, the relay, the pairing code.
     pub phone: PhoneState,
     /// Harlo's own updates.
@@ -779,7 +791,6 @@ impl App {
     /// `location` reopen once the server connects.
     #[must_use]
     pub fn new(location: Location, locations: Vec<Location>, layout: Layout) -> Self {
-        let terminal_range = (fit::TERMINAL_MIN, f32::MAX);
         let mut app = Self {
             tokens: theme::harlo(Mode::Dark).tokens(),
             themes: theme::bundled(),
@@ -807,15 +818,18 @@ impl App {
             keep: None,
             sidebar_width: size(layout.sidebar_width, fit::SIDEBAR, fit::SIDEBAR_RANGE),
             panel_width: size(layout.panel_width, fit::PANEL, fit::PANEL_RANGE),
-            terminal_height: size(layout.terminal_height, fit::TERMINAL, terminal_range),
+            terminal_height: size(layout.terminal_height, fit::TERMINAL, TERMINAL_RANGE),
             resizing: false,
             tabs: Vec::new(),
             active: None,
             timelines: HashMap::new(),
             new_folder: None,
             home: home_folder(),
+            server_home: None,
             config_folder: None,
             ssh_config: None,
+            server_program: None,
+            server_install: None,
             autostart: None,
             git_config: harlo_core::git::Global::new()
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -870,7 +884,7 @@ impl App {
             meter: Meter::default(),
             following: None,
             voice: Voice::default(),
-            local: LocalModels::default(),
+            local: LocalPage::default(),
             phone: PhoneState::default(),
             updates: updates::Updates::default(),
             pictures: PicturesState::default(),
@@ -1349,17 +1363,45 @@ impl App {
         Task::none()
     }
 
+    /// Notes try `attempt` to reach the server.
+    ///
+    /// A computer without Harlo's server is asked again quietly: what it
+    /// lacks, and the button that changes that, stay where they are until
+    /// something else is known.
+    fn connecting(&mut self, attempt: u32) {
+        if !matches!(self.status, Status::Lost { absent: true, .. }) {
+            self.status = Status::Connecting { attempt };
+        }
+    }
+
+    /// Reopens the tabs `saved` from last time whose sessions still are,
+    /// unless the user turned that off.
+    fn reopen_tabs(&mut self, saved: Option<Tabs>) {
+        let Some(saved) = saved.filter(|_| self.preferences.reopen_tabs) else {
+            return;
+        };
+        for id in saved.open {
+            if self.workspace.session(&id).is_some() && !self.tabs.contains(&id) {
+                self.timelines.insert(id.clone(), Timeline::new(&id));
+                self.tabs.push(id);
+            }
+        }
+        self.active = saved
+            .active
+            .filter(|id| self.tabs.contains(id))
+            .or_else(|| self.tabs.last().cloned());
+    }
+
     fn server(&mut self, update: Update) -> Task<Message> {
         match update {
-            Update::Connecting { attempt } => {
-                self.status = Status::Connecting { attempt };
-            }
+            Update::Connecting { attempt } => self.connecting(attempt),
             Update::Connected(connected) => {
                 self.status = Status::Connected {
                     server: connected.server.clone(),
                     version: connected.version.clone(),
                 };
                 self.client = Some(connected.client.clone());
+                self.server_home.clone_from(&connected.home);
                 let ask_host = self.ask_phone_host(connected.client.clone());
                 self.workspace.resync(connected.snapshot.clone());
                 self.forget_catalogs();
@@ -1367,20 +1409,8 @@ impl App {
                 // each answer that arrived meanwhile.
                 let saved = self.restore.take();
                 self.catch_up_unread(saved.as_ref());
-                // Tabs saved from last time reopen, unless the user turned
-                // that off, then load below.
-                if let Some(saved) = saved.filter(|_| self.preferences.reopen_tabs) {
-                    for id in saved.open {
-                        if self.workspace.session(&id).is_some() && !self.tabs.contains(&id) {
-                            self.timelines.insert(id.clone(), Timeline::new(&id));
-                            self.tabs.push(id);
-                        }
-                    }
-                    self.active = saved
-                        .active
-                        .filter(|id| self.tabs.contains(id))
-                        .or_else(|| self.tabs.last().cloned());
-                }
+                // Tabs saved from last time reopen, then load below.
+                self.reopen_tabs(saved);
                 // Tabs of sessions deleted while away close; the rest reload.
                 let gone: Vec<String> = self
                     .tabs
@@ -1404,6 +1434,7 @@ impl App {
                 }
                 reloads.push(ask_host);
                 reloads.push(self.read_meter());
+                reloads.push(self.compare_server());
                 return Task::batch(reloads);
             }
             Update::Event(event) => {
@@ -1411,6 +1442,7 @@ impl App {
                 let notice = self.notice(&event.kind);
                 self.track_unread(&event.kind, event.time);
                 let meter = self.meter_follow(&event.kind, event.time);
+                let meter = Task::batch([meter, self.local_follow(&event.kind)]);
                 if let EventKind::SessionDeleted { session_id }
                 | EventKind::SessionArchived { session_id } = &event.kind
                 {
@@ -1450,8 +1482,16 @@ impl App {
                 }
                 return Task::batch([self.fetch(fetches), reload, notice, files, resources, meter]);
             }
-            Update::Lost { reason, retry_in } => {
-                self.status = Status::Lost { reason, retry_in };
+            Update::Lost {
+                reason,
+                retry_in,
+                absent,
+            } => {
+                self.status = Status::Lost {
+                    reason,
+                    retry_in,
+                    absent,
+                };
                 self.client = None;
             }
         }
@@ -1479,7 +1519,8 @@ impl App {
     /// Rebuilds the sidebar from the workspace.
     fn refresh(&mut self) {
         // A session started without a project runs in the home folder.
-        self.workspace.set_other_folder(Some(self.home.clone()));
+        self.workspace
+            .set_other_folder(Some(self.home().to_owned()));
         self.projects = self.workspace.sidebar(self.now);
     }
 
@@ -1632,6 +1673,12 @@ impl App {
             self.followed = 0;
             self.restore = self.other_tabs.remove(&location.label());
             self.location = location;
+            // Another server's computer has other engines, another home
+            // folder, and none of the folders chosen on this one.
+            self.forget_local();
+            self.server_home = None;
+            self.new_folder = None;
+            self.sheets.server_there = None;
             self.status = Status::Connecting { attempt: 1 };
             self.client = None;
             self.active = None;
@@ -2172,8 +2219,19 @@ impl App {
             .and_then(|id| self.workspace.session(id))
         {
             Some(session) => session.directory.clone(),
-            None => self.new_folder.clone().unwrap_or_else(|| self.home.clone()),
+            None => self
+                .new_folder
+                .clone()
+                .unwrap_or_else(|| self.home().to_owned()),
         }
+    }
+
+    /// The home folder a session without a project runs in: the one on
+    /// the server's computer, else this computer's, which a server from
+    /// before it told its own is taken to share.
+    #[must_use]
+    pub fn home(&self) -> &str {
+        self.server_home.as_deref().unwrap_or(&self.home)
     }
 
     /// Loads what the current folder offers if it isn't loaded, and keeps the model picker on it.
@@ -2477,13 +2535,12 @@ impl App {
             self.follow_location(),
             Task::stream(ticks),
             claude::watch_usage(),
-            self.start_local_servers(),
             self.update_timer(),
         ])
     }
 
     /// Follows the current server, dropping the connection to any other.
-    fn follow_location(&mut self) -> Task<Message> {
+    pub(crate) fn follow_location(&mut self) -> Task<Message> {
         let (task, handle) =
             Task::run(server::follow(self.location.clone()), Message::Server).abortable();
         self.following = Some(handle.abort_on_drop());
@@ -2574,7 +2631,11 @@ async fn pick_folder() -> Option<PathBuf> {
         .map(|folder| folder.path().to_path_buf())
 }
 
-/// The user's home folder, where new sessions start unless another is chosen.
+/// How tall the terminal may be: the window bounds it from above.
+const TERMINAL_RANGE: (f32, f32) = (fit::TERMINAL_MIN, f32::MAX);
+
+/// This computer's home folder, where new sessions start on a server
+/// here unless another folder is chosen.
 fn home_folder() -> String {
     std::env::var("HOME").unwrap_or_else(|_| "/".to_owned())
 }

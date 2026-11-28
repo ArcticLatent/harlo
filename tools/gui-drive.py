@@ -264,6 +264,9 @@ def cmd_start(args):
     gui_root = tempfile.mkdtemp(prefix="harlo-gui.")
     for sub in ("home", "config", "data", "state", "cache", "shots"):
         os.makedirs(f"{gui_root}/{sub}")
+    # A home without one makes zsh open its first-run questions in Harlo's
+    # terminal, and those take the first key typed for an answer.
+    open(f"{gui_root}/home/.zshrc", "w").close()
     state = {
         "sandbox": values["DIR"], "url": values["URL"], "password": values["PASSWORD"],
         "project": values["PROJECT"], "gui_root": gui_root, "display": None,

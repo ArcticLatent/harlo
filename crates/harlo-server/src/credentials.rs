@@ -520,7 +520,8 @@ impl Server {
     }
 
     /// The catalog providers signed in with a credential or a key in the
-    /// environment, that `configured` doesn't already have.
+    /// environment and the model servers running on this computer, that
+    /// `configured` doesn't already have.
     pub(crate) fn signed_in(&self, configured: &[ProviderSpec]) -> Vec<ProviderSpec> {
         let catalog = self.catalog();
         let credentials = self.store.credentials().unwrap_or_default();
@@ -547,6 +548,10 @@ impl Server {
             })
             .collect();
         out.extend(self.claude_provider());
+        // The model servers running on this computer.
+        let local = self.local_providers(configured);
+        out.retain(|p| !local.iter().any(|l| l.id == p.id));
+        out.extend(local);
         out
     }
 

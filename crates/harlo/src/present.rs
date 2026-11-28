@@ -628,6 +628,11 @@ fn empty_text(status: &Status, location: &Location) -> String {
             Location::Server { .. } => "Connecting…".to_owned(),
             Location::Local | Location::Ssh { .. } => "Connecting to Harlo's server…".to_owned(),
         },
+        // What to do about it is a button away.
+        Status::Lost { absent: true, .. } => format!(
+            "Harlo's server isn't installed on {}.\nSettings → Server can install it there.",
+            location.label()
+        ),
         Status::Lost { reason, .. } => format!("Can't connect: {reason}."),
         Status::Connected { .. } => "No projects yet.\nAdd a folder with + Project.".to_owned(),
     }

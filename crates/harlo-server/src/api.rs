@@ -79,6 +79,9 @@ fn file_and_harlo_routes() -> Router<Arc<Server>> {
         .route("/harlo/plugins/{name}/update", post(update_plugin))
         .route("/harlo/plugins/{name}/install", post(install_plugin))
         .route("/harlo/usage", get(usage))
+        .route("/harlo/local", get(local_state))
+        .route("/harlo/local/models", get(local_models))
+        .route("/harlo/local/{what}", post(local_act))
         .route("/harlo/phone", get(phone_state).put(want_phone))
         .route("/harlo/phone/pair", post(pair_phone))
         .route("/harlo/phone/device/{id}", delete(remove_phone))
@@ -324,7 +327,9 @@ async fn info(headers: HeaderMap) -> Answer {
         "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
         "urls": [format!("http://{host}")],
-        "paths": { "tmp": std::env::temp_dir() },
+        // Its home folder is where a session without a project runs; a
+        // client on another computer has no other way to know it.
+        "paths": { "tmp": std::env::temp_dir(), "home": dirs::home_dir() },
         "capabilities": {
             "server": "harlo", "persistentPty": false, "clientTools": true, "phone": true, "memory": true,
             "proposals": true,
@@ -1083,6 +1088,29 @@ async fn host_tools(
 /// What the signed-in providers tell of their use.
 async fn usage(State(server): Shared) -> Answer {
     ok(json!({ "data": server.usage().await }))
+}
+
+/// The engines that run models on this computer, and their servers.
+async fn local_state(State(server): Shared) -> Answer {
+    ok(json!({ "data": server.local_state() }))
+}
+
+/// The models an engine can serve on this computer.
+async fn local_models(State(server): Shared, Query(q): Params) -> Answer {
+    let word = |key: &str| q.get(key).map_or("", String::as_str);
+    let models = crate::local::models(&server, word("engine"), word("search")).await?;
+    ok(json!({ "data": models }))
+}
+
+/// Installs an engine, gets a model, or starts or stops a server.
+async fn local_act(
+    State(server): Shared,
+    Path(what): Path<String>,
+    body: Option<axum::Json<Value>>,
+) -> Answer {
+    let body = body.map_or(Value::Null, |axum::Json(body)| body);
+    crate::local::act(&server, &what, &body)?;
+    done()
 }
 
 /// The web search services agents can use.

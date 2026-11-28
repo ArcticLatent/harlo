@@ -345,11 +345,13 @@ pub enum Field {
     PluginSource,
     /// What the shown plugin asks a person to fill in, by its place.
     PluginSetting(u8),
+    /// What the chosen engine's models are searched for.
+    LocalSearch,
 }
 
 impl Field {
     /// Every field, in the order the UI numbers them.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::Identity(Identity::Name),
         Self::Identity(Identity::Email),
         Self::QuietFrom,
@@ -396,6 +398,7 @@ impl Field {
         Self::PluginSetting(5),
         Self::PluginSetting(6),
         Self::PluginSetting(7),
+        Self::LocalSearch,
     ];
 }
 
@@ -442,17 +445,20 @@ pub enum SettingChoice {
     VoiceModel,
     /// [`Preferences::voice_language`].
     VoiceLanguage,
-    /// [`Preferences::local_engine`].
+    /// [`Preferences::local_engine`], among the engines the server's
+    /// computer can run.
     LocalEngine,
     /// Which of Extensions' tabs shows: MCP servers or skills.
     ExtensionsTab,
     /// What a new schedule does: a prompt, a shell command or code.
     ScheduleDoes,
+    /// The context the chosen engine's server gets.
+    LocalContext,
 }
 
 impl SettingChoice {
     /// Every choice, in the order the UI numbers them.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Appearance,
         Self::Contrast,
         Self::DiffColors,
@@ -477,6 +483,7 @@ impl SettingChoice {
         Self::LocalEngine,
         Self::ExtensionsTab,
         Self::ScheduleDoes,
+        Self::LocalContext,
     ];
 
     /// The options, as Settings names them, in order.
@@ -498,11 +505,10 @@ impl SettingChoice {
             Self::ProjectSessions => &["Keep them", "Archive them"],
             Self::ScheduleWhen => &["Once", "Every", "Cron"],
             // Each form brings its own.
-            Self::SignInAnswer(_) => &[],
+            Self::SignInAnswer(_) | Self::LocalEngine | Self::LocalContext => &[],
             Self::McpKind => &["A program", "An address"],
             Self::VoiceModel => &["Base", "Small"],
             Self::VoiceLanguage => &harlo_core::voice::LANGUAGE_NAMES,
-            Self::LocalEngine => &["Ollama", "llama.cpp"],
             Self::ExtensionsTab => &["MCP servers", "Skills", "Plugins"],
             Self::ScheduleDoes => &["A prompt", "A shell command", "Code"],
         }
@@ -675,6 +681,9 @@ pub struct Sheets {
     pub computer_error: Option<String>,
     /// The hosts the SSH config names, offered to follow.
     pub ssh_hosts: Vec<String>,
+    /// The server on the computer followed, when it isn't this
+    /// computer's and Harlo can update it.
+    pub server_there: Option<harlo_core::ssh::Outdated>,
     /// The setup guide's step.
     pub step: Step,
     /// Git on this computer, for the guide.
@@ -1007,6 +1016,7 @@ impl App {
                 value.clone_into(&mut self.sheets.model_filter);
                 Task::none()
             }
+            Field::LocalSearch => self.local_event(super::LocalEvent::Search(value.to_owned())),
             Field::QuietFrom | Field::QuietTo | Field::Title(_) | Field::Message(_) => {
                 self.set_notice_text(field, value)
             }
@@ -1120,7 +1130,8 @@ impl App {
             | Field::Computer
             | Field::NoteText
             | Field::PluginSource
-            | Field::PluginSetting(_) => {
+            | Field::PluginSetting(_)
+            | Field::LocalSearch => {
                 return Task::none();
             }
         }
@@ -1220,6 +1231,13 @@ impl App {
                     self.sheets.schedules.draft.does = does;
                 }
                 Task::none()
+            }
+            SettingChoice::LocalContext => self.local_event(super::LocalEvent::Context(option)),
+            SettingChoice::LocalEngine => {
+                if !self.choose(choice, option) {
+                    return Task::none();
+                }
+                Task::batch([self.save_preferences(), self.local_engine_chosen()])
             }
             _ => {
                 if self.choose(choice, option) {

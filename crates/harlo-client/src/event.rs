@@ -281,6 +281,9 @@ pub enum Kind {
     /// An MCP server connected, stopped or changed what it offers, so the
     /// resources on offer may have changed.
     ResourcesChanged,
+    /// Something about the models run on the server's computer changed:
+    /// an engine, a download or a model server.
+    LocalChanged,
     /// A file in a folder was added, changed or removed.
     ///
     /// The server reports files it watches: ones an agent touched, and ones
@@ -379,6 +382,7 @@ impl Kind {
             | Self::BranchChanged { .. }
             | Self::CatalogChanged
             | Self::ResourcesChanged
+            | Self::LocalChanged
             | Self::FileChanged { .. }
             | Self::Other { .. } => None,
         }
@@ -617,6 +621,7 @@ fn decode(kind: &str, data: Value) -> Result<Kind, serde_json::Error> {
         "model.updated" | "provider.updated" | "agent.updated" | "command.updated"
         | "skill.updated" => Kind::CatalogChanged,
         "mcp.status.changed" | "mcp.resources.changed" => Kind::ResourcesChanged,
+        "local.updated" => Kind::LocalChanged,
         "session.text.delta" => {
             let d: g::SessionTextDeltaData = from(data)?;
             Kind::TextDelta {

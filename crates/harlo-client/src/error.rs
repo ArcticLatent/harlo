@@ -145,6 +145,13 @@ impl Error {
         matches!(self.http_status(), Some(NOT_FOUND | CONFLICT))
     }
 
+    /// Whether the server has no such thing: the target is gone, or the
+    /// server is one from before it answered this request at all.
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        self.http_status() == Some(NOT_FOUND)
+    }
+
     /// Whether the server would do it with `force`, such as removing a
     /// worktree that has changes.
     #[must_use]

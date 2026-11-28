@@ -57,6 +57,7 @@ fn btw_asks_about_the_session_and_its_panel_shows_the_answer() {
         client: client.clone(),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
         snapshot,
     }))));
     let ui = ui(app);

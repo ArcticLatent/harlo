@@ -89,6 +89,8 @@ struct Pending {
 #[derive(Default)]
 pub(crate) struct Live {
     pub(crate) runs: HashMap<String, Run>,
+    /// Whether the server has been told to stop.
+    stopping: bool,
     /// Forms answered or dismissed, with their state, by ID.
     pub(crate) settled_forms: HashMap<String, Value>,
     /// Prompts not yet delivered to a run, by session.
@@ -213,6 +215,8 @@ pub struct Server {
     events: broadcast::Sender<Outgoing>,
     emitting: Mutex<()>,
     pub(crate) live: Mutex<Live>,
+    /// Models run on this computer: engines and their servers.
+    pub(crate) local: crate::local::Local,
     /// The agents sessions run as.
     pub(crate) agents: Vec<harlo_engine::agents::Agent>,
 }
@@ -313,6 +317,7 @@ impl Server {
             events,
             emitting: Mutex::new(()),
             live: Mutex::default(),
+            local: crate::local::Local::default(),
             agents,
         }
     }
@@ -357,6 +362,21 @@ impl Server {
     #[must_use]
     pub fn password(&self) -> Option<&str> {
         self.password.as_deref()
+    }
+
+    /// Says the server is about to stop.
+    ///
+    /// From here on a run that fails is left as it is, unfinished: its
+    /// connections go as the server does, and that isn't the run's
+    /// failure. The next start ends it as stopped by the server, with
+    /// what it had streamed, as it does for a server that was killed.
+    pub fn begin_stop(&self) {
+        lock(&self.live).stopping = true;
+    }
+
+    /// Whether [`Self::begin_stop`] was called.
+    fn stopping(&self) -> bool {
+        lock(&self.live).stopping
     }
 
     /// Announces an event. With `durable`, it's stored under that ID first
@@ -968,6 +988,11 @@ impl Server {
             } else {
                 ended
             };
+            // What the server's own stop broke isn't recorded as failed
+            // or stopped: the next start ends it.
+            if word != "succeeded" && self.stopping() {
+                return;
+            }
             if prompted {
                 self.review_goal(&session, word, &stop).await;
             }
@@ -1678,6 +1703,16 @@ impl Hooks {
         }
     }
 
+    /// The text and reasoning streamed so far of the step under way.
+    fn streamed(&self) -> Vec<Part> {
+        let streaming = lock(&self.streaming);
+        let said = |part: &&Part| match part {
+            Part::Text { text } | Part::Reasoning { text, .. } => !text.is_empty(),
+            Part::Tool { .. } => true,
+        };
+        streaming.parts.values().filter(said).cloned().collect()
+    }
+
     /// Follows the step being streamed, and saves it now and then.
     fn follow(&self, event: &Event) {
         let mut s = lock(&self.streaming);
@@ -1819,6 +1854,10 @@ impl Hooks {
 
 impl Sink for Hooks {
     fn emit(&self, event: Event) {
+        let streamed = match &event {
+            Event::StepEnded { step } if step.error.is_some() => self.streamed(),
+            _ => Vec::new(),
+        };
         self.follow(&event);
         match event {
             Event::StepStarted { message, agent, model, time } => self.send(
@@ -1888,7 +1927,19 @@ impl Sink for Hooks {
                     tracing::error!(name: "message.store.failed", error = %e, "couldn't store a note");
                 }
             }
-            Event::StepEnded { step } => {
+            Event::StepEnded { mut step } => {
+                // A reply that broke off or was stopped comes without
+                // its text: what had streamed stays, as its reader saw it.
+                if step.content.is_empty() {
+                    step.content = streamed;
+                }
+                if step.error.is_some() && self.server.stopping() {
+                    step.error = None;
+                    step.finish = None;
+                    step.time.completed = None;
+                    self.server.store_step(&self.session, &step, false);
+                    return;
+                }
                 self.server.store_step(&self.session, &step, true);
                 if let Some(error) = &step.error {
                     self.send("session.step.failed", json!({ "assistantMessageID": step.id, "error": error }), true);

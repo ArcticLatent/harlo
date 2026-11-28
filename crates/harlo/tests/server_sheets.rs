@@ -26,6 +26,7 @@ fn window(sandbox: &Sandbox) -> Ui {
         client: sandbox.client(),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
         snapshot: demo::snapshot(),
     }))));
     app.new_folder = Some(sandbox.project_str());
@@ -79,6 +80,7 @@ fn the_model_for_new_sessions_is_set_in_harlos_config() {
         client: sandbox.client(),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
         snapshot: demo::snapshot(),
     }))));
     app.new_folder = Some(sandbox.project_str());
@@ -148,6 +150,7 @@ fn settings_experimental_turns_the_servers_features_on_and_off_in_harlos_config(
         client: sandbox.client(),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
         snapshot: demo::snapshot(),
     }))));
     app.new_folder = Some(sandbox.project_str());
@@ -253,6 +256,7 @@ fn settings_git_reads_scratch_git_and_turns_snapshots_off_in_harlos_config() {
         client: sandbox.client(),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
         snapshot: demo::snapshot(),
     }))));
     app.new_folder = Some(sandbox.project_str());

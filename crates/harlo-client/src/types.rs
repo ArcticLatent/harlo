@@ -23,6 +23,8 @@ pub struct ServerInfo {
     pub version: String,
     /// Addresses the server listens on.
     pub urls: Vec<String>,
+    /// The home folder on the server's computer, when it tells it.
+    pub home: Option<String>,
 }
 
 impl From<g::ServerInfo> for ServerInfo {
@@ -31,6 +33,7 @@ impl From<g::ServerInfo> for ServerInfo {
             name: "OpenCode".to_owned(),
             version: v.version,
             urls: v.urls,
+            home: None,
         }
     }
 }

@@ -193,6 +193,19 @@ impl Sandbox {
         self.restart_after(|_| {}).await;
     }
 
+    /// Asks the server to stop, as a computer shutting down or a service
+    /// manager does, waits until it has, and starts it again.
+    pub async fn restart_asked(&mut self) {
+        let asked = std::process::Command::new("kill")
+            .args(["-TERM", &self.server.id().to_string()])
+            .status()
+            .expect("kill");
+        assert!(asked.success(), "the server was asked to stop");
+        let _ = self.server.wait();
+        self.server = spawn_server(self.dir.path(), self.port, &self.password, &self.env);
+        self.wait_until_up().await;
+    }
+
     /// Stops the server, lets `change` work on the sandbox's folder while
     /// nothing runs there, and starts the server again.
     pub async fn restart_after(&mut self, change: impl FnOnce(&Path)) {
@@ -239,6 +252,12 @@ pub fn spawn_server(root: &Path, port: u16, password: &str, env: &[(String, Stri
         // provider; a test that checks keys sets its own stand-in.
         .env("HARLO_KEY_CHECK_BASE", "http://127.0.0.1:9")
         .env("HARLO_USAGE_BASE", "http://127.0.0.1:9")
+        // So are the sites engines and models come from, and the ports
+        // model servers would be looked for at: never a real download, and
+        // never a model server this computer really runs. A test of local
+        // models sets its own stand-ins.
+        .env("HARLO_MODEL_SOURCES", "http://127.0.0.1:9")
+        .env("HARLO_LOCAL_PORT_BASE", "9")
         // So is the list of published plugins, never GitHub.
         .env("HARLO_PLUGIN_GALLERY_BASE", "http://127.0.0.1:9")
         // So is the phone relay, unless a test sets its own.

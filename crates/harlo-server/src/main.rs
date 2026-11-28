@@ -123,6 +123,7 @@ async fn run(mut password: Option<String>) -> ExitCode {
     server.start_catalog();
     server.start_refreshing();
     server.refresh_claude();
+    server.start_local_models();
     let stopped = async {
         let mut term =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
@@ -136,6 +137,7 @@ async fn run(mut password: Option<String>) -> ExitCode {
     // the server exits and clients see their connections close.
     let stop = std::sync::Arc::new(tokio::sync::Notify::new());
     let signal = std::sync::Arc::clone(&stop);
+    let runs = std::sync::Arc::clone(&server);
     let serving = axum::serve(listener, harlo_server::router(server))
         .with_graceful_shutdown(async move { signal.notified().await })
         .into_future();
@@ -147,6 +149,8 @@ async fn run(mut password: Option<String>) -> ExitCode {
     let code = if let Some(code) = code {
         code
     } else {
+        // Runs go as the server does: what that breaks isn't theirs.
+        runs.begin_stop();
         stop.notify_one();
         match tokio::time::timeout(STOP_GRACE, &mut serving).await {
             Ok(result) => finished(result),

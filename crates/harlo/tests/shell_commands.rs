@@ -92,6 +92,7 @@ fn opened(tasks: &mut Tasks) -> (Sandbox, String, Events, Ui) {
         client: client.clone(),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
         snapshot,
     }))));
     let ui = ui(app);

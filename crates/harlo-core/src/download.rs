@@ -34,8 +34,9 @@ pub struct Fetch {
 
 impl Fetch {
     /// Downloads the file, telling how far it got; dropping the stream
-    /// stops it, and the next download starts over. Only a whole file, with
-    /// the right checksum, takes the final name.
+    /// stops it, and the next download of a file with a checksum goes on
+    /// from there. Only a whole file, with the right checksum, takes the
+    /// final name.
     ///
     /// The stream gives [`Download::Progress`] steps and ends with one
     /// [`Download::Done`].
@@ -86,7 +87,11 @@ impl State {
                 Ok(Some(fraction)) => (Download::Progress(fraction), Self::Going(going)),
                 Ok(None) => (Download::Done(going.finish().await), Self::Finished),
                 Err(why) => {
-                    let _ = tokio::fs::remove_file(&going.part).await;
+                    // Without a checksum to check a continued part by, the
+                    // next download starts over.
+                    if going.fetch.sha256.is_none() {
+                        let _ = tokio::fs::remove_file(&going.part).await;
+                    }
                     (Download::Done(Err(why)), Self::Finished)
                 }
             }),
@@ -96,30 +101,86 @@ impl State {
 }
 
 impl Going {
-    /// Asks for the file.
+    /// Asks for the file, or for the rest of it when part is here already.
+    ///
+    /// A part left by a download that broke off or was stopped is kept and
+    /// continued, when the file's checksum is known to tell a wrong part
+    /// by: a model of tens of GB isn't started over for a dropped line.
     async fn open(fetch: Fetch) -> Result<Self, String> {
         let folder = fetch.path.parent().unwrap_or_else(|| Path::new("."));
         tokio::fs::create_dir_all(folder)
             .await
             .map_err(|e| format!("Couldn't make {}: {e}", folder.display()))?;
-        let response = reqwest::get(&fetch.url)
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| format!("Couldn't download {}: {e}", name(&fetch.path)))?;
         let mut part = fetch.path.clone().into_os_string();
         part.push(".part");
         let part = PathBuf::from(part);
-        let file = tokio::fs::File::create(&part)
-            .await
-            .map_err(|e| format!("Couldn't save {}: {e}", name(&fetch.path)))?;
+        let kept = match &fetch.sha256 {
+            Some(_) => tokio::fs::metadata(&part).await.map_or(0, |m| m.len()),
+            None => 0,
+        };
+        let failed = |e: reqwest::Error| format!("Couldn't download {}: {e}", name(&fetch.path));
+        let client = reqwest::Client::new();
+        let mut response = None;
+        if kept > 0 {
+            let rest = client
+                .get(&fetch.url)
+                .header("Range", format!("bytes={kept}-"))
+                .send()
+                .await
+                .map_err(failed)?;
+            // Anything but the rest of the file: start over.
+            if rest.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+                response = Some(rest);
+            }
+        }
+        let resumed = response.is_some();
+        let response = match response {
+            Some(rest) => rest,
+            None => client
+                .get(&fetch.url)
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(failed)?,
+        };
+        let cant_save = |e: std::io::Error| format!("Couldn't save {}: {e}", name(&fetch.path));
+        let mut hash = Sha256::new();
+        let (file, got) = if resumed {
+            // The checksum covers the whole file: what's here goes in first.
+            let mut here = tokio::fs::File::open(&part).await.map_err(cant_save)?;
+            let mut buffer = vec![0_u8; 1 << 20];
+            loop {
+                let n = tokio::io::AsyncReadExt::read(&mut here, &mut buffer)
+                    .await
+                    .map_err(cant_save)?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buffer[..n]);
+            }
+            let file = tokio::fs::OpenOptions::new()
+                .append(true)
+                .open(&part)
+                .await
+                .map_err(cant_save)?;
+            (file, kept)
+        } else {
+            (tokio::fs::File::create(&part).await.map_err(cant_save)?, 0)
+        };
+        let coming = response.content_length();
+        let total = if resumed {
+            coming.map_or(fetch.size, |rest| kept + rest)
+        } else {
+            coming.unwrap_or(fetch.size)
+        };
         Ok(Self {
-            total: response.content_length().unwrap_or(fetch.size).max(1),
+            total: total.max(1),
             response,
             file,
             part,
             fetch,
-            hash: Sha256::new(),
-            got: 0,
+            hash,
+            got,
             reported: 0.0,
         })
     }

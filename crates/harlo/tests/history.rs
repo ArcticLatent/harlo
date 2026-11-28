@@ -129,6 +129,15 @@ fn in_view(ui: &Ui, text: &str) -> bool {
         .any(|e| e.accessible_role() != Some(AccessibleRole::Button))
 }
 
+/// How far down the window the prompt showing `text` is.
+fn top_of(ui: &Ui, text: &str) -> f32 {
+    ui.find(text)
+        .iter()
+        .find(|e| e.accessible_role() != Some(AccessibleRole::Button))
+        .map(|e| e.absolute_position().y)
+        .expect("the prompt in view")
+}
+
 /// Lets the list lay its rows out, as the event loop's next turns would.
 fn settle(ui: &Ui, shown: &str) {
     for _ in 0..5 {
@@ -179,6 +188,7 @@ fn going_back_to_the_start_asks_for_what_came_before_and_keeps_the_place() {
     }
     assert!(in_view(&ui, "Question number 60"), "the first row shown");
     let before = prompts_in_view(&ui);
+    let top = top_of(&ui, "Question number 60");
     assert!(asked(&ui), "what came before is asked for");
 
     // It comes, above the rows: the reader is where they were.
@@ -187,8 +197,17 @@ fn going_back_to_the_start_asks_for_what_came_before_and_keeps_the_place() {
         "at-60".into(),
         Ok(questions(0, 60).into()),
     ));
+    // The window draws after each turn of its loop, which lays the rows
+    // out; here a look at them stands for a draw. One turn acts on the rows
+    // that came, the next settles on the place.
+    let _ = in_view(&ui, "Question number 60");
+    ui.turn();
+    let _ = in_view(&ui, "Question number 60");
     settle(&ui, "Question number 60");
     assert_eq!(prompts_in_view(&ui), before, "the place is kept");
+    // The list puts a row within a few pixels of where it's asked to.
+    let moved = (top_of(&ui, "Question number 60") - top).abs();
+    assert!(moved < 6.0, "where it was, not {moved} pixels away");
     assert_eq!(ui.app().timeline_len(PI_UPDATE), Some(240));
     // And going back goes on, into what came.
     let _ = ui.messages();

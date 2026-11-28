@@ -55,9 +55,9 @@ harlo-engine = { path = "crates/harlo-engine" }
 # LicenseRef-Slint-Software-3.0). Not MIT/Apache: the user chose it on
 # 2026-11-22; the app shows `AboutSlint` in its About. Pinned exactly, as the
 # testing backend must match.
-slint = { version = "=1.19.0", default-features = false }
-slint-build = { version = "=1.19.0", default-features = false }
-i-slint-backend-testing = { version = "=1.19.0", default-features = false }
+slint = { version = "=1.19.1", default-features = false }
+slint-build = { version = "=1.19.1", default-features = false }
+i-slint-backend-testing = { version = "=1.19.1", default-features = false }
 
 # The server's client.
 reqwest = { version = "0.13.5", default-features = false }

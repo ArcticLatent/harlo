@@ -82,6 +82,7 @@ fn window(sandbox: &Sandbox, claude: &Path) -> Ui {
         client: sandbox.client(),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
         snapshot: demo::snapshot(),
     }))));
     app.new_folder = Some(sandbox.project_str());

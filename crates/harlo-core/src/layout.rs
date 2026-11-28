@@ -98,14 +98,9 @@ pub struct Preferences {
     /// The microphone dictation records, as the sound system calls it;
     /// empty for the system's default one.
     pub voice_microphone: String,
-    /// The engine Settings → Local models gets models for: "ollama" or
-    /// "llamacpp".
+    /// The engine Settings → Local models shows, by its ID, such as
+    /// "ollama" or "vllm".
     pub local_engine: String,
-    /// The engines whose servers Harlo starts when it opens, by ID: the
-    /// ones left running when it last closed.
-    pub local_servers: Vec<String>,
-    /// The model file llama.cpp's server serves.
-    pub llamacpp_model: String,
     /// Other computers whose Harlo server Harlo follows over SSH, each as
     /// what follows `ssh` to reach it.
     pub computers: Vec<String>,
@@ -160,8 +155,6 @@ impl Default for Preferences {
             voice_language: "auto".to_owned(),
             voice_microphone: String::new(),
             local_engine: crate::local_models::Engine::Ollama.id().to_owned(),
-            local_servers: Vec::new(),
-            llamacpp_model: String::new(),
             computers: Vec::new(),
             phone: false,
             phone_relay: false,

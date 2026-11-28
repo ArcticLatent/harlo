@@ -323,6 +323,46 @@ async fn a_phone_starts_and_renames_sessions() {
     assert!(unknown["error"].is_string(), "{unknown}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_without_a_project_starts_in_the_servers_home_folder() {
+    let sandbox = Sandbox::start().await;
+    let folder = tempfile::tempdir().expect("scratch folder");
+    let (_phone, mut p) = paired(&sandbox, folder.path()).await;
+    // The server's home is the sandbox's, not the home of the computer
+    // Harlo runs on, which is this test's own.
+    let home = sandbox.root().join("home").to_string_lossy().into_owned();
+    let own = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
+    assert_ne!(Some(&home), own.as_ref(), "the test's home is another");
+
+    // Asked until Harlo has the server: before that there is nowhere to start.
+    let mut started = Value::Null;
+    for _ in 0..100 {
+        started = p
+            .call(json!({ "op": "new", "agent": "", "model": "", "text": "say started at home" }))
+            .await;
+        if started["key"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let key = started["key"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a new session: {started}"))
+        .to_owned();
+    let session = sandbox.client().session(&key).await.expect("the session");
+    assert_eq!(session.directory, home);
+    // Shown as the home folder there, short.
+    let row = listed(&mut p, &key).await;
+    assert_eq!(row["where"], "~", "{row}");
+    let project = sandbox
+        .client()
+        .create_session(&sandbox.project_str())
+        .await
+        .expect("session");
+    let row = listed(&mut p, &project.id).await;
+    assert_eq!(row["where"], sandbox.project_str().as_str(), "{row}");
+}
+
 /// The first row of the open session's `jobs` event that `pick` accepts.
 async fn job_row(p: &mut TestPhone, what: &str, pick: impl Fn(&Value) -> bool) -> Value {
     p.until(what, |_, m| {

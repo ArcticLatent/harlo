@@ -262,12 +262,14 @@ fn maker(id: &str) -> String {
     crate::makers::logo(id).unwrap_or(id).to_owned()
 }
 
-/// A folder as the phone shows it: under the home folder as `~/…`.
-fn tilde(directory: &str) -> String {
-    match dirs::home_dir().and_then(|h| {
-        let h = h.to_string_lossy().into_owned();
-        directory.strip_prefix(&h).map(str::to_owned)
-    }) {
+/// A folder as the phone shows it: under the home folder of the server's
+/// computer as `~/…`.
+fn tilde(server: &Server, directory: &str) -> String {
+    let rest = server
+        .home
+        .as_deref()
+        .and_then(|home| directory.strip_prefix(home));
+    match rest {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
         _ => directory.to_owned(),
     }
@@ -327,7 +329,7 @@ fn summaries(hub: &Hub, server: &Server) -> Vec<Value> {
                 "harness": HARNESS,
                 "status": status(server, &summary.id),
                 "modified": modified,
-                "where": tilde(&directory),
+                "where": tilde(server, &directory),
                 "requests": waiting(server, &summary.id),
                 "pinned": hub.pinned(&summary.id),
                 "modelName": model.as_ref().map(|m| m.id.clone()).unwrap_or_default(),
@@ -1083,10 +1085,10 @@ async fn start(hub: &Arc<Hub>, server: &Server, m: &Value) -> Result<String, Str
             .get(i)
             .map(|p| p.directory.clone())
             .ok_or_else(|| "That project is gone.".to_owned())?,
-        Err(_) if server.local => dirs::home_dir()
-            .map(|h| h.to_string_lossy().into_owned())
+        Err(_) => server
+            .home
+            .clone()
             .ok_or_else(|| "Choose a project for the session.".to_owned())?,
-        Err(_) => return Err("Choose a project for the session.".to_owned()),
     };
     let client = &server.client;
     let session = client
@@ -1125,12 +1127,10 @@ fn folder_of(server: &Server, key: &str) -> Option<String> {
 /// What a new session can be: the projects, agents and models.
 async fn choices(server: &Server) -> Value {
     let projects = real_projects(server);
-    let first = projects.first().map(|p| p.directory.clone()).or_else(|| {
-        server
-            .local
-            .then(|| dirs::home_dir().map(|h| h.to_string_lossy().into_owned()))
-            .flatten()
-    });
+    let first = projects
+        .first()
+        .map(|p| p.directory.clone())
+        .or_else(|| server.home.clone());
     let catalog = match &first {
         Some(directory) => crate::server::catalog(&server.client, directory)
             .await
@@ -1162,7 +1162,7 @@ async fn choices(server: &Server) -> Value {
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            json!({ "id": i, "name": p.name, "where": tilde(&p.directory), "approvals": approvals })
+            json!({ "id": i, "name": p.name, "where": tilde(server, &p.directory), "approvals": approvals })
         })
         .collect();
     json!({

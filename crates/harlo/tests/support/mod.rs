@@ -61,6 +61,16 @@ impl Ui {
         self.driver.send(message);
     }
 
+    /// Takes one turn of the event loop: timers that are due fire, then
+    /// what changed is acted on.
+    #[expect(
+        clippy::unused_self,
+        reason = "the loop is the backend's, but tests read better asking the window to turn"
+    )]
+    pub fn turn(&self) {
+        slint::platform::update_timers_and_animations();
+    }
+
     /// Lets `ms` milliseconds pass on the window's clock, so motion under
     /// way ends.
     #[expect(

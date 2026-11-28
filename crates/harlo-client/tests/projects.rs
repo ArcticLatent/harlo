@@ -12,6 +12,15 @@ mod support;
 use harlo_client::{Client, Project, ProjectChange};
 use support::{Sandbox, wait_for};
 
+#[tokio::test]
+async fn the_server_tells_its_computers_home_folder() {
+    let sandbox = Sandbox::start().await;
+    let info = sandbox.client().info().await.expect("what the server is");
+    // Its own, which a client on another computer can't know otherwise.
+    let home = sandbox.root().join("home");
+    assert_eq!(info.home.as_deref(), home.to_str());
+}
+
 /// The sandbox's project, once the server knows it from a session there.
 async fn project(sandbox: &Sandbox, client: &Client) -> Project {
     client

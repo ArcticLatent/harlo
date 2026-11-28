@@ -6,7 +6,6 @@
 // Rust guideline compliant 2026-10-09
 
 use harlo_core::layout::{Appearance, ChatWidth, Speed, TextSize};
-use harlo_core::local_models::Engine;
 use harlo_core::theme::{Contrast, DiffColors, Look, Mode, Scheme};
 use harlo_core::voice::{LANGUAGE_CODES, Model};
 
@@ -108,7 +107,10 @@ impl App {
                 })
                 .map_or(0, |i| i + 1),
             SettingChoice::ProjectSessions => usize::from(self.sheets.projects.archive),
-            SettingChoice::SignInAnswer(_) => 0,
+            // The page brings its own options, with which is taken.
+            SettingChoice::SignInAnswer(_)
+            | SettingChoice::LocalEngine
+            | SettingChoice::LocalContext => 0,
             SettingChoice::McpKind => usize::from(!self.sheets.mcp.local),
             SettingChoice::ExtensionsTab => self.sheets.extensions_tab,
             SettingChoice::VoiceModel => Model::ALL
@@ -118,10 +120,6 @@ impl App {
             SettingChoice::VoiceLanguage => LANGUAGE_CODES
                 .iter()
                 .position(|code| *code == p.voice_language)
-                .unwrap_or_default(),
-            SettingChoice::LocalEngine => Engine::ALL
-                .iter()
-                .position(|e| e.id() == p.local_engine)
                 .unwrap_or_default(),
             SettingChoice::ScheduleWhen => harlo_core::schedules::When::ALL
                 .iter()
@@ -153,10 +151,13 @@ impl App {
                 (*code).clone_into(&mut p.voice_language);
                 true
             }),
-            SettingChoice::LocalEngine => Engine::ALL.get(option).is_some_and(|engine| {
-                engine.id().clone_into(&mut p.local_engine);
-                true
-            }),
+            SettingChoice::LocalEngine => {
+                let chosen = self.local.suited().nth(option).map(|e| e.id.clone());
+                chosen.is_some_and(|id| {
+                    self.preferences.local_engine = id;
+                    true
+                })
+            }
             // Not Harlo's look: Settings → Projects takes them.
             SettingChoice::ProjectColor
             | SettingChoice::ProjectSessions
@@ -164,6 +165,7 @@ impl App {
             | SettingChoice::ScheduleDoes
             | SettingChoice::SignInAnswer(_)
             | SettingChoice::McpKind
+            | SettingChoice::LocalContext
             | SettingChoice::ExtensionsTab => false,
         }
     }

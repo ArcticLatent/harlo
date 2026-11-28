@@ -1116,14 +1116,111 @@ fn server_rows(app: &App) -> Vec<SheetRow> {
         other => other.label(),
     };
     let mut rows = vec![pair("Address", &address, 0), status_row(app)];
-    rows.push(note(match app.location {
-        Location::Server { .. } => "Harlo follows this server. It keeps running when Harlo closes.",
-        Location::Local | Location::Ssh { .. } => {
-            "Harlo's own server. It keeps running when Harlo closes."
-        }
-    }));
+    // What installing does stands in for what the server is, while there
+    // is none.
+    if !install_rows(app, &mut rows) {
+        rows.push(note(match app.location {
+            Location::Server { .. } => {
+                "Harlo follows this server. It keeps running when Harlo closes."
+            }
+            Location::Local | Location::Ssh { .. } => {
+                "Harlo's own server. It keeps running when Harlo closes."
+            }
+        }));
+    }
     computer_rows(app, &mut rows);
     rows
+}
+
+/// Updating Harlo's server on the computer followed, which isn't this
+/// computer's; whether there is one to update.
+fn server_update_rows(app: &App, target: &str, rows: &mut Vec<SheetRow>) -> bool {
+    let Some(outdated) = &app.sheets.server_there else {
+        return false;
+    };
+    let there = harlo_core::ssh::destination(target);
+    let value = if outdated.there == outdated.here {
+        format!("Another build of {}", outdated.there)
+    } else {
+        format!("{} there, {} here", outdated.there, outdated.here)
+    };
+    let mut row = pair(HARLO_SERVER, &value, 3);
+    row.action = "Update Harlo's server there".into();
+    row.setting = crate::window::UPDATE_SERVER_THERE;
+    row.risky = true;
+    rows.push(row);
+    let failed = app
+        .server_install
+        .as_ref()
+        .filter(|install| install.target == target && install.update)
+        .and_then(|install| install.failed.as_deref());
+    if let Some(why) = failed {
+        rows.push(SheetRow {
+            tone: 2,
+            ..note(why)
+        });
+    }
+    rows.push(note(&format!(
+        "Updating copies this computer's harlo-server to {there} and restarts the server there. \
+         Sessions working there stop where they are, and everything that follows that computer \
+         reconnects."
+    )));
+    true
+}
+
+/// Installing Harlo's server on the computer followed, which has none, or
+/// updating the one it has; whether there was anything to say of it.
+fn install_rows(app: &App, rows: &mut Vec<SheetRow>) -> bool {
+    let Location::Ssh { target } = &app.location else {
+        return false;
+    };
+    let there = harlo_core::ssh::destination(target);
+    let install = app
+        .server_install
+        .as_ref()
+        .filter(|install| install.target == *target);
+    if let Some(install) = install.filter(|install| install.going()) {
+        // All of it there, an update goes on to restart the server.
+        if install.update && install.sent >= 100 {
+            rows.push(pair(HARLO_SERVER, &format!("Restarting on {there}…"), 3));
+            return true;
+        }
+        let mut row = pair(
+            HARLO_SERVER,
+            &format!("Copying to {there}… {}%", install.sent),
+            3,
+        );
+        row.action = "Stop".into();
+        row.setting = crate::window::STOP_SERVER_INSTALL;
+        rows.push(row);
+        rows.push(note(if install.update {
+            "The server there keeps running until the new one has arrived whole. Stopping \
+             leaves it as it is."
+        } else {
+            "This computer's server is copied over SSH. Stopping leaves nothing there."
+        }));
+        return true;
+    }
+    if !matches!(app.status, Status::Lost { absent: true, .. }) {
+        return server_update_rows(app, target, rows);
+    }
+    let mut row = pair(HARLO_SERVER, "Not installed", 3);
+    row.action = "Install Harlo's server there".into();
+    row.setting = crate::window::INSTALL_SERVER_THERE;
+    rows.push(row);
+    let failed = install.filter(|install| !install.update);
+    if let Some(why) = failed.and_then(|install| install.failed.as_deref()) {
+        // A reason can be long: it wraps, where a value would be cut.
+        rows.push(SheetRow {
+            tone: 2,
+            ..note(why)
+        });
+    }
+    rows.push(note(&format!(
+        "Installing copies this computer's harlo-server to ~/.local/bin on {there} and starts \
+         it there, where it keeps running when Harlo closes."
+    )));
+    true
 }
 
 /// The other computers Harlo follows over SSH, and adding one.
@@ -1186,6 +1283,11 @@ fn status_row(app: &App) -> SheetRow {
     let (status, tone) = match &app.status {
         Status::Connected { server, version } => (format!("Connected · {server} {version}"), 1),
         Status::Connecting { .. } => ("Connecting…".to_owned(), 3),
+        // What to do about it is the next row.
+        Status::Lost { absent: true, .. } => (
+            format!("Harlo's server isn't installed on {}", app.location.label()),
+            2,
+        ),
         Status::Lost { reason, .. } => (reason.clone(), 2),
     };
     pair("Status", &status, tone)
@@ -1493,7 +1595,7 @@ fn project_rows(app: &App, marks: &Marks) -> Vec<SheetRow> {
         return project_list(app, marks);
     };
     let server = app.server_project(&project.directory);
-    let mut back = pair(&project.name, &home_relative(&project.directory), 3);
+    let mut back = pair(&project.name, &home_relative(app, &project.directory), 3);
     back.action = "All projects".into();
     back.setting = crate::window::ALL_PROJECTS;
     let mut rows = vec![back];
@@ -1593,7 +1695,7 @@ fn worktree_rows(app: &App, project: &harlo_core::sessions::Project) -> Vec<Shee
         note("Checkouts on their own branches, so agents can work side by side."),
     ];
     for (index, worktree) in project.worktrees.iter().enumerate() {
-        let mut row = pair(&worktree.name, &home_relative(&worktree.directory), 3);
+        let mut row = pair(&worktree.name, &home_relative(app, &worktree.directory), 3);
         row.action = "Remove".into();
         row.setting = crate::window::REMOVE_WORKTREE;
         row.risky = true;
@@ -1656,7 +1758,7 @@ fn project_list(app: &App, marks: &Marks) -> Vec<SheetRow> {
         rows.push(SheetRow {
             kind: PROJECT,
             name: project.name.as_str().into(),
-            value: home_relative(&project.directory).into(),
+            value: home_relative(app, &project.directory).into(),
             color: project
                 .color
                 .as_deref()
@@ -1690,13 +1792,10 @@ fn swatches(app: &App) -> SheetRow {
     row
 }
 
-/// `folder` with the home folder as `~`.
-fn home_relative(folder: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() => match folder.strip_prefix(&home) {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
-            _ => folder.to_owned(),
-        },
+/// `folder` with the home folder of the server's computer as `~`.
+fn home_relative(app: &App, folder: &str) -> String {
+    match folder.strip_prefix(app.home()) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
         _ => folder.to_owned(),
     }
 }

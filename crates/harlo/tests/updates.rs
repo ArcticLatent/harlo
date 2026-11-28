@@ -186,6 +186,7 @@ fn a_server_left_on_the_old_version_can_be_restarted() {
         client: Client::new(Endpoint::new("http://127.0.0.1:9", None)),
         server: "Harlo".into(),
         version: "0.0.1".into(),
+        home: None,
         snapshot: demo::snapshot(),
     }))));
     assert!(ui.shows("Still runs 0.0.1. Restarting it stops the sessions it's running."));

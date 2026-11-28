@@ -147,6 +147,19 @@ pub fn connected(snapshot: Snapshot) -> Message {
         client: Client::new(Endpoint::new("http://127.0.0.1:9", None)),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
+        snapshot,
+    })))
+}
+
+/// The update a connection sends for a server on a computer whose home
+/// folder is `home`, as a server on another computer tells it.
+pub fn connected_at(home: &str, snapshot: Snapshot) -> Message {
+    Message::Server(Update::Connected(Arc::new(Connected {
+        client: Client::new(Endpoint::new("http://127.0.0.1:9", None)),
+        server: "Harlo".into(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: Some(home.to_owned()),
         snapshot,
     })))
 }

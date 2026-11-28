@@ -727,7 +727,15 @@ pub fn status_text(status: &Status) -> String {
         Status::Connecting { attempt: 1 } => "Connecting…".to_owned(),
         Status::Connecting { attempt } => format!("Reconnecting (attempt {attempt})…"),
         Status::Connected { server, version } => format!("Connected · {server} {version}"),
-        Status::Lost { reason, retry_in } => format!(
+        // It is asked again quietly: a count of seconds would only flicker.
+        Status::Lost {
+            reason,
+            absent: true,
+            ..
+        } => format!("Can't connect: {reason}."),
+        Status::Lost {
+            reason, retry_in, ..
+        } => format!(
             "Can't connect: {reason}. Trying again in {} s.",
             retry_in.as_secs().max(1)
         ),

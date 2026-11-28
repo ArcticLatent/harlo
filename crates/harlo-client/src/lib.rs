@@ -23,6 +23,7 @@ mod event;
 mod id;
 mod integration;
 mod job;
+mod local;
 mod prompt;
 mod pty;
 mod settings;
@@ -61,6 +62,11 @@ pub use id::message_id;
 pub use integration::{AttemptStatus, OAuthAttempt, SignInMethod};
 #[doc(inline)]
 pub use job::{Job, JobKind, JobStatus};
+#[doc(inline)]
+pub use local::{
+    LocalComputer, LocalEngine, LocalInstalled, LocalJob, LocalJobKind, LocalModel,
+    LocalModelState, LocalModels, LocalRelease, LocalServer, LocalServerState,
+};
 #[doc(inline)]
 pub use prompt::{Attachment, Mention, Prompt};
 #[doc(inline)]

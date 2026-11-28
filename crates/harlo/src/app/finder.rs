@@ -97,7 +97,9 @@ fn covers(section: Section) -> &'static str {
         Section::Git => "commits name email snapshots undo commit messages",
         Section::Providers => "sign in api keys accounts usage limits plans",
         Section::Models => "model menus hidden",
-        Section::LocalModels => "engines on this computer download",
+        Section::LocalModels => {
+            "engines model servers download ollama llama.cpp vllm strata basalt ninfer"
+        }
         Section::Agents => "approvals permissions rules",
         Section::Extensions => "mcp servers skills plugins",
         Section::Tools => "web search fetch",

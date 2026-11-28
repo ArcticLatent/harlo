@@ -166,8 +166,8 @@ checks = ["unit:harlo:voice", "unit:harlo-core:voice"]
 
 [[item]]
 id = "local-models"
-title = "Local models: Ollama and llama.cpp installed, served, models that fit"
-checks = ["unit:harlo:local_models", "unit:harlo-core:local_models", "unit:harlo-core:local_models_real"]
+title = "Local models: six engines on the server's computer installed, their models got and served"
+checks = ["unit:harlo:local_models", "unit:harlo-core:local_models", "unit:harlo-core:local_engines", "unit:harlo-server:local"]
 
 [[item]]
 id = "backends"
@@ -176,7 +176,7 @@ checks = ["unit:harlo:server_choice", "unit:harlo-core:engine_location", "unit:h
 
 [[item]]
 id = "computers"
-title = "Other computers over SSH: added, followed, removed"
+title = "Other computers over SSH: added, followed, Harlo's server installed and updated there, removed"
 checks = ["unit:harlo:computers", "unit:harlo-core:ssh"]
 
 [[item]]
@@ -192,5 +192,5 @@ checks = ["unit:harlo-client:m4", "unit:harlo-client:m6", "unit:harlo-client:m7"
 [[item]]
 id = "engine"
 title = "Harlo's server (harlo-server on harlo-engine): one turn with an approved edit, its diff, a restart; events replayed after a reconnect"
-checks = ["unit:harlo-engine", "unit:harlo-server", "window:turn", "window:phone_handoff", "window:undo", "window:reconnect", "window:answers", "window:memory", "window:questions", "window:agents", "window:composer", "window:files_editor", "window:client_tools", "window:approvals", "window:queue", "window:changes", "window:restart", "window:sessions", "window:compaction", "window:commands_skills", "window:todos", "window:subagents", "window:shell_jobs", "window:session_menu", "window:goals", "window:schedules"]
+checks = ["unit:harlo-engine", "unit:harlo-server", "window:turn", "window:phone_handoff", "window:undo", "window:reconnect", "window:answers", "window:memory", "window:questions", "window:agents", "window:composer", "window:files_editor", "window:approvals", "window:queue", "window:changes", "window:restart", "window:sessions", "window:compaction", "window:commands_skills", "window:todos", "window:subagents", "window:shell_jobs", "window:session_menu", "window:goals", "window:schedules"]
 

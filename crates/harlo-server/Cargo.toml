@@ -41,6 +41,12 @@ tracing = { workspace = true, features = ["std"] }
 tokio-tungstenite = { workspace = true, features = ["connect"] }
 reqwest = { workspace = true, features = ["stream", "rustls", "json"] }
 tempfile = { workspace = true }
+# Stand-in engines for the local models tests: archives and checksums.
+tar = { workspace = true }
+flate2 = { workspace = true }
+ruzstd = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
 
 [lints]
 workspace = true

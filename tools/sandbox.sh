@@ -50,9 +50,15 @@ fi
 
 dir=${1:-$(mktemp -d /tmp/harlo-sandbox.XXXXXX)}
 mkdir -p "$dir"/{home,config/harlo,data,state,cache,project}
-free_port() { python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
-model_port=$(free_port)
-port=$(free_port)
+# (Without one, a zsh started in this home asks its first-run questions
+# and takes the first key typed for an answer.)
+: > "$dir/home/.zshrc"
+# Two free ports, held open together: asked for one after the other, the
+# second can be the first again, and the model then takes the server's.
+read -r model_port port < <(python3 -I -c 'import socket
+a, b = socket.socket(), socket.socket()
+for s in (a, b): s.bind(("127.0.0.1", 0))
+print(a.getsockname()[1], b.getsockname()[1])')
 password=$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')
 
 # HARLO_SANDBOX_TODO=1 turns on the todo tool (experimental.todo).
@@ -98,7 +104,7 @@ cd $(printf %q "$dir/project")
 env $unset_claude HOME=$(printf %q "$dir/home") XDG_CONFIG_HOME=$(printf %q "$dir/config") \\
   XDG_DATA_HOME=$(printf %q "$dir/data") XDG_STATE_HOME=$(printf %q "$dir/state") \\
   XDG_CACHE_HOME=$(printf %q "$dir/cache") HARLO_SERVER_PASSWORD=$(printf %q "$password") \\
-  HARLO_CLAUDE_PATH=$(printf %q "$dir/bin/claude") HARLO_KEY_CHECK_BASE=http://127.0.0.1:9 HARLO_USAGE_BASE=${HARLO_USAGE_BASE:-http://127.0.0.1:9} HARLO_PLUGIN_GALLERY_BASE=${HARLO_PLUGIN_GALLERY_BASE:-http://127.0.0.1:9} HARLO_RELAY=http://127.0.0.1:9 HARLO_UPDATE_MANIFEST_URL=http://127.0.0.1:9 HARLO_UPDATE_CHANGELOG_URL=http://127.0.0.1:9 \\
+  HARLO_CLAUDE_PATH=$(printf %q "$dir/bin/claude") HARLO_KEY_CHECK_BASE=http://127.0.0.1:9 HARLO_USAGE_BASE=${HARLO_USAGE_BASE:-http://127.0.0.1:9} HARLO_PLUGIN_GALLERY_BASE=${HARLO_PLUGIN_GALLERY_BASE:-http://127.0.0.1:9} HARLO_RELAY=http://127.0.0.1:9 HARLO_MODEL_SOURCES=${HARLO_MODEL_SOURCES:-http://127.0.0.1:9} HARLO_LOCAL_PORT_BASE=${HARLO_LOCAL_PORT_BASE:-9} ${HARLO_LOCAL_COMPUTER:+HARLO_LOCAL_COMPUTER=$(printf %q "$HARLO_LOCAL_COMPUTER")} ${HARLO_SANDBOX_PATH:+PATH=$(printf %q "$HARLO_SANDBOX_PATH")} HARLO_UPDATE_MANIFEST_URL=http://127.0.0.1:9 HARLO_UPDATE_CHANGELOG_URL=http://127.0.0.1:9 \\
   DBUS_SESSION_BUS_ADDRESS=$(printf %q "unix:path=$dir/no-bus") \\
   setsid $(printf %q "$BIN") serve --hostname 127.0.0.1 --port $port >> $(printf %q "$dir/server.log") 2>&1 < /dev/null &
 echo \$! > $(printf %q "$dir/server.pid")

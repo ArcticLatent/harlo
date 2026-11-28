@@ -132,6 +132,7 @@ fn before_connecting_the_sidebar_says_so() {
     ui.send(Message::Server(Update::Lost {
         reason: "can't reach the server".into(),
         retry_in: Duration::from_secs(4),
+        absent: false,
     }));
     assert!(ui.shows("Can't connect: can't reach the server."));
 
@@ -194,8 +195,18 @@ fn status_text_covers_every_state() {
         status_text(&Status::Lost {
             reason: "the server rejected the password".into(),
             retry_in: Duration::from_secs(2),
+            absent: false,
         }),
         "Can't connect: the server rejected the password. Trying again in 2 s."
+    );
+    // A computer without Harlo's server is asked again quietly.
+    assert_eq!(
+        status_text(&Status::Lost {
+            reason: "Harlo's server isn't installed on buildbox".into(),
+            retry_in: Duration::from_secs(2),
+            absent: true,
+        }),
+        "Can't connect: Harlo's server isn't installed on buildbox."
     );
 }
 

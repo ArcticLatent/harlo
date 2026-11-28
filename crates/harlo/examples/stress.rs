@@ -430,6 +430,7 @@ fn connected(snapshot: Snapshot) -> Message {
         client: Client::new(Endpoint::new("http://127.0.0.1:9", None)),
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
         snapshot,
     })))
 }

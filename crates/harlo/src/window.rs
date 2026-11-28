@@ -241,6 +241,7 @@ fn boot(options: &Options) -> App {
         .notifying();
     app.config_folder = harlo_core::config::folder();
     app.ssh_config = harlo_core::ssh::config_file();
+    app.server_program = harlo_core::server::server_for_others();
     app.git_config = harlo_core::git::Global::new();
     app.hosting = Some(harlo_core::hosting::Hosting::new());
     app.opens_pages = true;
@@ -688,27 +689,23 @@ pub const CHOOSE_MICROPHONE: i32 = 92;
 /// its item.
 pub const INSTALL_ENGINE: i32 = 62;
 
-/// The Settings button that stops installing the engine numbered by its
-/// item.
+/// The Settings button that stops what is happening to the engine
+/// numbered by its item, such as its install.
 pub const STOP_ENGINE_INSTALL: i32 = 63;
 
 /// The Settings button that starts or stops the server of the engine
 /// numbered by its item.
 pub const ENGINE_SERVER: i32 = 64;
 
-/// The Settings button that gets the suggested model numbered by its item.
+/// The Settings button that gets the offered model numbered by its item.
 pub const GET_LOCAL_MODEL: i32 = 65;
 
 /// The Settings button that stops getting a model.
 pub const STOP_LOCAL_MODEL: i32 = 66;
 
-/// The Settings button that has llama.cpp serve the model numbered by its
-/// item.
+/// The Settings button that has the chosen engine serve the model
+/// numbered by its item.
 pub const SERVE_LOCAL_MODEL: i32 = 67;
-
-/// The Settings button that adds llama.cpp's server to the server's config
-/// (item 1) or takes it out (item 0).
-pub const LOCAL_PROVIDER: i32 = 68;
 
 /// The Settings button that forgets the other computer numbered by its
 /// item.
@@ -749,6 +746,17 @@ pub const SOUND_LICENCE: i32 = 79;
 /// The Server button that adds and follows the SSH config's host numbered
 /// by its item.
 pub const FOLLOW_SSH_HOST: i32 = 80;
+
+/// The Server button that installs this computer's `harlo-server` on the
+/// computer followed.
+pub const INSTALL_SERVER_THERE: i32 = 106;
+
+/// The Server button that stops installing it.
+pub const STOP_SERVER_INSTALL: i32 = 107;
+
+/// The Server button that puts this computer's `harlo-server` in place of
+/// the one on the computer followed, and restarts the server there.
+pub const UPDATE_SERVER_THERE: i32 = 108;
 
 /// The Settings button that has agents reach the shown MCP server's tools
 /// through scripts (item 1) or as tools listed one by one (item 0).
@@ -838,15 +846,13 @@ pub const SKILLS_DOCS: i32 = 3;
 /// computers, numbered `number`, takes for item `item`.
 fn local_action(number: i32, item: i32) -> Option<Message> {
     let index = usize::try_from(item).ok();
-    let engine = || index.and_then(|i| harlo_core::local_models::Engine::ALL.get(i).copied());
     let event = match number {
-        INSTALL_ENGINE => app::LocalEvent::Install(engine()?),
-        STOP_ENGINE_INSTALL => app::LocalEvent::StopInstall(engine()?),
-        ENGINE_SERVER => app::LocalEvent::Server(engine()?),
+        INSTALL_ENGINE => app::LocalEvent::Install(index?),
+        STOP_ENGINE_INSTALL => app::LocalEvent::Cancel(index?),
+        ENGINE_SERVER => app::LocalEvent::Server(index?),
         GET_LOCAL_MODEL => app::LocalEvent::Get(index?),
         STOP_LOCAL_MODEL => app::LocalEvent::StopGet,
         SERVE_LOCAL_MODEL => app::LocalEvent::Serve(index?),
-        LOCAL_PROVIDER => app::LocalEvent::Provider(item == 1),
         REMOVE_COMPUTER => {
             return Some(Message::Sheet(SheetEvent::Computer(
                 app::ComputerEvent::Remove(index?),
@@ -855,6 +861,21 @@ fn local_action(number: i32, item: i32) -> Option<Message> {
         FOLLOW_SSH_HOST => {
             return Some(Message::Sheet(SheetEvent::Computer(
                 app::ComputerEvent::Follow(index?),
+            )));
+        }
+        INSTALL_SERVER_THERE => {
+            return Some(Message::Sheet(SheetEvent::Computer(
+                app::ComputerEvent::Install,
+            )));
+        }
+        STOP_SERVER_INSTALL => {
+            return Some(Message::Sheet(SheetEvent::Computer(
+                app::ComputerEvent::StopInstall,
+            )));
+        }
+        UPDATE_SERVER_THERE => {
+            return Some(Message::Sheet(SheetEvent::Computer(
+                app::ComputerEvent::Update,
             )));
         }
         PAIR_PHONE => return Some(Message::Phone(app::PhoneEvent::Pair)),
@@ -1035,7 +1056,11 @@ fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
         STOP_VOICE_DOWNLOAD => Some(Message::Voice(app::VoiceEvent::StopDownload)),
         CHOOSE_VOICE_LANGUAGE => Some(Message::TogglePicker(Picker::VoiceLanguage)),
         CHOOSE_MICROPHONE => Some(Message::TogglePicker(Picker::Microphone)),
-        INSTALL_ENGINE..=TEST_PHONE | FOLLOW_SSH_HOST => local_action(number, item),
+        INSTALL_ENGINE..=TEST_PHONE
+        | FOLLOW_SSH_HOST
+        | INSTALL_SERVER_THERE
+        | STOP_SERVER_INSTALL
+        | UPDATE_SERVER_THERE => local_action(number, item),
         CHOOSE_SCHEDULE_SESSION => Some(Message::TogglePicker(Picker::ScheduleSession)),
         EDIT_NOTE => Some(Message::Memory(app::MemoryEvent::Edit(
             usize::try_from(item).ok()?,

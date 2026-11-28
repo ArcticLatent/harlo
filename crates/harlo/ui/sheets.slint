@@ -496,7 +496,8 @@ component RowBody inherits VerticalLayout {
     if root.entry.kind == 2: Text {
         text: root.entry.name;
         font-size: Size.small;
-        color: Theme.text-weak;
+        // A note that says why something failed is in the failure's colour.
+        color: root.entry.tone == 2 ? Theme.icon-critical-base : Theme.text-weak;
         wrap: word-wrap;
         accessible-role: AccessibleRole.text;
     }

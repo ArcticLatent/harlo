@@ -14,7 +14,8 @@ APPIMAGE_FILE=${1:-}
 SCRATCH=$(mktemp -d)
 export HOME="$SCRATCH/home" XDG_RUNTIME_DIR="$SCRATCH/run" \
     DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent \
-    HARLO_RELAY=http://127.0.0.1:9 HARLO_UPDATE_MANIFEST_URL=http://127.0.0.1:9
+    HARLO_RELAY=http://127.0.0.1:9 HARLO_UPDATE_MANIFEST_URL=http://127.0.0.1:9 \
+    HARLO_MODEL_SOURCES=http://127.0.0.1:9 HARLO_LOCAL_PORT_BASE=9
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 fail() { echo "check-start: $*" >&2; exit 1; }
