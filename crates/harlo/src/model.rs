@@ -579,10 +579,10 @@ fn font_items(app: &App, picker: Picker) -> Vec<Item> {
 }
 
 /// The font Harlo's interface uses unless another is chosen.
-pub const OWN_INTERFACE_FONT: &str = "Geist";
+pub const OWN_INTERFACE_FONT: &str = "Fredoka";
 
 /// The font Harlo's code uses unless another is chosen.
-pub const OWN_CODE_FONT: &str = "JetBrains Mono";
+pub const OWN_CODE_FONT: &str = "Maple Mono";
 
 /// The number of `kind` in [`Kind::ALL`].
 fn kind_number(kind: Kind) -> i32 {

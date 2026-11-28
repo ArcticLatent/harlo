@@ -1134,7 +1134,7 @@ public final class HarloModel {
         _ = try? await c.activity(key, token: token, sandbox: push?.sandbox ?? false)
     }
 
-    /// Picks your penguin: harlo on the computer takes it too (its left
+    /// Picks your avatar: harlo on the computer takes it too (its left
     /// rail), so both show the same. Shown at once; harlo's answer settles it.
     public func setAvatar(_ name: String) async {
         guard Theme.avatars.contains(name) else { return }

@@ -781,8 +781,12 @@ public struct Theme: Codable, Equatable, Sendable {
     /// nil: the default). Optional, so a theme saved before it still loads.
     public var avatar: String?
 
-    /// The penguins harlo has (the desktop's left rail picks one).
-    public static let avatars = ["classic", "beanie", "glasses", "headphones", "jacket", "scarf"]
+    /// The avatars harlo has (the desktop's left rail picks one), the
+    /// first the default.
+    public static let avatars = [
+        "penguin", "corgi", "red-panda", "retro-robot", "frog", "headphone-bear", "dragon", "rabbit",
+        "friendly-robot", "astronaut", "fox", "black-cat", "raccoon", "owl", "alien", "terminal-ghost",
+    ]
 
     public init?(_ v: JSON) {
         guard let dark = Palette(v["dark"], light: false), let light = Palette(v["light"], light: true) else { return nil }
@@ -793,8 +797,13 @@ public struct Theme: Codable, Equatable, Sendable {
         avatar = Theme.avatars.contains(v["avatar"].text) ? v["avatar"].text : nil
     }
 
-    /// The avatar to show: the one picked, else the classic penguin.
-    public var penguin: String { avatar ?? "classic" }
+    /// The avatar to show: the one picked, else the default, the penguin.
+    public var picture: String { avatar ?? Theme.avatars[0] }
+
+    /// An avatar's name as people read it: `red-panda` is "Red Panda".
+    public static func avatarName(_ id: String) -> String {
+        id.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+    }
 
     public func palette(dark isDark: Bool) -> Palette { isDark ? dark : light }
 }

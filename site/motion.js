@@ -1,11 +1,6 @@
-// The home page's top bar: its rule shows once the page has scrolled, and its
-// links mark the section you're in. (The one entrance, the hero's, is CSS.)
+// The home page's top bar: its links mark the section you're in. (The one
+// entrance, the first screen's, is CSS.)
 {
-  const bar = document.querySelector("header.top");
-  const onScroll = () => bar.classList.toggle("at-top", scrollY < 8);
-  addEventListener("scroll", onScroll, { passive: true });
-  onScroll();
-
   // The top bar marks the section you're reading.
   const links = new Map([...document.querySelectorAll('nav.links a[href^="#"]')].map((a) => [a.getAttribute("href").slice(1), a]));
   if ("IntersectionObserver" in window && links.size) {

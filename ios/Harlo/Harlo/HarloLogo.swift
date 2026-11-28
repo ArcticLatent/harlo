@@ -11,7 +11,7 @@ struct HarloLogo: View {
     var named = true
 
     var body: some View {
-        // (The logo's units: the H is 124 × 128, then a 59 gap, then the 401-wide wordmark.)
+        // (The logo's units: the H is 124 × 128, then a 59 gap, then the 420-wide wordmark.)
         let k = height / 128
         HStack(spacing: 59 * k) {
             ZStack {
@@ -27,7 +27,7 @@ struct HarloLogo: View {
                 .renderingMode(.template)
                 .scaledToFit()
                 .foregroundStyle(wordColor)
-                .frame(width: 401 * k, height: height)
+                .frame(width: 420 * k, height: height)
                 .opacity(named ? 1 : 0)
                 .offset(x: named ? 0 : -14 * k)
         }

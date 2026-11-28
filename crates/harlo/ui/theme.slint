@@ -1,13 +1,14 @@
 // The theme: colours set from the app's theme tokens, and the design's sizes
 // and fonts.
 
-import "fonts/Geist-Regular.ttf";
-import "fonts/Geist-Medium.ttf";
-import "fonts/Geist-SemiBold.ttf";
-import "fonts/Geist-Bold.ttf";
-import "fonts/Geist-Italic.ttf";
-import "fonts/JetBrainsMono-Regular.ttf";
-import "fonts/JetBrainsMono-Bold.ttf";
+import "fonts/Fredoka-Regular.ttf";
+import "fonts/Fredoka-Medium.ttf";
+import "fonts/Fredoka-SemiBold.ttf";
+import "fonts/Fredoka-Bold.ttf";
+import "fonts/MapleMono-Regular.ttf";
+import "fonts/MapleMono-Bold.ttf";
+import "fonts/MapleMono-Italic.ttf";
+import "fonts/MapleMono-BoldItalic.ttf";
 import "fonts/FileIcons.ttf";
 
 /// Colours, from the theme's tokens; Rust sets them when the theme loads.
@@ -164,9 +165,9 @@ export global Size {
 export global Fonts {
     /// The interface font: Harlo's own unless Settings → Appearance names
     /// another.
-    in property <string> sans: "Geist";
+    in property <string> sans: "Fredoka";
     /// Code, paths, commands and the terminal; Harlo's own unless chosen.
-    in property <string> mono: "JetBrains Mono";
+    in property <string> mono: "Maple Mono";
     /// File-type icons.
     out property <string> file-icons: "Harlo File Icons";
 }

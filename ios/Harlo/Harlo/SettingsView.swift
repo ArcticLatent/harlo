@@ -20,17 +20,17 @@ struct SettingsView: View {
     @AppStorage(CodeWrap.key) private var wrapCode = true
     @AppStorage("dictationLanguage") private var dictationLanguage = ""
 
-    /// The six penguins; the one you have ringed. Picking one needs harlo
-    /// (it keeps it), or the demo.
-    var penguins: some View {
-        let current = (model.theme ?? .standard).penguin
+    /// The avatars; the one you have ringed. Picking one needs harlo (it
+    /// keeps it), or the demo.
+    var avatars: some View {
+        let current = (model.theme ?? .standard).picture
         let can = model.demo || model.state == .connected
-        return HStack(spacing: 0) {
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 46), spacing: 8)], spacing: 8) {
             ForEach(Theme.avatars, id: \.self) { name in
                 Button {
                     Task { await model.setAvatar(name) }
                 } label: {
-                    Image("Penguin-" + name)
+                    Image("Avatar-" + name)
                         .resizable()
                         .interpolation(.high)
                         .scaledToFit()
@@ -40,9 +40,8 @@ struct SettingsView: View {
                         .overlay { Circle().stroke(Color(p.primary), lineWidth: name == current ? 2 : 0) }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Penguin, \(name)")
+                .accessibilityLabel("Avatar, \(Theme.avatarName(name))")
                 .accessibilityAddTraits(name == current ? .isSelected : [])
-                .frame(maxWidth: .infinity)
             }
         }
         .disabled(!can)
@@ -84,11 +83,11 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.vertical, 4)
-                    penguins
+                    avatars
                 } header: {
                     Text("You")
                 } footer: {
-                    Text("Your name is only on this phone, for the greeting on New Session. Your penguin is harlo's too: picking one here changes it on your computer.")
+                    Text("Your name is only on this phone, for the greeting on New Session. Your avatar is harlo's too: picking one here changes it on your computer.")
                 }
                 Section {
                     Picker("Language", selection: $dictationLanguage) {

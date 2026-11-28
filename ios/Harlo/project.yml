@@ -17,14 +17,14 @@ targets:
       - path: Harlo
       # The Live Activity's attributes (the widget extension has them too).
       - path: Shared
-      # JetBrains Mono, as on the desktop (OFL; the desktop's copies).
-      - path: ../../crates/harlo/ui/fonts/JetBrainsMono-Regular.ttf
+      # Maple Mono, as on the desktop (OFL; the desktop's copies).
+      - path: ../../crates/harlo/ui/fonts/MapleMono-Regular.ttf
         buildPhase: resources
-      - path: Fonts/JetBrainsMono-Medium.ttf
+      - path: Fonts/MapleMono-Medium.ttf
         buildPhase: resources
-      - path: Fonts/JetBrainsMono-SemiBold.ttf
+      - path: Fonts/MapleMono-SemiBold.ttf
         buildPhase: resources
-      - path: ../../crates/harlo/ui/fonts/JetBrainsMono-Bold.ttf
+      - path: ../../crates/harlo/ui/fonts/MapleMono-Bold.ttf
         buildPhase: resources
       # The model makers' logos' licences (MIT), with them (Maker-* assets).
       - path: ../../crates/harlo/ui/images/providers/LOBEHUB-LICENSE
@@ -100,10 +100,10 @@ targets:
         NSMicrophoneUsageDescription: harlo listens while you dictate a message (tap the mic), and only then.
         NSSpeechRecognitionUsageDescription: harlo turns what you dictate into text, on the iPhone when it can. Nothing is kept.
         UIAppFonts:
-          - JetBrainsMono-Regular.ttf
-          - JetBrainsMono-Medium.ttf
-          - JetBrainsMono-SemiBold.ttf
-          - JetBrainsMono-Bold.ttf
+          - MapleMono-Regular.ttf
+          - MapleMono-Medium.ttf
+          - MapleMono-SemiBold.ttf
+          - MapleMono-Bold.ttf
         NSLocalNetworkUsageDescription: harlo connects to harlo on your computer over your network.
         # harlo on your computer serves plain WebSockets on its own
         # addresses; everything on them is end-to-end encrypted (NaCl box).

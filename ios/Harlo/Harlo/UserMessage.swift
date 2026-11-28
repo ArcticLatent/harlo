@@ -2,7 +2,7 @@ import HarloKit
 import SwiftUI
 import UIKit
 
-/// Your message, laid out as the agent's reply is: your penguin, "You" and
+/// Your message, laid out as the agent's reply is: your avatar, "You" and
 /// when on the first line, the message full width under it, on a quiet
 /// card so a long conversation still shows where each turn starts.
 struct UserMessage: View {

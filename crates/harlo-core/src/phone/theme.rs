@@ -16,13 +16,23 @@ use crate::theme::{Look, Mode, Rgba, Scheme, Tokens};
 pub type Theme = Value;
 
 /// The avatars both the desktop and the phone have, the first the default.
-pub const AVATARS: [&str; 6] = [
-    "classic",
-    "beanie",
-    "glasses",
-    "headphones",
-    "jacket",
-    "scarf",
+pub const AVATARS: [&str; 16] = [
+    "penguin",
+    "corgi",
+    "red-panda",
+    "retro-robot",
+    "frog",
+    "headphone-bear",
+    "dragon",
+    "rabbit",
+    "friendly-robot",
+    "astronaut",
+    "fox",
+    "black-cat",
+    "raccoon",
+    "owl",
+    "alien",
+    "terminal-ghost",
 ];
 
 /// `color` as `#rrggbb`, laid over `base` first when it's see-through, as
@@ -144,7 +154,7 @@ mod tests {
         let t = harlo();
         assert_eq!(t["family"], "Harlo");
         assert_eq!(t["mode"], "system");
-        assert_eq!(t["avatar"], "classic");
+        assert_eq!(t["avatar"], "penguin");
         for variant in ["dark", "light"] {
             let bg = t[variant]["surface"]["background"]
                 .as_str()
@@ -160,13 +170,13 @@ mod tests {
 
     #[test]
     fn only_known_avatars_are_taken() {
-        assert_eq!(with_avatar(harlo(), "scarf")["avatar"], "scarf");
-        assert_eq!(with_avatar(harlo(), "../x")["avatar"], "classic");
+        assert_eq!(with_avatar(harlo(), "fox")["avatar"], "fox");
+        assert_eq!(with_avatar(harlo(), "../x")["avatar"], "penguin");
         let dark = crate::theme::harlo(Mode::Dark);
         let light = crate::theme::harlo(Mode::Light);
         assert_eq!(
             theme(&dark, &light, Look::default(), "dark", "nobody")["avatar"],
-            "classic"
+            "penguin"
         );
     }
 }

@@ -63,10 +63,10 @@ func run(_ link: String) async {
 
     let themed = await waitFor(5) { model.theme != nil }
     check(themed, "the desktop's theme arrives (\(model.theme?.family ?? "none"))")
-    // Picking a penguin on the phone: Harlo keeps it and sends it back.
+    // Picking an avatar on the phone: Harlo keeps it and sends it back.
     await model.setAvatar("scarf")
     let avatar = await waitFor(5) { model.theme?.avatar == "scarf" }
-    check(avatar, "a penguin picked on the phone is Harlo's (\(model.theme?.avatar ?? "none"))")
+    check(avatar, "an avatar picked on the phone is Harlo's (\(model.theme?.avatar ?? "none"))")
 
     guard let choices = await model.newSessionChoices(), let repo = choices.projects.first else {
         check(false, "a project for a new session (\(model.alert ?? ""))")

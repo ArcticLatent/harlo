@@ -49,22 +49,23 @@ fn harlos_schemes_are_its_default_dark_and_light() {
     assert!(!scheme("dracula").is_harlo());
 }
 
-/// The greys measured from the design mockup.
+/// The plum greys and the accents of the scheme as it was designed: used as
+/// they are, but for the faintest text, which is moved until it reads.
 #[test]
-fn harlo_dark_matches_the_mockup() {
+fn harlo_dark_keeps_its_designed_colours() {
     let t = theme::harlo(Mode::Dark).tokens();
     let expected = [
-        ("background-base", t.background_base, "#1c1d1f"),
-        ("background-stronger", t.background_stronger, "#191a1c"),
-        ("surface-raised-base", t.surface_raised_base, "#232426"),
-        ("border-weak-base", t.border_weak_base, "#303134"),
-        ("text-strong", t.text_strong, "#e5e5e5"),
-        ("text-base", t.text_base, "#d2d3d5"),
-        ("text-weak", t.text_weak, "#a5a7ab"),
-        ("text-weaker", t.text_weaker, "#8a8c90"),
-        ("surface-raised-strong", t.surface_raised_strong, "#303134"),
-        ("text-interactive-base", t.text_interactive_base, "#a1c4fc"),
-        ("keywords, agents", t.accent_base, "#c4adf4"),
+        ("background-base", t.background_base, "#201c29"),
+        ("background-stronger", t.background_stronger, "#1d1925"),
+        ("surface-raised-base", t.surface_raised_base, "#2a2534"),
+        ("border-weak-base", t.border_weak_base, "#393244"),
+        ("text-strong", t.text_strong, "#f5eae3"),
+        ("text-base", t.text_base, "#e2d8da"),
+        ("text-weak", t.text_weak, "#b6a8bb"),
+        ("text-weaker", t.text_weaker, "#9c8da6"),
+        ("surface-raised-strong", t.surface_raised_strong, "#393244"),
+        ("text-interactive-base", t.text_interactive_base, "#9cb9f0"),
+        ("keywords, agents", t.accent_base, "#c9a6e6"),
     ];
     for (name, actual, want) in expected {
         assert_eq!(actual.to_string(), want, "{name}");

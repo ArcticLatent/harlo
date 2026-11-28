@@ -124,7 +124,7 @@ def scene_home(g):
     if h.find("Your avatar", role="Button"):
         h.click("Your avatar", role="Button")
         h.settle(0.6)
-        g.cap("avatar-picker", "The avatar picker: six penguins, the one in use ringed")
+        g.cap("avatar-picker", "The avatar picker: sixteen avatars, the one in use ringed")
         h.key("Escape")
         h.settle(0.3)
 
@@ -193,7 +193,7 @@ def scene_pictures(g):
     h = g.h
     with_sidebar(h)
     shots = os.path.join(ROOT, ".impeccable", "critique", "shots")
-    pasted = os.path.join(ROOT, "crates", "harlo", "ui", "images", "avatars", "penguin-glasses.png")
+    pasted = os.path.join(ROOT, "crates", "harlo", "ui", "images", "avatars", "owl-128.png")
     for root, _, files in os.walk(shots):
         found = [f for f in files if f.endswith("home-empty.png")]
         if found:
@@ -201,7 +201,7 @@ def scene_pictures(g):
             break
     plot = os.path.join(h.project, "plot.png")
     with open(os.path.join(ROOT, "crates", "harlo", "ui", "images", "avatars",
-                           "penguin-headphones-128.png"), "rb") as src, open(plot, "wb") as dst:
+                           "penguin-128.png"), "rb") as src, open(plot, "wb") as dst:
         dst.write(src.read())
     open_project_session(h, title="Pictures")
     h.gui("clip-image", pasted)
@@ -567,10 +567,10 @@ def scene_fonts(g):
     h.fill("Search settings", "font")
     h.click("Change")
     h.settle(0.6)
-    h.fill("Filter fonts", "Geist")
+    h.fill("Filter fonts", "Fredoka")
     h.key("Return")
     h.click("Change", index=1)
-    h.fill("Filter fonts", "JetBrains")
+    h.fill("Filter fonts", "Maple")
     h.key("Return")
     h.fill("Search settings", "")
     close_sheet(h)

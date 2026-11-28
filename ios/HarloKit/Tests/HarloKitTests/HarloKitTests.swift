@@ -338,7 +338,7 @@ final class ModelPartsTests: XCTestCase {
 
     func testTheDefaultThemeAndTheSample() {
         XCTAssertEqual(Theme.standard.family, "harlo")
-        XCTAssertEqual(Theme.standard.dark.primary, RGBA(hex: "#5b9bf0"))
+        XCTAssertEqual(Theme.standard.dark.primary, RGBA(hex: "#9cb9f0"))
         XCTAssertTrue(Theme.standard.light.isLight)
     }
 
@@ -355,14 +355,16 @@ final class ModelPartsTests: XCTestCase {
     }
 
     func testThemeAvatar() throws {
-        var v = try JSON.parse(#"{"family":"harlo","mode":"dark","avatar":"glasses"}"#)
+        var v = try JSON.parse(#"{"family":"harlo","mode":"dark","avatar":"red-panda"}"#)
         v["dark"] = try JSON.parse(##"{"surface":{"background":"#000000","foreground":"#ffffff"},"primary":{"base":"#3366ff"}}"##)
         v["light"] = v["dark"]
-        XCTAssertEqual(Theme(v)?.penguin, "glasses")
+        XCTAssertEqual(Theme(v)?.picture, "red-panda")
+        XCTAssertEqual(Theme.avatarName("red-panda"), "Red Panda")
+        XCTAssertEqual(Theme.avatars.count, 16)
         v["avatar"] = "unicorn"
-        XCTAssertEqual(Theme(v)?.penguin, "classic", "an unknown one: the default")
+        XCTAssertEqual(Theme(v)?.picture, "penguin", "an unknown one: the default")
         let saved = try JSONEncoder().encode(Theme(v)!)
-        XCTAssertEqual(try JSONDecoder().decode(Theme.self, from: saved).penguin, "classic")
+        XCTAssertEqual(try JSONDecoder().decode(Theme.self, from: saved).picture, "penguin")
     }
 
     @MainActor

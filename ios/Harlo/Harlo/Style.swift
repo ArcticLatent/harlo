@@ -4,17 +4,17 @@ import UIKit
 
 // The desktop's look: its theme's colours (harlo sends the one chosen
 // there; harlo's own, its default, until then), the system font, and
-// JetBrains Mono for code.
+// Maple Mono for code.
 /// Small shared looks and words.
 enum Style {
-    /// JetBrains Mono (bundled, as on the desktop).
+    /// Maple Mono (bundled, as on the desktop).
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         let name: String
         switch weight {
-        case .medium: name = "JetBrainsMono-Medium"
-        case .semibold: name = "JetBrainsMono-SemiBold"
-        case .bold, .heavy, .black: name = "JetBrainsMono-Bold"
-        default: name = "JetBrainsMono-Regular"
+        case .medium: name = "MapleMono-Medium"
+        case .semibold: name = "MapleMono-SemiBold"
+        case .bold, .heavy, .black: name = "MapleMono-Bold"
+        default: name = "MapleMono-Regular"
         }
         return .custom(name, size: size, relativeTo: .body)
     }
@@ -75,7 +75,7 @@ enum Style {
     }
 
     /// Spans as styled text: `size` for prose (at the default text size,
-    /// grown or shrunk to `typeSize`), JetBrains Mono for code (which
+    /// grown or shrunk to `typeSize`), Maple Mono for code (which
     /// follows the text size itself).
     static func attributed(_ spans: [Span], _ p: Palette, size: CGFloat = 16, inCode: Bool = false,
                            typeSize: DynamicTypeSize = .large) -> AttributedString {

@@ -144,7 +144,7 @@ async fn phones_draw_in_the_desktops_theme_and_pick_its_avatar() {
         &light,
         harlo_core::theme::Look::default(),
         "dark",
-        "glasses",
+        "owl",
     );
     let state = client
         .want_phone(&PhoneWanted {
@@ -165,7 +165,7 @@ async fn phones_draw_in_the_desktops_theme_and_pick_its_avatar() {
     let got = phone.call(json!({ "op": "theme" })).await;
     assert_eq!(got["family"], "Gruvbox", "{got}");
     assert_eq!(got["mode"], "dark");
-    assert_eq!(got["avatar"], "glasses");
+    assert_eq!(got["avatar"], "owl");
     assert_eq!(
         got["dark"]["surface"]["background"],
         theme["dark"]["surface"]["background"]
@@ -181,9 +181,9 @@ async fn phones_draw_in_the_desktops_theme_and_pick_its_avatar() {
         .await;
     assert!(refused["error"].is_string(), "{refused}");
     let picked = phone
-        .call(json!({ "op": "setAvatar", "avatar": "scarf" }))
+        .call(json!({ "op": "setAvatar", "avatar": "fox" }))
         .await;
-    assert_eq!(picked["avatar"], "scarf", "{picked}");
+    assert_eq!(picked["avatar"], "fox", "{picked}");
     let mut state = client.phone_state(None).await.expect("state");
     for _ in 0..50 {
         if state.avatar_pick.is_some() {
@@ -195,9 +195,9 @@ async fn phones_draw_in_the_desktops_theme_and_pick_its_avatar() {
             .expect("state");
     }
     let pick = state.avatar_pick.expect("the pick");
-    assert_eq!(pick.name, "scarf");
+    assert_eq!(pick.name, "fox");
     // The desktop takes it: its theme now has that avatar, and the pick goes.
-    let taken = harlo_core::phone::theme::with_avatar(theme, "scarf");
+    let taken = harlo_core::phone::theme::with_avatar(theme, "fox");
     let state = client
         .want_phone(&PhoneWanted {
             theme: taken,
@@ -207,7 +207,7 @@ async fn phones_draw_in_the_desktops_theme_and_pick_its_avatar() {
         .expect("taken");
     assert_eq!(state.avatar_pick, None);
     let got = phone.call(json!({ "op": "theme" })).await;
-    assert_eq!(got["avatar"], "scarf");
+    assert_eq!(got["avatar"], "fox");
 }
 
 /// Waits until the phone's session list holds session `key`; returns it.

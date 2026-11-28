@@ -111,7 +111,7 @@ pub struct Preferences {
     pub phone_relay: bool,
     /// Whether notifications to paired phones are held back for now.
     pub phone_paused: bool,
-    /// The user's picture on the rail, by name, such as `classic`.
+    /// The user's picture on the rail, by name, such as `penguin`.
     pub avatar: String,
     /// The provider the usage meter shows whatever is used, by the
     /// server's ID; empty to follow the provider used last.
@@ -159,7 +159,7 @@ impl Default for Preferences {
             phone: false,
             phone_relay: false,
             phone_paused: false,
-            avatar: "classic".to_owned(),
+            avatar: "penguin".to_owned(),
             meter_pin: String::new(),
             meter_last: String::new(),
             check_updates: true,

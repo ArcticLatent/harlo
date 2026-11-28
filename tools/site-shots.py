@@ -325,73 +325,6 @@ def scene_diff(s):
     h.settle(0.6)
 
 
-PLUGIN_JSON = """{
-  "description": "Writes release notes from the commits since the last tag, and posts them.",
-  "version": "1.4.0",
-  "tools": [
-    { "name": "commits_since", "description": "Lists the commits since a tag." },
-    { "name": "post_notes", "description": "Posts release notes to the project's chat." }
-  ],
-  "settings": [{ "key": "token", "label": "Chat token", "secret": true }],
-  "permissions": { "network": ["hooks.chat.example"], "project": ["read", "shell"] },
-  "events": ["turn.ended"]
-}
-"""
-
-PLUGIN_JS = """harlo.tool("commits_since", async (args) => {
-  const out = await harlo.project.shell({ command: `git log --oneline ${args.tag}..HEAD` });
-  return out;
-});
-harlo.tool("post_notes", async (args) => {
-  await harlo.fetch("https://hooks.chat.example/post", { method: "POST", body: args.text });
-  return "posted";
-});
-harlo.on("turn.ended", async () => {});
-"""
-
-
-def scene_plugin(s):
-    """Settings → Extensions → Plugins: a plugin from a git address, with
-    what it asks for. The address is rewritten to a folder in the sandbox,
-    so nothing is fetched from outside."""
-    h = s.h
-    repos = os.path.join(s.sandbox, "repos")
-    project(repos, "release-notes", {
-        "plugin.json": PLUGIN_JSON,
-        "plugin.js": PLUGIN_JS,
-        "skills/release-notes/SKILL.md": "---\ndescription: How this project writes release notes.\n---\n"
-                                         "Plain words, newest first.\n",
-        "commands/notes.md": "---\ndescription: Write the next release's notes.\n---\nWrite the notes.\n",
-    })
-    write(os.path.join(s.sandbox, "home"), ".gitconfig",
-          f'[url "{repos}/"]\n\tinsteadOf = https://github.com/acme/\n')
-    settings(h, "Extensions")
-    h.wait("MCP servers", timeout=15)
-    # The page can still be settling, which swallows a click.
-    for attempt in range(4):
-        h.settle(1)
-        try:
-            h.click("Plugins")
-            h.wait("Add Plugin", timeout=5)
-            break
-        except Failed:
-            if attempt == 3:
-                raise
-    h.fill("Plugin", "https://github.com/acme/release-notes")
-    h.click("Add Plugin")
-    row = lambda e: e.role != "TextInput" and e.y > 150  # noqa: E731
-    h.wait("release-notes", role=None, where=row, timeout=30)
-    h.settle(1)
-    s.cap("plugins")
-    h.click("release-notes", role=None, where=row)
-    h.wait("Allow", timeout=15)
-    h.settle(1)
-    s.cap("plugin")
-    h.click("Allow")
-    h.settle(1.5)
-    leave_settings(h)
-
-
 def scene_settings(s):
     h = s.h
     for section in ("Providers", "Local models", "Appearance", "Phone", "Server", "Git"):
@@ -401,8 +334,7 @@ def scene_settings(s):
     leave_settings(h)
 
 
-SCENES = [("sessions", scene_sessions), ("hero", scene_hero), ("diff", scene_diff),
-          ("plugin", scene_plugin), ("settings", scene_settings)]
+SCENES = [("sessions", scene_sessions), ("hero", scene_hero), ("diff", scene_diff), ("settings", scene_settings)]
 
 
 def sitting(mode, size, only, keep):
@@ -460,15 +392,10 @@ CUTS = [
     ("crop-diff", "wide", "diff-wide", (437, 36, 1384, 310), None),
     ("crop-approval", "wide", "approval", (456, 111, 1272, 760), None),
     ("crop-providers", "wide", "settings-providers", (PANE[0], 436, PANE[1], 774), None),
-    ("crop-plugin", "wide", "plugin", (PANE[0], 124, PANE[1], 520), None),
-    ("crop-server", "wide", "settings-server", (PANE[0], 124, PANE[1], 500), None),
     ("crop-hero-narrow", "narrow", "chat", (COLUMN_NARROW[0], 36, COLUMN_NARROW[1], 936), None),
     ("crop-approval-narrow", "narrow", "approval", (COLUMN_NARROW[0], 236, COLUMN_NARROW[1], 796), None),
     ("crop-diff-narrow", "narrow", "diff", (352, 36, 698, 690), None),
     ("crop-providers-narrow", "narrow", "settings-providers", (PANE_NARROW[0], 454, PANE_NARROW[1], 806), None),
-    # The narrow window cuts these rows short, so the phone gets the wide one's list alone.
-    ("crop-plugin-narrow", "wide", "plugin", (PANE[0], 262, PANE[0] + 496, 478), None),
-    ("crop-server-narrow", "narrow", "settings-server", (PANE_NARROW[0], 150, PANE_NARROW[1], 568), None),
 ]
 
 
@@ -476,7 +403,7 @@ CUTS = [
 # downloaded into target/ios-shots (`gh run download <run> --name screenshots
 # --dir target/ios-shots`), by the name each is written under.
 PHONE = os.path.join(ROOT, "target", "ios-shots")
-PHONES = {"05-dashboard": "iphone-dashboard", "09-approvals": "iphone-approval", "12-diff": "iphone-diff"}
+PHONES = {"05-dashboard": "iphone-dashboard"}
 PHONE_WIDTH = 660
 
 
@@ -516,22 +443,16 @@ def cut():
 
 
 def link_preview(assets):
-    """The picture links to the site show (og.png): the dark window laid over
-    the window in the picture that's there, under its logo."""
-    from PIL import Image, ImageDraw
+    """The picture links to the site show (og.png): the banner, the logo
+    among its mascots, on the dark theme's background."""
+    from PIL import Image
 
-    left, top, width, radius = 100, 170, 1000, 12
+    card = Image.new("RGBA", (1200, 630), (0x20, 0x1C, 0x29, 255))
+    banner = Image.open(os.path.join(assets, "banner.webp")).convert("RGBA")
+    banner = banner.resize((1080, round(banner.height * 1080 / banner.width)), Image.LANCZOS)
+    card.alpha_composite(banner, ((card.width - banner.width) // 2, (card.height - banner.height) // 2))
     path = os.path.join(assets, "og.png")
-    card = Image.open(path).convert("RGB")
-    window = Image.open(os.path.join(OUT, "dark-wide", "hero.png")).convert("RGB")
-    window = window.resize((width, round(window.height * width / window.width)), Image.LANCZOS)
-    # Rounded at the top, where the window's corners show.
-    mask = Image.new("L", window.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, width - 1, window.height + radius), radius, fill=255)
-    card.paste(window, (left, top), mask)
-    ImageDraw.Draw(card).rounded_rectangle((left, top, left + width - 1, top + window.height + radius), radius,
-                                           outline=(58, 60, 70))
-    card.save(path, "PNG", optimize=True)
+    card.convert("RGB").save(path, "PNG", optimize=True)
     print(f"{os.path.relpath(path, ROOT)}  {card.width}×{card.height}  {os.path.getsize(path) // 1024} KB")
 
 

@@ -495,7 +495,7 @@ fn appearance_chooses_the_interface_and_code_fonts_from_the_computers() {
     ui.send(Message::Sheet(SheetEvent::Open(Section::Appearance)));
     ui.send(Message::Sheet(SheetEvent::Query("font".into())));
     assert!(
-        ui.shows("Geist") && ui.shows("JetBrains Mono"),
+        ui.shows("Fredoka") && ui.shows("Maple Mono"),
         "Harlo's own at first"
     );
 
@@ -511,7 +511,7 @@ fn appearance_chooses_the_interface_and_code_fonts_from_the_computers() {
     ui.send(Message::Sheet(SheetEvent::SystemFonts(
         SystemFonts::from_faces([("Noto Sans", false), ("Fira Code", true)]),
     )));
-    assert!(ui.shows("Geist (Harlo's own)"));
+    assert!(ui.shows("Fredoka (Harlo's own)"));
     assert!(
         ui.shows("Noto Sans") && ui.shows("Fira Code"),
         "every family for the interface"
@@ -521,7 +521,7 @@ fn appearance_chooses_the_interface_and_code_fonts_from_the_computers() {
     assert_eq!(ui.window.global::<Fonts>().get_sans(), "Noto Sans");
 
     change(1);
-    assert!(ui.shows("JetBrains Mono (Harlo's own)"));
+    assert!(ui.shows("Maple Mono (Harlo's own)"));
     assert!(
         !ui.shows("Noto Sans (") && ui.find("Noto Sans").len() == 1,
         "code lists monospaced ones"
@@ -531,7 +531,7 @@ fn appearance_chooses_the_interface_and_code_fonts_from_the_computers() {
 
     // Harlo's own again.
     change(0);
-    ui.press("Geist (Harlo's own)");
+    ui.press("Fredoka (Harlo's own)");
     assert_eq!(ui.app().preferences.interface_font, "");
-    assert_eq!(ui.window.global::<Fonts>().get_sans(), "Geist");
+    assert_eq!(ui.window.global::<Fonts>().get_sans(), "Fredoka");
 }

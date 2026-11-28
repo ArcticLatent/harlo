@@ -1,8 +1,8 @@
 <p align="center">
   <a href="https://harlo.run">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="site/assets/logo.svg">
-      <img src="site/assets/logo-light.svg" alt="Harlo" width="300">
+      <source media="(prefers-color-scheme: dark)" srcset="site/assets/banner.webp">
+      <img src="site/assets/banner-light.webp" alt="Harlo" width="820">
     </picture>
   </a>
 </p>

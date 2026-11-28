@@ -2,13 +2,13 @@
 
 Harlo bundles the following assets. Rust crates are listed in `Cargo.lock`, and each carries its own licence.
 
-## Geist (fonts)
+## Fredoka (fonts)
 
-`crates/harlo/ui/fonts/Geist-*.ttf`. Copyright 2024 The Geist Project Authors. These fonts are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/Geist-OFL.txt`.
+`crates/harlo/ui/fonts/Fredoka-*.ttf`, and their subsets in `site/fonts/`. Copyright 2016 The Fredoka Project Authors. Version 2.001, from the variable font in [Google Fonts](https://github.com/google/fonts/tree/a60a77e14f28abd4ef243a1b5dfc48df0cec5205/ofl/fredoka), cut with fontTools into the four weights Harlo uses (400, 500, 600 and 700, at normal width), and given a font program that defines one empty function, so a renderer draws the letters at their designed widths instead of auto-hinting them. These fonts are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/Fredoka-OFL.txt`.
 
-## JetBrains Mono (fonts)
+## Maple Mono (fonts)
 
-`crates/harlo/ui/fonts/JetBrainsMono-*.ttf`. Copyright 2020 The JetBrains Mono Project Authors. These fonts are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/JetBrainsMono-OFL.txt`.
+`crates/harlo/ui/fonts/MapleMono-*.ttf`, `ios/Harlo/Fonts/MapleMono-*.ttf`, and their subsets in `site/fonts/`. Copyright 2022 The Maple Mono Project Authors. Version 7.9, the hinted TTF files of [its release](https://github.com/subframe7536/maple-font/releases/tag/v7.9), unchanged. These fonts are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/MapleMono-OFL.txt`.
 
 ## Harlo File Icons (font)
 

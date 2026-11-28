@@ -383,32 +383,42 @@ fn the_composers_icon_buttons_say_what_they_are_on_hover() {
 }
 
 #[test]
-fn the_avatar_picker_shows_six_and_keeps_the_one_chosen() {
+fn the_avatar_picker_shows_sixteen_and_keeps_the_one_chosen() {
     let ui = ui(demo::app());
     assert_eq!(
         ui.button("Your avatar").accessible_description().as_deref(),
-        Some("Classic")
+        Some("Penguin")
     );
     ui.press("Your avatar");
     assert!(ui.shows("Your avatar"), "the picker's heading");
     for name in [
-        "Classic",
-        "Beanie",
-        "Glasses",
-        "Headphones",
-        "Jacket",
-        "Scarf",
+        "Penguin",
+        "Corgi",
+        "Red Panda",
+        "Retro Robot",
+        "Frog",
+        "Headphone Bear",
+        "Dragon",
+        "Rabbit",
+        "Friendly Robot",
+        "Astronaut",
+        "Fox",
+        "Black Cat",
+        "Raccoon",
+        "Owl",
+        "Alien",
+        "Terminal Ghost",
     ] {
         assert!(!ui.find(name).is_empty(), "{name} is offered");
     }
-    ui.find("Scarf")
+    ui.find("Fox")
         .into_iter()
         .next()
-        .expect("the scarf")
+        .expect("the fox")
         .invoke_accessible_default_action();
-    assert_eq!(ui.app().preferences.avatar, "scarf");
+    assert_eq!(ui.app().preferences.avatar, "fox");
     assert_eq!(
         ui.button("Your avatar").accessible_description().as_deref(),
-        Some("Scarf")
+        Some("Fox")
     );
 }

@@ -9,23 +9,48 @@ import { Icon, Press, VLine, HLine, Ring, Makers } from "widgets.slint";
 export global Avatars {
     /// For the picker; twice the size they're drawn at, for dense screens.
     out property <[image]> pictures: [
-        @image-url("images/avatars/penguin-classic-128.png"),
-        @image-url("images/avatars/penguin-beanie-128.png"),
-        @image-url("images/avatars/penguin-glasses-128.png"),
-        @image-url("images/avatars/penguin-headphones-128.png"),
-        @image-url("images/avatars/penguin-jacket-128.png"),
-        @image-url("images/avatars/penguin-scarf-128.png"),
+        @image-url("images/avatars/penguin-128.png"),
+        @image-url("images/avatars/corgi-128.png"),
+        @image-url("images/avatars/red-panda-128.png"),
+        @image-url("images/avatars/retro-robot-128.png"),
+        @image-url("images/avatars/frog-128.png"),
+        @image-url("images/avatars/headphone-bear-128.png"),
+        @image-url("images/avatars/dragon-128.png"),
+        @image-url("images/avatars/rabbit-128.png"),
+        @image-url("images/avatars/friendly-robot-128.png"),
+        @image-url("images/avatars/astronaut-128.png"),
+        @image-url("images/avatars/fox-128.png"),
+        @image-url("images/avatars/black-cat-128.png"),
+        @image-url("images/avatars/raccoon-128.png"),
+        @image-url("images/avatars/owl-128.png"),
+        @image-url("images/avatars/alien-128.png"),
+        @image-url("images/avatars/terminal-ghost-128.png"),
     ];
     /// For the rail, likewise.
     out property <[image]> small: [
-        @image-url("images/avatars/penguin-classic-64.png"),
-        @image-url("images/avatars/penguin-beanie-64.png"),
-        @image-url("images/avatars/penguin-glasses-64.png"),
-        @image-url("images/avatars/penguin-headphones-64.png"),
-        @image-url("images/avatars/penguin-jacket-64.png"),
-        @image-url("images/avatars/penguin-scarf-64.png"),
+        @image-url("images/avatars/penguin-64.png"),
+        @image-url("images/avatars/corgi-64.png"),
+        @image-url("images/avatars/red-panda-64.png"),
+        @image-url("images/avatars/retro-robot-64.png"),
+        @image-url("images/avatars/frog-64.png"),
+        @image-url("images/avatars/headphone-bear-64.png"),
+        @image-url("images/avatars/dragon-64.png"),
+        @image-url("images/avatars/rabbit-64.png"),
+        @image-url("images/avatars/friendly-robot-64.png"),
+        @image-url("images/avatars/astronaut-64.png"),
+        @image-url("images/avatars/fox-64.png"),
+        @image-url("images/avatars/black-cat-64.png"),
+        @image-url("images/avatars/raccoon-64.png"),
+        @image-url("images/avatars/owl-64.png"),
+        @image-url("images/avatars/alien-64.png"),
+        @image-url("images/avatars/terminal-ghost-64.png"),
     ];
-    out property <[string]> names: ["Classic", "Beanie", "Glasses", "Headphones", "Jacket", "Scarf"];
+    out property <[string]> names: [
+        "Penguin", "Corgi", "Red Panda", "Retro Robot",
+        "Frog", "Headphone Bear", "Dragon", "Rabbit",
+        "Friendly Robot", "Astronaut", "Fox", "Black Cat",
+        "Raccoon", "Owl", "Alien", "Terminal Ghost",
+    ];
 }
 
 /// A round avatar, ringed when it's the one in use.
@@ -39,12 +64,11 @@ export component AvatarFace inherits Rectangle {
     border-width: root.ringed ? 2px : 0;
     border-color: Theme.border-interactive-focus;
 
-    // The pictures are round already, with soft edges, inside a margin of
-    // 6 of every 256 pixels; drawn a little larger, their circle fills the
-    // face. A rounded clip would cut a hard, stepped edge instead.
+    // The pictures are round already, with soft edges, and fill their
+    // square. A rounded clip would cut a hard, stepped edge instead.
     property <length> face: root.width - (root.ringed ? 8px : 0);
     Image {
-        width: root.face * 256 / 244;
+        width: root.face;
         height: self.width;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
@@ -509,10 +533,10 @@ export component LeftRail inherits Rectangle {
                 font-weight: 600;
                 color: Theme.text-strong;
             }
-            for row in 2: HorizontalLayout {
+            for row in 4: HorizontalLayout {
                 spacing: 12px;
-                for column in 3: Press {
-                    property <int> index: row * 3 + column;
+                for column in 4: Press {
+                    property <int> index: row * 4 + column;
                     width: 64px;
                     height: 64px;
                     border-radius: 32px;
