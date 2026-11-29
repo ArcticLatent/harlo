@@ -34,7 +34,7 @@ sys.path[:0] = [VERIFY, os.path.join(VERIFY, "scenarios")]
 from driver import Failed, Harlo  # noqa: E402
 from _common import composer, send, settings, sidebar  # noqa: E402
 
-OUT = os.path.join(ROOT, "target", "site-shots")
+OUT = os.environ.get("HARLO_SHOTS_OUT") or os.path.join(ROOT, "target", "site-shots")
 # The windows as a person sees them, and how many pixels draw each of their
 # points. The narrow one, with larger text and no sidebar, is for pictures
 # shown on a phone.
@@ -381,8 +381,10 @@ def sitting(mode, size, only, keep):
     window = SIZES[size]
     physical = (window[0] * SCALE, window[1] * SCALE)
     preferences = {"appearance": mode}
-    if size == "narrow":
-        preferences["text_size"] = "large"
+    # A check of another text size: HARLO_SHOTS_TEXT=larger, with HARLO_SHOTS_OUT
+    # naming another folder so the site's pictures stay as they are.
+    if os.environ.get("HARLO_SHOTS_TEXT"):
+        preferences["text_size"] = os.environ["HARLO_SHOTS_TEXT"]
     h = Harlo(f"site-{mode}-{size}", shots, size=physical, shared=True,
               env={"SLINT_SCALE_FACTOR": str(SCALE)}, preferences=preferences)
     failed = []
@@ -432,15 +434,15 @@ CUTS = [
     ("crop-approval", "wide", "approval", (456, 111, 1272, 760), None),
     ("crop-providers", "wide", "settings-providers", (PANE[0], 436, PANE[1], 774), None),
     # The front page's feature cards.
-    ("card-diff", "wide", "diff-wide", (56, 0, 1010, 312), None),
+    ("card-diff", "wide", "diff-wide", (56, 0, 1384, 364), None),
     ("card-approval", "wide", "approval", (346, 428, 1382, 754), None),
-    ("card-models", "wide", "settings-local-models-list", (SHEET[0], 150, SHEET[1], 408), None),
+    ("card-models", "wide", "settings-local-models-list", (SHEET[0], 150, SHEET[1], 436), None),
     ("card-memory", "wide", "settings-memory", (SHEET[0], 250, SHEET[1], 563), None),
     ("card-memory-narrow", "narrow", "settings-memory", (PANE_NARROW[0], 205, PANE_NARROW[1], 668), None),
     ("crop-hero-narrow", "narrow", "chat", (COLUMN_NARROW[0], 36, COLUMN_NARROW[1], 936), None),
     ("crop-approval-narrow", "narrow", "approval", (COLUMN_NARROW[0], 236, COLUMN_NARROW[1], 796), None),
     ("crop-diff-narrow", "narrow", "diff", (352, 36, 698, 690), None),
-    ("crop-providers-narrow", "narrow", "settings-providers", (PANE_NARROW[0], 454, PANE_NARROW[1], 806), None),
+    ("crop-providers-narrow", "narrow", "settings-providers", (PANE_NARROW[0], 448, PANE_NARROW[1], 789), None),
 ]
 
 
