@@ -163,7 +163,10 @@ impl Shell {
                 self.presenter.present(&self.app, &window);
             }
             if let Some(tray) = &mut self.tray {
-                tray.show(crate::tray::summary(&self.app));
+                tray.show(
+                    crate::tray::summary(&self.app),
+                    self.app.preferences.tray_icon,
+                );
             }
             if waiting.borrow().is_empty() {
                 break;
@@ -291,7 +294,8 @@ pub fn run(options: &Options) -> Result<(), RunError> {
     // background work's results do.
     let sender = runtime.sender();
     let later = runtime.sender();
-    let tray = crate::tray::Tray::start(move |choice| {
+    let mut app = boot(options);
+    let tray = crate::tray::Tray::start(app.preferences.tray_icon, move |choice| {
         let actions = match choice {
             crate::tray::Choice::Show => vec![Action::Effect(Effect::Raise)],
             crate::tray::Choice::Open(id) => vec![
@@ -306,7 +310,6 @@ pub fn run(options: &Options) -> Result<(), RunError> {
         }
     })
     .ok();
-    let mut app = boot(options);
     app.tray = tray.is_some();
     crate::theme::apply(&window, &app.tokens, &app.theme().id);
     let start = app.start();

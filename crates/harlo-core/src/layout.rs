@@ -42,6 +42,8 @@ pub struct Preferences {
     /// Whether closing the window leaves Harlo running in the tray, when
     /// the desktop shows one.
     pub keep_in_tray: bool,
+    /// How Harlo's icon in the tray is drawn.
+    pub tray_icon: TrayIcon,
     /// Whether the setup guide was finished or skipped, so it no longer
     /// opens on its own at start.
     pub setup_done: bool,
@@ -131,6 +133,7 @@ impl Default for Preferences {
         Self {
             reopen_tabs: true,
             keep_in_tray: true,
+            tray_icon: TrayIcon::default(),
             setup_done: false,
             notifications: crate::notifications::Notifications::default(),
             dark_theme: crate::theme::HARLO_DARK.to_owned(),
@@ -252,6 +255,19 @@ const NORMAL_CHAT: f32 = 780.0;
 
 /// The wide chat column's widest, in logical pixels.
 const WIDE_CHAT: f32 = 960.0;
+
+/// How Harlo's icon in the tray is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayIcon {
+    /// The logo in its own colors.
+    #[default]
+    Color,
+    /// The logo's shape in white, for a dark panel of one-color icons.
+    White,
+    /// The logo's shape in black, for a light panel of them.
+    Black,
+}
 
 /// A size for text or for code.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

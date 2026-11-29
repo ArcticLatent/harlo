@@ -648,6 +648,12 @@ fn general_rows(app: &App) -> Vec<SheetRow> {
              session needs you. Quit from the tray or with Ctrl+Q.",
             app.preferences.keep_in_tray,
         ));
+        rows.push(choice(
+            app,
+            SettingChoice::TrayIcon,
+            "Tray icon",
+            "In Harlo's colours, or in one colour beside a panel's plain icons.",
+        ));
     }
     update_rows(app, &mut rows);
     let mut guide = pair("Setup guide", "The server, models, Git, and the theme", 3);

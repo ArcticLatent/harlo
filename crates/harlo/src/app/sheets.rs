@@ -461,11 +461,13 @@ pub enum SettingChoice {
     ScheduleDoes,
     /// The context the chosen engine's server gets.
     LocalContext,
+    /// [`Preferences::tray_icon`].
+    TrayIcon,
 }
 
 impl SettingChoice {
     /// Every choice, in the order the UI numbers them.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Appearance,
         Self::Contrast,
         Self::DiffColors,
@@ -491,6 +493,7 @@ impl SettingChoice {
         Self::ExtensionsTab,
         Self::ScheduleDoes,
         Self::LocalContext,
+        Self::TrayIcon,
     ];
 
     /// The options, as Settings names them, in order.
@@ -504,6 +507,7 @@ impl SettingChoice {
             Self::ChatWidth => &["Narrow", "Normal", "Wide", "Full"],
             Self::TextSize => &["Small", "Normal", "Large", "Larger"],
             Self::CodeSize => &["Small", "Normal", "Large"],
+            Self::TrayIcon => &["Colour", "White", "Black"],
             // None, then the server's colours.
             Self::ProjectColor => &[
                 "None", "Orange", "Yellow", "Cyan", "Green", "Red", "Pink", "Blue", "Purple",

@@ -1,6 +1,9 @@
 //! Harlo's tray icon: the logo with a dot while sessions work (blue) or
 //! one needs you (amber), and a menu listing them.
 //!
+//! The logo is in its own colors, or its shape in white or black for a
+//! panel whose icons are one color (Settings → General).
+//!
 //! The icon is a `StatusNotifierItem` on the session bus, which the desktop's
 //! tray shows. It runs on a thread of its own; what the user chooses in it
 //! comes back through the callback given to [`Tray::start`].
@@ -9,11 +12,12 @@
 
 use std::fmt;
 
+use harlo_core::layout::TrayIcon;
 use harlo_core::sessions::SessionSummary;
 use ksni::blocking::{Handle, TrayMethods as _};
 use ksni::menu::StandardItem;
 use ksni::{Category, Icon, MenuItem, Status, ToolTip};
-use resvg::tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
+use resvg::tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PremultipliedColorU8, Transform};
 use resvg::usvg;
 
 use crate::app::App;
@@ -23,6 +27,11 @@ const LOGO: &[u8] = include_bytes!("../ui/images/logo-mark.svg");
 
 /// The sizes the icon is drawn at; the tray picks the closest.
 const SIZES: [u16; 3] = [22, 32, 48];
+
+/// How much of the icon's square the logo takes. A panel's own icons keep
+/// a margin (16 pixels of art in a 22 pixel square), and a logo drawn edge
+/// to edge stands taller than its neighbors.
+const MARK: f32 = 0.74;
 
 /// The dot's colours: blue while sessions work, amber when one needs you.
 const WORKING: [u8; 3] = [0x4c, 0x8d, 0xf6];
@@ -136,6 +145,8 @@ pub struct Tray {
     handle: Handle<Item>,
     /// What it shows now, so unchanged summaries aren't sent again.
     shown: Summary,
+    /// How its icon is drawn now.
+    look: TrayIcon,
 }
 
 impl fmt::Debug for Tray {
@@ -147,32 +158,44 @@ impl fmt::Debug for Tray {
 }
 
 impl Tray {
-    /// Puts Harlo's icon in the desktop's tray, calling `on` with what the
-    /// user chooses in it, on the tray's own thread.
+    /// Puts Harlo's icon, drawn as `look` says, in the desktop's tray,
+    /// calling `on` with what the user chooses in it, on the tray's own
+    /// thread.
     ///
     /// # Errors
     ///
     /// Fails when there's no session bus, or the desktop shows no tray.
-    pub fn start(on: impl Fn(Choice) + Send + 'static) -> Result<Self, ksni::Error> {
+    pub fn start(
+        look: TrayIcon,
+        on: impl Fn(Choice) + Send + 'static,
+    ) -> Result<Self, ksni::Error> {
         let item = Item {
             summary: Summary::default(),
-            icons: Icons::draw(),
+            icons: Icons::draw(look),
             on: Box::new(on),
         };
         Ok(Self {
             handle: item.spawn()?,
             shown: Summary::default(),
+            look,
         })
     }
 
-    /// Shows `summary`, if it changed.
-    pub fn show(&mut self, summary: Summary) {
-        if summary == self.shown {
+    /// Shows `summary` with the icon drawn as `look` says, if either changed.
+    pub fn show(&mut self, summary: Summary, look: TrayIcon) {
+        if summary == self.shown && look == self.look {
             return;
         }
+        let redrawn = (look != self.look).then(|| Icons::draw(look));
         self.shown = summary.clone();
+        self.look = look;
         // `None` only once the tray has stopped: there's nothing to show it on.
-        let _ = self.handle.update(move |item| item.summary = summary);
+        let _ = self.handle.update(move |item| {
+            item.summary = summary;
+            if let Some(icons) = redrawn {
+                item.icons = icons;
+            }
+        });
     }
 }
 
@@ -191,13 +214,13 @@ struct Icons {
 }
 
 impl Icons {
-    /// Draws the logo at each size, plain and with each dot.
-    fn draw() -> Self {
+    /// Draws the logo as `look` says at each size, plain and with each dot.
+    fn draw(look: TrayIcon) -> Self {
         let logo = usvg::Tree::from_data(LOGO, &usvg::Options::default()).ok();
         let draw = |dot: Option<[u8; 3]>| {
             SIZES
                 .iter()
-                .filter_map(|&size| icon(logo.as_ref(), size, dot))
+                .filter_map(|&size| icon(logo.as_ref(), size, look, dot))
                 .collect()
         };
         Self {
@@ -208,14 +231,20 @@ impl Icons {
     }
 }
 
-/// The logo at `size` pixels square, with a dot of colour `dot` at its
-/// lower right; `None` when the pixmap can't be made.
-fn icon(logo: Option<&usvg::Tree>, size: u16, dot: Option<[u8; 3]>) -> Option<Icon> {
+/// The logo in the middle of a square of `size` pixels, drawn as `look`
+/// says, with a dot of colour `dot` at the square's lower right; `None` when
+/// the pixmap can't be made.
+fn icon(
+    logo: Option<&usvg::Tree>,
+    size: u16,
+    look: TrayIcon,
+    dot: Option<[u8; 3]>,
+) -> Option<Icon> {
     let mut pixmap = Pixmap::new(u32::from(size), u32::from(size))?;
     let extent = f32::from(size);
     if let Some(logo) = logo {
         let view = logo.size();
-        let scale = extent / view.width().max(view.height());
+        let scale = extent * MARK / view.width().max(view.height());
         let left = (extent - view.width() * scale) / 2.0;
         let top = (extent - view.height() * scale) / 2.0;
         resvg::render(
@@ -223,6 +252,22 @@ fn icon(logo: Option<&usvg::Tree>, size: u16, dot: Option<[u8; 3]>) -> Option<Ic
             Transform::from_row(scale, 0.0, 0.0, scale, left, top),
             &mut pixmap.as_mut(),
         );
+    }
+    // One color keeps the logo's shape: each pixel as opaque as it was.
+    let shade = match look {
+        TrayIcon::Color => None,
+        TrayIcon::White => Some(u8::MAX),
+        TrayIcon::Black => Some(0),
+    };
+    if let Some(shade) = shade {
+        for pixel in pixmap.pixels_mut() {
+            let alpha = pixel.alpha();
+            // Premultiplied: a channel is the shade times the alpha.
+            let channel = if shade == 0 { 0 } else { alpha };
+            if let Some(one) = PremultipliedColorU8::from_rgba(channel, channel, channel, alpha) {
+                *pixel = one;
+            }
+        }
     }
     if let Some(colour) = dot {
         let radius = extent * DOT;
@@ -372,5 +417,50 @@ impl ksni::Tray for Item {
             .into(),
         );
         menu
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LOGO, icon};
+    use harlo_core::layout::TrayIcon;
+    use resvg::usvg;
+
+    /// The icon as rows of (alpha, red, green, blue).
+    fn pixels(look: TrayIcon, size: u16) -> Vec<Vec<[u8; 4]>> {
+        let logo = usvg::Tree::from_data(LOGO, &usvg::Options::default()).expect("the logo");
+        let icon = icon(Some(&logo), size, look, None).expect("an icon");
+        let row = usize::from(size) * 4;
+        icon.data
+            .chunks(row)
+            .map(|line| line.chunks(4).map(|p| [p[0], p[1], p[2], p[3]]).collect())
+            .collect()
+    }
+
+    #[test]
+    fn the_logo_keeps_a_margin_as_a_panels_own_icons_do() {
+        let rows = pixels(TrayIcon::Color, 22);
+        let empty = |row: &Vec<[u8; 4]>| row.iter().all(|p| p[0] == 0);
+        assert!(rows[..2].iter().all(empty), "room above");
+        assert!(rows[20..].iter().all(empty), "room below");
+        assert!(!empty(&rows[11]), "the logo in the middle");
+    }
+
+    #[test]
+    fn one_color_keeps_the_shape_and_drops_the_colors() {
+        let colored = pixels(TrayIcon::Color, 48);
+        for (look, shade) in [(TrayIcon::White, u8::MAX), (TrayIcon::Black, 0)] {
+            let plain = pixels(look, 48);
+            for (row, colored_row) in plain.iter().zip(&colored) {
+                for (pixel, was) in row.iter().zip(colored_row) {
+                    assert_eq!(pixel[0], was[0], "as opaque as in color");
+                    if pixel[0] > 0 {
+                        assert_eq!(pixel[1..], [shade; 3]);
+                    }
+                }
+            }
+        }
+        let tinted = colored.iter().flatten().any(|p| p[0] > 0 && p[1] != p[3]);
+        assert!(tinted, "the logo's own colors otherwise");
     }
 }

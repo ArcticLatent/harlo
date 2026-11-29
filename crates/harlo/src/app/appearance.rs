@@ -5,7 +5,7 @@
 
 // Rust guideline compliant 2026-10-09
 
-use harlo_core::layout::{Appearance, ChatWidth, Speed, TextSize};
+use harlo_core::layout::{Appearance, ChatWidth, Speed, TextSize, TrayIcon};
 use harlo_core::theme::{Contrast, DiffColors, Look, Mode, Scheme};
 use harlo_core::voice::{LANGUAGE_CODES, Model};
 
@@ -29,6 +29,7 @@ const TEXT_SIZES: [TextSize; 4] = [
     TextSize::Larger,
 ];
 const CODE_SIZES: [TextSize; 3] = [TextSize::Small, TextSize::Normal, TextSize::Large];
+const TRAY_ICONS: [TrayIcon; 3] = [TrayIcon::Color, TrayIcon::White, TrayIcon::Black];
 
 /// Where `value` is among `values`, or 0.
 fn place<T: PartialEq>(values: &[T], value: &T) -> usize {
@@ -93,6 +94,7 @@ impl App {
             SettingChoice::ChatWidth => place(&CHAT_WIDTHS, &p.chat_width),
             SettingChoice::TextSize => place(&TEXT_SIZES, &p.text_size),
             SettingChoice::CodeSize => place(&CODE_SIZES, &p.code_size),
+            SettingChoice::TrayIcon => place(&TRAY_ICONS, &p.tray_icon),
             // After "None".
             SettingChoice::ProjectColor => self
                 .sheets
@@ -143,6 +145,7 @@ impl App {
             SettingChoice::ChatWidth => pick(&CHAT_WIDTHS, option, &mut p.chat_width),
             SettingChoice::TextSize => pick(&TEXT_SIZES, option, &mut p.text_size),
             SettingChoice::CodeSize => pick(&CODE_SIZES, option, &mut p.code_size),
+            SettingChoice::TrayIcon => pick(&TRAY_ICONS, option, &mut p.tray_icon),
             SettingChoice::VoiceModel => Model::ALL.get(option).is_some_and(|model| {
                 model.name().clone_into(&mut p.voice_model);
                 true

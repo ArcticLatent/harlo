@@ -484,6 +484,16 @@ fn keeping_running_in_the_tray_shows_only_with_a_tray() {
     )));
     assert!(!ui.app().preferences.keep_in_tray);
     assert!(!switch(&ui, "Keep running in the tray").1);
+
+    // Beside it, how the icon is drawn: in color at first.
+    assert!(ui.shows("Tray icon"));
+    let look = harlo::app::SettingChoice::TrayIcon;
+    assert_eq!(ui.app().chosen(look), 0);
+    ui.send(Message::Sheet(SheetEvent::Choose(look, 1)));
+    assert_eq!(
+        ui.app().preferences.tray_icon,
+        harlo_core::layout::TrayIcon::White
+    );
 }
 
 #[test]

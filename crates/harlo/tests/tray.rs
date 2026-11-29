@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use harlo::tray::{Choice, Entry, Summary, Tray};
+use harlo_core::layout::TrayIcon;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -147,6 +148,32 @@ fn labels(layout: &Layout) -> Vec<(i32, String, bool)> {
         .collect()
 }
 
+/// The item gives its icon as pixels, at the size most panels ask for.
+fn shows_the_logo(item: &Proxy<'_>) {
+    let icons: Pixmaps = item.get_property("IconPixmap").expect("icons");
+    assert!(
+        icons.iter().any(|(w, h, data)| *w == 32
+            && *h == 32
+            && data.len() == 32 * 32 * 4
+            && data.chunks(4).any(|px| px[0] > 0)),
+        "the logo, drawn"
+    );
+}
+
+/// Chosen in one color, the icon is the logo's shape in it.
+fn turns_white(tray: &mut Tray, item: &Proxy<'_>) {
+    tray.show(Summary::default(), TrayIcon::White);
+    until("the icon turns white", || {
+        let icons: Pixmaps = item.get_property("IconPixmap").ok()?;
+        let all_white = icons.iter().all(|(_, _, data)| {
+            data.chunks(4)
+                .filter(|px| px[0] > 0)
+                .all(|px| px[1..] == [u8::MAX; 3])
+        });
+        (!icons.is_empty() && all_white).then_some(())
+    });
+}
+
 #[test]
 fn the_tray_shows_who_needs_you_and_its_menu_acts() {
     let bus = Bus::start();
@@ -168,7 +195,7 @@ fn the_tray_shows_who_needs_you_and_its_menu_acts() {
         .expect("the watcher's name");
 
     let (chose, chosen) = mpsc::channel();
-    let mut tray = Tray::start(move |choice| {
+    let mut tray = Tray::start(TrayIcon::Color, move |choice| {
         let _ = chose.send(choice);
     })
     .expect("a tray");
@@ -182,26 +209,22 @@ fn the_tray_shows_who_needs_you_and_its_menu_acts() {
     .expect("the item");
     let status = || item.get_property::<String>("Status").ok();
     assert_eq!(status().as_deref(), Some("Active"));
-    let icons: Pixmaps = item.get_property("IconPixmap").expect("icons");
-    assert!(
-        icons.iter().any(|(w, h, data)| *w == 32
-            && *h == 32
-            && data.len() == 32 * 32 * 4
-            && data.chunks(4).any(|px| px[0] > 0)),
-        "the logo, drawn"
-    );
+    shows_the_logo(&item);
 
     // A session that needs the user makes it ask for attention.
-    tray.show(Summary {
-        waiting: vec![Entry {
-            id: "ses_1".to_owned(),
-            title: "fix_the build".to_owned(),
-        }],
-        working: vec![Entry {
-            id: "ses_2".to_owned(),
-            title: "Refactor".to_owned(),
-        }],
-    });
+    tray.show(
+        Summary {
+            waiting: vec![Entry {
+                id: "ses_1".to_owned(),
+                title: "fix_the build".to_owned(),
+            }],
+            working: vec![Entry {
+                id: "ses_2".to_owned(),
+                title: "Refactor".to_owned(),
+            }],
+        },
+        TrayIcon::Color,
+    );
     until("it asks for attention", || {
         (status()? == "NeedsAttention").then_some(())
     });
@@ -258,4 +281,6 @@ fn the_tray_shows_who_needs_you_and_its_menu_acts() {
     // A click on the icon itself shows the window.
     let _: () = item.call("Activate", &(0i32, 0i32)).expect("activated");
     assert_eq!(chosen.recv_timeout(WAIT), Ok(Choice::Show));
+
+    turns_white(&mut tray, &item);
 }

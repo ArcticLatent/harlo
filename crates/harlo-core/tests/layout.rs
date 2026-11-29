@@ -116,6 +116,7 @@ fn preferences_load_back_beside_the_layout() {
     let chosen = Preferences {
         reopen_tabs: false,
         keep_in_tray: false,
+        tray_icon: harlo_core::layout::TrayIcon::White,
         setup_done: true,
         notifications: harlo_core::notifications::Notifications {
             while_focused: true,
