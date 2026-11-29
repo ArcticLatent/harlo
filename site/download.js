@@ -21,7 +21,7 @@
   if (iphone) {
     say("On an iPhone?", "The Harlo app is coming soon to the App Store (it's in review). Then you pair it with Harlo on your Linux computer.", []);
   } else if (!linux) {
-    say("Harlo is for Linux", "It runs on Linux computers (and their iPhone app). Open this page on your Linux computer, or pick its file below.", []);
+    say("Harlo is for Linux", "It runs on Linux computers, with an iPhone app to follow it from. Open this page on your Linux computer, or pick its file below.", []);
   }
   // A distribution in the user agent (some browsers say).
   const distro = /Ubuntu|Debian|Mint/i.test(ua) ? "deb" : /Fedora|SUSE|Red Hat/i.test(ua) ? "rpm" : /Arch|Manjaro/i.test(ua) ? "arch" : "";

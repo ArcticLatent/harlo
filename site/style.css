@@ -132,6 +132,13 @@ body::after {
 /* Behind a page of running text the scene is faint, so the words stay easy
    to read. */
 body:has(main.page) { --scene-show: 0.26; }
+/* A window narrower than 1700px has no room beside the page for the ground's
+   houses and characters, which every card would cut: there the sky alone
+   follows the page, and the ground is the picture at the page's end. */
+@media (max-width: 1700px) {
+  body { position: relative; }
+  body::after { position: absolute; opacity: 1; }
+}
 img { max-width: 100%; height: auto; display: block; }
 a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 a:hover { text-decoration-thickness: 2px; }
@@ -143,7 +150,7 @@ a:hover { text-decoration-thickness: 2px; }
 code, pre, kbd { font-family: "Maple Mono", ui-monospace, "SFMono-Regular", Menlo, monospace; font-size: 0.86em; }
 code { background: var(--code-bg); border: 1px solid var(--rule); border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
 pre { background: var(--code-bg); border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
-pre code { background: none; border: 0; padding: 0; white-space: pre; }
+pre code { background: none; border: 0; padding: 0; white-space: pre; font-size: 1em; }
 h1, h2, h3 { color: var(--fg); text-wrap: balance; }
 p, li { text-wrap: pretty; }
 h2 { font-size: clamp(30px, 3.4vw, 46px); line-height: 1.15; margin: 0 0 12px; font-weight: 600; }
@@ -172,6 +179,7 @@ nav.links a[aria-current] { text-decoration: underline; text-decoration-color: v
 .top-end { display: flex; align-items: center; gap: 14px; justify-self: end; }
 .nav-cta { color: var(--on-accent); background: var(--accent); font-weight: 500; font-size: 17px; padding: 9px 38px; border-radius: 12px; text-decoration: none; transition: background-color .15s; }
 .nav-cta:hover { background: var(--accent-hover); }
+.nav-cta[aria-current] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
 .icon-btn { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 10px; background: none; color: var(--muted); cursor: pointer; transition: color .15s, background-color .15s; }
 .icon-btn:hover { color: var(--fg); background: var(--card); }
 .icon-btn svg { width: 22px; height: 22px; }
@@ -181,7 +189,7 @@ nav.links a[aria-current] { text-decoration: underline; text-decoration-color: v
 
 /* Buttons. */
 .btn { display: inline-flex; align-items: center; gap: 9px; padding: 11px 20px; border-radius: 12px; font-weight: 500; font-size: 16px; text-decoration: none; border: 1px solid var(--rule); color: var(--fg); background: var(--card); transition: background-color .15s, border-color .15s; }
-.btn:hover { border-color: var(--faint); }
+.btn:hover { border-color: var(--faint); background: color-mix(in srgb, var(--fg) 6%, var(--card)); }
 .btn:active, .nav-cta:active { translate: 0 1px; }
 .card .btn:not(.primary) { background: var(--bg); border-color: color-mix(in srgb, var(--faint) 55%, var(--rule)); }
 .card .btn:not(.primary):hover { border-color: var(--faint); }
@@ -203,14 +211,14 @@ nav.links a[aria-current] { text-decoration: underline; text-decoration-color: v
    `--win` is the window's width (its picture is 1102 by 689 under a 36px
    title bar). */
 .hero { --win: min(1100px, 100vw - 32px); padding: 0 16px; text-align: center; }
-.hero h1 { font-size: clamp(32px, 4vw, 54px); line-height: 1.12; letter-spacing: 0.005em; margin: 34px 0 0; font-weight: 600; }
+.hero h1 { font-size: clamp(32px, 4vw, 68px); line-height: 1.12; letter-spacing: 0.005em; margin: 34px 0 0; font-weight: 600; }
 .hero h1 .tint { display: inline; }
 .hero .lead { font-size: clamp(18px, 1.6vw, 21px); line-height: 1.4; color: var(--text); max-width: 40em; margin: 14px auto 24px; }
 .hero .note { margin: 16px auto 30px; font-size: 15px; color: var(--muted); }
 /* Words with only the scene behind them sit on a soft plate of the page's
    colour, no wider than the words, so a hill or a roof passing under them
    doesn't cross them out and the scene still shows beside them. */
-.hero h1, .hero .lead, .hero .note, .section-head h2, .section-head p {
+.hero h1, .hero .lead, .hero .note, .section-head h2, .section-head p, .close h2, .close .lead, .close .note {
   width: fit-content; margin-inline: auto; border-radius: 12px;
   background: var(--bg); box-shadow: 0 0 14px 12px var(--bg);
 }
@@ -221,6 +229,10 @@ nav.links a[aria-current] { text-decoration: underline; text-decoration-color: v
 .window .lights i { width: 9px; height: 9px; border-radius: 50%; background: var(--peach); }
 .window .lights i:nth-child(2) { background: var(--mauve); }
 .window .lights i:nth-child(3) { background: var(--green); }
+/* The page's colour under the window, so the scene shows no strip between it
+   and the figures. */
+.hero { position: relative; }
+.hero::after { content: ""; position: absolute; z-index: -1; left: 50%; translate: -50%; bottom: -30px; width: var(--win); height: 60px; background: var(--bg); }
 .window picture { display: block; }
 .window picture img { width: 100%; }
 
@@ -234,13 +246,8 @@ nav.links a[aria-current] { text-decoration: underline; text-decoration-color: v
 /* A section: a centred headline over its cards. */
 .section-head { text-align: center; padding: 26px 0 34px; }
 .section-head p { margin: 0 auto; color: var(--text); font-size: 20px; }
-.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
 .card { background: var(--card); border: 1px solid var(--rule); border-radius: 22px; padding: 22px 22px 30px; }
-.card h3 { font-size: 26px; line-height: 1.2; margin: 0 0 12px; }
-.card p { margin: 0; color: var(--muted); font-size: 18px; line-height: 1.4; max-width: 34ch; }
-/* One of the cast beside a card's heading. */
-.card h3 { display: flex; align-items: center; gap: 14px; }
-.card h3 .face { width: 52px; height: 52px; flex: none; border-radius: 50%; }
+.card p { margin: 0; }
 
 /* The iPhone app: one wide card, its words beside the phone and four of
    the avatars. */
@@ -249,32 +256,52 @@ nav.links a[aria-current] { text-decoration: underline; text-decoration-color: v
 .feature { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.82fr); gap: 32px 48px; align-items: center; margin: 0 0 28px; padding: 40px; border-radius: 24px; }
 /* A part of the page a link goes to stops under the top bar, not behind it. */
 main > section, .feature, .phone-card { scroll-margin-top: 104px; }
+/* The first part starts right under the bar, with nothing of the figures above it. */
+main > #features { scroll-margin-top: 80px; }
 .feature.flip { grid-template-columns: minmax(0, 0.82fr) minmax(0, 1fr); }
 .feature.flip > .art { order: -1; }
 .feature .art { margin: 0; }
 .feature .art img { width: 100%; height: auto; }
-#more .feature:last-child { margin-bottom: 0; }
-#more + #iphone .phone-card { margin-top: 28px; }
-.feature h2 { margin: 12px 0 18px; line-height: 1.18; }
+#features .feature:last-child { margin-bottom: 0; }
+#features + #iphone .phone-card { margin-top: 28px; }
+.feature h3, .phone-card h3 { font-size: clamp(27px, 2.7vw, 36px); margin: 12px 0 18px; line-height: 1.18; }
 .feature p.about { color: var(--text); font-size: 19px; line-height: 1.5; margin: 0 0 30px; }
 .feature .shot { grid-column: 1 / -1; width: 100%; justify-self: center; margin: 0; border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; background: var(--bg); box-shadow: var(--shadow); }
 .feature .shot picture { display: block; }
 .feature .shot img { width: 100%; }
-/* A picture is shown no wider than it stays sharp on a dense screen. */
-#memory .shot { max-width: 840px; }
+/* The app's pictures are shown near the size the app draws them, so its text
+   is one size from card to card. */
+#approvals .shot { max-width: 780px; }
+#memory .shot, #background .shot { max-width: 662px; }
+/* A tall picture in the place of a card's illustration. */
+.feature .side { justify-self: center; width: 100%; max-width: 310px; margin: 0; border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; background: var(--bg); box-shadow: var(--shadow); }
+.feature .side img { width: 100%; }
+.feature.flip > .side { order: -1; }
 /* Two pictures side by side: the two halves of the Models card's headline. */
 .feature .shots { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .feature .shots .shot { grid-column: auto; }
 .phone-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.95fr); gap: 24px; align-items: center; margin: 42px 0 48px; padding: 14px 36px; border-radius: 24px; }
-.phone-card h2 { margin: 12px 0 18px; line-height: 1.18; }
 .phone-card p.about { color: var(--text); font-size: 20px; line-height: 1.45; max-width: 26em; margin: 0 0 54px; }
-.phone-stage { position: relative; height: 376px; }
-.phone-stage .phone { position: absolute; left: 50%; top: 0; height: 376px; width: auto; translate: -50%; border: 6px solid #17141d; border-radius: 30px; box-shadow: var(--shadow); }
+.phone-stage { position: relative; height: 470px; }
+.phone-stage .phone { position: absolute; left: 50%; top: 0; height: 470px; width: auto; translate: -50%; border: 6px solid #17141d; border-radius: 30px; box-shadow: var(--shadow); }
 .phone-stage .face { position: absolute; border-radius: 50%; }
 .phone-stage .f1 { width: 58px; left: 19%; top: 20%; }
 .phone-stage .f2 { width: 50px; left: 22%; top: 68%; }
 .phone-stage .f3 { width: 54px; right: 13%; top: 9%; }
 .phone-stage .f4 { width: 66px; right: 11%; top: 65%; }
+
+/* The page that isn't there has one of the cast looking for it. */
+.lost { width: 84px; height: 84px; border-radius: 50%; margin: 0 0 18px; }
+
+/* The page's end: the cast, a last word and the download. */
+.close { padding: 62px 0 34px; text-align: center; }
+.close .cast { display: flex; justify-content: center; margin-bottom: 20px; }
+.close .cast img { width: 58px; height: 58px; border-radius: 50%; border: 3px solid var(--bg); }
+.close .cast img + img { margin-left: -12px; }
+.close h2 { margin-bottom: 10px; }
+.close .lead { font-size: clamp(18px, 1.6vw, 21px); line-height: 1.4; color: var(--text); max-width: 34em; margin-bottom: 24px; }
+.close .note { margin-top: 18px; font-size: 15px; color: var(--muted); }
+.close .note a { color: inherit; }
 
 /* A button's name in the text. */
 .ui { display: inline-block; font-size: 0.86em; font-weight: 500; line-height: 1.5; color: var(--fg); border: 1px solid var(--rule); background: var(--card); border-radius: 6px; padding: 0 7px; white-space: nowrap; }
@@ -313,6 +340,8 @@ main > section, .feature, .phone-card { scroll-margin-top: 104px; }
 .systems { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-top: 18px; }
 .system { min-width: 0; background: var(--card); border: 1px solid var(--rule); border-radius: 18px; padding: 20px; display: flex; flex-direction: column; }
 .system[data-picked] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.systems:has([data-picked]) .system:not([data-picked]) .btn.primary { background: var(--bg); color: var(--fg); border-color: color-mix(in srgb, var(--faint) 55%, var(--rule)); }
+.cta:empty { display: none; }
 .system h3 { margin-top: 0; }
 .system .who { color: var(--muted); font-size: 15px; margin: 0 0 12px; }
 .system .file { font-family: "Maple Mono", ui-monospace, monospace; font-size: 13px; color: var(--faint); word-break: break-all; margin: 0 0 4px; }
@@ -323,9 +352,12 @@ table { width: 100%; border-collapse: collapse; font-size: 16px; }
 th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--rule); vertical-align: top; }
 th { color: var(--muted); font-weight: 600; }
 
+/* The way back to the list of parts, where it doesn't stay beside the text. */
+.to-toc { display: none; position: fixed; right: 16px; bottom: 16px; z-index: 5; align-items: center; min-height: 44px; padding: 0 18px; border: 1px solid color-mix(in srgb, var(--faint) 55%, var(--rule)); border-radius: 999px; background: var(--card); color: var(--fg); font-size: 15px; font-weight: 500; text-decoration: none; box-shadow: var(--shadow); }
+
 /* The documentation: the list of its parts stays beside the text on a wide
    screen, and sits above it on a narrow one. */
-.docs > .wrap { display: grid; grid-template-columns: 216px minmax(0, 700px); grid-template-areas: "toc head" "toc body"; gap: 0 72px; align-items: start; justify-content: center; }
+.docs > .wrap { display: grid; grid-template-columns: 216px minmax(0, 650px); grid-template-areas: "toc head" "toc body"; gap: 0 72px; align-items: start; justify-content: center; }
 .docs-head { grid-area: head; }
 .docs article { grid-area: body; }
 .docs .toc { grid-area: toc; position: sticky; top: 104px; max-height: calc(100vh - 128px); overflow-y: auto; scrollbar-width: thin; font-size: 15px; }
@@ -333,11 +365,12 @@ th { color: var(--muted); font-weight: 600; }
 .docs .toc ol { list-style: none; padding: 0; margin: 0; }
 .docs .toc li { margin: 0; }
 .docs .toc a { display: block; padding: 5px 0 5px 14px; border-left: 2px solid var(--rule); color: var(--text); text-decoration: none; line-height: 1.35; }
-.docs .toc a:hover { color: var(--fg); }
+.docs .toc a:hover { color: var(--fg); border-left-color: var(--faint); text-decoration: underline; }
 .docs .toc a[aria-current] { color: var(--fg); border-left-color: var(--mauve); }
 .docs article > section { border-top: 1px solid var(--rule); margin-top: 48px; }
 .docs article > section:first-child { margin-top: 40px; }
-.docs article > section > h2 { margin-top: 36px; }
+.docs article > section > h2 { margin-top: 36px; font-size: 29px; }
+.docs b, .docs strong { font-weight: 600; }
 .docs [id] { scroll-margin-top: 104px; }
 .docs h3 { margin-top: 30px; }
 .docs figure.frame { margin: 22px 0 26px; }
@@ -378,20 +411,17 @@ footer.foot .foot-end p { font-size: 15px; }
 @media (max-width: 1000px) {
   nav.links { gap: 26px; }
   .nav-cta { padding: 9px 22px; }
-  .card h3 { font-size: 22px; }
-  .card p { font-size: 17px; }
 }
 @media (max-width: 900px) {
   .docs > .wrap { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "toc" "body"; }
   .docs .toc { position: static; max-height: none; margin-top: 22px; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 14px; background: var(--card); }
   .docs .toc ol { columns: 2; column-gap: 24px; }
-  .docs .toc a { border-left: 0; padding-left: 0; break-inside: avoid; }
+  .docs .toc a { border-left: 0; padding: 0; min-height: 44px; display: flex; align-items: center; break-inside: avoid; }
+  .to-toc { display: inline-flex; }
   nav.links .hide-small { display: none; }
-  .cards { grid-template-columns: 1fr; }
-  .card p { max-width: none; }
   .feature, .feature.flip { grid-template-columns: 1fr; gap: 28px; padding: 28px 24px 32px; }
-  .feature.flip > .art { order: 0; }
-  .feature .art { max-width: 440px; justify-self: center; }
+  .feature.flip > .art, .feature.flip > .side { order: 0; }
+  .feature .art { width: 100%; max-width: 440px; justify-self: center; }
   .phone-card { grid-template-columns: 1fr; padding: 28px 24px 32px; }
   .phone-card p.about { margin-bottom: 28px; }
   .systems { grid-template-columns: minmax(0, 1fr); }
@@ -399,11 +429,22 @@ footer.foot .foot-end p { font-size: 15px; }
 @media (max-width: 620px) {
   /* A phone: the scene is drawn smaller, and the window is as wide as the
      screen and shows a taller picture (1280 by 1800). */
-  /* A phone has no empty middle for the words to pass over, so the scene
-     doesn't follow the page there: it is the picture at the page's end. */
+  /* A phone has no room for the sky beside the page either; the ground at
+     the page's end shows its left side, the observatory and the frog. */
   :root { --scene-w: max(100vw, 560px); --foot-room: 0.3; }
-  body::before, body::after { display: none; }
-  footer.foot { background: var(--scene) no-repeat center bottom / var(--scene-w) auto; }
+  body::before { display: none; }
+  body::after { background-position: 10% bottom; }
+  .phone-stage, .phone-stage .phone { height: 420px; }
+  .close { padding: 44px 0 20px; }
+  /* The documentation's tables become lists: a row's first cell is its
+     name, the rest follow under it. (The keys keep their two columns.) */
+  .docs table:not(.keys), .docs table:not(.keys) tbody, .docs table:not(.keys) tr, .docs table:not(.keys) td { display: block; }
+  .docs table:not(.keys) tr:has(th) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .docs table:not(.keys) tr { padding: 10px 0; border-bottom: 1px solid var(--rule); }
+  .docs table:not(.keys) td { padding: 0; border: 0; }
+  .docs table:not(.keys) td:first-child { font-weight: 500; padding: 0 0 2px; }
+  .docs td[data-label]::before { content: attr(data-label) ": "; color: var(--faint); }
+  .docs td[data-label]:empty { display: none; }
   .hero h1 { margin-top: 22px; }
   .hero h1 .tint { display: block; }
   .hero .note { margin-bottom: 22px; }
@@ -415,6 +456,9 @@ footer.foot .foot-end p { font-size: 15px; }
   .nav-cta { display: inline-flex; align-items: center; min-height: 44px; }
   .icon-btn { width: 44px; height: 44px; }
   footer.foot nav a { display: inline-flex; align-items: center; min-height: 44px; }
+  /* The links wrap here, and a dot would start a line. */
+  footer.foot nav { gap: 0 18px; }
+  footer.foot nav a + a::before { content: none; }
   .docs .toc ol { columns: 1; }
   .docs td:first-child, .docs td:has(kbd):not(:last-child) { white-space: normal; }
   .wrap { padding: 0 16px; }
@@ -445,8 +489,6 @@ footer.foot .foot-end p { font-size: 15px; }
   /* The bar keeps Docs, Download and the theme; the foot's links wrap without their dots. */
   header.top .wrap { grid-template-columns: auto 1fr auto; }
   nav.links { justify-self: end; }
-  footer.foot nav { gap: 0 18px; }
-  footer.foot nav a + a::before { content: none; }
   .phone-stage .face { width: 36px; left: auto; right: auto; }
   .phone-stage .f1, .phone-stage .f2 { left: 0; }
   .phone-stage .f3, .phone-stage .f4 { right: 0; }

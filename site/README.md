@@ -5,11 +5,12 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
 `_redirects`, `_headers`; `/download` is `download.html`; this file isn't served).
 
 - The front page: the headline, what Harlo is and the two buttons, then the app's picture in a
-  window frame, running on under the screen's end; three figures; three cards, each with one of
-  the avatars (`assets/avatar-*.webp`) beside its heading; four feature cards (the feature in
-  words beside its illustration, `assets/art-*.webp`, and the app's own picture of it across the
-  card; the Models card shows two, the providers and the local models); the iPhone card with
-  four of the avatars; and a footer.
+  window frame, running on under the screen's end; three figures; five feature cards (the feature
+  in words beside its illustration, `assets/art-*.webp`, and the app's own picture of it across
+  the card; the Models card shows two, the providers and the local models; the Sessions card has
+  the sidebar's sessions in the illustration's place); the iPhone card with four of the avatars
+  (`assets/avatar-*.webp`); a closing band with the download; and a footer. The app's pictures in
+  the cards are shown near the size the app draws them (`style.css` caps each one's width).
 - The top bar's links to parts of the front page are marked as the page scrolls (`motion.js`);
   Plugins, a part of the documentation, follows Docs.
 - The Observatory scene (`assets/scene-dark-1920.webp`, `scene-light-1920.webp`, and `-3840` of
@@ -18,8 +19,9 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
   of text it is faint. The footer is centred, in the scene's empty middle just over its horizon.
   The scene is as wide as the window. Its background is the page's own colour, so it has no edge.
   Words that would have only the scene behind them sit on a soft plate of the page's colour: the
-  first screen's text and the section headings each on their own, a page of text as a whole. On a
-  phone the scene doesn't follow the page; it is the picture at the page's end.
+  first screen's text and the section headings each on their own, a page of text as a whole. In
+  a window narrower than 1700px only the sky follows the page, and the ground is the picture at
+  the page's end; a phone has the ground alone, showing its left side.
 - Pictures keep their names when they are taken again, and browsers keep them for a week
   (`_headers`). The pages name them with a version, such as `?v=2`: raise a picture's version in
   every page when it changes, or returning visitors see the earlier one.
@@ -40,8 +42,9 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
     has no style sheet, so `cut` draws the frame into them: whole windows in the same window
     frame (`README_SHOTS`), and the iPhone's Dashboard with the phone's edge.
   - `assets/card-*.webp`: the pictures in the front page's feature cards (the diff, an approval,
-    the local models that fit, the notes in Settings → Memory); on a phone a card shows the
-    narrow cut of the same thing.
+    the local models that fit, the sidebar's sessions, Settings → Server, the notes in
+    Settings → Memory), cut on the edges of rows; on a phone a card shows the narrow cut of the
+    same thing (`card-*-narrow`, `crop-*-narrow`).
   - `assets/crop-*.webp`: the part of a window a section of the documentation is
     about, cut at full size so its text stays readable: the diff, the approval
     under the files just changed and Settings → Providers. `crop-*-narrow` is a
@@ -55,3 +58,7 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
   medium weight from its release), subset to woff2 with fontTools, without the
   code font's ligatures (served from here, no font service).
 - The download page asks GitHub's API for the latest release's files.
+- The documentation on a phone: its tables become lists (a three-column table names its middle
+  cell with `data-label`), and a Contents button stays in the corner.
+- Until the iPhone app is in the App Store, the front page, `docs.html#iphone`, `support.html`
+  and `download.js` each say it is coming soon. Take those lines out together on release.

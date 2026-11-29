@@ -4,13 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Harlo · A native desktop app for coding agents</title>
-<meta name="description" content="Your coding agents, at home on Linux: a truly native workspace. Choose your models, review every change, and keep agents working across your machines.">
-<meta name="theme-color" content="#201c29">
+<meta name="description" content="Your coding agents, at home on Linux: a native workspace. Choose your models, review every change, and keep agents working across your machines.">
+<meta name="theme-color" content="#201c29" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf5ef" media="(prefers-color-scheme: light)">
 <link rel="canonical" href="https://harlo.run/">
 <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=2">
 <meta property="og:title" content="Harlo · A native desktop app for coding agents">
-<meta property="og:description" content="A truly native workspace for coding agents on Linux. No Electron, no account required, free and open source.">
+<meta property="og:description" content="A native workspace for coding agents on Linux. No Electron, no account required, free and open source.">
 <meta property="og:image" content="https://harlo.run/assets/og.png?v=2">
 <meta property="og:url" content="https://harlo.run/">
 <meta name="twitter:card" content="summary_large_image">
@@ -29,7 +30,7 @@
       <a class="hide-small" href="#models">Models</a>
       <a class="hide-small" href="#iphone">iPhone</a>
       <a href="/docs">Docs</a>
-      <a class="hide-small" href="/docs#extensions">Plugins</a>
+      <a class="hide-small" href="/docs#plugins">Plugins</a>
     </nav>
     <div class="top-end">
       <a class="nav-cta" href="/download">Download</a>
@@ -41,7 +42,7 @@
 <main id="main">
 <div class="hero">
   <h1>Your coding agents, <span class="tint">at home on Linux.</span></h1>
-  <p class="lead">A truly native workspace. Choose your models, review every change, and keep agents working across your machines.</p>
+  <p class="lead">A native workspace. Choose your models, review every change, and keep agents working across your machines.</p>
   <div class="cta">
     <a class="btn primary big" href="/download">Download for Linux</a>
     <a class="btn big" href="https://github.com/ArcticLatent/harlo">View on GitHub</a>
@@ -71,36 +72,13 @@
 <section id="features">
   <div class="wrap">
     <div class="section-head">
-      <h2>Built for the way you work.</h2>
-      <p>Your agents stay productive. You stay in control.</p>
-    </div>
-    <div class="cards">
-      <article class="card">
-        <h3><img class="face" src="/assets/avatar-penguin.webp?v=1" width="128" height="128" loading="lazy" alt="">Native, not Electron</h3>
-        <p>A lightweight Rust app with a GPU-rendered interface that feels right at home on Linux.</p>
-      </article>
-      <article class="card">
-        <h3><img class="face" src="/assets/avatar-owl.webp?v=2" width="128" height="128" loading="lazy" alt="">Review every change</h3>
-        <p>Read diffs, approve actions, comment on lines and undo work before you decide to keep it.</p>
-      </article>
-      <article class="card">
-        <h3><img class="face" src="/assets/avatar-robot.webp?v=1" width="128" height="128" loading="lazy" alt="">Work that keeps going</h3>
-        <p>Run multiple sessions in the background, choose your models, and connect to your other machines.</p>
-      </article>
-    </div>
-  </div>
-</section>
-
-<section id="more">
-  <div class="wrap">
-    <div class="section-head">
       <h2>Everything in one window.</h2>
       <p>The parts of the work you would otherwise leave the app for.</p>
     </div>
     <div class="card feature" id="review">
       <div>
         <p class="pill green">Diffs and Git</p>
-        <h2>See every change <span class="tint">before you keep it.</span></h2>
+        <h3>See every change <span class="tint">before you keep it.</span></h3>
         <p class="about">Each edit shows as a diff, file by file. Comment on a line to send it back, undo a whole turn, then commit and push from the same panel.</p>
         <a class="btn" href="/docs#changes">How review works</a>
       </div>
@@ -119,18 +97,18 @@
     <div class="card feature flip" id="approvals">
       <div>
         <p class="pill green">Approvals</p>
-        <h2>Agents ask <span class="tint">before they act.</span></h2>
+        <h3>Agents ask <span class="tint">before they act.</span></h3>
         <p class="about">The card shows the command or the edit, and you allow it once, always, or deny it with a reason. A sandbox confines the commands agents run: they can change the project and temporary folders, and can’t read your keys or sign-ins.</p>
         <a class="btn" href="/docs#approvals">Approvals and the sandbox</a>
       </div>
       <figure class="art"><img src="/assets/art-approvals.webp?v=2" width="960" height="640" loading="lazy" alt=""></figure>
       <figure class="shot">
         <picture class="only-dark">
-          <source media="(max-width: 620px)" srcset="/assets/crop-approval-narrow.webp?v=5" width="1120" height="528">
+          <source media="(max-width: 620px)" srcset="/assets/card-approval-narrow.webp?v=1" width="764" height="298">
           <img src="/assets/card-approval.webp?v=5" width="1632" height="440" loading="lazy" alt="A session waiting for a yes: the command the agent wants to run, why it asks, and Allow once, Always allow and Deny.">
         </picture>
         <picture class="only-light">
-          <source media="(max-width: 620px)" srcset="/assets/crop-approval-narrow-light.webp?v=5" width="1120" height="528">
+          <source media="(max-width: 620px)" srcset="/assets/card-approval-narrow-light.webp?v=1" width="764" height="298">
           <img src="/assets/card-approval-light.webp?v=5" width="1632" height="440" loading="lazy" alt="A session waiting for a yes: under the test file the agent just wrote, the command it wants to run, with Allow once, Always allow and Deny.">
         </picture>
       </figure>
@@ -138,7 +116,7 @@
     <div class="card feature" id="models">
       <div>
         <p class="pill green">Models</p>
-        <h2>Your models, <span class="tint">cloud or local.</span></h2>
+        <h3>Your models, <span class="tint">cloud or local.</span></h3>
         <p class="about">Connect what you already have: Anthropic, OpenAI, a ChatGPT or Claude plan, OpenRouter and more. Or run open models on your own graphics card: Harlo lists the ones that fit your computer, the most capable first, and gets them for you.</p>
         <a class="btn" href="/docs#models">Models and providers</a>
       </div>
@@ -147,23 +125,45 @@
         <figure class="shot">
           <picture class="only-dark">
             <source media="(max-width: 620px)" srcset="/assets/crop-providers-narrow.webp?v=4" width="748" height="682">
-            <img src="/assets/crop-providers.webp?v=4" width="1324" height="676" loading="lazy" alt="Settings, Providers: OpenAI, Anthropic, OpenCode Go and OpenRouter, each with what it offers and a Connect button.">
+            <img src="/assets/crop-providers.webp?v=5" width="1324" height="700" loading="lazy" alt="Settings, Providers: OpenAI, Anthropic, OpenCode Go and OpenRouter, each with what it offers and a Connect button.">
           </picture>
           <picture class="only-light">
             <source media="(max-width: 620px)" srcset="/assets/crop-providers-narrow-light.webp?v=4" width="748" height="682">
-            <img src="/assets/crop-providers-light.webp?v=4" width="1324" height="676" loading="lazy" alt="Settings, Providers: OpenAI, Anthropic, OpenCode Go and OpenRouter, each with what it offers and a Connect button.">
+            <img src="/assets/crop-providers-light.webp?v=5" width="1324" height="700" loading="lazy" alt="Settings, Providers: OpenAI, Anthropic, OpenCode Go and OpenRouter, each with what it offers and a Connect button.">
           </picture>
         </figure>
         <figure class="shot wide-only">
-          <img class="only-dark" src="/assets/card-models.webp?v=5" width="1324" height="676" loading="lazy" alt="Settings, Local models: the models that fit this computer, each with its size and a Get button.">
-          <img class="only-light" src="/assets/card-models-light.webp?v=5" width="1324" height="676" loading="lazy" alt="Settings, Local models: the models that fit this computer, each with its size and a Get button.">
+          <img class="only-dark" src="/assets/card-models.webp?v=6" width="1324" height="700" loading="lazy" alt="Settings, Local models: the models that fit this computer, each with its size and a Get button.">
+          <img class="only-light" src="/assets/card-models-light.webp?v=6" width="1324" height="700" loading="lazy" alt="Settings, Local models: the models that fit this computer, each with its size and a Get button.">
         </figure>
       </div>
     </div>
-    <div class="card feature flip" id="memory">
+    <div class="card feature flip" id="background">
+      <div>
+        <p class="pill green">Sessions</p>
+        <h3>Work that <span class="tint">keeps going.</span></h3>
+        <p class="about">Agents run in Harlo’s own server, so sessions carry on when you close the window, and the tray tells you when one needs you. Follow a Harlo server on another computer over SSH, a GPU box or a build server, and switch between them at the top of the sidebar.</p>
+        <a class="btn" href="/docs#server">The server and other computers</a>
+      </div>
+      <figure class="side">
+        <img class="only-dark" src="/assets/card-sessions.webp?v=1" width="576" height="872" loading="lazy" alt="The sidebar’s sessions in two projects: one waits for an approval, one has a new answer, one is working.">
+        <img class="only-light" src="/assets/card-sessions-light.webp?v=1" width="576" height="872" loading="lazy" alt="The sidebar’s sessions in two projects: one waits for an approval, one has a new answer, one is working.">
+      </figure>
+      <figure class="shot">
+        <picture class="only-dark">
+          <source media="(max-width: 620px)" srcset="/assets/card-server-narrow.webp?v=1" width="748" height="828">
+          <img src="/assets/card-server.webp?v=1" width="1324" height="756" loading="lazy" alt="Settings, Server: Harlo’s own server, connected, and two other computers from the SSH config, each with a Follow button.">
+        </picture>
+        <picture class="only-light">
+          <source media="(max-width: 620px)" srcset="/assets/card-server-narrow-light.webp?v=1" width="748" height="828">
+          <img src="/assets/card-server-light.webp?v=1" width="1324" height="756" loading="lazy" alt="Settings, Server: Harlo’s own server, connected, and two other computers from the SSH config, each with a Follow button.">
+        </picture>
+      </figure>
+    </div>
+    <div class="card feature" id="memory">
       <div>
         <p class="pill green">Memory</p>
-        <h2>It remembers <span class="tint">what you decided.</span></h2>
+        <h3>It remembers <span class="tint">what you decided.</span></h3>
         <p class="about">Turn notes on and agents keep your decisions and corrections, each with the session it came from. A new session starts with the ones that matter for its task, and you can edit or forget any of them.</p>
         <a class="btn" href="/docs#memory">How memory works</a>
       </div>
@@ -187,9 +187,9 @@
     <div class="card phone-card">
       <div>
         <p class="pill green">iPhone app <span aria-hidden="true">·</span> coming soon</p>
-        <h2>Take Harlo <span class="tint">with you.</span></h2>
+        <h3>Take Harlo <span class="tint">with you.</span></h3>
         <p class="about">Follow your agents, answer approval requests and keep your work moving even when you leave your desk.</p>
-        <a class="btn" href="/docs#iphone">Explore the iPhone app</a>
+        <a class="btn" href="/docs#iphone">How the iPhone app works</a>
       </div>
       <div class="phone-stage">
         <img class="phone only-dark" src="/assets/iphone-dashboard.webp?v=5" width="660" height="1435" loading="lazy" alt="The iPhone app’s Dashboard: recent sessions, one running, two that need you and one done.">
@@ -200,6 +200,25 @@
         <img class="face f4" src="/assets/avatar-rabbit.webp?v=2" width="128" height="128" loading="lazy" alt="">
       </div>
     </div>
+  </div>
+</section>
+
+<section id="get" class="close">
+  <div class="wrap">
+    <div class="cast" aria-hidden="true">
+      <img src="/assets/avatar-dragon.webp?v=2" width="128" height="128" loading="lazy" alt="">
+      <img src="/assets/avatar-owl.webp?v=2" width="128" height="128" loading="lazy" alt="">
+      <img src="/assets/avatar-penguin.webp?v=1" width="128" height="128" loading="lazy" alt="">
+      <img src="/assets/avatar-robot.webp?v=1" width="128" height="128" loading="lazy" alt="">
+      <img src="/assets/avatar-frog.webp?v=2" width="128" height="128" loading="lazy" alt="">
+    </div>
+    <h2>Give your agents a home.</h2>
+    <p class="lead">Harlo is free and open source, for Linux on x86-64. No account, and nothing about you is collected.</p>
+    <div class="cta">
+      <a class="btn primary big" href="/download">Download for Linux</a>
+      <a class="btn big" href="https://github.com/ArcticLatent/harlo">View on GitHub</a>
+    </div>
+    <p class="note">MIT licence <span aria-hidden="true">·</span> <a href="/privacy">Privacy</a> <span aria-hidden="true">·</span> <a href="/docs#start">Getting started</a></p>
   </div>
 </section>
 </main>
@@ -213,12 +232,13 @@
       </div>
       <div class="foot-end">
         <nav aria-label="More">
+          <a href="/download">Download</a>
           <a href="/docs">Docs</a>
           <a href="https://github.com/ArcticLatent/harlo">GitHub</a>
           <a href="/privacy">Privacy</a>
           <a href="/support">Support</a>
         </nav>
-        <p>Free &amp; open source</p>
+        <p>Free and open source, under the MIT licence</p>
       </div>
     </div>
   </div>

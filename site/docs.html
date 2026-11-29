@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Harlo · Documentation</title>
 <meta name="description" content="How to use Harlo: sessions, messages, approvals, changes, models, agents, extensions, schedules, your other computers, the iPhone app, settings and the config file.">
-<meta name="theme-color" content="#201c29">
+<meta name="theme-color" content="#201c29" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf5ef" media="(prefers-color-scheme: light)">
 <link rel="canonical" href="https://harlo.run/docs">
 <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=2">
@@ -29,7 +30,7 @@
       <a class="hide-small" href="/#models">Models</a>
       <a class="hide-small" href="/#iphone">iPhone</a>
       <a href="/docs" aria-current="page">Docs</a>
-      <a class="hide-small" href="/docs#extensions">Plugins</a>
+      <a class="hide-small" href="/docs#plugins">Plugins</a>
     </nav>
     <div class="top-end">
       <a class="nav-cta" href="/download">Download</a>
@@ -48,7 +49,7 @@
 <p>Harlo is a desktop app for coding agents. Its own server runs the agents in the background on your computer; the window shows what they do, asks you before they act, and lets you read every change. This page goes through all of it, part by part.</p>
 </div>
 
-<nav class="toc" aria-label="On this page">
+<nav class="toc" id="contents" aria-label="On this page">
   <p>On this page</p>
   <ol>
     <li><a href="#start">Getting started</a></li>
@@ -213,15 +214,15 @@
 <p>An agent asks before it acts. The card names the action and shows the command or the edit:</p>
 <table>
   <tr><th>Answer</th><th>Key</th><th>What it does</th></tr>
-  <tr><td>Allow once</td><td><kbd>Alt</kbd>+<kbd>A</kbd></td><td>Lets this one action run.</td></tr>
-  <tr><td>Always allow</td><td></td><td>Lets this kind of action run from now on, in every session of the project. The card says exactly what it will cover.</td></tr>
-  <tr><td>Deny</td><td><kbd>Alt</kbd>+<kbd>D</kbd></td><td>Refuses it.</td></tr>
-  <tr><td>Deny with a reason…</td><td></td><td>Refuses it and tells the agent what to do instead.</td></tr>
+  <tr><td>Allow once</td><td data-label="Key"><kbd>Alt</kbd>+<kbd>A</kbd></td><td>Lets this one action run.</td></tr>
+  <tr><td>Always allow</td><td data-label="Key"></td><td>Lets this kind of action run from now on, in every session of the project. The card says exactly what it will cover.</td></tr>
+  <tr><td>Deny</td><td data-label="Key"><kbd>Alt</kbd>+<kbd>D</kbd></td><td>Refuses it.</td></tr>
+  <tr><td>Deny with a reason…</td><td data-label="Key"></td><td>Refuses it and tells the agent what to do instead.</td></tr>
 </table>
 <p>What you always allowed is listed in <span class="ui">Settings → Agents → Saved approvals</span>. Remove one there to be asked again.</p>
 
 <figure class="frame">
-  <figcaption>An approval, under the files the agent just changed</figcaption>
+  <figcaption>An approval in the conversation</figcaption>
   <picture class="only-dark">
     <source media="(max-width: 620px)" srcset="/assets/crop-approval-narrow.webp?v=5" width="1120" height="528">
     <img src="/assets/crop-approval.webp?v=4" width="1632" height="1298" loading="lazy" alt="A session where the agent edited one file and wrote another, each shown with its diff, and now asks to run npm test: Allow once, Always allow, Deny, or Deny with a reason.">
@@ -337,11 +338,11 @@
   <figcaption>Settings → Providers</figcaption>
   <picture class="only-dark">
     <source media="(max-width: 620px)" srcset="/assets/crop-providers-narrow.webp?v=4" width="748" height="682">
-    <img src="/assets/crop-providers.webp?v=4" width="1324" height="676" loading="lazy" alt="Harlo’s Providers settings: OpenAI, Anthropic, OpenCode Go, OpenRouter, Google and xAI, each with a Connect button.">
+    <img src="/assets/crop-providers.webp?v=5" width="1324" height="700" loading="lazy" alt="Harlo’s Providers settings: OpenAI, Anthropic, OpenCode Go, OpenRouter, Google and xAI, each with a Connect button.">
   </picture>
   <picture class="only-light">
     <source media="(max-width: 620px)" srcset="/assets/crop-providers-narrow-light.webp?v=4" width="748" height="682">
-    <img src="/assets/crop-providers-light.webp?v=4" width="1324" height="676" loading="lazy" alt="Harlo’s Providers settings: OpenAI, Anthropic, OpenCode Go, OpenRouter, Google and xAI, each with a Connect button.">
+    <img src="/assets/crop-providers-light.webp?v=5" width="1324" height="700" loading="lazy" alt="Harlo’s Providers settings: OpenAI, Anthropic, OpenCode Go, OpenRouter, Google and xAI, each with a Connect button.">
   </picture>
 </figure>
 
@@ -477,6 +478,8 @@ what it is for, how it is used, and what to read next.</code></pre>
 <section id="iphone">
 <h2>The iPhone app</h2>
 
+<div class="callout"><strong>Coming soon.</strong> The app is in review for the App Store and can’t be installed yet. This is how it works once it’s there.</div>
+
 <h3 id="pair">Pairing</h3>
 <ol>
   <li>On the computer, click the phone button in the rail at the left, or open <span class="ui">Settings → Phone</span>, and turn on <span class="ui">Phone access</span>.</li>
@@ -532,13 +535,13 @@ what it is for, how it is used, and what to read next.</code></pre>
 <div class="scroll">
 <table>
   <tr><th>Switch</th><th>At first</th><th>What it does</th></tr>
-  <tr><td>Todo list</td><td>Off</td><td>Agents keep a list of a task’s steps, which you watch in the Todos panel and above the message box. Each update of the list is an extra step: on a task of three changes it used about half more tokens.</td></tr>
-  <tr><td>File outlines</td><td>On</td><td>Agents list what a source file declares, its functions and types with their lines, and read only the part they need.</td></tr>
-  <tr><td>Session tools in scripts</td><td>Off</td><td>The scripts agents write can also read, search, edit and run commands, each under its own rules. On small jobs this cost more tokens.</td></tr>
-  <tr><td>Cached instructions</td><td>Off</td><td>For OpenAI’s GPT-6.2 and later: sends the instructions at the start of the conversation, where the provider’s cache keeps them.</td></tr>
-  <tr><td>Recent sessions</td><td>Off</td><td>A new session’s instructions list the titles of the project’s last eight sessions, so the agent knows what there is to read. On work that needed no earlier session this used about an eighth more tokens.</td></tr>
-  <tr><td>Recall</td><td>Off</td><td>A new session’s instructions carry what you said in one or two earlier sessions of the project, when your request shares enough uncommon words with what you said there: what you asked for and what you said next, where corrections are. A request about something else gets nothing. Each session recalled adds about 170 tokens. In a project whose sessions all use the same words, one can still be recalled that has nothing to do with the request.</td></tr>
-  <tr><td>Notes chosen for the task</td><td>On</td><td>With more notes than the instructions have room for, a session gets the notes marked as standing conventions, the newest ones, and the ones that share words with your request, and an agent that keeps a note says whether it is a standing convention. With 116 notes, three times what fits, new sessions followed all 16 decisions only the notes held, against 6 with the newest notes alone. Turned off, a session gets the newest notes and the ones you marked yourself, and agents mark none.</td></tr>
+  <tr><td>Todo list</td><td data-label="At first">Off</td><td>Agents keep a list of a task’s steps, which you watch in the Todos panel and above the message box. Each update of the list is an extra step: on a task of three changes it used about half more tokens.</td></tr>
+  <tr><td>File outlines</td><td data-label="At first">On</td><td>Agents list what a source file declares, its functions and types with their lines, and read only the part they need.</td></tr>
+  <tr><td>Session tools in scripts</td><td data-label="At first">Off</td><td>The scripts agents write can also read, search, edit and run commands, each under its own rules. On small jobs this cost more tokens.</td></tr>
+  <tr><td>Cached instructions</td><td data-label="At first">Off</td><td>For OpenAI’s GPT-6.2 and later: sends the instructions at the start of the conversation, where the provider’s cache keeps them.</td></tr>
+  <tr><td>Recent sessions</td><td data-label="At first">Off</td><td>A new session’s instructions list the titles of the project’s last eight sessions, so the agent knows what there is to read. On work that needed no earlier session this used about an eighth more tokens.</td></tr>
+  <tr><td>Recall</td><td data-label="At first">Off</td><td>A new session’s instructions carry what you said in one or two earlier sessions of the project, when your request shares enough uncommon words with what you said there: what you asked for and what you said next, where corrections are. A request about something else gets nothing. Each session recalled adds about 170 tokens. In a project whose sessions all use the same words, one can still be recalled that has nothing to do with the request.</td></tr>
+  <tr><td>Notes chosen for the task</td><td data-label="At first">On</td><td>With more notes than the instructions have room for, a session gets the notes marked as standing conventions, the newest ones, and the ones that share words with your request, and an agent that keeps a note says whether it is a standing convention. With 116 notes, three times what fits, new sessions followed all 16 decisions only the notes held, against 6 with the newest notes alone. Turned off, a session gets the newest notes and the ones you marked yourself, and agents mark none.</td></tr>
 </table>
 <p>What the last three add is made once, when a session starts, and stays as it is while the session goes on, so a provider’s cache keeps working. No model is asked for any of it.</p>
 </div>
@@ -684,6 +687,7 @@ what it is for, how it is used, and what to read next.</code></pre>
 
 </article>
 </div>
+<a class="to-toc" href="#contents">Contents</a>
 </main>
 
 <footer class="foot">
@@ -695,12 +699,13 @@ what it is for, how it is used, and what to read next.</code></pre>
       </div>
       <div class="foot-end">
         <nav aria-label="More">
+          <a href="/download">Download</a>
           <a href="/docs">Docs</a>
           <a href="https://github.com/ArcticLatent/harlo">GitHub</a>
           <a href="/privacy">Privacy</a>
           <a href="/support">Support</a>
         </nav>
-        <p>Free &amp; open source</p>
+        <p>Free and open source, under the MIT licence</p>
       </div>
     </div>
   </div>

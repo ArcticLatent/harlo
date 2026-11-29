@@ -430,12 +430,17 @@ CUTS = [
     ("desktop-hero", "wide", "hero", None, {"": 1102, "-2x": 2204}),
     ("crop-diff", "wide", "diff-wide", (437, 36, 1384, 310), None),
     ("crop-approval", "wide", "approval", (456, 111, 1272, 760), None),
-    ("crop-providers", "wide", "settings-providers", (PANE[0], 436, PANE[1], 774), None),
+    ("crop-providers", "wide", "settings-providers", (PANE[0], 426, PANE[1], 776), None),
     # The front page's feature cards: each opens on the feature itself, without Settings' list
     # of pages. The Models card pairs `crop-providers` with `card-models`, cut to the same size.
     ("card-diff", "wide", "diff-wide", (56, 0, 1384, 364), None),
     ("card-approval", "wide", "approval", (456, 540, 1272, 760), None),
-    ("card-models", "wide", "settings-local-models-list", (PANE[0], 246, PANE[1], 584), None),
+    ("card-models", "wide", "settings-local-models-list", (PANE[0], 244, PANE[1], 594), None),
+    ("card-sessions", "wide", "hero", (56, 52, 344, 488), None),
+    ("card-server", "wide", "settings-server", (PANE[0], 126, PANE[1], 504), None),
+    ("card-server-narrow", "narrow", "settings-server", (PANE_NARROW[0], 142, PANE_NARROW[1], 556), None),
+    # On a phone, the approval alone: the question, the command and the answers.
+    ("card-approval-narrow", "narrow", "approval", (114, 573, 496, 722), None),
     ("card-memory", "wide", "settings-memory", (PANE[0], 252, PANE[1], 572), None),
     ("card-memory-narrow", "narrow", "settings-memory", (PANE_NARROW[0], 205, PANE_NARROW[1], 668), None),
     ("crop-hero-narrow", "narrow", "chat", (CHAT_NARROW[0], 36, CHAT_NARROW[1], 936), None),

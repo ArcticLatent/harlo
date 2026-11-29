@@ -10,7 +10,7 @@
     if (at >= 0 && (at === 0 || href.slice(0, at) === "/")) links.set(href.slice(at + 1), a);
   }
   // The feature cards without a link of their own belong to Features.
-  const owner = { review: "features", approvals: "features", memory: "features" };
+  const owner = { review: "features", approvals: "features", background: "features", memory: "features" };
   if ("IntersectionObserver" in window && links.size) {
     const spy = new IntersectionObserver((entries) => {
       for (const e of entries) {

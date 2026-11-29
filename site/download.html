@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Download Harlo</title>
 <meta name="description" content="Download Harlo for Ubuntu, Debian, Fedora, openSUSE, Arch or any Linux (AppImage), and the iPhone app.">
-<meta name="theme-color" content="#201c29">
+<meta name="theme-color" content="#201c29" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf5ef" media="(prefers-color-scheme: light)">
 <link rel="canonical" href="https://harlo.run/download">
 <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=2">
@@ -23,7 +24,7 @@
       <a class="hide-small" href="/#models">Models</a>
       <a class="hide-small" href="/#iphone">iPhone</a>
       <a href="/docs">Docs</a>
-      <a class="hide-small" href="/docs#extensions">Plugins</a>
+      <a class="hide-small" href="/docs#plugins">Plugins</a>
     </nav>
     <div class="top-end">
       <a class="nav-cta" href="/download" aria-current="page">Download</a>
@@ -35,7 +36,7 @@
 <main class="page" id="main">
 <div class="wrap">
   <h1>Download Harlo</h1>
-  <p class="muted"><span id="version">The latest version</span> for Linux (x86-64), free and open source. <a href="https://github.com/ArcticLatent/harlo/releases">All releases</a></p>
+  <p class="muted"><span id="version">The latest version</span> for Linux (x86-64), free and open source. It needs a processor with AVX2 and glibc 2.35 or newer: <a href="#needs">what it needs</a>. <a href="https://github.com/ArcticLatent/harlo/releases">All releases</a></p>
 
   <div class="pick" id="pick" hidden>
     <h2 id="pick-title"></h2>
@@ -86,7 +87,7 @@ sudo zypper install ./harlo-*.rpm</code></pre>
     <li>The iPhone app is coming soon to the App Store (it's in review). Once it's there, get it, then in Harlo on your computer: Settings → Phone → Show a code, and scan the code.</li>
   </ul>
 
-  <h2>What it needs</h2>
+  <h2 id="needs">What it needs</h2>
   <table>
     <tr><th>System</th><td>Linux, x86-64 with AVX2 (most PCs since 2013), glibc 2.35 or newer</td></tr>
     <tr><th>Included</th><td>The window and the server that runs your agents; nothing else to install</td></tr>
@@ -110,12 +111,13 @@ sudo zypper install ./harlo-*.rpm</code></pre>
       </div>
       <div class="foot-end">
         <nav aria-label="More">
+          <a href="/download">Download</a>
           <a href="/docs">Docs</a>
           <a href="https://github.com/ArcticLatent/harlo">GitHub</a>
           <a href="/privacy">Privacy</a>
           <a href="/support">Support</a>
         </nav>
-        <p>Free &amp; open source</p>
+        <p>Free and open source, under the MIT licence</p>
       </div>
     </div>
   </div>
