@@ -28,8 +28,11 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
   tools/site-shots.py cut` then writes the pictures below; its `CUTS` list
   says which part of which window each one is. The page shows the picture for
   its theme (the top bar's button, else the system's).
-  - `assets/desktop-*.webp`: whole windows at 1440×900 (the README's), and
-    `desktop-hero*` 1102 px wide, with `-2x` at full size, for the first screen.
+  - `assets/desktop-hero*.webp`: the whole window 1102 px wide, with `-2x` at full size, for
+    the first screen, where `style.css` draws a window frame around it.
+  - `docs/readme/*.webp` (outside this folder, so not served): the README's pictures. A README
+    has no style sheet, so `cut` draws the frame into them: whole windows in the same window
+    frame (`README_SHOTS`), and the iPhone's Dashboard with the phone's edge.
   - `assets/card-*.webp`: the pictures in the front page's feature cards (the diff, an approval,
     the local models that fit, the notes in Settings → Memory); on a phone a card shows the
     narrow cut of the same thing.

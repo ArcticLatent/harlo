@@ -428,8 +428,6 @@ PANE_NARROW = (282, 656)  # and narrow
 COLUMN_NARROW = (56, 696)  # between the rails of the narrow window
 CUTS = [
     ("desktop-hero", "wide", "hero", None, {"": 1102, "-2x": 2204}),
-    ("desktop-approval", "wide", "approval", None, {"": 1440}),
-    ("desktop-diff", "wide", "diff-wide", None, {"": 1440}),
     ("crop-diff", "wide", "diff-wide", (437, 36, 1384, 310), None),
     ("crop-approval", "wide", "approval", (456, 111, 1272, 760), None),
     ("crop-providers", "wide", "settings-providers", (PANE[0], 436, PANE[1], 774), None),
@@ -446,17 +444,130 @@ CUTS = [
 ]
 
 
+# The README's pictures: (file, the wide window's shot, the width to write).
+# Each is the whole window in a frame like the one the website draws around
+# its first picture, since a README has no style sheet to draw one; written
+# dark (`name.webp`) and light (`name-light.webp`) into docs/readme, which
+# the website doesn't serve.
+README_SHOTS = [
+    ("hero", "hero", 2204),
+    ("diff", "diff-wide", 1800),
+    ("approval", "approval", 1800),
+    ("models", "settings-local-models-list", 1800),
+    ("memory", "settings-memory", 1800),
+]
+# The frame's colours, as site/style.css gives `.window` in each theme: the
+# page, a rule, quiet text, and the three dots.
+FRAME = {
+    "dark": {"bg": "#201c29", "rule": "#393244", "muted": "#b6a8bb",
+             "lights": ("#e7b18d", "#c9a6e6", "#9ac7a7")},
+    "light": {"bg": "#faf5ef", "rule": "#e6d9d5", "muted": "#635667",
+              "lights": ("#8b492a", "#704a92", "#296a45")},
+}
+FRAME_DESIGN = 1102  # the width the website's frame is designed at: its sizes below are for it
+FRAME_TITLE = ("Harlo", "·", "Workspace")
+
+
+def framed(image, mode):
+    """`image`, a whole window, in the website's window frame: a title bar
+    with three dots and the title, a thin outline and rounded corners, clear
+    outside them so it sits on any page."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFont
+
+    look = FRAME[mode]
+    unit = image.width / FRAME_DESIGN
+    bar, radius, line, dot = round(36 * unit), round(14 * unit), max(1, round(unit)), round(9 * unit)
+    size = (image.width + 2 * line, bar + line + image.height + line)
+    window = Image.new("RGBA", size, look["bg"])
+    window.paste(image, (line, bar + line))
+    draw = ImageDraw.Draw(window)
+    draw.rectangle((0, bar, size[0], bar + line - 1), fill=look["rule"])
+    # Round shapes are drawn large and brought down, so their edges are smooth.
+    large = Image.new("L", (dot * 4, dot * 4), 0)
+    ImageDraw.Draw(large).ellipse((0, 0, dot * 4 - 1, dot * 4 - 1), fill=255)
+    round_dot = large.resize((dot, dot), Image.LANCZOS)
+    for at, colour in enumerate(look["lights"]):
+        left = line + round(14 * unit) + at * round(17 * unit)
+        window.paste(Image.new("RGBA", (dot, dot), colour), (left, line + round(13 * unit)), round_dot)
+    font = ImageFont.truetype(
+        os.path.join(ROOT, "crates", "harlo", "ui", "fonts", "Fredoka-Regular.ttf"), round(13 * unit))
+    widths = [draw.textlength(word, font=font) for word in FRAME_TITLE]
+    gap = round(8 * unit)
+    x = (size[0] - sum(widths) - gap * (len(widths) - 1)) / 2
+    for word, width in zip(FRAME_TITLE, widths):
+        draw.text((x, line + bar / 2), word, font=font, fill=look["muted"], anchor="lm")
+        x += width + gap
+    up = 3
+    outer = Image.new("L", (size[0] * up, size[1] * up), 0)
+    ImageDraw.Draw(outer).rounded_rectangle((0, 0, size[0] * up - 1, size[1] * up - 1), radius * up, fill=255)
+    inner = Image.new("L", outer.size, 0)
+    ImageDraw.Draw(inner).rounded_rectangle(
+        (line * up, line * up, (size[0] - line) * up - 1, (size[1] - line) * up - 1),
+        (radius - line) * up, fill=255)
+    outline = ImageChops.subtract(outer, inner).resize(size, Image.LANCZOS)
+    window.paste(Image.new("RGBA", size, look["rule"]), (0, 0), outline)
+    window.putalpha(outer.resize(size, Image.LANCZOS))
+    return window
+
+
+def readme_pictures():
+    """Writes docs/readme/*.webp: the README's windows, framed."""
+    from PIL import Image
+
+    folder = os.path.join(ROOT, "docs", "readme")
+    os.makedirs(folder, exist_ok=True)
+    for name, shot, width in README_SHOTS:
+        for mode, suffix in (("dark", ""), ("light", "-light")):
+            image = Image.open(os.path.join(OUT, f"{mode}-wide", f"{shot}.png")).convert("RGB")
+            out = framed(image, mode)
+            out = out.resize((width, round(out.height * width / out.width)), Image.LANCZOS)
+            path = os.path.join(folder, f"{name}{suffix}.webp")
+            out.save(path, "WEBP", quality=84, method=6)
+            print(f"{os.path.relpath(path, ROOT)}  {out.width}×{out.height}  {os.path.getsize(path) // 1024} KB")
+
+
 # The phone app's pictures: the iOS workflow's `screenshots` artifact,
 # downloaded into target/ios-shots (`gh run download <run> --name screenshots
 # --dir target/ios-shots`), by the name each is written under.
 PHONE = os.path.join(ROOT, "target", "ios-shots")
 PHONES = {"05-dashboard": "iphone-dashboard"}
 PHONE_WIDTH = 660
+# The phone's edge around the README's picture, as site/style.css draws it
+# (`.phone-stage .phone`: a 6 px edge and 30 px corners on a picture 173 px
+# wide), as parts of the picture's width.
+PHONE_EDGE = 6 / 173
+PHONE_CORNER = 30 / 185
+PHONE_EDGE_COLOUR = "#17141d"
+
+
+def phone_framed(image):
+    """`image`, a phone's screen, with the phone's edge around it and round
+    corners, clear outside them."""
+    from PIL import Image, ImageDraw
+
+    edge = round(image.width * PHONE_EDGE)
+    size = (image.width + 2 * edge, image.height + 2 * edge)
+    radius = round(size[0] * PHONE_CORNER)
+    # Round shapes are drawn large and brought down, so their edges are smooth.
+    up = 3
+    outer = Image.new("L", (size[0] * up, size[1] * up), 0)
+    ImageDraw.Draw(outer).rounded_rectangle((0, 0, size[0] * up - 1, size[1] * up - 1), radius * up, fill=255)
+    screen = Image.new("L", outer.size, 0)
+    ImageDraw.Draw(screen).rounded_rectangle(
+        (edge * up, edge * up, (size[0] - edge) * up - 1, (size[1] - edge) * up - 1),
+        (radius - edge) * up, fill=255)
+    phone = Image.new("RGBA", size, PHONE_EDGE_COLOUR)
+    padded = Image.new("RGBA", size, PHONE_EDGE_COLOUR)
+    padded.paste(image, (edge, edge))
+    phone.paste(padded, (0, 0), screen.resize(size, Image.LANCZOS))
+    phone.putalpha(outer.resize(size, Image.LANCZOS))
+    return phone
 
 
 def cut():
-    """Writes site/assets/*.webp from the pictures in target/site-shots, and
-    the phone's from target/ios-shots when they are there."""
+    """Writes site/assets/*.webp and the README's docs/readme/*.webp from the
+    pictures in target/site-shots, and the phone's from target/ios-shots when
+    they are there."""
     from PIL import Image
 
     assets = os.path.join(ROOT, "site", "assets")
@@ -471,6 +582,13 @@ def cut():
             path = os.path.join(assets, f"{name}{suffix}.webp")
             out.save(path, "WEBP", quality=84, method=6)
             print(f"{os.path.relpath(path, ROOT)}  {out.width}×{out.height}  {os.path.getsize(path) // 1024} KB")
+            # The README's, with the phone's edge: it has no style sheet to draw one.
+            path = os.path.join(ROOT, "docs", "readme", f"{name}{suffix}.webp")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            framed_phone = phone_framed(out)
+            framed_phone.save(path, "WEBP", quality=84, method=6)
+            print(f"{os.path.relpath(path, ROOT)}  {framed_phone.width}×{framed_phone.height}  "
+                  f"{os.path.getsize(path) // 1024} KB")
     for name, size, shot, part, widths in CUTS:
         for mode, suffix in (("dark", ""), ("light", "-light")):
             source = os.path.join(OUT, f"{mode}-{size}", f"{shot}.png")
@@ -485,6 +603,7 @@ def cut():
                 out.save(path, "WEBP", quality=84, method=6)
                 print(f"{os.path.relpath(path, ROOT)}  {out.width}×{out.height}  "
                       f"{os.path.getsize(path) // 1024} KB")
+    readme_pictures()
     link_preview(assets)
     return 0
 

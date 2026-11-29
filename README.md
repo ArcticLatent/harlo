@@ -7,10 +7,10 @@
   </a>
 </p>
 
-<p align="center"><b>Your coding agents, in a truly native app.</b><br>
-Agents that keep working in the background on your Linux computer and your other machines,<br>
-with the models you choose, your own local ones included, and an iPhone app to follow and answer them.<br>
-Written in Rust and drawn with Slint, not Electron.</p>
+<p align="center"><b>Your coding agents, at home on Linux.</b><br>
+A truly native workspace. Choose your models, review every change,<br>
+and keep agents working across your machines, with an iPhone app to follow and answer them.<br>
+No Electron. No account required. Free and open source.</p>
 
 <p align="center">
   <a href="https://harlo.run/download"><b>Download</b></a> ·
@@ -30,10 +30,12 @@ Written in Rust and drawn with Slint, not Electron.</p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/desktop-hero-2x.webp">
-    <img src="site/assets/desktop-hero-light-2x.webp" width="900" alt="Harlo with a session that fixed a login redirect: the agent's answer in the middle, its two changed files in the Changes panel, and the other sessions in the sidebar, one still working and one waiting for a yes.">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero.webp">
+    <img src="docs/readme/hero-light.webp" width="900" alt="Harlo with a session that fixed a login redirect: the agent's answer in the middle, its two changed files in the Changes panel, and the other sessions in the sidebar, one still working and one waiting for a yes.">
   </picture>
 </p>
+
+<p align="center"><b>0.3 s</b> from launch to a full window · <b>0.2%</b> of one core while idle · <b>Rust + Slint</b>, no bundled web runtime</p>
 
 ## Why Harlo
 
@@ -42,35 +44,95 @@ Many agent apps are a web page in an Electron window. Harlo is a desktop app:
 - **All Rust.** The window, the agent server and its engine are compiled Rust. Streams, transcripts, diffs, git and search never wait on a browser engine.
 - **Drawn by your GPU.** The interface is drawn by [Slint](https://slint.dev) with Skia, with a software renderer to fall back on. There's no HTML, no JavaScript framework and no bundled Chromium.
 - **Agents in the background.** Harlo's own server runs your sessions, so they, their schedules and the phone keep going while the window is closed.
-- **At home on Linux:** Wayland and X11, your desktop's notifications, a tray icon, start at login, and packages for your distribution.
+- **At home on Linux:** Wayland and X11, your desktop's notifications, a tray icon in colour or in one colour to match your panel, start at login, and packages for your distribution.
 
-## What it does
+## Everything in one window
 
-| | |
-|---|---|
-| **Your models** | Anthropic, OpenAI (an API key, or your ChatGPT plan), OpenRouter, OpenCode Go, Vercel's AI Gateway, Cohere and any OpenAI-compatible server. Settings → Providers puts the popular ones up front, checks keys as you add them, and signs in to OpenRouter and ChatGPT in the browser. |
-| **Local models** | Settings → Local models installs the engine that suits your computer (Ollama, llama.cpp, vLLM, Strata, Basalt or NInfer), gets models that fit it and runs their servers, which keep running after the window closes. Following a server on another computer, the same page sets up that computer. |
-| **Agents that do the work** | They read and edit files, run commands and background jobs, search the web, use MCP servers (OAuth sign-ins included), skills, commands and plugins, run subagents, and carry notes from one session to the next. |
-| **A native chat** | Your prompts and each agent's turn, real lists and tables, code coloured by language, pictures with a viewer, and jumps between earlier prompts. Long conversations are summarized as they grow. |
-| **You stay in charge** | Approvals with permission modes, saved approvals, and questions the agent asks you. The commands an agent runs are confined to the project by the kernel, and can't read your SSH keys, your sign-ins or Harlo's own files. Undo a turn, one file at a time. Fork, move, archive, export and import sessions; side questions with `/btw`, goals with `/goal`, shell commands with `!`. |
-| **Changes and Git** | The Changes panel shows only the lines that changed, takes comments on diff lines and commits (✦ writes the message). Settings → Git signs in to GitHub, GitLab and Forgejo. |
-| **Your other machines** | Harlo follows a Harlo server on another computer over SSH: a GPU box, a build server, a NAS. |
-| **And** | A terminal, an editor, notes, schedules that send prompts or run commands, dictation recognised on your computer, desktop notifications with a sound each, and light and dark Base16 themes with contrast, fonts, text sizes, chat width and motion of your choosing. |
+The parts of the work you would otherwise leave the app for.
+
+### Diffs and Git
+
+<img align="right" width="210" src="site/assets/art-review.webp" alt="">
+
+**See every change before you keep it.** Each edit shows as a diff, file by file, with only the lines that changed. Comment on a line to send it back, undo a whole turn or one file of it, then commit and push from the same panel (✦ writes the commit message). Settings → Git signs in to GitHub, GitLab and Forgejo. [How review works](https://harlo.run/docs#changes)
+
+<br clear="right">
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/desktop-approval.webp">
-    <img src="site/assets/desktop-approval-light.webp" width="49%" alt="A session where the agent changed two files, each shown with its diff, and now asks to run a command: Allow once, Always allow or Deny.">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/diff.webp">
+    <img src="docs/readme/diff-light.webp" width="860" alt="The Changes panel, maximized: the session's files on the left, and one file's changed lines on the right.">
   </picture>
+</p>
+
+### Approvals
+
+<img align="right" width="210" src="site/assets/art-approvals.webp" alt="">
+
+**Agents ask before they act.** The card shows the command or the edit, and you allow it once, always, or deny it with a reason. Permission modes and saved approvals decide how often you are asked. A sandbox confines the commands agents run: they can change the project and temporary folders, and can't read your SSH keys, your sign-ins or Harlo's own files. [Approvals and the sandbox](https://harlo.run/docs#approvals)
+
+<br clear="right">
+
+<p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/desktop-diff.webp">
-    <img src="site/assets/desktop-diff-light.webp" width="49%" alt="The Changes panel, maximized: the session's files on the left, and one file's changed lines on the right.">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/approval.webp">
+    <img src="docs/readme/approval-light.webp" width="860" alt="A session where the agent changed two files, each shown with its diff, and now asks to run a command: Allow once, Always allow or Deny.">
+  </picture>
+</p>
+
+### Models
+
+<img align="right" width="210" src="site/assets/art-models.webp" alt="">
+
+**Your models, cloud or local.** Connect the providers and plans you already have: Anthropic, OpenAI with an API key or your ChatGPT plan, a Claude plan through Claude Code, OpenRouter, OpenCode Go, Vercel's AI Gateway, Cohere and any OpenAI-compatible server. Or run open models on your own graphics card: Settings → Local models installs the engine that suits your computer (Ollama, llama.cpp, vLLM, Strata, Basalt or NInfer), lists the models that fit, the most capable first, gets them and runs their servers. [Models and providers](https://harlo.run/docs#models)
+
+<br clear="right">
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/models.webp">
+    <img src="docs/readme/models-light.webp" width="860" alt="Settings, Local models: the open models that fit this computer, the most capable first, each with its size and a Get button.">
+  </picture>
+</p>
+
+### Memory
+
+<img align="right" width="210" src="site/assets/art-memory.webp" alt="">
+
+**It remembers what you decided.** Turn notes on and agents keep your decisions and corrections, each with the session it came from. A new session starts with the ones that matter for its task, a rule all work follows can be marked a standing convention, and you can edit or forget any of them. Agents can also search a project's earlier sessions. [How memory works](https://harlo.run/docs#memory)
+
+<br clear="right">
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/memory.webp">
+    <img src="docs/readme/memory-light.webp" width="860" alt="Settings, Memory: the notes kept for this project, each with the session it came from and an Edit button; one is marked a standing convention.">
   </picture>
 </p>
 
 ### On your iPhone
 
-Follow your sessions live and answer questions and approvals, even from a notification. Watch a run in a Live Activity. Look through changes, diffs, files and branches, undo turns, edit and resend messages, and manage the queue, approval modes and pins. The app takes your desktop's theme and avatar. Between the phone and your computer everything is end-to-end encrypted: on your Wi-Fi, or through Harlo's relay, which can't read what it passes on. To pair, open Settings → Phone on your computer and scan the code.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/iphone-dashboard.webp">
+  <img align="right" width="230" src="docs/readme/iphone-dashboard-light.webp" alt="The iPhone app's Dashboard: recent sessions, one running, two that need you and one done.">
+</picture>
+
+**Take Harlo with you.** Follow your sessions live and answer questions and approvals, even from a notification. Watch a run in a Live Activity. Look through changes, diffs, files and branches, undo turns, edit and resend messages, and manage the queue, approval modes and pins. The app takes your desktop's theme and avatar.
+
+Between the phone and your computer everything is end-to-end encrypted: on your Wi-Fi, or through Harlo's relay, which can't read what it passes on. To pair, open Settings → Phone on your computer and scan the code. [The iPhone app](https://harlo.run/docs#iphone)
+
+<br clear="right">
+
+## And the rest
+
+| | |
+|---|---|
+| **Agents that do the work** | They read and edit files, run commands and background jobs, search the web, use MCP servers (OAuth sign-ins included), skills, commands and plugins, and run subagents. |
+| **A native chat** | Your prompts and each agent's turn, real lists and tables, code coloured by language, pictures with a viewer, and jumps between earlier prompts. Long conversations are summarized as they grow. |
+| **Sessions your way** | Fork, move, archive, export and import sessions; side questions with `/btw`, goals with `/goal`, shell commands with `!`, and questions the agent asks you. |
+| **Your other machines** | Harlo follows a Harlo server on another computer over SSH: a GPU box, a build server, a NAS. Settings → Local models then sets up that computer's models. |
+| **And** | A terminal, an editor, notes, schedules that send prompts or run commands, dictation recognised on your computer, and desktop notifications with a sound each. |
+| **Yours to shape** | Harlo's own dark and light themes or any Base16 one, an avatar, contrast, fonts, text sizes, chat width and motion of your choosing. |
 
 ## Install
 
@@ -105,7 +167,7 @@ On Arch, `cd packaging/aur/harlo-git && makepkg -si` builds the latest commit. A
 - **Sessions.** The sidebar lists your sessions by project. **+ Project** adds a folder; Ctrl+N starts a session. Each session opens in a tab (Ctrl+Tab and Ctrl+Shift+Tab move between them). Ctrl+K finds a session, a page of Settings or something to do by a few letters of its name.
 - **The composer.** Enter sends, Shift+Enter adds a line, `/` lists commands and skills, `@` mentions files and MCP resources, and Tab picks the next agent. While the agent works, Enter queues a message and Ctrl+Enter steers it. Ctrl+V pastes a picture; Ctrl+Shift+D dictates. Under it: the permissions shield, the agent, the model and its effort.
 - **Approvals.** Alt+A allows the action once, Alt+D denies it; a denial can say what to do instead.
-- **Panels.** Changes, Files, Context, Todos, Notes and the terminal open from the rail on the right. Ctrl+, opens Settings, where Shortcuts lists every key. The ring on the left rail shows how much of the last used provider's limits is gone, where the provider tells: a Claude plan's 5-hour session and week, an OpenRouter key's limit and budget, a DeepSeek balance.
+- **Panels.** Context, Todos, Subagents, Changes, Files, Notes, Side questions and the terminal open from the rail on the right; a panel can fill the window, and Esc puts it back. Ctrl+, opens Settings, which finds a setting by its name and lists every key under Shortcuts. The ring on the left rail shows how much of the last used provider's limits is gone, where the provider tells: a Claude plan's 5-hour session and week, an OpenRouter key's limit and budget, a DeepSeek balance.
 - **The server.** Harlo starts its server in the background on this computer. `harlo-server service start` starts it without the window; `harlo --server <url>` follows one elsewhere, with its password in `HARLO_SERVER_PASSWORD`. Settings → Server adds servers on your other computers over SSH (each needs `harlo-server` in its `~/.local/bin` or on its `PATH`, where Harlo starts it; a computer of the same kind without one gets this computer's with **Install Harlo's server there**, and **Update Harlo's server there** replaces one Harlo installed with this computer's newer one and restarts it) and imports sessions from OpenCode; the menu at the top of the sidebar switches between servers.
 
 </details>
