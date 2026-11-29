@@ -290,7 +290,12 @@ main > section, .feature, .phone-card { scroll-margin-top: 104px; }
    colour behind it, with a soft edge, so the scene shows beside the words
    and never under them. */
 .page { padding: 56px 0 80px; }
-.page > .wrap.narrow, .page:not(.docs) > .wrap, .docs article, .docs-head, .docs .toc { background: var(--bg); box-shadow: 0 0 28px 28px var(--bg); }
+.page > .wrap.narrow, .page:not(.docs) > .wrap, .docs .toc, .docs-head::before, .docs article::before { background: var(--bg); box-shadow: 0 0 28px 28px var(--bg); }
+/* The documentation's head and text each have their plate under them both, so
+   one's soft edge never lies over the other's words. */
+.docs > .wrap { isolation: isolate; }
+.docs-head, .docs article { position: relative; }
+.docs-head::before, .docs article::before { content: ""; position: absolute; inset: 0; z-index: -1; }
 .page:not(.docs) > .wrap:not(.narrow) { max-width: 1040px; }
 .page h1 { font-size: clamp(32px, 4.5vw, 46px); line-height: 1.1; margin: 0 0 8px; font-weight: 600; }
 .page h2 { font-size: 24px; margin: 42px 0 8px; }
