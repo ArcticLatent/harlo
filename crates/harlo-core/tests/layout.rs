@@ -186,3 +186,16 @@ fn older_preferences_load_with_defaults() {
         }
     );
 }
+
+#[test]
+fn text_starts_a_step_above_its_design_and_code_at_its_own() {
+    let normal = TextSize::default();
+    assert_eq!(normal, TextSize::Normal);
+    assert!((TextSize::Small.scale() - 1.0).abs() < 1e-6, "the design");
+    assert!((normal.scale() - 1.1).abs() < 1e-6);
+    assert!(TextSize::Large.scale() > normal.scale());
+    assert!(TextSize::Larger.scale() > TextSize::Large.scale());
+    assert!((normal.code_scale() - 1.0).abs() < 1e-6);
+    assert!(TextSize::Small.code_scale() < 1.0);
+    assert!(TextSize::Large.code_scale() > 1.0);
+}

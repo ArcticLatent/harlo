@@ -148,7 +148,10 @@ pub fn apply_look(window: &AppWindow, preferences: &Preferences) {
     let size = window.global::<Size>();
     size.set_text_scale(preferences.text_size.scale());
     // Diff lines are a fixed height, which code up to Large fits.
-    let code = preferences.code_size.scale().min(TextSize::Large.scale());
+    let code = preferences
+        .code_size
+        .code_scale()
+        .min(TextSize::Large.code_scale());
     size.set_code_scale(code);
     size.set_chat_width(preferences.chat_width.pixels().unwrap_or(FULL_CHAT));
     window.global::<Theme>().set_glass(preferences.glass);

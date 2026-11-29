@@ -253,13 +253,13 @@ const NORMAL_CHAT: f32 = 780.0;
 /// The wide chat column's widest, in logical pixels.
 const WIDE_CHAT: f32 = 960.0;
 
-/// A size for text, relative to the design.
+/// A size for text or for code.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TextSize {
     /// A step smaller.
     Small,
-    /// As designed.
+    /// The size Harlo starts with.
     #[default]
     Normal,
     /// A step larger.
@@ -269,26 +269,37 @@ pub enum TextSize {
 }
 
 impl TextSize {
-    /// The scale applied to the designed sizes.
+    /// The scale applied to the designed sizes of the interface's text.
+    ///
+    /// The designed sizes read small on most screens, so the size Harlo
+    /// starts with is a step above them, and Small is the design's own.
     #[must_use]
     pub fn scale(self) -> f32 {
         match self {
-            Self::Small => SMALLER_TEXT,
+            Self::Small => 1.0,
+            Self::Normal => TEXT_STEP,
+            Self::Large => TEXT_STEP + 0.1,
+            Self::Larger => TEXT_STEP + 0.2,
+        }
+    }
+
+    /// The scale applied to the designed size of code.
+    ///
+    /// Code starts at its designed size: a diff's lines are a fixed height,
+    /// which code up to a step larger fits.
+    #[must_use]
+    pub fn code_scale(self) -> f32 {
+        match self {
+            Self::Small => 0.92,
             Self::Normal => 1.0,
-            Self::Large => LARGER_TEXT,
-            Self::Larger => LARGEST_TEXT,
+            Self::Large => 1.1,
+            Self::Larger => 1.2,
         }
     }
 }
 
-/// The scale of small text.
-const SMALLER_TEXT: f32 = 0.92;
-
-/// The scale of large text.
-const LARGER_TEXT: f32 = 1.1;
-
-/// The scale of larger text.
-const LARGEST_TEXT: f32 = 1.2;
+/// How much larger than designed the interface's text starts.
+const TEXT_STEP: f32 = 1.1;
 
 /// How the window was arranged when it was last changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

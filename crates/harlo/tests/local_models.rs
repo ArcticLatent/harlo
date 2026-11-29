@@ -303,19 +303,28 @@ fn vllm_is_installed_and_its_models_are_searched() {
 fn engines_a_computer_cant_run_say_why_and_arent_offered() {
     let mut page = Page::open(&standins::plain_computer(), Location::Local);
     page.shows("Not for this computer");
-    assert!(page.ui.shows("Needs an NVIDIA card."));
-    // The last of them are further down the page.
-    page.ui.wheel("Not for this computer", -6);
-    assert!(page.ui.shows("Needs an NVIDIA RTX 5090."));
-    assert!(
-        page.ui
-            .shows("Needs an NVIDIA Blackwell card (RTX 50 series).")
-    );
     // The two that run on a processor say what to expect of it.
     assert!(page.ui.shows(
         "The easiest: it gets a model by name and does the rest. Runs on the processor \
          here: fine for small models, slow for big ones."
     ));
+    // The reasons are further down the page; how far depends on the text's
+    // size, so each is scrolled to from the one above it.
+    let reach = |from: &str, text: &str| {
+        for _ in 0..12 {
+            if page.ui.shows(text) || !page.ui.shows(from) {
+                break;
+            }
+            page.ui.wheel(from, -1);
+        }
+        assert!(page.ui.shows(text), "{text:?} shows further down");
+    };
+    reach("Not for this computer", "Needs an NVIDIA card.");
+    reach("Needs an NVIDIA card.", "Needs an NVIDIA RTX 5090.");
+    reach(
+        "Needs an NVIDIA RTX 5090.",
+        "Needs an NVIDIA Blackwell card (RTX 50 series).",
+    );
     let suited: Vec<String> = page
         .ui
         .app()

@@ -188,7 +188,9 @@ fn going_back_to_the_start_asks_for_what_came_before_and_keeps_the_place() {
     }
     assert!(in_view(&ui, "Question number 60"), "the first row shown");
     let before = prompts_in_view(&ui);
-    let top = top_of(&ui, "Question number 60");
+    // A prompt that shows whole: the first may have only a sliver in view.
+    let whole = format!("Question number {}", mid_view(&ui));
+    let top = top_of(&ui, &whole);
     assert!(asked(&ui), "what came before is asked for");
 
     // It comes, above the rows: the reader is where they were.
@@ -204,9 +206,18 @@ fn going_back_to_the_start_asks_for_what_came_before_and_keeps_the_place() {
     ui.turn();
     let _ = in_view(&ui, "Question number 60");
     settle(&ui, "Question number 60");
-    assert_eq!(prompts_in_view(&ui), before, "the place is kept");
-    // The list puts a row within a few pixels of where it's asked to.
-    let moved = (top_of(&ui, "Question number 60") - top).abs();
+    // The list puts a row within a few pixels of where it's asked to, which
+    // can take a sliver of a row at an edge out of view, or bring one in.
+    let shown = prompts_in_view(&ui);
+    let near = |now: Option<&usize>, was: Option<&usize>| {
+        now.zip(was)
+            .is_some_and(|(now, was)| now.abs_diff(*was) <= 1)
+    };
+    assert!(
+        near(shown.first(), before.first()) && near(shown.last(), before.last()),
+        "the place is kept: {shown:?} in view, where {before:?} were"
+    );
+    let moved = (top_of(&ui, &whole) - top).abs();
     assert!(moved < 6.0, "where it was, not {moved} pixels away");
     assert_eq!(ui.app().timeline_len(PI_UPDATE), Some(240));
     // And going back goes on, into what came.

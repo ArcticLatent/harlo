@@ -40,13 +40,13 @@ component TurnMark inherits HorizontalLayout {
     spacing: 7px;
     Icon {
         text: Icons.bot;
-        font-size: 13px;
+        font-size: Size.speaker;
         color: root.tint;
     }
     Text {
         text: root.agent;
         vertical-alignment: center;
-        font-size: Size.small;
+        font-size: Size.speaker;
         font-weight: 500;
         color: root.tint;
     }
@@ -165,18 +165,18 @@ component PromptRow inherits Rectangle {
             alignment: center;
             AvatarFace {
                 picture: Avatars.small[State.avatar];
-                side: 16px;
+                side: 22px;
             }
         }
         if root.item.detail != "": Icon {
             text: Icons.bot;
-            font-size: 13px;
+            font-size: Size.speaker;
             color: Theme.agent-ink;
         }
         Text {
             text: root.item.detail != "" ? root.item.detail : "You";
             vertical-alignment: center;
-            font-size: Size.small;
+            font-size: Size.speaker;
             font-weight: 500;
             color: root.item.detail != "" ? Theme.agent-ink : Theme.accent-ink;
             accessible-role: none;

@@ -393,7 +393,7 @@ fn saved_choices_apply_as_the_window_opens() {
         ..Preferences::default()
     }));
     let size = ui.window.global::<Size>();
-    assert!((size.get_text_scale() - 1.1).abs() < 1e-6);
+    assert!((size.get_text_scale() - 1.2).abs() < 1e-6);
     assert!((size.get_chat_width() - 640.0).abs() < 0.5);
     assert!(ui.window.global::<Motion>().get_speed().abs() < f32::EPSILON);
     assert!(ui.window.global::<Theme>().get_glass());
