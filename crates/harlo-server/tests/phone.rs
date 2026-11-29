@@ -50,7 +50,15 @@ async fn phone_access_lives_in_the_server_and_survives_its_restart() {
     let mut phone = test_phone::connect_to(&address, &key, &offer.key, &offer.code)
         .await
         .expect("pairs");
-    let listed = client.phone_state(None).await.expect("state");
+    // The phone has its answer a moment before the server lists it.
+    let mut listed = client.phone_state(None).await.expect("state");
+    for _ in 0..100 {
+        if !listed.devices.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        listed = client.phone_state(None).await.expect("state");
+    }
     assert_eq!(listed.devices.len(), 1, "{listed:?}");
 
     // The phone opens the session and sends the edit; the server asks it.
