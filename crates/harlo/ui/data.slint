@@ -497,6 +497,10 @@ export struct ChangeRow {
     /// A diff line, and its hunk's place in the file.
     line: DiffLine,
     hunk: int,
+    /// Whether a diff line or "N more lines" is its block's first row, and
+    /// its last: a block's corners are rounded.
+    top: bool,
+    bottom: bool,
     /// A diff line's place in its file's diff, which commenting on it
     /// names; a comment's place in the list of comments.
     at: int,

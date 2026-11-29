@@ -291,6 +291,12 @@ component Row inherits Rectangle {
             padding-top: root.entry.gap;
             Rectangle {
                 background: Theme.surface-inset-base;
+                border-top-left-radius: root.entry.top ? Size.radius : 0;
+                border-top-right-radius: self.border-top-left-radius;
+                border-bottom-left-radius: root.entry.bottom ? Size.radius : 0;
+                border-bottom-right-radius: self.border-bottom-left-radius;
+                // The line's tint and the lit hunk's mark stay inside the corners.
+                clip: root.entry.top || root.entry.bottom;
                 LineRow {
                     entry: root.entry;
                     marks: root.marks;
@@ -305,6 +311,10 @@ component Row inherits Rectangle {
         }
         if root.entry.kind == 6: Rectangle {
             background: Theme.surface-inset-base;
+            border-top-left-radius: root.entry.top ? Size.radius : 0;
+            border-top-right-radius: self.border-top-left-radius;
+            border-bottom-left-radius: root.entry.bottom ? Size.radius : 0;
+            border-bottom-right-radius: self.border-bottom-left-radius;
             HorizontalLayout {
                 padding-left: Column.diff-digit * max(1, root.entry.line.digits) + 16px;
                 alignment: start;

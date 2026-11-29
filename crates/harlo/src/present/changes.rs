@@ -103,6 +103,7 @@ impl Lists {
         });
         let mut list = Builder::new(app, wide);
         list.sections(app.active.is_some());
+        mark_blocks(&mut list.rows);
         state.set_change_rows_y(list.reveal.unwrap_or(0.0));
         sync(&self.rows, list.rows);
         state.set_changes_foot(foot(app));
@@ -110,10 +111,11 @@ impl Lists {
 
         let selected = wide.then(|| changes.selected_file()).flatten();
         state.set_change_path(selected.map_or_else(SharedString::new, |f| f.path.as_str().into()));
-        let (rows, y) = match (selected, changes.selected.as_deref()) {
+        let (mut rows, y) = match (selected, changes.selected.as_deref()) {
             (Some(file), Some(key)) => whole_diff(changes, key, file),
             _ => (Vec::new(), 0.0),
         };
+        mark_blocks(&mut rows);
         state.set_change_diff_y(y);
         sync(&self.diff, rows);
     }
@@ -413,6 +415,27 @@ fn whole_diff(changes: &Changes, key: &str, file: &ChangedFile) -> (Vec<ChangeRo
     (rows, (reveal - height::MARGIN).max(0.0))
 }
 
+/// Marks the first and the last row of each block of diff lines in `rows`,
+/// whose corners the panel rounds.
+///
+/// A block is a run of lines, with "N more lines" at its end, that nothing
+/// comes between: a space above a line, a comment or a file starts another.
+fn mark_blocks(rows: &mut [ChangeRow]) {
+    let in_block = |row: &ChangeRow| matches!(row.kind, kind::LINE | kind::MORE);
+    for at in 0..rows.len() {
+        if !in_block(&rows[at]) {
+            continue;
+        }
+        let joined = |upper: &ChangeRow, lower: &ChangeRow| {
+            in_block(upper) && in_block(lower) && lower.gap == 0.0
+        };
+        let top = at == 0 || !joined(&rows[at - 1], &rows[at]);
+        let bottom = rows.get(at + 1).is_none_or(|next| !joined(&rows[at], next));
+        rows[at].top = top;
+        rows[at].bottom = bottom;
+    }
+}
+
 /// The characters left for a line's text when `columns` fit its number and
 /// text together and its numbers have `digits` digits; 0 while unmeasured.
 fn text_columns(columns: usize, digits: i32) -> usize {
@@ -632,8 +655,55 @@ fn int(n: usize) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::wrapped;
-    use crate::ui::DiffLine;
+    use super::{kind, mark_blocks, wrapped};
+    use crate::ui::{ChangeRow, DiffLine};
+
+    fn row(kind: i32, gap: f32) -> ChangeRow {
+        ChangeRow {
+            kind,
+            gap,
+            ..ChangeRow::default()
+        }
+    }
+
+    #[test]
+    fn a_block_of_lines_is_marked_at_its_first_and_last_row() {
+        let mut rows = vec![
+            row(kind::FILE, 0.0),
+            row(kind::LINE, 0.0),
+            row(kind::LINE, 0.0),
+            row(kind::MORE, 0.0),
+            row(kind::FILE, 0.0),
+        ];
+        mark_blocks(&mut rows);
+        let marks: Vec<_> = rows.iter().map(|r| (r.top, r.bottom)).collect();
+        assert_eq!(
+            marks,
+            [
+                (false, false),
+                (true, false),
+                (false, false),
+                (false, true),
+                (false, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_space_or_a_comment_between_lines_ends_one_block_and_starts_another() {
+        let mut rows = vec![
+            row(kind::LINE, 0.0),
+            row(kind::LINE, 12.0),
+            row(kind::COMMENT, 0.0),
+            row(kind::LINE, 0.0),
+        ];
+        mark_blocks(&mut rows);
+        let marks: Vec<_> = rows.iter().map(|r| (r.top, r.bottom)).collect();
+        assert_eq!(
+            marks,
+            [(true, true), (true, true), (false, false), (true, true)]
+        );
+    }
 
     fn line(text: &str) -> DiffLine {
         DiffLine {
