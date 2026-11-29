@@ -7,9 +7,23 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use harlo_client::{Client, Endpoint, EventKind, Events};
+
+/// How long a server may take to answer after its start.
+///
+/// It answers within a second on an idle computer; tests run side by side,
+/// and a loaded one has taken many times that.
+const UP: Duration = Duration::from_secs(30);
+
+/// How many times a new sandbox starts its server before giving up: each
+/// time after the first on another port, as the one chosen can be taken by
+/// another program before the server has it.
+const STARTS: usize = 3;
+
+/// The file in the sandbox's folder that keeps what the server printed.
+const PRINTED: &str = "server.err";
 
 /// A scratch folder with the scripted model, a git project and a server.
 pub struct Sandbox {
@@ -154,7 +168,7 @@ impl Sandbox {
         let port = free_port();
         let password = format!("test-{}", harlo_client::message_id());
         let server = spawn_server(root, port, &password, &env);
-        let sandbox = Self {
+        let mut sandbox = Self {
             dir,
             model,
             server,
@@ -162,7 +176,23 @@ impl Sandbox {
             password,
             env,
         };
-        sandbox.wait_until_up().await;
+        let mut starts = 1;
+        while !sandbox.comes_up().await {
+            assert!(
+                sandbox.exited() && starts < STARTS,
+                "harlo-server didn't come up on port {}: {}",
+                sandbox.port,
+                sandbox.printed()
+            );
+            starts += 1;
+            sandbox.port = free_port();
+            sandbox.server = spawn_server(
+                sandbox.dir.path(),
+                sandbox.port,
+                &sandbox.password,
+                &sandbox.env,
+            );
+        }
         sandbox
     }
 
@@ -178,15 +208,49 @@ impl Sandbox {
         self.dir.path().join("project")
     }
 
-    pub async fn wait_until_up(&self) {
+    /// Waits until the server answers.
+    ///
+    /// # Panics
+    ///
+    /// When it exits or doesn't answer in time, with what it printed.
+    pub async fn wait_until_up(&mut self) {
+        assert!(
+            self.comes_up().await,
+            "harlo-server didn't come up on port {}: {}",
+            self.port,
+            self.printed()
+        );
+    }
+
+    /// Whether the server answers before it exits or [`UP`] has passed.
+    async fn comes_up(&mut self) -> bool {
         let client = self.client();
-        for _ in 0..200 {
+        let deadline = Instant::now() + UP;
+        while Instant::now() < deadline {
             if client.info().await.is_ok() {
-                return;
+                return true;
+            }
+            if self.exited() {
+                return false;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("harlo-server didn't come up");
+        false
+    }
+
+    /// Whether the server's process has ended.
+    fn exited(&mut self) -> bool {
+        matches!(self.server.try_wait(), Ok(Some(_)))
+    }
+
+    /// The last lines the server printed, for a failure's message.
+    fn printed(&self) -> String {
+        let said = std::fs::read_to_string(self.dir.path().join(PRINTED)).unwrap_or_default();
+        let lines: Vec<&str> = said.lines().collect();
+        if lines.is_empty() {
+            return "it printed nothing".to_owned();
+        }
+        lines[lines.len().saturating_sub(20)..].join("\n")
     }
 
     pub async fn restart(&mut self) {
@@ -231,7 +295,15 @@ impl Drop for Sandbox {
     }
 }
 
+/// Starts the server in the sandbox `root`, on `port`.
+///
+/// What it prints as errors is kept in the sandbox, for a failure's message.
 pub fn spawn_server(root: &Path, port: u16, password: &str, env: &[(String, String)]) -> Child {
+    let printed = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join(PRINTED))
+        .map_or_else(|_| Stdio::null(), Stdio::from);
     Command::new(env!("CARGO_BIN_EXE_harlo-server"))
         .args([
             "serve",
@@ -272,7 +344,7 @@ pub fn spawn_server(root: &Path, port: u16, password: &str, env: &[(String, Stri
         )
         .current_dir(root.join("project"))
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(printed)
         .spawn()
         .expect("start harlo-server")
 }
