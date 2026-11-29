@@ -4,16 +4,22 @@ The website: plain HTML and CSS, no build step. Cloudflare serves this folder
 as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
 `_redirects`, `_headers`; `/download` is `download.html`; this file isn't served).
 
-- The front page: the headline in one line under the top bar, the app's picture in a window frame
-  as large as the screen shows whole, then what Harlo is and the buttons, three figures, three
-  cards, four feature cards (the feature in words beside its illustration, `assets/art-*.webp`,
-  and the app's own picture of it across the card), the iPhone card with four of the avatars
-  (`assets/avatar-*.webp`), and a footer.
+- The front page: the headline, what Harlo is and the two buttons, then the app's picture in a
+  window frame, running on under the screen's end; three figures; three cards, each with one of
+  the avatars (`assets/avatar-*.webp`) beside its heading; four feature cards (the feature in
+  words beside its illustration, `assets/art-*.webp`, and the app's own picture of it across the
+  card; the Models card shows two, the providers and the local models); the iPhone card with
+  four of the avatars; and a footer.
+- The top bar's links to parts of the front page are marked as the page scrolls (`motion.js`);
+  Plugins, a part of the documentation, follows Docs.
 - The Observatory scene (`assets/scene-dark-1920.webp`, `scene-light-1920.webp`, and `-3840` of
   each for wide or dense screens) stays in the window on every page
   while the page scrolls over it: its sky under the top, its ground along the bottom. Behind pages
   of text it is faint. The footer is centred, in the scene's empty middle just over its horizon.
   The scene is as wide as the window. Its background is the page's own colour, so it has no edge.
+  Words that would have only the scene behind them sit on a soft plate of the page's colour: the
+  first screen's text and the section headings each on their own, a page of text as a whole. On a
+  phone the scene doesn't follow the page; it is the picture at the page's end.
 - Pictures keep their names when they are taken again, and browsers keep them for a week
   (`_headers`). The pages name them with a version, such as `?v=2`: raise a picture's version in
   every page when it changes, or returning visitors see the earlier one.

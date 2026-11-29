@@ -425,20 +425,21 @@ def sitting(mode, size, only, keep):
 PANE = (498, 1160)       # Settings' page, wide
 SHEET = (271, 1169)      # Settings' whole sheet, wide
 PANE_NARROW = (282, 656)  # and narrow
-COLUMN_NARROW = (56, 696)  # between the rails of the narrow window
+CHAT_NARROW = (100, 660)  # the conversation in the narrow window, without its rails and empty edges
 CUTS = [
     ("desktop-hero", "wide", "hero", None, {"": 1102, "-2x": 2204}),
     ("crop-diff", "wide", "diff-wide", (437, 36, 1384, 310), None),
     ("crop-approval", "wide", "approval", (456, 111, 1272, 760), None),
     ("crop-providers", "wide", "settings-providers", (PANE[0], 436, PANE[1], 774), None),
-    # The front page's feature cards.
+    # The front page's feature cards: each opens on the feature itself, without Settings' list
+    # of pages. The Models card pairs `crop-providers` with `card-models`, cut to the same size.
     ("card-diff", "wide", "diff-wide", (56, 0, 1384, 364), None),
-    ("card-approval", "wide", "approval", (346, 428, 1382, 754), None),
-    ("card-models", "wide", "settings-local-models-list", (SHEET[0], 150, SHEET[1], 436), None),
-    ("card-memory", "wide", "settings-memory", (SHEET[0], 250, SHEET[1], 563), None),
+    ("card-approval", "wide", "approval", (456, 540, 1272, 760), None),
+    ("card-models", "wide", "settings-local-models-list", (PANE[0], 246, PANE[1], 584), None),
+    ("card-memory", "wide", "settings-memory", (PANE[0], 252, PANE[1], 572), None),
     ("card-memory-narrow", "narrow", "settings-memory", (PANE_NARROW[0], 205, PANE_NARROW[1], 668), None),
-    ("crop-hero-narrow", "narrow", "chat", (COLUMN_NARROW[0], 36, COLUMN_NARROW[1], 936), None),
-    ("crop-approval-narrow", "narrow", "approval", (COLUMN_NARROW[0], 236, COLUMN_NARROW[1], 796), None),
+    ("crop-hero-narrow", "narrow", "chat", (CHAT_NARROW[0], 36, CHAT_NARROW[1], 936), None),
+    ("crop-approval-narrow", "narrow", "approval", (CHAT_NARROW[0], 536, CHAT_NARROW[1], 800), None),
     ("crop-diff-narrow", "narrow", "diff", (352, 36, 698, 690), None),
     ("crop-providers-narrow", "narrow", "settings-providers", (PANE_NARROW[0], 448, PANE_NARROW[1], 789), None),
 ]
