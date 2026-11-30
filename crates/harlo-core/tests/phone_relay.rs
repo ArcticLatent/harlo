@@ -170,6 +170,24 @@ impl TestPhone {
             }
         }
     }
+
+    /// Registers the phone for notifications, once Harlo can take it.
+    ///
+    /// A phone is answered before Harlo has reached its server, and until
+    /// then nothing can be registered: on a slow machine the first request
+    /// is refused, so it is repeated for as long as [`WAIT`].
+    async fn register(&mut self, request: Value) -> Value {
+        /// How long to leave Harlo between two tries.
+        const BETWEEN: Duration = Duration::from_millis(50);
+        let give_up = tokio::time::Instant::now() + WAIT;
+        loop {
+            let registered = self.call(request.clone()).await;
+            if registered["ok"] == true || tokio::time::Instant::now() >= give_up {
+                return registered;
+            }
+            tokio::time::sleep(BETWEEN).await;
+        }
+    }
 }
 
 /// Starts phone access for the sandbox's server, keeping its files in
@@ -305,7 +323,7 @@ async fn phones_reach_harlo_through_a_relay_and_get_notifications() {
 
     // The app allows notifications, then closes.
     let registered = p
-        .call(json!({ "op": "push", "token": "ABCDEF0123", "asks": true, "done": true }))
+        .register(json!({ "op": "push", "token": "ABCDEF0123", "asks": true, "done": true }))
         .await;
     assert_eq!(registered["ok"], true, "{registered}");
     drop(p);
@@ -474,18 +492,9 @@ async fn a_closed_app_is_told_when_a_plan_limit_is_used_up() {
         (&Identity::generate(), "BBBB02", false),
     ] {
         let mut p = pair_through(&phone.offer(), key).await;
-        // (A phone is answered before Harlo has reached its server, and
-        // until then nothing can be registered.)
-        let mut registered = Value::Null;
-        for _ in 0..200 {
-            registered = p
-                .call(json!({ "op": "push", "token": token, "limits": limits }))
-                .await;
-            if registered["ok"] == true {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        let registered = p
+            .register(json!({ "op": "push", "token": token, "limits": limits }))
+            .await;
         assert_eq!(registered["ok"], true, "{registered}");
     }
     wait_for("the phones gone", || async {
