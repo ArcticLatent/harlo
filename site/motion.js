@@ -19,7 +19,7 @@
         links.get(owner[e.target.id] ?? e.target.id)?.setAttribute("aria-current", "true");
       }
     }, { rootMargin: "-45% 0px -50% 0px" });
-    // (The first screen too, so it clears the mark.)
-    for (const part of document.querySelectorAll("main > .hero, #features, .feature[id], #iphone")) spy.observe(part);
+    // (The first screen and the last part too, so they clear the mark.)
+    for (const part of document.querySelectorAll("main > .hero, #features, .feature[id], #iphone, #get")) spy.observe(part);
   }
 }

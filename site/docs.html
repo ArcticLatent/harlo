@@ -30,7 +30,7 @@
       <a class="hide-small" href="/#models">Models</a>
       <a class="hide-small" href="/#iphone">iPhone</a>
       <a href="/docs" aria-current="page">Docs</a>
-      <a class="hide-small" href="/docs#plugins">Plugins</a>
+      <a class="hide-mid" href="/docs#plugins">Plugins</a>
     </nav>
     <div class="top-end">
       <a class="nav-cta" href="/download">Download</a>
@@ -50,21 +50,35 @@
 </div>
 
 <nav class="toc" id="contents" aria-label="On this page">
-  <p>On this page</p>
+  <label class="find" hidden><span class="vh">Find a topic on this page</span><input type="search" placeholder="Find a topic" autocomplete="off" spellcheck="false"></label>
+  <p class="none" hidden>Nothing by that name. Try another word.</p>
+  <p>Start</p>
   <ol>
     <li><a href="#start">Getting started</a></li>
     <li><a href="#window">The window</a></li>
+  </ol>
+  <p>Your work</p>
+  <ol>
     <li><a href="#sessions">Sessions and projects</a></li>
     <li><a href="#messages">Writing messages</a></li>
     <li><a href="#approvals">Approvals and permissions</a></li>
     <li><a href="#changes">Changes, Git and undo</a></li>
     <li><a href="#panels">Panels</a></li>
+  </ol>
+  <p>Agents and models</p>
+  <ol>
     <li><a href="#models">Models</a></li>
     <li><a href="#agents">Agents and what they can do</a></li>
     <li><a href="#extensions">MCP servers, skills and plugins</a></li>
     <li><a href="#schedules">Schedules</a></li>
+  </ol>
+  <p>Other devices</p>
+  <ol>
     <li><a href="#server">The server and other computers</a></li>
     <li><a href="#iphone">The iPhone app</a></li>
+  </ol>
+  <p>Reference</p>
+  <ol>
     <li><a href="#settings">Settings, page by page</a></li>
     <li><a href="#config">The config file</a></li>
     <li><a href="#shortcuts">Keyboard shortcuts</a></li>
@@ -102,14 +116,18 @@
 
 <figure class="frame">
   <figcaption>A session: the sidebar, the conversation, and the Changes panel</figcaption>
-  <picture class="only-dark">
-    <source media="(max-width: 620px)" srcset="/assets/crop-hero-narrow.webp?v=5" width="1120" height="1800">
-    <img src="/assets/desktop-hero.webp?v=4" width="1102" height="689" loading="lazy" alt="Harlo with a session open: the list of sessions at the left, the agent’s answer in the middle, and the files it changed at the right.">
-  </picture>
-  <picture class="only-light">
-    <source media="(max-width: 620px)" srcset="/assets/crop-hero-narrow-light.webp?v=5" width="1120" height="1800">
-    <img src="/assets/desktop-hero-light.webp?v=4" width="1102" height="689" loading="lazy" alt="Harlo with a session open: the list of sessions at the left, the agent’s answer in the middle, and the files it changed at the right.">
-  </picture>
+  <a class="only-dark zoom" href="/assets/desktop-hero-2x.webp?v=4" aria-label="Open this picture at full size">
+    <picture class="only-dark">
+      <source media="(max-width: 620px)" srcset="/assets/crop-hero-narrow.webp?v=5" width="1120" height="1800">
+      <img src="/assets/desktop-hero.webp?v=4" width="1102" height="689" loading="lazy" alt="Harlo with a session open: the list of sessions at the left, the agent’s answer in the middle, and the files it changed at the right.">
+    </picture>
+  </a>
+  <a class="only-light zoom" href="/assets/desktop-hero-light-2x.webp?v=4" aria-label="Open this picture at full size">
+    <picture class="only-light">
+      <source media="(max-width: 620px)" srcset="/assets/crop-hero-narrow-light.webp?v=5" width="1120" height="1800">
+      <img src="/assets/desktop-hero-light.webp?v=4" width="1102" height="689" loading="lazy" alt="Harlo with a session open: the list of sessions at the left, the agent’s answer in the middle, and the files it changed at the right.">
+    </picture>
+  </a>
 </figure>
 </section>
 
@@ -223,14 +241,18 @@
 
 <figure class="frame">
   <figcaption>An approval in the conversation</figcaption>
-  <picture class="only-dark">
-    <source media="(max-width: 620px)" srcset="/assets/crop-approval-narrow.webp?v=5" width="1120" height="528">
-    <img src="/assets/crop-approval.webp?v=4" width="1632" height="1298" loading="lazy" alt="A session where the agent edited one file and wrote another, each shown with its diff, and now asks to run npm test: Allow once, Always allow, Deny, or Deny with a reason.">
-  </picture>
-  <picture class="only-light">
-    <source media="(max-width: 620px)" srcset="/assets/crop-approval-narrow-light.webp?v=5" width="1120" height="528">
-    <img src="/assets/crop-approval-light.webp?v=4" width="1632" height="1298" loading="lazy" alt="A session where the agent edited one file and wrote another, each shown with its diff, and now asks to run npm test: Allow once, Always allow, Deny, or Deny with a reason.">
-  </picture>
+  <a class="only-dark zoom" href="/assets/crop-approval.webp?v=4" aria-label="Open this picture at full size">
+    <picture class="only-dark">
+      <source media="(max-width: 620px)" srcset="/assets/crop-approval-narrow.webp?v=5" width="1120" height="528">
+      <img src="/assets/crop-approval.webp?v=4" width="1632" height="1298" loading="lazy" alt="A session where the agent edited one file and wrote another, each shown with its diff, and now asks to run npm test: Allow once, Always allow, Deny, or Deny with a reason.">
+    </picture>
+  </a>
+  <a class="only-light zoom" href="/assets/crop-approval-light.webp?v=4" aria-label="Open this picture at full size">
+    <picture class="only-light">
+      <source media="(max-width: 620px)" srcset="/assets/crop-approval-narrow-light.webp?v=5" width="1120" height="528">
+      <img src="/assets/crop-approval-light.webp?v=4" width="1632" height="1298" loading="lazy" alt="A session where the agent edited one file and wrote another, each shown with its diff, and now asks to run npm test: Allow once, Always allow, Deny, or Deny with a reason.">
+    </picture>
+  </a>
 </figure>
 
 <h3 id="modes">Permission modes</h3>
@@ -272,14 +294,18 @@
 
 <figure class="frame">
   <figcaption>One file’s changed lines</figcaption>
-  <picture class="only-dark">
-    <source media="(max-width: 620px)" srcset="/assets/crop-diff-narrow.webp?v=4" width="692" height="1308">
-    <img src="/assets/crop-diff.webp?v=4" width="1894" height="548" loading="lazy" alt="The Changes panel with a TypeScript file’s diff: two lines removed, eight added, and nothing else of the file.">
-  </picture>
-  <picture class="only-light">
-    <source media="(max-width: 620px)" srcset="/assets/crop-diff-narrow-light.webp?v=4" width="692" height="1308">
-    <img src="/assets/crop-diff-light.webp?v=4" width="1894" height="548" loading="lazy" alt="The Changes panel with a TypeScript file’s diff: two lines removed, eight added, and nothing else of the file.">
-  </picture>
+  <a class="only-dark zoom" href="/assets/crop-diff.webp?v=4" aria-label="Open this picture at full size">
+    <picture class="only-dark">
+      <source media="(max-width: 620px)" srcset="/assets/crop-diff-narrow.webp?v=4" width="692" height="1308">
+      <img src="/assets/crop-diff.webp?v=4" width="1894" height="548" loading="lazy" alt="The Changes panel with a TypeScript file’s diff: two lines removed, eight added, and nothing else of the file.">
+    </picture>
+  </a>
+  <a class="only-light zoom" href="/assets/crop-diff-light.webp?v=4" aria-label="Open this picture at full size">
+    <picture class="only-light">
+      <source media="(max-width: 620px)" srcset="/assets/crop-diff-narrow-light.webp?v=4" width="692" height="1308">
+      <img src="/assets/crop-diff-light.webp?v=4" width="1894" height="548" loading="lazy" alt="The Changes panel with a TypeScript file’s diff: two lines removed, eight added, and nothing else of the file.">
+    </picture>
+  </a>
 </figure>
 
 <h3 id="line-comments">Commenting on lines</h3>
@@ -336,14 +362,18 @@
 
 <figure class="frame">
   <figcaption>Settings → Providers</figcaption>
-  <picture class="only-dark">
-    <source media="(max-width: 620px)" srcset="/assets/crop-providers-narrow.webp?v=4" width="748" height="682">
-    <img src="/assets/crop-providers.webp?v=5" width="1324" height="700" loading="lazy" alt="Harlo’s Providers settings: OpenAI, Anthropic, OpenCode Go, OpenRouter, Google and xAI, each with a Connect button.">
-  </picture>
-  <picture class="only-light">
-    <source media="(max-width: 620px)" srcset="/assets/crop-providers-narrow-light.webp?v=4" width="748" height="682">
-    <img src="/assets/crop-providers-light.webp?v=5" width="1324" height="700" loading="lazy" alt="Harlo’s Providers settings: OpenAI, Anthropic, OpenCode Go, OpenRouter, Google and xAI, each with a Connect button.">
-  </picture>
+  <a class="only-dark zoom" href="/assets/crop-providers.webp?v=5" aria-label="Open this picture at full size">
+    <picture class="only-dark">
+      <source media="(max-width: 620px)" srcset="/assets/crop-providers-narrow.webp?v=4" width="748" height="682">
+      <img src="/assets/crop-providers.webp?v=5" width="1324" height="700" loading="lazy" alt="Harlo’s Providers settings: OpenAI, Anthropic, OpenCode Go, OpenRouter, Google and xAI, each with a Connect button.">
+    </picture>
+  </a>
+  <a class="only-light zoom" href="/assets/crop-providers-light.webp?v=5" aria-label="Open this picture at full size">
+    <picture class="only-light">
+      <source media="(max-width: 620px)" srcset="/assets/crop-providers-narrow-light.webp?v=4" width="748" height="682">
+      <img src="/assets/crop-providers-light.webp?v=5" width="1324" height="700" loading="lazy" alt="Harlo’s Providers settings: OpenAI, Anthropic, OpenCode Go, OpenRouter, Google and xAI, each with a Connect button.">
+    </picture>
+  </a>
 </figure>
 
 <h3 id="claude-plan">A Claude subscription</h3>

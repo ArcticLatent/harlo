@@ -24,7 +24,7 @@
       <a class="hide-small" href="/#models">Models</a>
       <a class="hide-small" href="/#iphone">iPhone</a>
       <a href="/docs">Docs</a>
-      <a class="hide-small" href="/docs#plugins">Plugins</a>
+      <a class="hide-mid" href="/docs#plugins">Plugins</a>
     </nav>
     <div class="top-end">
       <a class="nav-cta" href="/download" aria-current="page">Download</a>
@@ -51,31 +51,36 @@
       <p class="who">Ubuntu 22.04 or later, Debian 12 or later, Linux Mint, Pop!_OS, elementary OS</p>
       <a class="btn primary" data-file="deb" href="https://github.com/ArcticLatent/harlo/releases/latest">Download .deb</a>
       <p class="file" data-name="deb">harlo_<i>version</i>-1_amd64.deb</p>
-      <pre><code>sudo apt install ./harlo_*_amd64.deb</code></pre>
+      <div class="cmds"><pre><code>cd ~/Downloads
+sudo apt install ./harlo_*_amd64.deb</code></pre></div>
     </div>
     <div class="system" data-kind="rpm">
       <h3>Fedora and openSUSE</h3>
       <p class="who">Fedora 36 or later, openSUSE Tumbleweed, Nobara</p>
       <a class="btn primary" data-file="rpm" href="https://github.com/ArcticLatent/harlo/releases/latest">Download .rpm</a>
       <p class="file" data-name="rpm">harlo-<i>version</i>-1.x86_64.rpm</p>
-      <pre><code>sudo dnf install ./harlo-*.rpm
-# openSUSE:
-sudo zypper install ./harlo-*.rpm</code></pre>
+      <div class="cmds"><pre><code>cd ~/Downloads
+sudo dnf install ./harlo-*.rpm</code></pre>
+      <p class="or">On openSUSE:</p>
+      <pre><code>cd ~/Downloads
+sudo zypper install ./harlo-*.rpm</code></pre></div>
     </div>
     <div class="system" data-kind="arch">
       <h3>Arch Linux</h3>
       <p class="who">Arch, Manjaro, EndeavourOS, CachyOS, Garuda</p>
       <a class="btn primary" data-file="arch" href="https://github.com/ArcticLatent/harlo/releases/latest">Download package</a>
       <p class="file" data-name="arch">harlo-<i>version</i>-1-x86_64.pkg.tar.zst</p>
-      <pre><code>sudo pacman -U ./harlo-*.pkg.tar.zst</code></pre>
+      <div class="cmds"><pre><code>cd ~/Downloads
+sudo pacman -U ./harlo-*.pkg.tar.zst</code></pre></div>
     </div>
     <div class="system" data-kind="appimage">
       <h3>Any other Linux <span class="badge">AppImage</span></h3>
       <p class="who">One file that runs on most distributions, nothing to install</p>
       <a class="btn primary" data-file="appimage" href="https://github.com/ArcticLatent/harlo/releases/latest">Download AppImage</a>
       <p class="file" data-name="appimage">harlo-<i>version</i>-x86_64.AppImage</p>
-      <pre><code>chmod +x harlo-*.AppImage
-./harlo-*.AppImage</code></pre>
+      <div class="cmds"><pre><code>cd ~/Downloads
+chmod +x harlo-*.AppImage
+./harlo-*.AppImage</code></pre></div>
     </div>
   </div>
 

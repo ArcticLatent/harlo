@@ -24,7 +24,7 @@
       <a class="hide-small" href="/#models">Models</a>
       <a class="hide-small" href="/#iphone">iPhone</a>
       <a href="/docs">Docs</a>
-      <a class="hide-small" href="/docs#plugins">Plugins</a>
+      <a class="hide-mid" href="/docs#plugins">Plugins</a>
     </nav>
     <div class="top-end">
       <a class="nav-cta" href="/download">Download</a>
@@ -36,25 +36,36 @@
 <main class="page" id="main">
 <div class="wrap narrow">
 <h1>Support</h1>
-<p class="muted">Harlo and its iPhone app</p>
+<p class="muted">Harlo on your computer, and its iPhone app</p>
 
 <p>Harlo runs coding agents on your own computer, with the models you choose. The iPhone app lets you follow your sessions, answer their questions and approve their actions from your phone.</p>
 
-<div class="callout"><strong>The iPhone app is coming soon.</strong> It is in review for the App Store and can’t be installed yet; what this page says about it holds once it’s there.</div>
-
 <div class="callout">
-  <strong>Questions, problems, ideas:</strong> email <a href="mailto:hello@harlo.run">hello@harlo.run</a>. Say what you tried, what happened, and your iPhone's iOS version; a screenshot helps.
+  <strong>Questions, problems, ideas:</strong> email <a href="mailto:hello@harlo.run">hello@harlo.run</a>. Say what you tried and what happened, which Linux you run and which model the session used; for the iPhone app, your iPhone's iOS version. A screenshot helps.
 </div>
 
-<h2>Getting started</h2>
+<h2>Harlo on your computer</h2>
+
+<h3>Getting started</h3>
+<p><a href="/download">Install Harlo</a> on your computer (Linux) and start it. On its first start, the setup guide takes you through the server, your models, Git and the theme. The <a href="/docs">documentation</a> goes through every part of the app.</p>
+
+<h3>Updating Harlo</h3>
+<p>At startup and every six hours, Harlo looks for a new version and offers it in a notice (Settings → General → Check for updates turns this off). It updates with your system's package manager (it asks for your password), or replaces the AppImage, then offers to restart.</p>
+
+<h3>Something's wrong</h3>
+<p>Report it on <a href="https://github.com/ArcticLatent/harlo/issues">GitHub</a>, from Harlo's Settings → About → <em>Report a problem</em>, or email me. Say which Linux you run and which model the session used.</p>
+
+<h2>The iPhone app</h2>
+
+<div class="callout"><strong>The iPhone app is coming soon.</strong> It is in review for the App Store and can’t be installed yet; what this part says holds once it’s there.</div>
+
+<h3>Pairing</h3>
 <ol>
   <li><a href="/download">Install Harlo</a> on your computer (Linux) and start it.</li>
   <li>In Harlo, click the phone button at the bottom of the left rail (Settings → Phone), turn on <em>Phone access</em>, and click <em>Show a code</em>. It shows a QR code.</li>
   <li>Open the iPhone app and scan the code. The app is now paired with that computer.</li>
 </ol>
 <p>Without a computer, <em>Try the demo</em> on the app's first screen shows sample sessions. It connects to nothing.</p>
-
-<h2>Common questions</h2>
 
 <h3>The app can't reach my computer</h3>
 <ul>
@@ -82,12 +93,6 @@
 
 <h3>Unpairing</h3>
 <p>In the app: Settings → Forget Harlo. In Harlo on the computer: Settings → Phone → Paired phones, then <em>Remove</em>.</p>
-
-<h3>Updating Harlo</h3>
-<p>At startup and every six hours, Harlo looks for a new version and offers it in a notice (Settings → General → Check for updates turns this off). It updates with your system's package manager (it asks for your password), or replaces the AppImage, then offers to restart.</p>
-
-<h3>Something's wrong on the computer</h3>
-<p>Report it on <a href="https://github.com/ArcticLatent/harlo/issues">GitHub</a>, or email me. Say which Linux you run and which model the session used.</p>
 
 <h2>Privacy</h2>
 <p>Harlo has no accounts and collects nothing about you; what passes between the app and your computer is end-to-end encrypted. See the <a href="/privacy">privacy policy</a>.</p>

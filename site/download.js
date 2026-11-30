@@ -25,7 +25,37 @@
   }
   // A distribution in the user agent (some browsers say).
   const distro = /Ubuntu|Debian|Mint/i.test(ua) ? "deb" : /Fedora|SUSE|Red Hat/i.test(ua) ? "rpm" : /Arch|Manjaro/i.test(ua) ? "arch" : "";
-  if (linux && distro) document.querySelector(`.system[data-kind="${distro}"]`).setAttribute("data-picked", "");
+  // The system picked here before wins; a download picks its system and is remembered.
+  const systems = [...document.querySelectorAll(".system")];
+  const mark = (kind) => { for (const s of systems) s.toggleAttribute("data-picked", s.dataset.kind === kind); };
+  let saved = "";
+  try { saved = localStorage.getItem("system") || ""; } catch {}
+  const known = systems.some((s) => s.dataset.kind === saved);
+  if (known || (linux && distro)) mark(known ? saved : distro);
+  for (const s of systems) {
+    s.querySelector(".btn").addEventListener("click", () => {
+      mark(s.dataset.kind);
+      try { localStorage.setItem("system", s.dataset.kind); } catch {}
+    });
+  }
+
+  // Each command has a button that copies it.
+  if (navigator.clipboard) {
+    for (const pre of document.querySelectorAll(".system pre")) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "copy";
+      button.textContent = "Copy";
+      button.setAttribute("aria-live", "polite");
+      button.addEventListener("click", () => {
+        navigator.clipboard.writeText(pre.querySelector("code").textContent).then(() => {
+          button.textContent = "Copied";
+          setTimeout(() => { button.textContent = "Copy"; }, 1600);
+        }).catch(() => {});
+      });
+      pre.appendChild(button);
+    }
+  }
 
   fetch("https://api.github.com/repos/ArcticLatent/harlo/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
     .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))

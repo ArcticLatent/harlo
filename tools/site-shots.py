@@ -371,8 +371,23 @@ def scene_memory(s):
     leave_settings(h)
 
 
+def scene_servers(s):
+    """The menu at the top of the sidebar, open on this computer's server and
+    the two others Harlo follows."""
+    h = s.h
+    open_session(h, "Fix the login redirect loop")
+    h.click("Location: Local")
+    h.wait("gpu-box", role=None, timeout=10)
+    s.cap("servers")
+    h.key("Escape")
+    h.settle(0.5)
+    if s.narrow and sidebar_shown(h):
+        h.click("Toggle sidebar")
+        h.settle(0.6)
+
+
 SCENES = [("sessions", scene_sessions), ("hero", scene_hero), ("diff", scene_diff), ("settings", scene_settings),
-          ("memory", scene_memory)]
+          ("memory", scene_memory), ("servers", scene_servers)]
 
 
 def sitting(mode, size, only, keep):
@@ -380,7 +395,9 @@ def sitting(mode, size, only, keep):
     os.makedirs(shots, exist_ok=True)
     window = SIZES[size]
     physical = (window[0] * SCALE, window[1] * SCALE)
-    preferences = {"appearance": mode}
+    # Two other computers are followed, so the sidebar's menu has them. (Their
+    # addresses are documentation ones; nothing is contacted until one is chosen.)
+    preferences = {"appearance": mode, "computers": ["gpu-box", "buildbox"]}
     # A check of another text size: HARLO_SHOTS_TEXT=larger, with HARLO_SHOTS_OUT
     # naming another folder so the site's pictures stay as they are.
     if os.environ.get("HARLO_SHOTS_TEXT"):
@@ -434,11 +451,11 @@ CUTS = [
     # The front page's feature cards: each opens on the feature itself, without Settings' list
     # of pages. The Models card pairs `crop-providers` with `card-models`, cut to the same size.
     ("card-diff", "wide", "diff-wide", (56, 0, 1384, 364), None),
-    ("card-approval", "wide", "approval", (456, 540, 1272, 760), None),
     ("card-models", "wide", "settings-local-models-list", (PANE[0], 244, PANE[1], 594), None),
-    ("card-sessions", "wide", "hero", (56, 52, 344, 488), None),
-    ("card-server", "wide", "settings-server", (PANE[0], 126, PANE[1], 504), None),
-    ("card-server-narrow", "narrow", "settings-server", (PANE_NARROW[0], 142, PANE_NARROW[1], 556), None),
+    # The sidebar's top with its menu open on the servers Harlo follows.
+    ("card-servers", "wide", "servers", (56, 52, 344, 446), None),
+    # The whole approval card from the narrow window, for the text's column in its feature card.
+    ("card-approval-col", "narrow", "approval", (106, 565, 654, 794), None),
     # On a phone, the approval alone: the question, the command and the answers.
     ("card-approval-narrow", "narrow", "approval", (114, 573, 496, 722), None),
     ("card-memory", "wide", "settings-memory", (PANE[0], 252, PANE[1], 572), None),
