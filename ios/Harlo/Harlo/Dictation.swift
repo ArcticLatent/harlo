@@ -49,8 +49,8 @@ final class Dictation {
         state = .starting
         // Asked once each: speech recognition, then the microphone.
         let speech = await withCheckedContinuation { c in SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) } }
-        guard speech == .authorized else { return fail("Allow Speech Recognition for harlo in the iPhone's Settings to dictate.") }
-        guard await AVAudioApplication.requestRecordPermission() else { return fail("Allow the Microphone for harlo in the iPhone's Settings to dictate.") }
+        guard speech == .authorized else { return fail("Allow Speech Recognition for Harlo in the iPhone's Settings to dictate.") }
+        guard await AVAudioApplication.requestRecordPermission() else { return fail("Allow the Microphone for Harlo in the iPhone's Settings to dictate.") }
         let code = Self.language
         let locale = code.isEmpty ? Locale.current : Locale(identifier: code)
         guard let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(), recognizer.isAvailable else {

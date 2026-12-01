@@ -15,7 +15,7 @@ struct SessionsWidget: Widget {
                 .widgetURL(entry.snapshot.items.first.map { SessionsWidgetView.url($0.key) })
         }
         .configurationDisplayName("Sessions")
-        .description("Your harlo sessions: running, waiting for you, done.")
+        .description("Your Harlo sessions: running, waiting for you, done.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }

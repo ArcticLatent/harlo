@@ -62,7 +62,7 @@ struct SessionContent: View {
                             .foregroundStyle(Color(p.warning))
                     }
                     if session.earlier > 0 {
-                        Label(session.earlier == 1 ? "1 earlier message is in harlo on your computer" : "\(session.earlier) earlier messages are in harlo on your computer",
+                        Label(session.earlier == 1 ? "1 earlier message is in Harlo on your computer" : "\(session.earlier) earlier messages are in Harlo on your computer",
                               systemImage: "clock.arrow.circlepath")
                             .font(.footnote)
                             .foregroundStyle(Color(p.muted))

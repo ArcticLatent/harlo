@@ -185,7 +185,7 @@ struct DashboardView: View {
                 ContentUnavailableView {
                     Label("No sessions yet", systemImage: "bubble.left.and.bubble.right")
                 } description: {
-                    Text("Start one here, or in harlo on your computer.")
+                    Text("Start one here, or in Harlo on your computer.")
                 } actions: {
                     Button("New session") { tab = .newSession }
                         .buttonStyle(.borderedProminent)

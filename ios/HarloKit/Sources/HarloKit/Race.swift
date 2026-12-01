@@ -10,7 +10,7 @@ enum Race {
     static func first(_ items: [URL], headStart: Double,
                       _ attempt: @escaping @Sendable (URL) async throws -> (HarloClient, Ready)) async throws -> (HarloClient, Ready)
     {
-        guard !items.isEmpty else { throw HarloError.closed("harlo has no address to try.") }
+        guard !items.isEmpty else { throw HarloError.closed("Harlo has no address to try.") }
         let box = Box(count: items.count)
         return try await withCheckedThrowingContinuation { cont in
             box.set(cont)

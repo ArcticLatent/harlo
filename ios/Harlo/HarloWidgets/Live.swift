@@ -68,7 +68,7 @@ enum Live {
     /// What it's doing: opened with this phone's keys (harlo seals it).
     static func words(_ s: SessionActivityAttributes.ContentState, stale: Bool = false) -> String {
         // Still at work, but harlo hasn't said anything for a while.
-        if stale && (s.phase == "working" || s.phase == "input") { return "No news from harlo: is the computer asleep?" }
+        if stale && (s.phase == "working" || s.phase == "input") { return "No news from Harlo: is the computer asleep?" }
         let now = s.now ?? LiveDetail.open(s.sealed, store: KeychainStore(accessGroup: keychainGroup))?.now ?? ""
         switch s.phase {
         case "input": return now.isEmpty ? "Waiting for you" : now

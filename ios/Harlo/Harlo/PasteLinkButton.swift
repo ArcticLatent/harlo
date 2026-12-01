@@ -9,7 +9,7 @@ struct PasteLinkButton: View {
     var body: some View {
         Button("Paste a pairing link") {
             guard let text = UIPasteboard.general.string, !text.isEmpty else {
-                model.alert = "Copy harlo's pairing link first (the link under the QR code)."
+                model.alert = "Copy Harlo's pairing link first (the link under the QR code)."
                 return
             }
             Task { await model.pair(text) }

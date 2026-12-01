@@ -7,11 +7,11 @@ public enum ToolName {
     /// harlo's own tools (Claude's `mcp__harlo__x`, others' `harlo_x`,
     /// Harlo's own `x`): what they do.
     static let harlo: [String: String] = [
-        "read_session": "harlo: read a session",
-        "list_sessions": "harlo: list sessions",
-        "request_approval": "harlo: ask you to approve",
-        "report_done": "harlo: report back",
-        "ask_parent": "harlo: ask the session that started it",
+        "read_session": "Harlo: read a session",
+        "list_sessions": "Harlo: list sessions",
+        "request_approval": "Harlo: ask you to approve",
+        "report_done": "Harlo: report back",
+        "ask_parent": "Harlo: ask the session that started it",
     ]
 
     /// A tool's name without harlo's prefix (`mcp__harlo__x`, `harlo_x`;

@@ -31,7 +31,7 @@ struct ScanSheet: View {
                     ContentUnavailableView {
                         Label("No camera access", systemImage: "camera.fill")
                     } description: {
-                        Text("Allow harlo to use the camera in Settings to scan the QR code, or paste the pairing link instead.")
+                        Text("Allow Harlo to use the camera in Settings to scan the QR code, or paste the pairing link instead.")
                     } actions: {
                         Button("Open Settings") {
                             if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
@@ -39,7 +39,7 @@ struct ScanSheet: View {
                     }
                 }
             }
-            .navigationTitle("Scan harlo's QR code")
+            .navigationTitle("Scan Harlo's QR code")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

@@ -59,7 +59,7 @@ struct ActionLogView: View {
                         }
                     }
                 } else if !loading {
-                    Text(log == nil ? "harlo couldn't read this session's actions." : "Nothing yet: commands the agent runs and files it reads or changes show here.")
+                    Text(log == nil ? "Harlo couldn't read this session's actions." : "Nothing yet: commands the agent runs and files it reads or changes show here.")
                         .foregroundStyle(Color(p.muted))
                         .listRowBackground(Color.clear)
                 }

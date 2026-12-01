@@ -52,7 +52,7 @@ struct PicturePage: View {
                 image = ui
                 loaded(ui)
             } else {
-                why = r.why.isEmpty ? "harlo couldn't read that picture." : r.why
+                why = r.why.isEmpty ? "Harlo couldn't read that picture." : r.why
             }
         }
     }

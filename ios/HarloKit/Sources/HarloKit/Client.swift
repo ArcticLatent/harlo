@@ -133,10 +133,10 @@ public actor HarloClient {
                          activities: reply["activities"].bool)
         case "denied":
             task.cancel(with: .normalClosure, reason: nil)
-            throw HarloError.denied(reply["reason"].string ?? "harlo refused this phone.")
+            throw HarloError.denied(reply["reason"].string ?? "Harlo refused this phone.")
         default:
             task.cancel(with: .protocolError, reason: nil)
-            throw HarloError.badFrame("harlo answered something unexpected")
+            throw HarloError.badFrame("Harlo answered something unexpected")
         }
     }
 
@@ -155,10 +155,10 @@ public actor HarloClient {
 
     private static func explain(_ error: Error, closeCode: Int) -> String {
         // The relay's "harlo isn't here".
-        if closeCode == 4404 { return "harlo isn't connected to the relay right now." }
+        if closeCode == 4404 { return "Harlo isn't connected to the relay right now." }
         if let e = error as? HarloError { return e.description }
         // Closed by the timer (or nothing there to answer).
-        if (error as NSError).code == NSURLErrorCancelled { return "harlo didn't answer." }
+        if (error as NSError).code == NSURLErrorCancelled { return "Harlo didn't answer." }
         return (error as NSError).localizedDescription
     }
 
@@ -320,7 +320,7 @@ public actor HarloClient {
     /// folder: a thumbnail, or fitted to a phone's screen.
     public func picture(_ path: String, of key: String, thumb: Bool) async throws -> Picture {
         let r = try check(await call("picture", ["key": .string(key), "path": .string(path), "size": .string(thumb ? "thumb" : "screen")]))
-        guard let data = Data(base64Encoded: r["data"].text), !data.isEmpty else { throw HarloError.closed("harlo sent no picture.") }
+        guard let data = Data(base64Encoded: r["data"].text), !data.isEmpty else { throw HarloError.closed("Harlo sent no picture.") }
         return Picture(data: data, type: r["type"].text, width: r["width"].double ?? 0, height: r["height"].double ?? 0)
     }
 
@@ -436,7 +436,7 @@ public actor HarloClient {
     public func answer(_ key: String, requestId: String, answer: JSON) async throws {
         let r = try await call("answer", ["key": .string(key), "requestId": .string(requestId), "answer": answer])
         if let e = r["error"].string { throw HarloError.closed(e) }
-        guard r["ok"].bool == true else { throw HarloError.badFrame("harlo didn't acknowledge the answer") }
+        guard r["ok"].bool == true else { throw HarloError.badFrame("Harlo didn't acknowledge the answer") }
     }
 
     /// Whether harlo still answers within `timeout` seconds (after the
@@ -512,7 +512,7 @@ public actor HarloClient {
             Recorder.shared?.write(["ev": msg])
             continuation.yield(ev)
             if ev == .revoked {
-                finish("This phone was removed in harlo.")
+                finish("This phone was removed in Harlo.")
                 task.cancel(with: .normalClosure, reason: nil)
                 return false
             }

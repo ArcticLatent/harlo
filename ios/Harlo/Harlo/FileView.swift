@@ -122,7 +122,7 @@ struct FileView: View {
                             .id(i + 1)
                         }
                         if f.cut {
-                            Text("The first \(f.lines.count) of \(f.total) lines; the rest is in harlo on your computer.")
+                            Text("The first \(f.lines.count) of \(f.total) lines; the rest is in Harlo on your computer.")
                                 .font(.footnote)
                                 .foregroundStyle(Color(p.muted))
                                 .padding(12)

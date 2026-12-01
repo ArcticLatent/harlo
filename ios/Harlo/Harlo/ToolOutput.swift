@@ -90,7 +90,7 @@ struct ToolOutput: View {
             }
             if whole, let code = row.code, code.more {
                 let left = code.total - code.lines.count
-                Text(left > 0 ? "\(left) more \(left == 1 ? "line" : "lines") in harlo on your computer" : "The rest is in harlo on your computer")
+                Text(left > 0 ? "\(left) more \(left == 1 ? "line" : "lines") in Harlo on your computer" : "The rest is in Harlo on your computer")
                     .scaledFont(12.5)
                     .foregroundStyle(Color(p.muted))
                     .padding(.horizontal, 12)

@@ -610,7 +610,7 @@ public final class HarloModel {
             sessions = s
         case .revoked:
             forgetHost()
-            alert = "This phone was removed in harlo. Pair it again to use it."
+            alert = "This phone was removed in Harlo. Pair it again to use it."
         case .limits(let l):
             limits = l
             if let s = session { Task { await refreshLimit(s) } }
@@ -691,7 +691,7 @@ public final class HarloModel {
     public func answer(fromNotification content: PushContent, allow: Bool) async -> Bool {
         guard let req = content.request else { return false }
         guard await waitConnected() else {
-            alert = "Couldn't reach harlo to answer."
+            alert = "Couldn't reach Harlo to answer."
             if !active { suspend() }
             return false
         }
@@ -712,7 +712,7 @@ public final class HarloModel {
             return false
         }
         guard let endpoint = offer.endpoint else {
-            alert = "That code has no address to reach harlo at. Scan the QR code in harlo's Pair a device."
+            alert = "That code has no address to reach Harlo at. Scan the QR code in Harlo's Settings → Phone."
             return false
         }
         pairing = true
@@ -754,7 +754,7 @@ public final class HarloModel {
             } catch HarloError.offline(let why) {
                 guard Date.now < end else {
                     throw HarloError.offline(endpoint.scheme == "ws"
-                        ? "\(why) If you turned off Local Network for harlo, turn it on in Settings › Privacy & Security › Local Network."
+                        ? "\(why) If you turned off Local Network for Harlo, turn it on in Settings › Privacy & Security › Local Network."
                         : why)
                 }
                 try? await Task.sleep(for: .seconds(1))
@@ -850,7 +850,7 @@ public final class HarloModel {
         guard !t.isEmpty || !photos.isEmpty else { return false }
         if demo { return demoSend(t) }
         guard let s = session, let c = client, !s.liveKey.isEmpty else {
-            alert = "Not connected to harlo."
+            alert = "Not connected to Harlo."
             return false
         }
         do {
@@ -876,7 +876,7 @@ public final class HarloModel {
         // (The demo's answers are its own; the rest does nothing.)
         if demo { return nil }
         guard let c = client else {
-            alert = "Not connected to harlo."
+            alert = "Not connected to Harlo."
             return nil
         }
         let key = session?.liveKey ?? ""
@@ -919,9 +919,9 @@ public final class HarloModel {
     public func picture(_ path: String, thumb: Bool) async -> (picture: Picture?, why: String) {
         let id = (thumb ? "thumb|" : "screen|") + path
         if let p = pictures[id] { return (p, "") }
-        if demo || samples != nil { return (nil, "harlo shows pictures from your computer.") }
-        guard showsPictures else { return (nil, "The harlo on your computer is older than pictures on the phone. Update or restart it to see them here.") }
-        guard let c = client, let key = session?.liveKey, !key.isEmpty else { return (nil, "Not connected to harlo.") }
+        if demo || samples != nil { return (nil, "Harlo shows pictures from your computer.") }
+        guard showsPictures else { return (nil, "The Harlo on your computer is older than pictures on the phone. Update or restart it to see them here.") }
+        guard let c = client, let key = session?.liveKey, !key.isEmpty else { return (nil, "Not connected to Harlo.") }
         if let t = pictureLoads[id] { return await t.value }
         let t = Task { () -> (Picture?, String) in
             do { return (try await c.picture(path, of: key, thumb: thumb), "") } catch { return (nil, Self.describe(error)) }
@@ -1265,7 +1265,7 @@ public final class HarloModel {
     @discardableResult
     public func answer(_ req: UIRequest, _ answer: JSON) async -> Bool {
         guard let s = session else {
-            alert = "Not connected to harlo."
+            alert = "Not connected to Harlo."
             return false
         }
         return await self.answer(req, answer, in: s.key)

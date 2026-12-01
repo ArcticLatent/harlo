@@ -87,7 +87,7 @@ struct SettingsView: View {
                 } header: {
                     Text("You")
                 } footer: {
-                    Text("Your name is only on this phone, for the greeting on New Session. Your avatar is harlo's too: picking one here changes it on your computer.")
+                    Text("Your name is only on this phone, for the greeting on New Session. Your avatar is Harlo's too: picking one here changes it on your computer.")
                 }
                 Section {
                     Picker("Language", selection: $dictationLanguage) {
@@ -107,7 +107,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Reviewing")
                 } footer: {
-                    Text("Undo: long-press the agent's reply (or tap ↶ next to View diff) to put the folder's files back as they were before it (harlo on your computer keeps the snapshots; its Settings → Git turns them off). Comments: tap a line of a file's changes to comment on it, then send them all to the agent. Wrapping fits code to the screen; off, long lines stay whole and scroll across (also the button on a file and its changes).")
+                    Text("Undo: long-press the agent's reply (or tap ↶ next to View diff) to put the folder's files back as they were before it (Harlo on your computer keeps the snapshots; its Settings → Git turns them off). Comments: tap a line of a file's changes to comment on it, then send them all to the agent. Wrapping fits code to the screen; off, long lines stay whole and scroll across (also the button on a file and its changes).")
                 }
                 if model.demo {
                     Section {
@@ -115,13 +115,13 @@ struct SettingsView: View {
                     } header: {
                         Text("Demo")
                     } footer: {
-                        Text("Sample sessions; nothing is connected or saved. Leaving it goes back to pairing with harlo on your computer.")
+                        Text("Sample sessions; nothing is connected or saved. Leaving it goes back to pairing with Harlo on your computer.")
                     }
                 } else if let host = model.host {
                     Section {
                         LabeledContent("Computer", value: host.name)
                         LabeledContent("Status", value: stateText)
-                        LabeledContent("harlo's key", value: fingerprint(host.key))
+                        LabeledContent("Harlo's key", value: fingerprint(host.key))
                             .font(Style.mono(13))
                         LabeledContent("Colours", value: (model.theme ?? .standard).family)
                     } header: {
@@ -141,7 +141,7 @@ struct SettingsView: View {
                     } header: {
                         Text("Addresses")
                     } footer: {
-                        Text("harlo is tried at each, the last one that worked first. To reach it away from home, scan its QR code again with Tailscale or the relay picked in Pair a device.")
+                        Text("Harlo is tried at each, the last one that worked first. To reach it away from home, scan its QR code again after turning on Reach Harlo from anywhere in its Settings → Phone.")
                     }
                 }
                 if model.host != nil && !model.demo {
@@ -151,11 +151,11 @@ struct SettingsView: View {
                     LabeledContent("This phone's key", value: model.fingerprint)
                         .font(Style.mono(13))
                 } footer: {
-                    Text("harlo lists this phone in Settings → Phone; removing it there unpairs it.")
+                    Text("Harlo lists this phone in Settings → Phone; removing it there unpairs it.")
                 }
                 if !model.demo {
                     Section {
-                        Button("Forget harlo", role: .destructive) { forgetting = true }
+                        Button("Forget Harlo", role: .destructive) { forgetting = true }
                     }
                 }
                 Section {
@@ -183,13 +183,13 @@ struct SettingsView: View {
                     }
                 }
             }
-            .confirmationDialog("Forget harlo on this phone?", isPresented: $forgetting, titleVisibility: .visible) {
+            .confirmationDialog("Forget Harlo on this phone?", isPresented: $forgetting, titleVisibility: .visible) {
                 Button("Forget", role: .destructive) {
                     model.forget()
                     if !inTab { dismiss() }
                 }
             } message: {
-                Text("You'll need to scan its QR code again. harlo keeps this phone in its Devices until you remove it there.")
+                Text("You'll need to scan its QR code again. Harlo keeps this phone in its Devices until you remove it there.")
             }
             .sheet(isPresented: $scanning) {
                 ScanSheet { code in
@@ -236,8 +236,8 @@ struct SettingsView: View {
             Text("Notifications")
         } footer: {
             Text(allowed == .denied
-                 ? "Notifications are off for harlo in iOS Settings."
-                 : "While the app is closed. Approvals have Allow and Deny on the notification. A session you send a message to shows on the lock screen and in the Dynamic Island while it works (Live Activities). They come from harlo on your computer through its relay; what they say is encrypted for this phone.")
+                 ? "Notifications are off for Harlo in iOS Settings."
+                 : "While the app is closed. Approvals have Allow and Deny on the notification. A session you send a message to shows on the lock screen and in the Dynamic Island while it works (Live Activities). They come from Harlo on your computer through its relay; what they say is encrypted for this phone.")
         }
     }
 }

@@ -85,7 +85,7 @@ struct BranchesView: View {
     var message: String {
         var parts: [String] = []
         if let n = branches?.changed, n > 0 {
-            parts.append((n == 1 ? "1 file has" : "\(n) files have") + " uncommitted changes. Stash them (bring them back later from harlo's Stashes), or take them along; git refuses that if they clash.")
+            parts.append((n == 1 ? "1 file has" : "\(n) files have") + " uncommitted changes. Stash them (bring them back later from Harlo's Stashes), or take them along; git refuses that if they clash.")
         }
         if busy { parts.append("The agent is working in this folder. Switching changes the files under it.") }
         return parts.joined(separator: "\n\n")

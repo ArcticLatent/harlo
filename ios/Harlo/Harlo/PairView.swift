@@ -13,7 +13,7 @@ struct PairView: View {
             Spacer()
             HarloLogo(height: 54, wordColor: Color(p.foreground))
                 .padding(.bottom, 6)
-            Text("In harlo on your computer, click the phone button at the bottom of the left rail (or Settings → Phone → Pair a device), then scan the QR code it shows.")
+            Text("In Harlo on your computer, open Settings → Phone, turn on Phone access and press Show a code, then scan the QR code it shows.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Color(p.muted))
                 .padding(.horizontal, 28)
@@ -39,7 +39,7 @@ struct PairView: View {
                 .accessibilityHint("Shows sample sessions; nothing connects to a computer")
             }
             Spacer()
-            Label("Everything between this phone and harlo is end-to-end encrypted.", systemImage: "lock")
+            Label("Everything between this phone and Harlo is end-to-end encrypted.", systemImage: "lock")
                 .font(.footnote)
                 .foregroundStyle(Color(p.muted))
                 .multilineTextAlignment(.center)

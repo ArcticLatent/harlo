@@ -24,16 +24,16 @@ extension HarloModel {
         let command: JSON = ["id": "r2", "method": "select", "title": "Allow tool: bash", "message": "bash: cargo test -p harlo-relay",
                              "options": ["Approve", "Deny"], "approval": true, "asked": .int((t - 480) * 1000)]
         m.sessions = [
-            s("live:1", "Fix the session list's scrolling", "harlo", "harlo", "busy", 20, pinned: true, model: "GPT-5", maker: "openai"),
-            s("live:2", "Add photos to the phone composer", "harlo", "harlo", "input", 300, branch: "phone-photos", requests: [approval], model: "Sonnet 5", maker: "anthropic"),
+            s("live:1", "Fix the session list's scrolling", "harlo", "harlo", "busy", 20, pinned: true, model: "GPT-6.2 Sol", maker: "openai"),
+            s("live:2", "Add photos to the phone composer", "harlo", "harlo", "input", 300, branch: "phone-photos", requests: [approval], model: "Opus 5.5", maker: "anthropic"),
             s("live:3", "Why does the relay drop idle phones?", "harlo", "harlo", "unread", 3600, model: "GLM 5.3", maker: "zai-coding-plan"),
             s("/s/4", "Release notes for 0.4", "harlo", "harlo", "", 86400 * 2, model: "Kimi K3.1 Pro", maker: "kimi-for-coding"),
             s("/s/5", "Tidy the README", "website", "harlo", "", 86400 * 5, model: "GLM 5.3", maker: "zai-coding-plan"),
-            s("/s/6", "Benchmark the markdown renderer", "", "harlo", "", 86400 * 12, host: "nas", model: "GPT-5", maker: "openai"),
-            s("/s/7", "Split the relay's config", "harlo", "harlo", "", 86400 * 3, branch: "relay-config", settled: "Merged", model: "Sonnet 5", maker: "anthropic"),
+            s("/s/6", "Benchmark the markdown renderer", "", "harlo", "", 86400 * 12, host: "nas", model: "GPT-6.2 Sol", maker: "openai"),
+            s("/s/7", "Split the relay's config", "harlo", "harlo", "", 86400 * 3, branch: "relay-config", settled: "Merged", model: "Opus 5.5", maker: "anthropic"),
         ]
         if busier {
-            m.sessions.insert(s("live:5", "Run the relay's tests", "harlo", "harlo", "input", 600, requests: [command], model: "Gemini 3 Pro", maker: "google"), at: 2)
+            m.sessions.insert(s("live:5", "Run the relay's tests", "harlo", "harlo", "input", 600, requests: [command], model: "Sonnet 5.5", maker: "anthropic"), at: 2)
         }
         m.limits = sampleLimits(now: now)
         return m
@@ -65,8 +65,8 @@ extension HarloModel {
         s.status = "busy"
         var info = SessionInfo()
         info.title = s.title
-        info.model = "GPT-5"
-        info.modelId = "openai/gpt-5"
+        info.model = "GPT-6.2 Sol"
+        info.modelId = "openai/gpt-6.2-sol"
         info.maker = "openai"
         info.thinking = "medium"
         info.contextTokens = 48_200
@@ -124,7 +124,7 @@ public struct Samples: Sendable {
         ["ts": 1_760_000_040_000, "kind": "command", "tool": "bash", "target": "cargo test -p harlo-core", "result": "1 failed", "error": true],
         ["ts": 1_760_000_090_000, "kind": "command", "tool": "bash", "target": "cargo test -p harlo-core", "result": "128 passed"],
     ]])
-    public var markdown = "# Fix the session list's scrolling\n\n*Harlo · GPT-5 · `~/Projects/harlo`*\n\n---\n\n## You\n\nThe session list jumps to the top when a session's status changes. Keep the scroll position.\n\n## Harlo\n\n- **read** `crates/harlo-core/src/sidebar.rs` → 214 lines\n- **edit** `crates/harlo-core/src/sidebar.rs` → +8 −2\n\nThe list is now updated in place, so it keeps its position.\n"
+    public var markdown = "# Fix the session list's scrolling\n\n*Harlo · GPT-6.2 Sol · `~/Projects/harlo`*\n\n---\n\n## You\n\nThe session list jumps to the top when a session's status changes. Keep the scroll position.\n\n## Harlo\n\n- **read** `crates/harlo-core/src/sidebar.rs` → 214 lines\n- **edit** `crates/harlo-core/src/sidebar.rs` → +8 −2\n\nThe list is now updated in place, so it keeps its position.\n"
     public var files: [String] = ["crates/harlo-core/src/sidebar.rs", "crates/harlo/ui/sidebar.slint", "crates/harlo-core/src/listdiff.rs", "README.md"]
     public var file = FileText(["path": "crates/harlo-core/src/sidebar.rs", "total": 4, "lines": [
         "<span class=\"s2\">pub</span> <span class=\"s2\">fn</span> <span class=\"s5\">build</span>(input: <span class=\"s8\">&amp;</span><span class=\"s7\">SidebarInput</span>) -&gt; <span class=\"s7\">Vec</span>&lt;<span class=\"s7\">SidebarRow</span>&gt; {",
@@ -144,13 +144,13 @@ public struct Samples: Sendable {
                                     "defaultAgent": "harlo",
                                     "machines": [["host": "nas", "connected": false]],
                                     "approvals": ["harlo": "write"],
-                                    "models": [["harness": "harlo", "model": "openai/gpt-5"], ["harness": "harlo", "model": "anthropic/claude-sonnet-4-5"]],
+                                    "models": [["harness": "harlo", "model": "openai/gpt-6.2-sol"], ["harness": "harlo", "model": "anthropic/claude-opus-5-5"]],
                                     "templates": [["id": "t1", "name": "Review a PR", "harness": "harlo", "approval": "always-ask", "text": "Review the open pull request: correctness first, then tests."],
-                                                  ["id": "t2", "name": "Fix the failing tests", "harness": "harlo", "model": "openai/gpt-5", "approval": "write", "text": "Run the tests and fix what fails."]]]),
-        models: [ModelChoice(["provider": "anthropic", "providerName": "Anthropic", "id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "reasoning": true]),
-                 ModelChoice(["provider": "anthropic", "providerName": "Anthropic", "id": "claude-haiku-4-5", "name": "Claude Haiku 4.5", "reasoning": true]),
-                 ModelChoice(["provider": "openai", "id": "gpt-5", "name": "GPT-5", "reasoning": true]),
-                 ModelChoice(["provider": "openai", "id": "gpt-5-mini", "name": "GPT-5 mini", "reasoning": false])],
+                                                  ["id": "t2", "name": "Fix the failing tests", "harness": "harlo", "model": "openai/gpt-6.2-sol", "approval": "write", "text": "Run the tests and fix what fails."]]]),
+        models: [ModelChoice(["provider": "anthropic", "providerName": "Anthropic", "id": "claude-opus-5-5", "name": "Claude Opus 5.5", "reasoning": true]),
+                 ModelChoice(["provider": "anthropic", "providerName": "Anthropic", "id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "reasoning": true]),
+                 ModelChoice(["provider": "openai", "id": "gpt-6.2-sol", "name": "GPT-6.2 Sol", "reasoning": true]),
+                 ModelChoice(["provider": "openai", "id": "gpt-6.2-astra", "name": "GPT-6.2 Astra", "reasoning": true])],
         changes: Changes(["branch": "main", "ahead": 1, "files": [
             ["path": "crates/harlo-core/src/sidebar.rs", "status": "M"],
             ["path": "crates/harlo/ui/sidebar.slint", "status": "M"],

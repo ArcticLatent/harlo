@@ -52,7 +52,7 @@ struct PictureGridCell: View {
         .task(id: path) {
             let r = await model.picture(path, thumb: true)
             image = r.picture.flatMap { UIImage(data: $0.data) }
-            why = image == nil ? (r.why.isEmpty ? "harlo couldn't read that picture." : r.why) : ""
+            why = image == nil ? (r.why.isEmpty ? "Harlo couldn't read that picture." : r.why) : ""
         }
     }
 }

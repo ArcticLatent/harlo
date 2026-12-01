@@ -92,7 +92,7 @@ struct NewSessionView: View {
                 }
                 .padding(.top, 72)
                 if choices == nil && !loading {
-                    Label("Connect to harlo to start a session.", systemImage: "wifi.exclamationmark")
+                    Label("Connect to Harlo to start a session.", systemImage: "wifi.exclamationmark")
                         .scaledFont(15)
                         .foregroundStyle(Color(p.warning))
                         .padding(.top, 24)

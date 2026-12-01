@@ -133,7 +133,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         return WidgetSnapshot(host: "archlinux", items: [
             Item(key: "s1", title: "Fix the session list", harness: "harlo", maker: "openai", status: "busy", modified: t - 30),
             Item(key: "s2", title: "Relay load test", harness: "harlo", maker: "anthropic", status: "busy", modified: t - 90),
-            Item(key: "s3", title: "Phone photos", harness: "harlo", maker: "google", status: "input", modified: t - 300),
+            Item(key: "s3", title: "Phone photos", harness: "harlo", maker: "anthropic", status: "input", modified: t - 300),
             Item(key: "s4", title: "Release notes", harness: "harlo", maker: "kimi-for-coding", status: "unread", modified: t - 1200),
             Item(key: "s5", title: "Tidy the README", harness: "harlo", maker: "zai-coding-plan", status: "", modified: t - 7200),
             Item(key: "s6", title: "Benchmark markdown", harness: "harlo", maker: "deepseek", status: "", modified: t - 86400),

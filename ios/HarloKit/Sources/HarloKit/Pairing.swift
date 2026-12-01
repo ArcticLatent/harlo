@@ -20,9 +20,9 @@ public struct PairingOffer: Equatable, Sendable {
 
     /// From the offer itself (base64url JSON, as `Offer::encode`).
     public init(encoded: String, page: URL? = nil) throws {
-        guard let data = try? Base64.decode(encoded), let v = try? JSON.parse(data) else { throw HarloError.badOffer("That isn't a harlo pairing code.") }
-        guard v["v"].int == 1 else { throw HarloError.badOffer("This pairing code is from a newer harlo. Update the app.") }
-        guard let key = v["k"].string, (try? Base64.decode(key))?.count == 32 else { throw HarloError.badOffer("That isn't a harlo pairing code.") }
+        guard let data = try? Base64.decode(encoded), let v = try? JSON.parse(data) else { throw HarloError.badOffer("That isn't a Harlo pairing code.") }
+        guard v["v"].int == 1 else { throw HarloError.badOffer("This pairing code is from a newer Harlo. Update the app.") }
+        guard let key = v["k"].string, (try? Base64.decode(key))?.count == 32 else { throw HarloError.badOffer("That isn't a Harlo pairing code.") }
         self.key = key
         code = v["c"].text
         name = v["n"].text
@@ -39,14 +39,14 @@ public struct PairingOffer: Equatable, Sendable {
            let fragment = url.fragment
         {
             let p = fragment.split(separator: "&").first { $0.hasPrefix("p=") }
-            guard let p else { throw HarloError.badOffer("That link isn't a harlo pairing link.") }
+            guard let p else { throw HarloError.badOffer("That link isn't a Harlo pairing link.") }
             var origin = URLComponents()
             origin.scheme = scheme
             origin.host = url.host
             origin.port = url.port
             try self.init(encoded: String(p.dropFirst(2)), page: origin.url)
         } else if s.contains("://") {
-            throw HarloError.badOffer("That link isn't a harlo pairing link.")
+            throw HarloError.badOffer("That link isn't a Harlo pairing link.")
         } else {
             try self.init(encoded: s)
         }

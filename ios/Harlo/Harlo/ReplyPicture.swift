@@ -64,7 +64,7 @@ struct ReplyPicture: View {
                 if let full = r.picture.flatMap({ UIImage(data: $0.data) }) {
                     image = full
                 } else if image == nil {
-                    why = r.why.isEmpty ? "harlo couldn't read that picture." : r.why
+                    why = r.why.isEmpty ? "Harlo couldn't read that picture." : r.why
                 }
             }
         } else {

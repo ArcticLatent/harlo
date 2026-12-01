@@ -14,11 +14,11 @@ struct DemoBanner: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("This is the demo")
                     .scaledFont(16, .semibold)
-                Text("Sample sessions, nothing connected. Install harlo on your computer and pair this phone to work with your own agents.")
+                Text("Sample sessions, nothing connected. Install Harlo on your computer and pair this phone to work with your own agents.")
                     .scaledFont(14)
                     .foregroundStyle(Color(p.muted))
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Pair with harlo") { model.endDemo() }
+                Button("Pair with Harlo") { model.endDemo() }
                     .scaledFont(15, .medium)
                     .padding(.top, 4)
             }

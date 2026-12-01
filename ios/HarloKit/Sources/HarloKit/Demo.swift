@@ -45,14 +45,14 @@ extension HarloModel {
             s = OpenSession(key: summary.key, title: summary.title, harness: summary.harness)
             s.liveKey = summary.key
             s.loading = false
-            s.model = "Claude Sonnet 4.5"
+            s.model = "Claude Opus 5.5"
             s.info.model = s.model
             s.info.thinking = "medium"
             s.modes = Modes(approval: "always-ask", approvals: ["always-ask", "write", "yolo"])
             let t = summary.modified * 1000
             s.rows = [
                 Row(key: summary.key + "-u", kind: "user", text: summary.title, time: t - 60_000),
-                Row(key: summary.key + "-a", kind: "markdown", html: "<p>This is a sample session in harlo's demo. With harlo running on your computer, your own sessions show here: what the agent is doing, its replies, and what it asks you.</p>",
+                Row(key: summary.key + "-a", kind: "markdown", html: "<p>This is a sample session in Harlo's demo. With Harlo running on your computer, your own sessions show here: what the agent is doing, its replies, and what it asks you.</p>",
                     state: "done", time: t - 50_000),
             ]
         }
@@ -73,7 +73,7 @@ extension HarloModel {
             try? await Task.sleep(for: .milliseconds(1200))
             guard let s else { return }
             s.rows.append(Row(key: "demo-a\(n)", kind: "markdown",
-                              html: "<p>In the demo, no agent runs. Paired with harlo on your computer, your message goes to the session's agent there, and its reply streams back here as it works.</p>",
+                              html: "<p>In the demo, no agent runs. Paired with Harlo on your computer, your message goes to the session's agent there, and its reply streams back here as it works.</p>",
                               state: "done", time: ms + 1200))
             s.status = ""
             self?.demoStatus(s.key, "")

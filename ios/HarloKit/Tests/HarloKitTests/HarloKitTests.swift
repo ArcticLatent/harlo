@@ -578,8 +578,8 @@ final class ModelPartsTests: XCTestCase {
         XCTAssertEqual(ToolName.words("AskUserQuestion", running: false), "Asked you")
         XCTAssertEqual(ToolName.words("web_search", running: false), "Searched the web")
         // harlo's, under either agent's name for them.
-        XCTAssertEqual(ToolName.words("mcp__harlo__read_session", running: false), "harlo: read a session")
-        XCTAssertEqual(ToolName.words("harlo_list_sessions", running: false), "harlo: list sessions")
+        XCTAssertEqual(ToolName.words("mcp__harlo__read_session", running: false), "Harlo: read a session")
+        XCTAssertEqual(ToolName.words("harlo_list_sessions", running: false), "Harlo: list sessions")
         XCTAssertEqual(ToolName.symbol("harlo_read_session"), "person.2")
         // An MCP server's.
         XCTAssertEqual(ToolName.words("mcp__context-mode__ctx_execute", running: false), "context-mode ctx execute")
