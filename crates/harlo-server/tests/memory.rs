@@ -34,6 +34,28 @@ async fn turn(client: &Client, session: &str, script: &str) {
     panic!("the turn never ended");
 }
 
+/// The system prompts subagents sent the scripted model, once there is
+/// one: a subagent works in the background, so its parent's turn can end
+/// before it has asked its model.
+async fn subagent_prompts(sandbox: &Sandbox) -> Vec<String> {
+    for _ in 0..400 {
+        let subagents: Vec<String> = support::turn_requests(sandbox.dir.path())
+            .into_iter()
+            .filter(|r| {
+                r["messages"]
+                    .to_string()
+                    .contains(harlo_engine::subagent::PREAMBLE)
+            })
+            .filter_map(|r| r["messages"][0]["content"].as_str().map(str::to_owned))
+            .collect();
+        if !subagents.is_empty() {
+            return subagents;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no subagent asked its model");
+}
+
 /// Sends `script`, allows once the one thing it asks about (which must be
 /// `action`), and waits until the session is idle again.
 async fn turn_allowing(client: &Client, session: &str, script: &str, action: &str) {
@@ -469,25 +491,7 @@ async fn a_new_session_is_told_the_projects_recent_sessions_when_asked_to() {
     .await;
     let parents = system_prompt_for(&sandbox, "tool subagent");
     assert!(parents.contains(&format!("({})", b.id)), "{parents}");
-    // A subagent works in the background: its parent's turn can end before
-    // it has asked its model.
-    let mut subagents: Vec<String> = Vec::new();
-    for _ in 0..400 {
-        subagents = support::turn_requests(sandbox.dir.path())
-            .into_iter()
-            .filter(|r| {
-                r["messages"]
-                    .to_string()
-                    .contains(harlo_engine::subagent::PREAMBLE)
-            })
-            .filter_map(|r| r["messages"][0]["content"].as_str().map(str::to_owned))
-            .collect();
-        if !subagents.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(!subagents.is_empty(), "the subagent asked its model");
+    let subagents = subagent_prompts(&sandbox).await;
     assert!(subagents.iter().all(|system| !system.contains(LIST)));
 }
 
@@ -1103,16 +1107,7 @@ async fn a_new_session_recalls_what_earlier_ones_said_of_its_task_when_asked_to(
         &format!("tool subagent {call} ;; say Parent done."),
     )
     .await;
-    let subagents: Vec<String> = support::turn_requests(sandbox.dir.path())
-        .into_iter()
-        .filter(|r| {
-            r["messages"]
-                .to_string()
-                .contains(harlo_engine::subagent::PREAMBLE)
-        })
-        .filter_map(|r| r["messages"][0]["content"].as_str().map(str::to_owned))
-        .collect();
-    assert!(!subagents.is_empty(), "the subagent asked its model");
+    let subagents = subagent_prompts(&sandbox).await;
     assert!(subagents.iter().all(|system| !system.contains(RECALL)));
 }
 
