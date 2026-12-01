@@ -1,0 +1,23 @@
+Harlo puts the coding agents running on your computer in your pocket. Start a session at your desk, then follow it, answer it and approve what it does from your iPhone.
+
+Harlo is the companion to Harlo for Linux, a desktop app whose own server runs your coding agents on your machine, with models from Anthropic, OpenAI, OpenRouter and others, your Claude or ChatGPT plan, or models on your own computer. Your code and your agents stay on your computer; the phone is your window into them.
+
+WHAT YOU CAN DO
+• See every session at a glance: which are running, which need you, which are done
+• Follow a session live: its replies, the commands it runs, the files it changes and the pictures it shows
+• Approve or deny a command, or answer an agent's question, from the app or right from a notification
+• Start a new session in any of your projects, with the agent, model and permissions you choose, or from a saved template
+• Send a message with photos, dictate it, queue it for later or steer the run with it
+• Ask a side question, run a shell command and follow subagents, goals and background commands
+• Review changed files and diffs, comment on lines and send the comments to the agent; browse files and switch branches
+• Undo a turn when the agent went the wrong way, or edit and resend a message
+• See how much of your plan's limits is used, on your computer and your other machines, and get told when one runs out
+• Get notified when a session needs you or finishes
+• Watch a running session on the Lock Screen and in the Dynamic Island with Live Activities
+• Keep an eye on your sessions and limits from home screen widgets
+• The app takes your desktop's theme and avatar
+
+PRIVATE BY DESIGN
+No account, no sign-up, no tracking. You pair the app with your computer by scanning a QR code. Everything between the app and your computer is end-to-end encrypted: on your Wi-Fi, or away from home through Harlo's relay, which can't read what it passes on.
+
+Requires Harlo on your computer (Linux), free from harlo.run. Want a look first? Tap "Try the demo" on the first screen.

@@ -1,0 +1,8 @@
+A new Harlo, rebuilt for Harlo 2 and its own agent server.
+
+• A new look: the desktop's theme and avatar, and your message laid out like the agent's reply
+• Plan limits for your computer and your other machines, with a widget and a notification when one runs out
+• Side questions, shell commands, subagents' sessions, goals and background commands
+• Photos and dictation in your messages; queue a message or steer the run with it
+• Files, branches, edit and resend, permission modes and pins
+• Live Activities that end when the run does
