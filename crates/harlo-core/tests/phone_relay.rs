@@ -253,6 +253,8 @@ async fn pair_through(offer: &harlo_core::phone::Offer, key: &Identity) -> TestP
     };
     let ready: Value = serde_json::from_str(&ready).expect("JSON");
     assert_eq!(ready["type"], "ready", "{ready}");
+    // On the relay, Harlo can follow a lock-screen activity, and says so.
+    assert_eq!(ready["activities"], true, "{ready}");
     let channel = key.channel(&key_bytes(&offer.key).expect("key"));
     TestPhone {
         socket,

@@ -175,8 +175,11 @@ pub(crate) async fn connection(mut link: Link, hub: Arc<Hub>) {
     lock(&hub.devices).touch(&device.id, now_secs());
     let id = random_id(12);
     let sealed = Sealed::new(hub.identity.channel(&key), id.clone());
+    // (`activities`: whether a lock-screen activity can be followed now.
+    // Its updates go through the relay, so without it the app starts none.)
     let ready = json!({ "type": "ready", "conn": id, "name": hub.name, "device": device.name,
-                        "endpoints": hub.endpoints(), "features": FEATURES });
+                        "endpoints": hub.endpoints(), "features": FEATURES,
+                        "activities": lock(&hub.push).is_some() });
     if !send_plain(&link, &ready).await {
         return;
     }

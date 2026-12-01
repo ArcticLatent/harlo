@@ -29,6 +29,8 @@ pub struct TestPhone {
     pub rows: Vec<Value>,
     /// Events that arrived while waiting for something else.
     seen: Vec<Value>,
+    /// Harlo's plain answer to the hello.
+    pub ready: Value,
 }
 
 /// Connects as the phone with `key`, saying hello (with `code` when it's
@@ -79,6 +81,7 @@ pub async fn connect_to(
         next_id: 0,
         rows: Vec::new(),
         seen: Vec::new(),
+        ready: answer,
     })
 }
 

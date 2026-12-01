@@ -157,6 +157,27 @@ async fn a_phone_pairs_once_and_is_turned_away_when_removed() {
     assert_eq!(gone.err().expect("denied")["type"], "denied");
 }
 
+/// Off the relay, which carries a lock-screen activity's updates, Harlo
+/// says it can follow none as the phone connects, and refuses one handed
+/// to it: the app then starts none, or ends the one it started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_screen_activity_is_refused_off_the_relay() {
+    let sandbox = Sandbox::start().await;
+    let folder = tempfile::tempdir().expect("scratch folder");
+    let (_phone, mut p) = paired(&sandbox, folder.path()).await;
+    assert_eq!(p.ready["activities"], false, "{}", p.ready);
+
+    let refused = p
+        .call(json!({ "op": "activity", "key": "ses_any", "token": "ab12" }))
+        .await;
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|why| why.contains("relay")),
+        "{refused}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_follows_a_session_sends_and_approves() {
     let sandbox = Sandbox::start().await;

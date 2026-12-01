@@ -14,6 +14,9 @@ public struct Ready: Equatable, Sendable {
     /// What this harlo does beyond the first app's ("limits", "compaction",
     /// "serverStart", "machines", "settled"): an older one says none.
     public var features: Set<String> = []
+    /// Whether harlo can follow a Live Activity now (its updates go through
+    /// the relay): nil from a harlo that doesn't say.
+    public var activities: Bool?
 }
 
 /// One encrypted connection to harlo (phone_server.rs's `connection`): the
@@ -126,7 +129,8 @@ public actor HarloClient {
             startPinging()
             return Ready(harloName: reply["name"].text, deviceName: reply["device"].text, endpoint: endpoint,
                          endpoints: (reply["endpoints"].array ?? []).compactMap { $0.string.flatMap(URL.init(string:)) },
-                         features: Set((reply["features"].array ?? []).compactMap(\.string)))
+                         features: Set((reply["features"].array ?? []).compactMap(\.string)),
+                         activities: reply["activities"].bool)
         case "denied":
             task.cancel(with: .normalClosure, reason: nil)
             throw HarloError.denied(reply["reason"].string ?? "harlo refused this phone.")
@@ -381,8 +385,13 @@ public actor HarloClient {
     }
 
     /// A Live Activity for the session: its push token ("" ended).
-    public func activity(_ key: String, token: String, sandbox: Bool) async throws {
-        try check(await call("activity", ["key": .string(key), "token": .string(token), "sandbox": .bool(sandbox)]))
+    ///
+    /// False when harlo refuses it (it isn't on the relay, which carries the
+    /// updates); throws when harlo can't be asked.
+    @discardableResult
+    public func activity(_ key: String, token: String, sandbox: Bool) async throws -> Bool {
+        let reply = try await call("activity", ["key": .string(key), "token": .string(token), "sandbox": .bool(sandbox)])
+        return reply["error"].string == nil
     }
 
     /// Plan limits on harlo's computer and each machine (then the `limits`

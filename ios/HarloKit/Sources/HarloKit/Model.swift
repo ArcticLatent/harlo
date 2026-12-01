@@ -12,6 +12,27 @@ public enum LinkState: Equatable, Sendable {
     case waiting(String)
 }
 
+/// How handing harlo a Live Activity's push token went.
+public enum ActivityHandOver: Equatable, Sendable {
+    /// harlo follows it: it sends the updates and the end.
+    case taken
+    /// harlo refused it (it isn't on the relay, which carries the updates).
+    case refused
+    /// harlo couldn't be asked.
+    case unreachable
+
+    /// Whether the activity stays on the lock screen. One that harlo doesn't
+    /// follow would say "Working" and count on until it went stale, so it
+    /// goes. `followed`: harlo took it for an earlier message of the run.
+    public func keeps(followed: Bool) -> Bool {
+        switch self {
+        case .taken: true
+        case .refused: false
+        case .unreachable: followed
+        }
+    }
+}
+
 /// What the transcript shows: rows, and runs of tool calls and thoughts
 /// folded under their summary (as on the desktop).
 public enum TranscriptItem: Identifiable, Equatable, Sendable {
@@ -323,6 +344,9 @@ public final class HarloModel {
     /// What the harlo it's connected to does beyond the first app's (see
     /// `Ready.features`).
     public internal(set) var features: Set<String> = []
+    /// Whether the harlo it's connected to can follow a Live Activity now
+    /// (`Ready.activities`): nil when it doesn't say.
+    public internal(set) var followsActivities: Bool?
     /// Plan limits on harlo's computer and each machine (empty until harlo
     /// says, or when it doesn't).
     public internal(set) var limits = PlanLimits() {
@@ -465,6 +489,7 @@ public final class HarloModel {
         h.learn(ready.endpoints)
         setHost(h)
         features = ready.features
+        followsActivities = ready.activities
         startLoop(with: c)
         await old.close()
         return true
@@ -558,6 +583,7 @@ public final class HarloModel {
         h.learn(ready.endpoints)
         setHost(h)
         features = ready.features
+        followsActivities = ready.activities
         return c
     }
 
@@ -706,6 +732,7 @@ public final class HarloModel {
             }
             setHost(h)
             features = ready.features
+            followsActivities = ready.activities
             active = true
             retry = 1
             startLoop(with: c)
@@ -1129,9 +1156,16 @@ public final class HarloModel {
 
     /// A Live Activity's push token for a session (its live key): harlo sends
     /// it updates from then on; "" when it ended on the phone.
-    public func setActivityToken(_ token: String, for key: String) async {
-        guard let c = client, state == .connected else { return }
-        _ = try? await c.activity(key, token: token, sandbox: push?.sandbox ?? false)
+    ///
+    /// How it went: taken (harlo follows it and will end it), refused, or
+    /// harlo couldn't be asked. An activity harlo doesn't follow is never
+    /// ended by it, so whoever started it ends it.
+    @discardableResult
+    public func setActivityToken(_ token: String, for key: String) async -> ActivityHandOver {
+        guard let c = client, state == .connected else { return .unreachable }
+        guard let taken = try? await c.activity(key, token: token, sandbox: push?.sandbox ?? false) else { return .unreachable }
+        if !taken { followsActivities = false }
+        return taken ? .taken : .refused
     }
 
     /// Picks your avatar: harlo on the computer takes it too (its left
