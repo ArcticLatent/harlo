@@ -51,12 +51,14 @@ async fn hosting(socket: WebSocket, relay: Arc<Relay>) {
     };
     let hello: Value = serde_json::from_str(&hello).unwrap_or_default();
     let id = relay_id(hello["secret"].as_str().unwrap_or_default());
+    // Known to the relay before it is told so, as on the real relay: a
+    // phone that connects the moment the computer hears "hosting" finds it.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    relay.hosts.lock().expect("hosts").insert(id.clone(), tx);
     let answer = json!({ "type": "hosting", "id": id }).to_string();
     if sink.send(WsMessage::Text(answer.into())).await.is_err() {
         return;
     }
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    relay.hosts.lock().expect("hosts").insert(id, tx);
     loop {
         tokio::select! {
             out = rx.recv() => {
