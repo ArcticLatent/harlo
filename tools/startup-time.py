@@ -3,7 +3,10 @@
 website's "native" figures.
 
     cargo build --release -p harlo -p harlo-server
-    python3 -I tools/startup-time.py [--runs 5]
+    python3 -I tools/startup-time.py [--runs 5] [--build DIR]
+
+`--build DIR` times the `harlo` and `harlo-server` kept in DIR instead of
+target/release, to set an earlier build beside the current one.
 
 Everything runs in scratch folders, as tools/gui-drive.py sets them up: a
 private server (the release build) with six sessions, a scratch HOME, a
@@ -16,6 +19,9 @@ window (under 0.5% of it still to change, which leaves out the blinking
 caret). It is timed twice: with the renderer Harlo picks itself (the
 graphics driver's, where there is one), and with its software renderer, as
 on a computer with no graphics card.
+
+Memory is what the window's process holds three seconds after it started
+(its resident set, the driver's part included).
 
 Idle use is the processor time of the window's process over ten seconds of
 doing nothing, as a share of one core. It is read with the software
@@ -58,6 +64,14 @@ def cpu_seconds(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
 
+def resident_mb(pid):
+    with open(f"/proc/{pid}/status") as f:
+        for line in f:
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) / 1024
+    return 0.0
+
+
 def idle_share(pid):
     time.sleep(REST)
     before, started = cpu_seconds(pid), time.monotonic()
@@ -80,8 +94,8 @@ KEPT = 600
 
 
 def filmed(display, env, argv, idle):
-    """One start on the Xvfb display: seconds to the full window, and the idle
-    share when `idle` asks for it (None otherwise)."""
+    """One start on the Xvfb display: seconds to the full window, the memory it
+    then holds, and the idle share when `idle` asks for it (None otherwise)."""
     import numpy
 
     width, height = SIZE
@@ -118,23 +132,25 @@ def filmed(display, env, argv, idle):
             full = at
             break
     blank = numpy.count_nonzero(last > 12) / size < 0.01
+    memory = resident_mb(harlo.pid)
     share = idle_share(harlo.pid) if idle else None
     stop(harlo)
     if blank:
         raise SystemExit("the window never drew")
-    return full, share
+    return full, share, memory
 
 
 def main():
     args = sys.argv[1:]
     runs = int(args[args.index("--runs") + 1]) if "--runs" in args else 5
+    release = os.path.abspath(args[args.index("--build") + 1]) if "--build" in args else RELEASE
     for name in ("harlo", "harlo-server"):
-        if not os.path.exists(os.path.join(RELEASE, name)):
-            raise SystemExit(f"no {name} in target/release: cargo build --release -p harlo -p harlo-server")
+        if not os.path.exists(os.path.join(release, name)):
+            raise SystemExit(f"no {name} in {release}: cargo build --release -p harlo -p harlo-server")
     g = gui()
     state_file = tempfile.mktemp(prefix="harlo-startup.", suffix=".json")
     env = dict(os.environ, HARLO_GUI_STATE=state_file, HARLO_GUI_NOBUILD="1",
-               HARLO_SERVER_BIN=os.path.join(RELEASE, "harlo-server"),
+               HARLO_SERVER_BIN=os.path.join(release, "harlo-server"),
                HARLO_GUI_PREFS=json.dumps({"setup_done": True}))
     env.pop("WAYLAND_DISPLAY", None)
     drive = [sys.executable, os.path.join(ROOT, "tools", "gui-drive.py")]
@@ -155,24 +171,26 @@ def main():
         # The debug window gui-drive started makes way for the release build.
         subprocess.run([*drive, "kill"], env=env, check=True, stdout=subprocess.DEVNULL)
         harlo_env = g.harlo_env(state)
-        argv = [os.path.join(RELEASE, "harlo"), "--server", state["url"]]
+        argv = [os.path.join(release, "harlo"), "--server", state["url"]]
         for renderer, extra in (("its own choice of renderer", {}),
                                 ("the software renderer", {"SLINT_BACKEND": "winit-software"})):
             print(f"{renderer}:", flush=True)
             results = []
             # One start first that isn't counted: the files are read from disk once.
             for run in range(runs + 1):
-                full, idle = filmed(state["display"], dict(harlo_env, **extra), argv, idle=bool(extra))
+                full, idle, memory = filmed(state["display"], dict(harlo_env, **extra), argv, idle=bool(extra))
                 if run:
-                    results.append((full, idle))
+                    results.append((full, idle, memory))
                     start = "no full window seen" if full is None else f"full window in {full:.2f} s"
                     rest = "" if idle is None else f", idle {idle:.2f}% of one core"
-                    print(f"  run {run}: {start}{rest}", flush=True)
+                    print(f"  run {run}: {start}, {memory:.0f} MB{rest}", flush=True)
             starts = sorted(r[0] for r in results if r[0] is not None)
             if not starts:
                 raise SystemExit("no start could be timed")
             line = f"  start {starts[0]:.2f}–{starts[-1]:.2f} s (median {starts[len(starts) // 2]:.2f})"
             idles = sorted(r[1] for r in results if r[1] is not None)
+            memories = sorted(r[2] for r in results)
+            line += f", memory {memories[0]:.0f}–{memories[-1]:.0f} MB (median {memories[len(memories) // 2]:.0f})"
             if idles:
                 line += f", idle {idles[0]:.2f}–{idles[-1]:.2f}%"
             print(line, flush=True)

@@ -6,7 +6,7 @@
 // Rust guideline compliant 2026-10-09
 
 use harlo_core::layout::{Appearance, ChatWidth, Speed, TextSize, TrayIcon};
-use harlo_core::theme::{Contrast, DiffColors, Look, Mode, Scheme};
+use harlo_core::theme::{Contrast, DiffColors, Look, Mode, Scheme, Tokens};
 use harlo_core::voice::{LANGUAGE_CODES, Model};
 
 use super::{App, SettingChoice};
@@ -173,12 +173,62 @@ impl App {
         }
     }
 
-    /// Takes the colours from the theme showing.
-    pub(super) fn retheme(&mut self) {
-        let look = Look {
+    /// Adds the theme files in `folder` to the themes to choose from.
+    ///
+    /// A file is a family of themes that give their colours by role (see
+    /// [`harlo_core::theme::semantic`]). A theme named like one already
+    /// there is called "(imported)" after its name, and one whose id is
+    /// already there is left out. The window takes its colours again, since
+    /// the theme chosen may be one of these. Returns the files that weren't
+    /// read as themes, each with why.
+    pub fn import_themes(
+        &mut self,
+        folder: &std::path::Path,
+    ) -> Vec<(std::path::PathBuf, harlo_core::theme::ThemeError)> {
+        let (found, failed) = harlo_core::theme::semantic::import(folder);
+        for mut theme in found {
+            if self.themes.iter().any(|t| t.id == theme.id) {
+                continue;
+            }
+            if self.themes.iter().any(|t| t.name == theme.name) {
+                theme.name = format!("{} (imported)", theme.name);
+            }
+            self.themes.push(theme);
+        }
+        self.previews = std::sync::OnceLock::new();
+        self.retheme();
+        failed
+    }
+
+    /// The colours each of [`App::themes`] gives with the look chosen, in
+    /// the list's order, for the theme cards.
+    ///
+    /// Resolved once, when first asked for, and again only after the
+    /// contrast, the diff colours or the list of themes has changed.
+    #[must_use]
+    pub fn previews(&self) -> &[Tokens] {
+        let look = self.theme_look();
+        let (_, resolved) = self.previews.get_or_init(|| {
+            let resolved = self.themes.iter().map(|t| t.tokens_with(look)).collect();
+            (look, resolved)
+        });
+        resolved
+    }
+
+    /// The choices that change how a theme's colours are resolved.
+    fn theme_look(&self) -> Look {
+        Look {
             contrast: self.preferences.contrast,
             diff: self.preferences.diff_colors,
-        };
+        }
+    }
+
+    /// Takes the colours from the theme showing.
+    pub(super) fn retheme(&mut self) {
+        let look = self.theme_look();
+        if self.previews.get().is_some_and(|(with, _)| *with != look) {
+            self.previews = std::sync::OnceLock::new();
+        }
         self.tokens = self.theme().tokens_with(look);
     }
 

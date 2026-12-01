@@ -57,6 +57,12 @@ impl App {
             if crew.current.is_none() {
                 crew.current = catalog.primary_agents().next().map(|a| a.id.clone());
             }
+            for model in &catalog.models {
+                crew.models.insert(
+                    (model.provider_id.clone(), model.id.clone()),
+                    model.name.clone(),
+                );
+            }
             for agent in &catalog.agents {
                 crew.agents.insert(
                     agent.id.clone(),

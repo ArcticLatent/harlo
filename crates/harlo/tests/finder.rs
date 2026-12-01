@@ -54,6 +54,49 @@ fn ctrl_k_lists_the_newest_sessions_then_what_harlo_does() {
     assert_eq!(ui.app().picker, None);
 }
 
+/// Where F1 would open the documentation, without opening it.
+fn help(ui: &Ui) -> String {
+    let press = KeyPress::new("\u{F704}", false, false, false);
+    match window_key(&ui.app(), &press) {
+        Some(Message::OpenLink(url)) => url,
+        other => panic!("F1 gave {other:?}"),
+    }
+}
+
+#[test]
+fn f1_opens_the_documentation_at_the_part_about_what_is_in_view() {
+    let ui = ui(demo::app());
+    ui.send(Message::NewSession(None));
+    assert_eq!(help(&ui), "https://harlo.run/docs#first-session");
+    ui.send(Message::OpenSession("ses_demo_28".into()));
+    assert_eq!(help(&ui), "https://harlo.run/docs#sessions");
+    ui.send(Message::TogglePanel(harlo::app::Panel::Changes));
+    assert_eq!(help(&ui), "https://harlo.run/docs#changes-panel");
+    ui.send(Message::TogglePanel(harlo::app::Panel::Notes));
+    assert_eq!(help(&ui), "https://harlo.run/docs#panels");
+
+    // A page of Settings has its own part, and General says where help is.
+    ui.send(Message::Sheet(harlo::app::SheetEvent::Open(
+        Section::Models,
+    )));
+    assert_eq!(help(&ui), "https://harlo.run/docs#model-menu");
+    ui.send(Message::Sheet(harlo::app::SheetEvent::Section(
+        Section::General,
+    )));
+    assert_eq!(help(&ui), "https://harlo.run/docs#settings");
+    assert!(ui.shows("Documentation"));
+    assert!(ui.shows("On harlo.run. F1 opens the part about what's in view."));
+    ui.send(Message::Sheet(harlo::app::SheetEvent::Section(
+        Section::Shortcuts,
+    )));
+    assert!(ui.shows("F1"));
+
+    // With a modifier held it's some other key, and the finder lists it too.
+    let held = KeyPress::new("\u{F704}", false, true, false);
+    assert!(window_key(&ui.app(), &held).is_none());
+    assert!(listed(&ui).contains(&"Documentation".to_owned()));
+}
+
 #[test]
 fn a_few_letters_find_a_session_and_enter_opens_it() {
     let ui = ui(demo::app());

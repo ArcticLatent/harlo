@@ -1,9 +1,9 @@
 // The narrow icon rails on the window's left and right edges.
 
-import { Theme, Size, Motion } from "theme.slint";
+import { Theme, Size, Motion, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Tips, MeterRow } from "data.slint";
-import { Icon, Press, VLine, HLine, Ring, Makers } from "widgets.slint";
+import { Icon, Press, VLine, HLine, Ring, Makers, Region, Regions } from "widgets.slint";
 
 /// The avatars to pick from, in the order of `AVATARS` in Rust.
 export global Avatars {
@@ -88,17 +88,24 @@ component RailButton inherits Press {
     in property <bool> paused;
     /// A number on its corner, when above 0.
     in property <int> count;
+    /// Whether the number only says how much is there, and asks for no
+    /// attention: drawn plain.
+    in property <bool> plain-count;
     /// Whether the name opens to the left, from the right rail.
     in property <bool> leftward;
+    /// Whether its name shows beside the icon, in a rail with the room.
+    in property <bool> named;
     /// Pressed since the pointer came: its name stays away until it leaves.
     property <bool> quiet;
     width: Size.rail-button;
     height: Size.rail-button;
-    hover: Theme.selected-tint.mix(Theme.background-stronger, 0.6);
+    hover: Theme.selected-tint.transparentize(0.4);
     lit: Theme.selected-tint;
 
-    changed hovered => {
-        if !self.hovered {
+    /// The pointer is on it, or the keyboard.
+    property <bool> pointed: root.hovered || root.focused;
+    changed pointed => {
+        if !self.pointed {
             root.quiet = false;
             if Tips.text == root.tip {
                 Tips.text = "";
@@ -116,7 +123,8 @@ component RailButton inherits Press {
     }
     Timer {
         interval: Motion.tip-delay;
-        running: root.hovered && !root.quiet && Tips.text != root.tip;
+        // (A name already beside the icon needs no tip.)
+        running: root.pointed && !root.quiet && !root.named && Tips.text != root.tip;
         triggered => {
             Tips.keys = root.keys;
             Tips.leftward = root.leftward;
@@ -130,25 +138,55 @@ component RailButton inherits Press {
     }
 
     Icon {
+        // Where it sits alone in a square button, named or not.
+        x: (Size.rail-button - self.width) / 2;
+        width: Size.rail-icon;
         text: root.glyph;
         font-size: Size.rail-icon;
         // An open panel's button takes the accent; the phone placeholder,
         // shown as on but not yet working, stays plain.
-        color: (root.selected || root.hovered) && root.enabled ? Theme.accent-ink
+        color: (root.selected || root.hovered) && root.enabled ? Theme.selected-ink
             : root.selected ? Theme.icon-selected : Theme.icon-base;
     }
-    if root.count > 0: Rectangle {
-        x: parent.width - self.width - 2px;
-        y: 2px;
-        width: max(14px, badge.preferred-width + 6px);
-        height: 14px;
-        border-radius: 7px;
-        background: Theme.surface-interactive-base;
+    // The button carries the name for screen readers already.
+    if root.named: Text {
+        x: Size.rail-button;
+        width: parent.width - self.x - (root.count > 0 ? 30px : 8px);
+        text: root.label;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Size.label;
+        color: root.selected || root.hovered ? Theme.text-strong : Theme.text-base;
+        accessible-role: none;
+    }
+    // Beside a name there's room for a number at reading size: how much is
+    // there, as a list says it.
+    if root.count > 0 && root.named && root.plain-count: Text {
+        x: parent.width - self.width - 10px;
+        width: 20px;
+        text: root.count;
+        font-size: Size.label;
+        color: Theme.text-weak;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    if root.count > 0 && !(root.named && root.plain-count): Rectangle {
+        // On the icon's corner; after the name when that shows.
+        property <length> tall: root.named ? 16px : 14px;
+        x: parent.width - self.width - (root.named ? 8px : 2px);
+        y: root.named ? (parent.height - self.height) / 2 : 2px;
+        width: max(self.tall, badge.preferred-width + 6px);
+        height: self.tall;
+        border-radius: self.tall / 2;
+        background: root.plain-count ? Theme.surface-raised-strong : Theme.surface-interactive-base;
+        border-width: root.plain-count ? 1px : 0px;
+        border-color: Theme.border-base;
         badge := Text {
             text: root.count;
-            font-size: 9px;
+            font-size: root.named ? 10px : 9px;
             font-weight: 600;
-            color: Theme.text-on-interactive-base;
+            color: root.plain-count ? Theme.text-base : Theme.text-on-interactive-base;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -257,254 +295,301 @@ export component LeftRail inherits Rectangle {
         && State.settings-query == "";
     property <bool> phone-shown: State.sheet == 2 && State.settings-section == State.phone-section
         && State.settings-query == "";
+    // The rail is one Tab stop: Up and Down move along its buttons, which
+    // are numbered from the top. `at` is the one the keyboard is on.
+    property <int> at;
+    property <int> grab;
+    // The avatar the keyboard is on in the picker, -1 for the one in use.
+    property <int> face: -1;
+    property <int> face-grab;
     width: Size.rail;
     background: Theme.background-stronger;
 
-    HorizontalLayout {
-        VerticalLayout {
-            width: Size.rail - 1px;
-            padding-top: 11px;
-            padding-bottom: 11px;
-            spacing: 8px;
-            alignment: stretch;
+    /// Moves the keyboard to button `to`, having gone `by`: past the usage
+    /// ring when there is none.
+    function go(to: int, by: int) -> bool {
+        root.at = clamp(to == 1 && !State.meter-shown ? to + by : to, 0, 6);
+        root.grab += 1;
+        true
+    }
 
-            HorizontalLayout {
-                alignment: center;
-                RailButton {
-                    glyph: Icons.sidebar;
-                    label: "Toggle sidebar";
-                    clicked => { Logic.toggle-sidebar(); }
+    Region {
+        number: Regions.rail;
+        entered => { root.grab += 1; }
+        HorizontalLayout {
+            VerticalLayout {
+                width: Size.rail - 1px;
+                padding-top: 11px;
+                padding-bottom: 11px;
+                spacing: 8px;
+                alignment: stretch;
+
+                HorizontalLayout {
+                    alignment: center;
+                    RailButton {
+                        glyph: Icons.sidebar;
+                        label: "Toggle sidebar";
+                        tab-stop: root.at == 0;
+                        grab: root.grab;
+                        step(dx, dy) => { dy != 0 && root.go(0 + dy, dy) }
+                        edge(last) => { root.go(last ? 6 : 0, 1) }
+                        clicked => { Logic.toggle-sidebar(); }
+                    }
                 }
-            }
 
-            Rectangle { vertical-stretch: 1; }
+                Rectangle { vertical-stretch: 1; }
 
-            // How much of a provider's limits is used: the one pinned from
-            // its menu, else the one used last. A ring where the provider
-            // tells of a limit, its logo alone where it tells of none.
-            if State.meter-shown: HorizontalLayout {
-                alignment: center;
-                meter := RailButton {
-                    width: Size.rail-button + 8px;
-                    height: 52px;
-                    label: "Usage";
-                    about: State.meter-tip;
-                    tip: State.meter-tip;
-                    clicked => { usage.show(); }
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 3px;
-                        HorizontalLayout {
+                // How much of a provider's limits is used: the one pinned from
+                // its menu, else the one used last. A ring where the provider
+                // tells of a limit, its logo alone where it tells of none.
+                if State.meter-shown: HorizontalLayout {
+                    alignment: center;
+                    meter := RailButton {
+                        width: Size.rail-button + 8px;
+                        height: 52px;
+                        label: "Usage";
+                        about: State.meter-tip;
+                        tab-stop: root.at == 1;
+                        grab: root.grab;
+                        step(dx, dy) => { dy != 0 && root.go(1 + dy, dy) }
+                        edge(last) => { root.go(last ? 6 : 0, 1) }
+                        tip: State.meter-tip;
+                        clicked => { usage.show(); }
+                        VerticalLayout {
                             alignment: center;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 28px;
+                                    height: 28px;
+                                    if State.meter-ringed: Ring {
+                                        fraction: State.meter-fraction;
+                                        tint: Levels.tint(State.meter-level);
+                                    }
+                                    MakerLogo {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        side: State.meter-ringed ? 13px : 18px;
+                                        maker: State.meter-maker;
+                                        tone: State.meter-tone;
+                                    }
+                                }
+                            }
+                            Text {
+                                text: State.meter-label;
+                                horizontal-alignment: center;
+                                font-size: 10px * Size.text-scale;
+                                color: State.meter-level >= 2 ? Theme.icon-critical-base : Theme.text-weak;
+                            }
+                        }
+
+                        // Hangs right of the rail, level with the meter, and stays
+                        // inside the window.
+                        usage := PopupWindow {
+                            x: root.absolute-position.x + Size.rail + 6px - meter.absolute-position.x;
+                            y: clamp(meter.absolute-position.y, root.absolute-position.y + 8px,
+                                root.absolute-position.y + root.height - self.height - 8px)
+                                - meter.absolute-position.y;
+                            width: 280px;
+                            height: rows.preferred-height;
+                            close-policy: close-on-click-outside;
+
                             Rectangle {
-                                width: 28px;
-                                height: 28px;
-                                if State.meter-ringed: Ring {
-                                    fraction: State.meter-fraction;
-                                    tint: Levels.tint(State.meter-level);
-                                }
-                                MakerLogo {
-                                    x: (parent.width - self.width) / 2;
-                                    y: (parent.height - self.height) / 2;
-                                    side: State.meter-ringed ? 13px : 18px;
-                                    maker: State.meter-maker;
-                                    tone: State.meter-tone;
-                                }
+                                background: Theme.card;
+                                border-radius: Size.menu-radius;
+                                border-width: 1px;
+                                border-color: Theme.menu-edge;
+                                drop-shadow-color: Theme.shadow;
+                                drop-shadow-offset-y: Elevation.overlay-offset;
+                                drop-shadow-blur: Elevation.overlay-blur;
                             }
-                        }
-                        Text {
-                            text: State.meter-label;
-                            horizontal-alignment: center;
-                            font-size: 10px;
-                            color: State.meter-level >= 2 ? Theme.icon-critical-base : Theme.text-weak;
-                        }
-                    }
-
-                    // Hangs right of the rail, level with the meter, and stays
-                    // inside the window.
-                    usage := PopupWindow {
-                        x: root.absolute-position.x + Size.rail + 6px - meter.absolute-position.x;
-                        y: clamp(meter.absolute-position.y, root.absolute-position.y + 8px,
-                            root.absolute-position.y + root.height - self.height - 8px)
-                            - meter.absolute-position.y;
-                        width: 280px;
-                        height: rows.preferred-height;
-                        close-policy: close-on-click-outside;
-
-                        Rectangle {
-                            background: Theme.card;
-                            border-radius: Size.menu-radius;
-                            border-width: 1px;
-                            border-color: Theme.menu-edge;
-                            drop-shadow-color: #00000073;
-                            drop-shadow-offset-y: 10px;
-                            drop-shadow-blur: 28px;
-                        }
-                        rows := VerticalLayout {
-                            padding: 6px;
-                            spacing: 2px;
-                            VerticalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                padding-top: 8px;
-                                padding-bottom: 10px;
-                                spacing: 9px;
-                                Text {
-                                    text: State.meter-name;
-                                    font-size: Size.text;
-                                    font-weight: 600;
-                                    color: Theme.text-strong;
-                                    overflow: elide;
-                                }
-                                for line in State.meter-lines: VerticalLayout {
-                                    spacing: 5px;
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        Text {
-                                            text: line.label;
-                                            font-size: Size.small;
-                                            color: Theme.text-base;
+                            rows := VerticalLayout {
+                                padding: 6px;
+                                spacing: 2px;
+                                VerticalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 8px;
+                                    padding-bottom: 10px;
+                                    spacing: 9px;
+                                    Text {
+                                        text: State.meter-name;
+                                        font-size: Size.text;
+                                        font-weight: 600;
+                                        color: Theme.text-strong;
+                                        overflow: elide;
+                                    }
+                                    for line in State.meter-lines: VerticalLayout {
+                                        spacing: 5px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text {
+                                                text: line.label;
+                                                font-size: Size.small;
+                                                color: Theme.text-base;
+                                            }
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: line.value;
+                                                horizontal-alignment: right;
+                                                overflow: elide;
+                                                font-size: Size.small;
+                                                color: line.level >= 2 ? Theme.icon-critical-base : Theme.text-weak;
+                                            }
                                         }
-                                        Text {
-                                            horizontal-stretch: 1;
-                                            text: line.value;
-                                            horizontal-alignment: right;
-                                            overflow: elide;
-                                            font-size: Size.small;
-                                            color: line.level >= 2 ? Theme.icon-critical-base : Theme.text-weak;
+                                        Rectangle {
+                                            height: 3px;
+                                            border-radius: 1.5px;
+                                            background: Theme.border-weak-base;
+                                            if line.fraction > 0: Rectangle {
+                                                x: 0;
+                                                width: max(parent.height, parent.width * min(1, line.fraction));
+                                                border-radius: parent.border-radius;
+                                                background: Levels.tint(line.level);
+                                            }
                                         }
                                     }
-                                    Rectangle {
-                                        height: 3px;
-                                        border-radius: 1.5px;
-                                        background: Theme.border-weak-base;
-                                        if line.fraction > 0: Rectangle {
-                                            x: 0;
-                                            width: max(parent.height, parent.width * min(1, line.fraction));
-                                            border-radius: parent.border-radius;
-                                            background: Levels.tint(line.level);
-                                        }
+                                    if State.meter-note != "": Text {
+                                        text: State.meter-note;
+                                        wrap: word-wrap;
+                                        font-size: Size.small;
+                                        color: Theme.text-weak;
                                     }
                                 }
-                                if State.meter-note != "": Text {
-                                    text: State.meter-note;
-                                    wrap: word-wrap;
-                                    font-size: Size.small;
-                                    color: Theme.text-weak;
+                                HLine { }
+                                MeterItem {
+                                    name: "Last used";
+                                    hint: State.meter-last;
+                                    marked: State.meter-follows;
+                                    clicked => {
+                                        Logic.pin-meter("");
+                                        usage.close();
+                                    }
                                 }
-                            }
-                            HLine { }
-                            MeterItem {
-                                name: "Last used";
-                                hint: State.meter-last;
-                                marked: State.meter-follows;
-                                clicked => {
-                                    Logic.pin-meter("");
-                                    usage.close();
+                                if State.meter-rows.length > 0: HLine { }
+                                for row in State.meter-rows: MeterItem {
+                                    name: row.name;
+                                    hint: row.hint;
+                                    marked: row.pinned;
+                                    maker: row.maker;
+                                    tone: row.tone;
+                                    clicked => {
+                                        Logic.pin-meter(row.id);
+                                        usage.close();
+                                    }
                                 }
-                            }
-                            if State.meter-rows.length > 0: HLine { }
-                            for row in State.meter-rows: MeterItem {
-                                name: row.name;
-                                hint: row.hint;
-                                marked: row.pinned;
-                                maker: row.maker;
-                                tone: row.tone;
-                                clicked => {
-                                    Logic.pin-meter(row.id);
-                                    usage.close();
+                                HLine { }
+                                if State.meter-manage != "": MeterItem {
+                                    name: "Manage usage…";
+                                    clicked => {
+                                        Logic.link(State.meter-manage);
+                                        usage.close();
+                                    }
                                 }
-                            }
-                            HLine { }
-                            if State.meter-manage != "": MeterItem {
-                                name: "Manage usage…";
-                                clicked => {
-                                    Logic.link(State.meter-manage);
-                                    usage.close();
-                                }
-                            }
-                            MeterItem {
-                                name: "All limits…";
-                                clicked => {
-                                    Logic.open-section(State.providers-section);
-                                    usage.close();
+                                MeterItem {
+                                    name: "All limits…";
+                                    clicked => {
+                                        Logic.open-section(State.providers-section);
+                                        usage.close();
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            HorizontalLayout {
-                alignment: center;
-                // With a phone paired, a click pauses or resumes its
-                // notifications; otherwise, and on a right-click, it opens
-                // Settings → Phone, shown as on while it's there.
-                RailButton {
-                    glyph: Icons.phone;
-                    label: State.phone-paired ? "Phone notifications" : "Phone";
-                    about: !State.phone-paired ? "" : State.phone-paused ? "Paused" : "On";
-                    tip: !State.phone-paired ? "Phone: pair a device"
-                        : State.phone-paused
-                        ? "Phone notifications paused. Click to resume. Right-click to pair a device."
-                        : "Phone notifications on. Click to pause. Right-click to pair a device.";
-                    paused: State.phone-paired && State.phone-paused;
-                    selected: root.phone-shown;
-                    clicked => {
-                        if State.phone-paired {
-                            Logic.toggle-phone-pause();
-                        } else {
-                            Logic.open-section(State.phone-section);
+                HorizontalLayout {
+                    alignment: center;
+                    // With a phone paired, a click pauses or resumes its
+                    // notifications; otherwise, and on a right-click, it opens
+                    // Settings → Phone, shown as on while it's there.
+                    RailButton {
+                        glyph: Icons.phone;
+                        label: State.phone-paired ? "Phone notifications" : "Phone";
+                        tab-stop: root.at == 2;
+                        grab: root.grab;
+                        step(dx, dy) => { dy != 0 && root.go(2 + dy, dy) }
+                        edge(last) => { root.go(last ? 6 : 0, 1) }
+                        about: !State.phone-paired ? "" : State.phone-paused ? "Paused" : "On";
+                        tip: !State.phone-paired ? "Phone: pair a device"
+                            : State.phone-paused
+                            ? "Phone notifications paused. Click to resume. Right-click to pair a device."
+                            : "Phone notifications on. Click to pause. Right-click to pair a device.";
+                        paused: State.phone-paired && State.phone-paused;
+                        selected: root.phone-shown;
+                        clicked => {
+                            if State.phone-paired {
+                                Logic.toggle-phone-pause();
+                            } else {
+                                Logic.open-section(State.phone-section);
+                            }
+                        }
+                        right-clicked => { Logic.open-section(State.phone-section); }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    RailButton {
+                        glyph: Icons.keyboard;
+                        label: "Keyboard shortcuts";
+                        tab-stop: root.at == 3;
+                        grab: root.grab;
+                        step(dx, dy) => { dy != 0 && root.go(3 + dy, dy) }
+                        edge(last) => { root.go(last ? 6 : 0, 1) }
+                        selected: root.shortcuts-shown;
+                        clicked => { Logic.open-section(State.shortcuts-section); }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    RailButton {
+                        glyph: Icons.stats;
+                        label: "Stats";
+                        tab-stop: root.at == 4;
+                        grab: root.grab;
+                        step(dx, dy) => { dy != 0 && root.go(4 + dy, dy) }
+                        edge(last) => { root.go(last ? 6 : 0, 1) }
+                        selected: State.sheet == 1;
+                        clicked => { Logic.toggle-sheet(1); }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    RailButton {
+                        glyph: Icons.settings;
+                        label: "Settings";
+                        keys: "Ctrl+,";
+                        tab-stop: root.at == 5;
+                        grab: root.grab;
+                        step(dx, dy) => { dy != 0 && root.go(5 + dy, dy) }
+                        edge(last) => { root.go(last ? 6 : 0, 1) }
+                        selected: State.sheet == 2 && !root.shortcuts-shown && !root.phone-shown;
+                        clicked => { Logic.toggle-sheet(2); }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    me := Press {
+                        width: Size.rail-button;
+                        height: Size.rail-button;
+                        border-radius: self.height / 2;
+                        label: "Your avatar";
+                        about: Avatars.names[State.avatar];
+                        tab-stop: root.at == 6;
+                        grab: root.grab;
+                        step(dx, dy) => { dy != 0 && root.go(6 + dy, dy) }
+                        edge(last) => { root.go(last ? 6 : 0, 1) }
+                        clicked => { picker.show(); }
+                        AvatarFace {
+                            picture: Avatars.small[State.avatar];
                         }
                     }
-                    right-clicked => { Logic.open-section(State.phone-section); }
                 }
             }
-            HorizontalLayout {
-                alignment: center;
-                RailButton {
-                    glyph: Icons.keyboard;
-                    label: "Keyboard shortcuts";
-                    selected: root.shortcuts-shown;
-                    clicked => { Logic.open-section(State.shortcuts-section); }
-                }
-            }
-            HorizontalLayout {
-                alignment: center;
-                RailButton {
-                    glyph: Icons.stats;
-                    label: "Stats";
-                    selected: State.sheet == 1;
-                    clicked => { Logic.toggle-sheet(1); }
-                }
-            }
-            HorizontalLayout {
-                alignment: center;
-                RailButton {
-                    glyph: Icons.settings;
-                    label: "Settings";
-                    keys: "Ctrl+,";
-                    selected: State.sheet == 2 && !root.shortcuts-shown && !root.phone-shown;
-                    clicked => { Logic.toggle-sheet(2); }
-                }
-            }
-
-            HorizontalLayout {
-                alignment: center;
-                me := Press {
-                    width: Size.rail-button;
-                    height: Size.rail-button;
-                    border-radius: self.height / 2;
-                    label: "Your avatar";
-                    about: Avatars.names[State.avatar];
-                    clicked => { picker.show(); }
-                    AvatarFace {
-                        picture: Avatars.small[State.avatar];
-                    }
-                }
-            }
+            VLine { }
         }
-        VLine { }
     }
 
     // Hangs right of the rail, its foot level with the avatar's.
@@ -520,9 +605,9 @@ export component LeftRail inherits Rectangle {
             border-radius: Size.menu-radius;
             border-width: 1px;
             border-color: Theme.menu-edge;
-            drop-shadow-color: #00000073;
-            drop-shadow-offset-y: 10px;
-            drop-shadow-blur: 28px;
+            drop-shadow-color: Theme.shadow;
+            drop-shadow-offset-y: Elevation.overlay-offset;
+            drop-shadow-blur: Elevation.overlay-blur;
         }
         grid := VerticalLayout {
             padding: 14px;
@@ -543,6 +628,26 @@ export component LeftRail inherits Rectangle {
                     label: Avatars.names[self.index];
                     selected: self.index == State.avatar;
                     lit: transparent;
+                    // One Tab stop, on the avatar in use until the arrows
+                    // move in the grid.
+                    tab-stop: self.index == (root.face < 0 ? State.avatar : root.face);
+                    grab: root.face-grab;
+                    step(dx, dy) => {
+                        root.face = clamp(self.index + dx + 4 * dy, 0, 15);
+                        root.face-grab += 1;
+                        true
+                    }
+                    edge(last) => {
+                        root.face = last ? 15 : 0;
+                        root.face-grab += 1;
+                        true
+                    }
+                    init => {
+                        if self.index == State.avatar {
+                            root.face = -1;
+                            self.take-focus();
+                        }
+                    }
                     accessible-role: radio-button;
                     accessible-checked: self.selected;
                     clicked => {
@@ -576,9 +681,9 @@ export component RailTip inherits Rectangle {
     border-radius: Size.radius;
     border-width: 1px;
     border-color: Theme.menu-edge;
-    drop-shadow-color: #00000059;
-    drop-shadow-offset-y: 4px;
-    drop-shadow-blur: 14px;
+    drop-shadow-color: Theme.shadow-weak;
+    drop-shadow-offset-y: Elevation.raised-offset;
+    drop-shadow-blur: Elevation.raised-blur;
 
     row := HorizontalLayout {
         padding-left: 10px;
@@ -604,49 +709,89 @@ export component RailTip inherits Rectangle {
 
 /// The right rail: one button per tool panel, and the terminal at the bottom.
 export component RightRail inherits Rectangle {
-    width: Size.rail;
+    /// Whether the window has the room for the panels' names. Its width
+    /// slides to fit them, so the buttons follow it.
+    in property <bool> named;
+    property <length> button: root.named ? max(Size.rail-button, root.width - 17px) : Size.rail-button;
+    // One Tab stop: Up and Down move along the buttons, the seven panels'
+    // and then the terminals'.
+    property <int> at;
+    property <int> grab;
+    width: root.named ? Size.rail-named : Size.rail;
     background: Theme.background-stronger;
+    clip: true;
 
-    HorizontalLayout {
-        VLine { }
-        VerticalLayout {
-            width: Size.rail - 1px;
-            padding-top: 11px;
-            padding-bottom: 11px;
-            spacing: 8px;
+    function go(to: int) -> bool {
+        root.at = clamp(to, 0, 7);
+        root.grab += 1;
+        true
+    }
 
-            for panel[index] in [
-                { glyph: Icons.context, label: "Context" },
-                { glyph: Icons.todos, label: "Todos" },
-                { glyph: Icons.bot, label: "Subagents" },
-                { glyph: Icons.changes, label: "Changes" },
-                { glyph: Icons.files, label: "Files" },
-                { glyph: Icons.notes, label: "Notes" },
-                { glyph: Icons.aside, label: "Side questions" },
-            ]: HorizontalLayout {
-                alignment: center;
-                RailButton {
-                    glyph: panel.glyph;
-                    label: panel.label;
-                    leftward: true;
-                    selected: State.panels-shown[index];
-                    // Subagents counts those at work; Side questions those
-                    // still being answered.
-                    count: index == 2 ? State.subagents-working : index == 6 ? State.asides-waiting : 0;
-                    clicked => { Logic.toggle-panel(index); }
+    Region {
+        number: Regions.panels;
+        entered => { root.grab += 1; }
+        HorizontalLayout {
+            VLine { }
+            VerticalLayout {
+                width: root.width - 1px;
+                padding-top: 11px;
+                padding-bottom: 11px;
+                spacing: 8px;
+
+                for panel[index] in [
+                    { glyph: Icons.context, label: "Context" },
+                    { glyph: Icons.todos, label: "Todos" },
+                    { glyph: Icons.bot, label: "Subagents" },
+                    { glyph: Icons.changes, label: "Changes" },
+                    { glyph: Icons.files, label: "Files" },
+                    { glyph: Icons.notes, label: "Notes" },
+                    { glyph: Icons.aside, label: "Side questions" },
+                ]: HorizontalLayout {
+                    alignment: center;
+                    RailButton {
+                        glyph: panel.glyph;
+                        label: panel.label;
+                        leftward: true;
+                        named: root.named;
+                        width: root.button;
+                        selected: State.panels-shown[index];
+                        tab-stop: root.at == index;
+                        grab: root.grab;
+                        step(dx, dy) => { dy != 0 && root.go(index + dy) }
+                        edge(last) => { root.go(last ? 7 : 0) }
+                        // Todos counts what's still to do; Subagents those at
+                        // work, or how many there are once none is; Changes the
+                        // files the session changed; Side questions those
+                        // still being answered.
+                        count: index == 1 ? State.todos-open
+                            : index == 2 ? (State.subagents-working > 0
+                                ? State.subagents-working : State.subagents-count)
+                            : index == 3 ? State.changes-count
+                            : index == 6 ? State.asides-waiting : 0;
+                        // Only what's under way asks for attention.
+                        plain-count: index == 1 || index == 3
+                            || (index == 2 && State.subagents-working == 0);
+                        clicked => { Logic.toggle-panel(index); }
+                    }
                 }
-            }
 
-            Rectangle { vertical-stretch: 1; }
+                Rectangle { vertical-stretch: 1; }
 
-            HorizontalLayout {
-                alignment: center;
-                RailButton {
-                    glyph: Icons.terminal;
-                    label: "Terminal";
-                    leftward: true;
-                    selected: State.terminals-shown;
-                    clicked => { Logic.toggle-terminal(); }
+                HorizontalLayout {
+                    alignment: center;
+                    RailButton {
+                        glyph: Icons.terminal;
+                        label: "Terminal";
+                        leftward: true;
+                        named: root.named;
+                        width: root.button;
+                        selected: State.terminals-shown;
+                        tab-stop: root.at == 7;
+                        grab: root.grab;
+                        step(dx, dy) => { dy != 0 && root.go(7 + dy) }
+                        edge(last) => { root.go(last ? 7 : 0) }
+                        clicked => { Logic.toggle-terminal(); }
+                    }
                 }
             }
         }

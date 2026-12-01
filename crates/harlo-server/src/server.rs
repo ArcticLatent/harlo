@@ -930,21 +930,32 @@ impl Server {
         let Some(model) = small_model(&folder, &session) else {
             return;
         };
-        let Some((provider, _)) = folder.config.resolve(&model) else {
-            return;
-        };
-        let asked = harlo_engine::generate::generate(
-            provider,
-            &model,
+        let (system, prompt) = (
             harlo_engine::generate::TITLE_SYSTEM,
-            &harlo_engine::generate::title_prompt(&first),
-            &CancellationToken::new(),
-        )
-        .await;
+            harlo_engine::generate::title_prompt(&first),
+        );
+        // A session on Claude Code is named by Claude Code: its models
+        // answer nowhere else.
+        let asked = if model.provider == harlo_engine::claude::PROVIDER {
+            harlo_engine::claude::answer(&crate::claude::program(), system, &prompt).await
+        } else {
+            let Some((provider, _)) = folder.config.resolve(&model) else {
+                return;
+            };
+            harlo_engine::generate::generate(
+                provider,
+                &model,
+                system,
+                &prompt,
+                &CancellationToken::new(),
+            )
+            .await
+            .map_err(|e| e.to_string())
+        };
         let title = match asked {
             Ok(raw) => harlo_engine::generate::clean_title(&raw),
-            Err(e) => {
-                tracing::warn!(name: "session.title.failed", error = %e, "couldn't name a session");
+            Err(error) => {
+                tracing::warn!(name: "session.title.failed", error, "couldn't name a session");
                 None
             }
         };
@@ -1000,7 +1011,14 @@ impl Server {
             }
             // A summary asked for on its own ends the run there.
             let (word, error) = if prompted && ended.0 == "succeeded" {
-                self.run_once(&session, &stop).await
+                // (What this run brought the model, for one that's told
+                // what's new by name.)
+                let brought: Vec<String> = delivered
+                    .iter()
+                    .filter(|(m, _)| matches!(m, Message::User { .. } | Message::Synthetic { .. }))
+                    .map(|(m, _)| m.id().to_owned())
+                    .collect();
+                self.run_once(&session, &brought, &stop).await
             } else {
                 ended
             };
@@ -1047,6 +1065,12 @@ impl Server {
             Ok(chosen) => chosen,
             Err(failed) => return failed,
         };
+        // A conversation with Claude Code is summarized by Claude Code.
+        if chosen.provider.id == harlo_engine::claude::PROVIDER {
+            return self
+                .compact_claude(session, pending, chosen.model, &chosen.history, stop)
+                .await;
+        }
         // The turn as a step would send it: the summary request then reads
         // the conversation from the provider's cache.
         let turn = self.turn_for(session, chosen).await;
@@ -1249,6 +1273,7 @@ impl Server {
     async fn run_once(
         self: &Arc<Self>,
         session: &Session,
+        delivered: &[String],
         stop: &CancellationToken,
     ) -> (&'static str, Option<String>) {
         let chosen = match self.choose(session, stop).await {
@@ -1256,16 +1281,11 @@ impl Server {
             Err(failed) => return failed,
         };
         if chosen.provider.id == harlo_engine::claude::PROVIDER {
-            let Chosen {
-                agent,
-                model,
-                rules,
-                history,
-                ..
-            } = chosen;
-            return self
-                .run_claude(session, model, &agent.id, rules, &history, stop)
-                .await;
+            // Claude Code works with its own tools; the turn Harlo's
+            // engine would run is what the rest are offered from.
+            let added = self.added_prompt(session, &chosen).await;
+            let own = self.turn_for(session, chosen).await;
+            return self.run_claude(session, own, added, delivered, stop).await;
         }
         let mut chosen = chosen;
         let provider = chosen.provider.id.clone();
@@ -1398,6 +1418,35 @@ impl Server {
         )
         .await
         .map_err(|e| Refusal::Bad(e.to_string()))
+    }
+
+    /// What Claude Code's own system prompt gets added for session
+    /// `session`: the agent's own prompt, the notes kept for the project
+    /// and what the configuration asks for of earlier sessions.
+    ///
+    /// The rest of Harlo's prompt is for its own engine: Claude Code has
+    /// its own, and reads the folder's instruction files itself.
+    async fn added_prompt(&self, session: &Session, chosen: &Chosen) -> String {
+        let directory = &session.location.directory;
+        let found = self.instructions(directory, &chosen.folder).await;
+        let SteadyParts {
+            notes,
+            recent,
+            recall,
+            ..
+        } = self.steady_parts(
+            Some(session),
+            &git::project_id(directory).await,
+            &chosen.folder.config,
+            found,
+        );
+        let own = chosen.agent.system.as_deref().unwrap_or_default();
+        [own, &notes, &recent, &recall]
+            .iter()
+            .map(|section| section.trim())
+            .filter(|section| !section.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// The notes section, what `config` asks for of earlier sessions (a

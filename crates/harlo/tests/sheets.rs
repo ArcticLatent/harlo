@@ -84,17 +84,26 @@ fn stats() -> Stats {
                 steps: 210,
             },
         ],
-        models: vec![ModelUsage {
-            provider: "fake".into(),
-            model: "big".into(),
-            steps: 310,
-            tokens: Tokens {
-                input: 900_000,
-                output: 120_000,
-                ..Tokens::default()
+        models: vec![
+            ModelUsage {
+                provider: "openai".into(),
+                model: "big".into(),
+                steps: 310,
+                tokens: Tokens {
+                    input: 900_000,
+                    output: 120_000,
+                    ..Tokens::default()
+                },
+                cost: 4.5,
             },
-            cost: 4.5,
-        }],
+            ModelUsage {
+                provider: "fake".into(),
+                model: "gone".into(),
+                steps: 0,
+                tokens: Tokens::default(),
+                cost: 0.0,
+            },
+        ],
         ..Stats::default()
     }
 }
@@ -265,14 +274,30 @@ fn the_reopen_tabs_switch_turns_off_reopening() {
 
 #[test]
 fn the_stats_page_counts_and_changes_range() {
-    let ui = ui(demo::app());
+    let mut app = demo::app();
+    // The model menus know one of the two models counted.
+    app.models = vec![harlo::model::ModelChoice {
+        provider_id: "openai".into(),
+        id: "big".into(),
+        name: "Big One".into(),
+    }];
+    let ui = ui(app);
     ui.press("Stats");
     assert!(ui.shows("Counting…"));
     ui.send(Message::Sheet(SheetEvent::Stats(1, Ok(stats()))));
     assert!(ui.shows("310"), "model steps");
     assert!(ui.shows("1M"), "tokens, shortened");
     assert!(ui.shows("$4.50"));
-    assert!(ui.shows("fake/big"));
+    assert!(ui.shows("Big One"), "a model by its name in the menus");
+    assert!(!ui.shows("openai/big"));
+    assert!(
+        ui.shows("OpenAI · 310 steps · 900k in, 120k out · $4.50"),
+        "its provider by name too"
+    );
+    assert!(
+        ui.shows("fake/gone"),
+        "one the menus don't list, by its IDs"
+    );
     assert!(ui.shows("2026-11-22: 210 steps"), "a day's bar");
     let bars = ui.window.global::<harlo::ui::State>().get_stat_days();
     let slots: Vec<i32> = (0..bars.row_count())
@@ -280,7 +305,7 @@ fn the_stats_page_counts_and_changes_range() {
         .map(|bar| bar.slot)
         .collect();
     assert_eq!(slots, [27, 29], "placed by date, the day between empty");
-    assert!(ui.shows("Sessions leave out the 3 subagent sessions they started."));
+    assert!(ui.shows("subagent sessions"), "counted apart, in a tile");
 
     ui.press("All time");
     assert_eq!(ui.app().sheets.range, Range::All);
@@ -376,17 +401,25 @@ fn settings_show_the_servers_set_up_and_about() {
         "Harlo's version and the server's"
     );
     assert!(ui.shows("New issue: Report a problem"));
-    // The colour themes' licence shows when asked for, and hides again.
-    let permission = harlo_core::theme::TINTED_LICENSE
+    // The colour themes' credits and licence show when asked for, and hide
+    // again. They open with whose palettes the themes are written on.
+    let credits = harlo_core::theme::semantic::CREDITS
         .split("\n\n")
         .map(|paragraph| paragraph.split_whitespace().collect::<Vec<_>>().join(" "))
-        .find(|paragraph| paragraph.starts_with("Permission is hereby granted"))
-        .expect("the licence's grant");
-    assert!(!ui.shows(&permission));
+        .next()
+        .expect("the credits' opening");
+    assert!(credits.starts_with("These themes are written for Harlo."));
+    assert!(!ui.shows(&credits));
     ui.press("Licence: Colour themes");
-    assert!(ui.shows(&permission), "the licence shows");
+    assert!(ui.shows(&credits), "the credits show");
+    let rows = ui.window.global::<harlo::ui::State>().get_sheet_rows();
+    assert!(
+        rows.iter()
+            .any(|row| row.name.starts_with("Permission is hereby granted")),
+        "and the licence's grant, further down"
+    );
     ui.press("Hide licence: Colour themes");
-    assert!(!ui.shows(&permission), "and hides");
+    assert!(!ui.shows(&credits), "and hides");
 }
 
 #[test]
@@ -505,7 +538,7 @@ fn appearance_chooses_the_interface_and_code_fonts_from_the_computers() {
     ui.send(Message::Sheet(SheetEvent::Open(Section::Appearance)));
     ui.send(Message::Sheet(SheetEvent::Query("font".into())));
     assert!(
-        ui.shows("Fredoka") && ui.shows("Maple Mono"),
+        ui.shows("Inter") && ui.shows("JetBrains Mono"),
         "Harlo's own at first"
     );
 
@@ -521,7 +554,7 @@ fn appearance_chooses_the_interface_and_code_fonts_from_the_computers() {
     ui.send(Message::Sheet(SheetEvent::SystemFonts(
         SystemFonts::from_faces([("Noto Sans", false), ("Fira Code", true)]),
     )));
-    assert!(ui.shows("Fredoka (Harlo's own)"));
+    assert!(ui.shows("Inter (Harlo's own)"));
     assert!(
         ui.shows("Noto Sans") && ui.shows("Fira Code"),
         "every family for the interface"
@@ -529,19 +562,30 @@ fn appearance_chooses_the_interface_and_code_fonts_from_the_computers() {
     ui.press("Noto Sans");
     assert_eq!(ui.app().preferences.interface_font, "Noto Sans");
     assert_eq!(ui.window.global::<Fonts>().get_sans(), "Noto Sans");
+    assert_eq!(
+        ui.window.global::<Fonts>().get_reading(),
+        "Noto Sans",
+        "messages follow the chosen font"
+    );
 
     change(1);
-    assert!(ui.shows("Maple Mono (Harlo's own)"));
+    assert!(ui.shows("JetBrains Mono (Harlo's own)"));
     assert!(
         !ui.shows("Noto Sans (") && ui.find("Noto Sans").len() == 1,
         "code lists monospaced ones"
     );
     ui.press("Fira Code");
     assert_eq!(ui.window.global::<Fonts>().get_mono(), "Fira Code");
+    assert_eq!(ui.window.global::<Fonts>().get_listing(), "Fira Code");
 
     // Harlo's own again.
     change(0);
-    ui.press("Fredoka (Harlo's own)");
+    ui.press("Inter (Harlo's own)");
     assert_eq!(ui.app().preferences.interface_font, "");
-    assert_eq!(ui.window.global::<Fonts>().get_sans(), "Fredoka");
+    assert_eq!(ui.window.global::<Fonts>().get_sans(), "Inter");
+    assert_eq!(
+        ui.window.global::<Fonts>().get_reading(),
+        "Harlo Reading",
+        "Harlo's own font reads with room between its lines"
+    );
 }

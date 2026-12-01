@@ -7,8 +7,8 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, Size, Fonts } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, Requests, ChangeRow } from "data.slint";
-import { Icon, FileIcon, Press, IconButton, Field, HLine, VLine, QuietBar } from "widgets.slint";
+import { State, Logic, Requests, ChangeRow, Keyboard } from "data.slint";
+import { Icon, FileIcon, Press, IconButton, Field, HLine, VLine, QuietBar, ListKeys, FocusRing } from "widgets.slint";
 import { Counts, PatchLine, LinkButton, Column } from "timeline.slint";
 import { CardButton } from "waiting.slint";
 
@@ -69,6 +69,9 @@ component TitleRow inherits VerticalLayout {
 component FileRow inherits Press {
     in property <ChangeRow> entry;
 
+    // The list is one Tab stop (see `Rows`).
+    tab-stop: false;
+
     label: root.entry.aside == "" ? root.entry.text : root.entry.aside + "/" + root.entry.text;
     selected: root.entry.selected;
     enabled: root.entry.clickable;
@@ -92,16 +95,8 @@ component FileRow inherits Press {
             font-size: 13px;
             color: root.entry.clickable ? Theme.icon-quiet : transparent;
         }
-        if root.entry.icon != "": FileIcon {
-            text: root.entry.icon;
-            // The type's shape in the quiet tone: colour means state here.
-            color: Theme.icon-quiet;
-            font-size: 13px;
-        }
-        if root.entry.icon == "": Icon {
-            text: Icons.file;
-            font-size: 13px;
-            color: Theme.icon-quiet;
+        FileIcon {
+            icon: root.entry.icon;
         }
         Text {
             text: root.entry.text;
@@ -117,11 +112,14 @@ component FileRow inherits Press {
             vertical-alignment: center;
             overflow: elide;
             font-size: Size.small;
-            color: Theme.text-weak;
+            // The selected file's wash is the plain one, which secondary
+            // text isn't resolved on: there it takes the body colour.
+            color: root.selected ? Theme.text-base : Theme.text-weak;
         }
         if root.entry.counts: Counts {
             added: root.entry.added;
             removed: root.entry.removed;
+            selected: root.selected;
         }
     }
 }
@@ -183,7 +181,7 @@ component CommentRow inherits Rectangle {
         padding-top: 2px;
         padding-bottom: 2px;
         Rectangle {
-            border-radius: 4px;
+            border-radius: Size.radius-small;
             background: Theme.surface-raised-base;
             HorizontalLayout {
                 padding-left: 8px;
@@ -262,6 +260,8 @@ component CommentField inherits Rectangle {
 component Row inherits Rectangle {
     in property <ChangeRow> entry;
     in property <bool> marks;
+    /// Whether the keyboard is on this row of the list.
+    in property <bool> keyed;
 
     height: root.entry.height;
 
@@ -322,11 +322,19 @@ component Row inherits Rectangle {
                     alignment: center;
                     LinkButton {
                         text: root.entry.text;
+                        tab-stop: false;
                         clicked => { Logic.change-whole(root.entry.key); }
                     }
                 }
             }
         }
+    }
+    if root.keyed: FocusRing {
+        x: Sides.padding;
+        y: root.entry.kind == 5 || root.entry.kind == 6 ? 0 : root.entry.gap;
+        width: parent.width - 2 * Sides.padding;
+        height: parent.height - self.y;
+        border-radius: Size.radius;
     }
 }
 
@@ -379,15 +387,44 @@ component Rows inherits Rectangle {
         }
     }
 
-    list := ListView {
-        width: parent.width;
-        height: parent.height;
+    // The list is one Tab stop. Up and Down move along its rows. Enter
+    // opens a file's diff or shows it beside the list, comments on a
+    // line, and shows the lines left out; Space lights a line's hunk in
+    // the diff beside the list.
+    keys := ListKeys {
+        property <ChangeRow> under: root.rows[self.at];
+        count: root.rows.length;
         accessible-label: root.label;
-        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-        for row in root.rows: Row {
-            entry: row;
-            marks: root.marks;
+        accessible-description: self.under.kind == 5 ? self.under.line.text : self.under.text;
+        moved(at) => {
+            list.ensure-row-visible(at, ScrollBehavior.instant);
+            Keyboard.on = root.rows[at].kind == 5 ? root.rows[at].line.text : root.rows[at].text;
+        }
+        pressed(at, space) => {
+            if self.under.kind == 4 && self.under.clickable {
+                if self.under.chevron {
+                    Logic.change-toggle(self.under.key);
+                } else {
+                    Logic.change-select(self.under.key);
+                }
+            } else if self.under.kind == 5 && space && root.marks {
+                Logic.change-hunk(self.under.hunk);
+            } else if self.under.kind == 5 && self.under.clickable {
+                Logic.change-comment(self.under.key, self.under.at);
+            } else if self.under.kind == 6 {
+                Logic.change-whole(self.under.key);
+            }
+        }
+        list := ListView {
+            width: parent.width;
+            height: parent.height;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+            for row[index] in root.rows: Row {
+                entry: row;
+                marks: root.marks;
+                keyed: keys.has-focus && index == keys.at;
+            }
         }
     }
     QuietBar {

@@ -29,7 +29,7 @@ qrcode = { workspace = true }
 # the window through winit, on X11 or Wayland; the software renderer serves
 # headless snapshots. The winit hook reports when the window gains or loses
 # the focus; Slint is pinned exactly, so its unstable API can't shift.
-slint = { workspace = true, features = ["std", "compat-1-18", "accessibility", "backend-winit-x11", "backend-winit-wayland", "renderer-skia", "renderer-software", "unstable-winit-030"] }
+slint = { workspace = true, features = ["std", "compat-1-18", "accessibility", "backend-winit-x11", "backend-winit-wayland", "renderer-skia", "renderer-software", "unstable-winit-030", "unstable-fontique-012"] }
 mimalloc = { workspace = true }
 rfd = { workspace = true, features = ["xdg-portal"] }
 arboard = { workspace = true, features = ["image-data", "wayland-data-control"] }

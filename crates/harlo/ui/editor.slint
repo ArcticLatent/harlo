@@ -4,8 +4,8 @@
 
 import { Theme, Size, Fonts } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, Requests } from "data.slint";
-import { Icon, HLine, VLine, Dot } from "widgets.slint";
+import { State, Logic, Requests, Keyboard } from "data.slint";
+import { Icon, HLine, VLine, Dot, Regions } from "widgets.slint";
 import { CardButton } from "waiting.slint";
 
 /// The editor's text size.
@@ -63,6 +63,13 @@ component CodeView inherits Rectangle {
             input.focus();
         }
     }
+    // F6 came round to the file.
+    property <int> enter: Keyboard.enter;
+    changed enter => {
+        if Keyboard.region == Regions.content {
+            input.focus();
+        }
+    }
     // Set while Rust's text goes in, so the field doesn't send it back.
     property <bool> loading;
     function load() {
@@ -110,7 +117,7 @@ component CodeView inherits Rectangle {
                 y: flick.content-y + Code.padding;
                 text: State.editor-numbers;
                 horizontal-alignment: right;
-                font-family: Fonts.mono;
+                font-family: Fonts.listing;
                 font-size: Code.size;
                 color: Theme.text-weaker;
                 accessible-role: none;
@@ -132,7 +139,7 @@ component CodeView inherits Rectangle {
                 width: input.width;
                 height: input.height;
                 text: State.editor-colored;
-                default-font-family: Fonts.mono;
+                default-font-family: Fonts.listing;
                 default-font-size: Code.size;
                 default-color: Theme.text-base;
                 accessible-role: none;
@@ -144,11 +151,11 @@ component CodeView inherits Rectangle {
                 height: max(self.preferred-height, flick.height - 2 * Code.padding);
                 single-line: false;
                 wrap: no-wrap;
-                font-family: Fonts.mono;
+                font-family: Fonts.listing;
                 font-size: Code.size;
                 // Not fully see-through: the renderer skips a field whose
                 // text is, selection and all.
-                color: #ffffff01;
+                color: #ffffff01; // token-lint: allow
                 selection-background-color: Theme.selection;
                 selection-foreground-color: Theme.text-strong;
                 accessible-label: State.editor-card.path;

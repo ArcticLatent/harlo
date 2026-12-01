@@ -252,17 +252,39 @@ fn a_selection_is_copied_as_text() {
     assert_eq!(ui.window.global::<Logic>().invoke_terminal_selection(), "");
 }
 
+/// The colour the window draws the run `text` in, once it shows it: the
+/// window takes a screen's lines a moment after the app has them.
+fn shown(ui: &Ui, text: &str) -> Option<slint::Color> {
+    ui.window
+        .global::<State>()
+        .get_term_lines()
+        .iter()
+        .flat_map(|line| line.runs.iter().collect::<Vec<_>>())
+        .find(|run| run.text == text)
+        .map(|run| run.color)
+}
+
+/// The colour the window draws the run `text` in.
+fn drawn(ui: &Ui, text: &str) -> slint::Color {
+    shown(ui, text).unwrap_or_else(|| panic!("the run {text}"))
+}
+
+/// A program's sixteen named colours are the theme's, the bright ones apart
+/// from the normal ones; a colour asked for by number or as red, green and
+/// blue is the one every terminal gives.
 #[test]
 fn colours_come_from_the_theme() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let (ui, mut tasks) = started(scratch.path());
     type_text(
         &ui,
-        "printf '\\033[31mred\\033[0m \\033[1mbold\\033[0m\\n'\n",
+        "printf '\\033[31mred\\033[0m \\033[91mlit\\033[0m \\033[38;5;196mcube\\033[0m \
+         \\033[38;2;1;2;3mtrue\\033[0m \\033[1mbold\\033[0m\\n'\n",
     );
-    assert!(tasks.until(&ui, ANSWER, |ui| has_line(ui, "red bold")));
+    assert!(tasks.until(&ui, ANSWER, |ui| has_line(ui, "red lit cube true bold")));
     let app = ui.app();
-    let palette = Palette::new(&app.tokens);
+    let t = app.tokens;
+    let palette = Palette::new(&t);
     let view = app
         .terminals
         .active()
@@ -270,19 +292,103 @@ fn colours_come_from_the_theme() {
         .screen
         .view(&palette);
     let runs: Vec<_> = view.lines.iter().flatten().collect();
-    let red = runs.iter().find(|r| r.text == "red").expect("the red run");
-    let t = app.tokens;
-    let critical = t.icon_critical_base;
-    assert!(
-        (red.style.fg.r - critical.r).abs() < 0.02 && (red.style.fg.g - critical.g).abs() < 0.02,
-        "red is the theme's critical colour"
+    let run = |text: &str| {
+        *runs
+            .iter()
+            .find(|r| r.text == text)
+            .unwrap_or_else(|| panic!("the run {text}"))
+    };
+    assert_eq!(run("red").style.fg, t.terminal_red, "the theme's red");
+    assert_eq!(
+        run("lit").style.fg,
+        t.terminal_bright_red,
+        "the theme's bright red"
     );
-    let bold = runs
-        .iter()
-        .find(|r| r.text == "bold")
-        .expect("the bold run");
-    assert!(bold.style.bold);
-    assert!(!red.style.bold);
+    assert_ne!(
+        t.terminal_red, t.terminal_bright_red,
+        "Harlo's own theme has a bright red of its own"
+    );
+    assert_eq!(
+        run("cube").style.fg.to_string(),
+        "#ff0000",
+        "196 of the 256 is xterm's red in every theme"
+    );
+    assert_eq!(run("true").style.fg.to_string(), "#010203", "as asked for");
+    assert!(run("bold").style.bold);
+    assert!(!run("red").style.bold);
+}
+
+/// Changing the theme recolours what the terminal already shows.
+#[test]
+fn a_theme_change_recolours_the_terminal() {
+    use harlo::app::{SettingChoice, SheetEvent};
+    use harlo::theme::color;
+
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let (ui, mut tasks) = started(scratch.path());
+    type_text(
+        &ui,
+        "printf '\\033[32mgreen\\033[0m \\033[92mlime\\033[0m\\n'\n",
+    );
+    assert!(tasks.until(&ui, ANSWER, |ui| has_line(ui, "green lime")));
+    let dark = ui.app().tokens;
+    assert!(
+        tasks.until(&ui, ANSWER, |ui| shown(ui, "green")
+            == Some(color(dark.terminal_green))),
+        "the dark theme's green"
+    );
+    assert_eq!(drawn(&ui, "lime"), color(dark.terminal_bright_green));
+
+    // Light, in Settings → Appearance.
+    ui.send(Message::Sheet(SheetEvent::Choose(
+        SettingChoice::Appearance,
+        1,
+    )));
+    let light = ui.app().tokens;
+    assert_ne!(dark.terminal_green, light.terminal_green);
+    assert_eq!(drawn(&ui, "green"), color(light.terminal_green));
+    assert_eq!(drawn(&ui, "lime"), color(light.terminal_bright_green));
+    assert_eq!(
+        ui.window.global::<State>().get_term_background(),
+        color(light.background_base)
+    );
+}
+
+/// More contrast changes the window's text, not a program's output: the
+/// terminal's named colours stay the scheme's own.
+#[test]
+fn more_contrast_leaves_the_terminals_colours_alone() {
+    use harlo::app::{SettingChoice, SheetEvent};
+    use harlo::theme::color;
+
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let (ui, mut tasks) = started(scratch.path());
+    type_text(
+        &ui,
+        "printf '\\033[31mred\\033[0m \\033[94msky\\033[0m\\n'\n",
+    );
+    assert!(tasks.until(&ui, ANSWER, |ui| has_line(ui, "red sky")));
+    let standard = ui.app().tokens;
+    assert!(
+        tasks.until(&ui, ANSWER, |ui| shown(ui, "red")
+            == Some(color(standard.terminal_red))),
+        "the theme's red"
+    );
+
+    // More, in Settings → Appearance.
+    ui.send(Message::Sheet(SheetEvent::Choose(
+        SettingChoice::Contrast,
+        1,
+    )));
+    let more = ui.app().tokens;
+    assert_eq!(more.contrast, harlo_core::theme::Contrast::More);
+    assert_ne!(
+        standard.text_weak, more.text_weak,
+        "the window's own text is lifted"
+    );
+    assert_eq!(standard.terminal(), more.terminal());
+    assert_eq!(drawn(&ui, "red"), color(standard.terminal_red));
+    assert_eq!(drawn(&ui, "sky"), color(standard.terminal_bright_blue));
 }
 
 #[test]

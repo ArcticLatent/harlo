@@ -2,8 +2,9 @@
 //!
 //! Each model can be shown or hidden in Settings → Models. One nobody chose
 //! for shows when it's the newest of its family from the last six months,
-//! one of OpenCode Zen's free models, or undated; older and superseded models
-//! wait in Settings until they're wanted.
+//! one of OpenCode Zen's free models, or undated; older and superseded
+//! models, and those their provider has retired, wait in Settings until
+//! they're wanted.
 
 // Rust guideline compliant 2026-10-09
 
@@ -29,7 +30,8 @@ pub fn key(provider_id: &str, id: &str) -> String {
 ///
 /// Out of `models`, at `now`: per provider, the newest of each family
 /// released within [`RECENT`] (free and paid ones apart), OpenCode Zen's
-/// free models, and those without a release date.
+/// free models, and those without a release date. A model its provider has
+/// retired is none of these, whatever its date.
 #[must_use]
 pub fn shown_by_default(models: &[Model], now: SystemTime) -> HashSet<String> {
     let now_ms = now
@@ -39,6 +41,9 @@ pub fn shown_by_default(models: &[Model], now: SystemTime) -> HashSet<String> {
     let mut newest: HashMap<(&str, Option<&str>, bool), &Model> = HashMap::new();
     let mut shown = HashSet::new();
     for model in models {
+        if model.retired {
+            continue;
+        }
         let opencode_free = model.provider_id == OPENCODE && model.free;
         match model.released {
             None => {

@@ -1063,6 +1063,34 @@ pub(crate) async fn script_call(
         .map_err(ScriptCall::Failed)
 }
 
+/// Runs the call `at` of the turn's own tool `name` with `input`, made by
+/// a harness other than the engine's loop, as the model's call of it
+/// there would run: planned, decided by the rules, asked about where they
+/// say to, and noted.
+///
+/// Returns how it ended, and whether the turn stops with it: a person
+/// refused it without a reason.
+pub(crate) async fn call_outside(
+    turn: &mut Turn,
+    name: &str,
+    input: Map<String, Value>,
+    at: CallOf<'_>,
+    gate: &impl Gate,
+    stop: &CancellationToken,
+) -> (ToolState, bool) {
+    let called = match planned(turn, name, &input) {
+        Err(called) => called,
+        Ok(plan) => match admit(turn, plan, &input, at.message, at.call, gate, stop).await {
+            Err(called) => called,
+            Ok(plan) => finish(turn, plan, input, at.message, at.call, gate, stop).await,
+        },
+    };
+    match called {
+        Called::Ran(state, _) | Called::Refused(state) => (state, false),
+        Called::Halted(state) => (state, true),
+    }
+}
+
 /// Decides whether a script may call tool `tool` of the catalog's
 /// `namespace` with `args`: by the rules, asking a person where they say
 /// to. `at` is the `execute` call the script runs for.
@@ -1400,16 +1428,7 @@ async fn permit(
     let Some((resource, decision)) = worst else {
         return Ok(());
     };
-    let why = decision.because.as_ref().map_or_else(
-        || "no rule covers it".to_owned(),
-        |(layer, rule)| {
-            format!(
-                "the {layer} rule \"{} {}\" says {:?}",
-                rule.action, rule.resource, rule.effect
-            )
-            .to_lowercase()
-        },
-    );
+    let why = decision.why();
     match decision.effect {
         Effect::Allow => Ok(()),
         Effect::Deny => {

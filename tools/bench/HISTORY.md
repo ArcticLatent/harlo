@@ -796,3 +796,102 @@ The store held 2,358 messages, seven projects with the same scripted conversatio
   the benchmark's own small store it brought back 1 unrelated recall. No clear gain; the rule stays.
 - So the threshold silences requests about something else (0 of 16 without a model; `restock` and
   `version` here), not a request in the same project that reuses an earlier request's phrasing.
+
+## 2026-11-30 · file icons: the icon font against Catppuccin's SVGs · no model
+
+Two release builds of the window on this machine, on an Xvfb display (no graphics card, so Skia's
+OpenGL is the driver drawing in software): `font`, the last build with the icon font, and `svg`,
+the build that draws each file's icon from an SVG built into the program (621 icons in two
+flavours, 806 KB of SVG). Kept in `~/scratch/harlo-icons-bench/{font,svg}`.
+
+Start, memory and idle use (`python3 -I tools/startup-time.py --runs 5 --build DIR`, the two builds
+in turn, twice; six sessions, the start screen):
+
+| | font | svg |
+|---|---|---|
+| Start, Skia (median of 5, two rounds) | 0.30 s, 0.29 s | 0.29 s, 0.30 s |
+| Start, software renderer | 0.06 s, 0.06 s | 0.06 s, 0.06 s |
+| Memory 3 s after the start, Skia | 292 MB, 295 MB | 294 MB, 294 MB |
+| Memory, software renderer | 89 MB, 91 MB | 89 MB, 91 MB |
+| Idle, software renderer | 0.10% of a core | 0.10–0.20% |
+| The window's binary | 89.5 MB | 90.5 MB |
+
+The file browser (`python3 -I tools/bench/files-window.py BINARY --runs 5`, medians; a tree of
+3,000 rows, 97 different icons, scrolled for 10 s with a wheel turn after every frame, then 20
+changes between the light and the dark theme):
+
+| | font | svg |
+|---|---|---|
+| First frame | 369 ms | 372 ms |
+| The listing presented (3,000 rows built) | 3.3 ms | 4.5 ms |
+| Memory at the first frame / after scrolling / after the themes | 286.7 / 292.5 / 293.0 MB | 287.3 / 293.5 / 294.5 MB |
+| Frames in 10 s of scrolling | 610 | 607 |
+| Between frames: mean / p95 / p99 / longest | 16.36 / 17.04 / 18.44 / 19.2 ms | 16.39 / 17.10 / 18.40 / 19.7 ms |
+| Drawing a frame: mean / p95 / p99 / longest | 0.50 / 0.67 / 0.81 / 1.0 ms | 0.50 / 0.69 / 0.82 / 1.1 ms |
+| Processor time a frame (the driver's drawing included) | 16.30 ms | 16.34 ms |
+| A theme change presented: median / longest | (2.22 / 2.7 ms) | 1.97 / 3.7 ms |
+| ... and drawn after it began: median / longest | (3.2 / 3.8 ms) | 6.2 / 11.8 ms |
+| Icons read by the end | none to read | 194 (97 in each flavour) |
+
+- The display's refresh rate caps the frames at 60 a second in both, so the frame count says
+  nothing; the time to draw one and the processor time one takes are the cost, and they are the
+  same.
+- The `font` column's theme figures are in brackets because that build's benchmark chose a theme
+  while the window followed the desktop, which changed nothing on screen. The `svg` figures are
+  real changes between light and dark, the first of them reading the 97 Latte drawings (the
+  longest ones).
+- Reading every drawing (a release test build, taken out again): one SVG takes 11–13 µs to read;
+  all 621 of one flavour 8.4 ms; all 1,242 add 4.4 MB to the process. Asking for one already read
+  takes 14 ns. So a tree's 3,000 rows cost 0.04 ms of lookups with the icons kept, and would cost
+  about 35 ms of reading on every rebuild without, each row then holding an image of its own that
+  never compares equal to the one it had.
+- Slint keeps no such store for an image made from bytes in memory (`Image::load_from_svg_data`
+  gives it no cache key; only images loaded from a path, or compiled in with `@image-url`, are
+  kept, by path or by address), which is why the icons are kept by icon and flavour in the window's
+  own thread. The drawn pixels are Skia's to keep, per item on screen, as for any image.
+
+## 2026-12-01 · all 40 themes in Harlo's own format, the Base16/Base24 resolver removed · no model
+
+`tools/startup-time.py --runs 5 --build DIR`, release builds, fresh copies of both
+(`~/scratch/harlo-native-bench/{before,new}`), each measured twice in turn. `before` is the build
+with nine themes in Harlo's format and 31 still resolved from Base16/Base24 palettes.
+
+| | before | new |
+|---|---|---|
+| Start, the graphics driver's renderer (median of 5, two passes) | 0.29 / 0.29 s | 0.29 / 0.30 s |
+| Memory three seconds in | 288 / 289 MB | 287 / 290 MB |
+| Start, the software renderer | 0.06 / 0.06 s | 0.06 / 0.06 s |
+| Memory, the software renderer | 90 / 90 MB | 90 / 92 MB |
+| Idle, of one core | 0.10 / 0.10–0.20% | 0.20 / 0.10–0.20% |
+| `harlo`, the file | 90,559,208 bytes | 90,553,576 bytes |
+
+- No difference beyond the spread between passes (the idle figure is one or two ticks of the
+  processor clock in ten seconds).
+- A release test (taken out again) timed the themes themselves: reading all 40 files takes
+  1.3 ms (once, as the window starts), and resolving one theme's colours 64 µs (median; 0.15 ms
+  at the longest), so changing theme or contrast costs less than a tenth of a millisecond before
+  the window is told.
+
+## 2026-12-01 · keyboard access to every control (F6 parts, groups, focus outlines) · no model
+
+`tools/startup-time.py --runs 5 --build DIR`, release builds, fresh copies of both
+(`~/scratch/harlo-kb-bench/{before,new}`), each measured twice in turn. `before` is the build of
+the entry above (all 40 themes in Harlo's format); `new` adds a focus scope and its handlers to
+every button and switch, the parts F6 goes round, and the timer that gives the keyboard back.
+
+| | before | new |
+|---|---|---|
+| Start, the graphics driver's renderer (median of 5, two passes) | 0.29 / 0.29 s | 0.28 / 0.29 s |
+| Memory three seconds in | 287 / 288 MB | 289 / 289 MB |
+| Start, the software renderer | 0.06 / 0.06 s | 0.06 / 0.06 s |
+| Memory, the software renderer | 92 / 92 MB | 90 / 93 MB |
+| Idle, of one core, over 10 s | 0.10–0.20% | 0.10–0.30% |
+| Idle, of one core, over 60 s (two runs each) | 0.15 / 0.17% | 0.15 / 0.17% |
+| `harlo`, the file | 90,553,576 bytes | 92,964,840 bytes |
+
+- No difference in start or memory beyond the spread between passes. The file is 2.4 MB (2.7%)
+  larger: the code Slint generates for a focus scope in each button.
+- The 10 s idle figure is one to three ticks of the processor clock, so it was read again over a
+  minute, where the two builds are the same. The timer that gives the keyboard back runs only
+  while the keyboard is on a button or a row, or for 0.4 s after one loses it; it does not run
+  while the keyboard is in a text field or a terminal, or the window rests.

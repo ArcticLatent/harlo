@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use harlo_engine::claude::{ClaudeTurn, PROVIDER};
-use harlo_engine::{Message, ModelRef, ModelSpec, Outcome, ProviderSpec, VariantSpec};
+use harlo_engine::{Message, ModelRef, ModelSpec, Outcome, ProviderSpec, Turn, VariantSpec};
 use serde_json::Map;
 use tokio_util::sync::CancellationToken;
 
@@ -29,13 +29,50 @@ fn resume_key(session: &str) -> String {
     format!("claude/{session}")
 }
 
-/// What to send Claude Code: what was said since its last answer, and,
-/// when it has no session yet, the conversation before it.
-fn prompt(history: &[Message], fresh: bool) -> String {
-    let said = |m: &Message| match m {
-        Message::User { text, .. } | Message::Synthetic { text, .. } => {
-            Some(("Person", text.clone()))
+/// The pictures and files sent with what [`prompt`] says is new, as Claude
+/// Code reads them.
+fn attached(history: &[Message], told: &[String]) -> Vec<serde_json::Value> {
+    let history = harlo_engine::compaction::since_summary(history);
+    let named = |m: &Message| told.iter().any(|id| id == m.id());
+    // (As `prompt` tells what's new: by name, or else since the last answer.)
+    let by_name = history.iter().any(named);
+    let from = if by_name {
+        0
+    } else {
+        history
+            .iter()
+            .rposition(|m| matches!(m, Message::Assistant(_) | Message::Compaction(_)))
+            .map_or(0, |i| i + 1)
+    };
+    history[from..]
+        .iter()
+        .filter(|m| !by_name || named(m))
+        .filter_map(|m| match m {
+            Message::User { files, .. } => Some(files),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(harlo_engine::claude::attached)
+        .collect()
+}
+
+/// The setting that keeps the messages of a session that Claude Code was
+/// handed and never took in, as a JSON list of their IDs.
+fn unheard_key(session: &str) -> String {
+    format!("claude-unheard/{session}")
+}
+
+/// What a message says in a conversation told as text: who, and what.
+/// A summary stands for everything before it.
+fn said(message: &Message) -> Option<(&'static str, String)> {
+    match message {
+        Message::User { text, skills, .. } => {
+            // (A skill loaded with a message is read before its text.)
+            let mut whole: String = skills.iter().map(|s| s.text.as_str()).collect();
+            whole.push_str(text);
+            Some(("Person", whole))
         }
+        Message::Synthetic { text, .. } => Some(("Person", text.clone())),
         Message::Assistant(step) => {
             let text: String = step
                 .content
@@ -48,26 +85,71 @@ fn prompt(history: &[Message], fresh: bool) -> String {
                 .join("\n");
             (!text.is_empty()).then_some(("Assistant", text))
         }
+        Message::Compaction(c) if c.status == "completed" => c
+            .summary
+            .clone()
+            .map(|summary| ("Summary of the conversation before this", summary)),
         _ => None,
-    };
-    let last_answer = history
-        .iter()
-        .rposition(|m| matches!(m, Message::Assistant(_)))
-        .map_or(0, |i| i + 1);
-    let new: Vec<String> = history[last_answer..]
-        .iter()
-        .filter_map(said)
-        .map(|(_, text)| text)
-        .collect();
-    let new = new.join("\n\n");
-    if !fresh || last_answer == 0 {
-        return new;
     }
-    let earlier: Vec<String> = history[..last_answer]
+}
+
+/// The conversation in `history` since its last summary, as text.
+fn conversation(history: &[Message]) -> String {
+    let told: Vec<String> = harlo_engine::compaction::since_summary(history)
         .iter()
         .filter_map(said)
         .map(|(who, text)| format!("{who}: {text}"))
         .collect();
+    told.join("\n\n")
+}
+
+/// What to send Claude Code: the messages `told` names, which this run
+/// delivers, and, when it has no session yet, the conversation before
+/// them, from its last summary on.
+///
+/// A message that waited in the queue was written while an earlier run
+/// worked, so it sits in the history before that run's answers: what's new
+/// is told by name, not by where it is. With none named, it's what was
+/// said since the last answer.
+fn prompt(history: &[Message], fresh: bool, told: &[String]) -> String {
+    let history = harlo_engine::compaction::since_summary(history);
+    let named = |m: &Message| {
+        matches!(m, Message::User { .. } | Message::Synthetic { .. })
+            && told.iter().any(|id| id == m.id())
+    };
+    let by_name = history.iter().any(named);
+    // Without names, what's new is what follows the last answer or summary.
+    let last_answer = history
+        .iter()
+        .rposition(|m| matches!(m, Message::Assistant(_) | Message::Compaction(_)))
+        .map_or(0, |i| i + 1);
+    let is_new = |at: usize, m: &Message| {
+        if by_name {
+            named(m)
+        } else {
+            at >= last_answer && !matches!(m, Message::Compaction(_))
+        }
+    };
+    let part = |new: bool, with_who: bool| -> Vec<String> {
+        history
+            .iter()
+            .enumerate()
+            .filter(|(at, m)| is_new(*at, m) == new)
+            .filter_map(|(_, m)| said(m))
+            .map(|(who, text)| {
+                if with_who {
+                    format!("{who}: {text}")
+                } else {
+                    text
+                }
+            })
+            .collect()
+    };
+    let new = part(true, false).join("\n\n");
+    let earlier = part(false, true);
+    if !fresh || earlier.is_empty() {
+        return new;
+    }
     format!(
         "The conversation so far, before you joined it:\n\n{}\n\nNow: {new}",
         earlier.join("\n\n")
@@ -138,32 +220,136 @@ impl Server {
         });
     }
 
-    /// Runs session `session`'s turn through Claude Code.
-    pub(crate) async fn run_claude(
+    /// Claude Code's own session for session `session`, to continue; none
+    /// before its first turn, or once the conversation was summarized.
+    fn resume(&self, session: &str) -> Option<String> {
+        self.store
+            .setting(&resume_key(session))
+            .ok()
+            .flatten()
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Writes `pending`'s summary of session `session`'s conversation with
+    /// Claude Code on `model`; returns how it ended, as a run does.
+    ///
+    /// Claude Code summarizes the session of its own that it holds, with
+    /// what its tools returned. Its next turn then begins a new session
+    /// from the summary: carrying on the old one would carry the whole
+    /// conversation along with it.
+    pub(crate) async fn compact_claude(
         self: &Arc<Self>,
         session: &Session,
+        pending: harlo_engine::compaction::Compaction,
         model: ModelRef,
-        agent: &str,
-        rules: Vec<(String, Vec<harlo_engine::Rule>)>,
         history: &[Message],
         stop: &CancellationToken,
     ) -> (&'static str, Option<String>) {
+        use harlo_engine::Sink as _;
+        let hooks = crate::server::Hooks::new(self, &session.id, &session.location.directory);
+        let mut done = pending;
+        hooks.emit(harlo_engine::Event::CompactionStarted {
+            id: done.id.clone(),
+            reason: done.reason.clone(),
+        });
+        let resume = self.resume(&session.id);
+        let asked = match &resume {
+            Some(_) => harlo_engine::compaction::SUMMARIZE.to_owned(),
+            None => format!(
+                "{}\n\n{}",
+                conversation(history),
+                harlo_engine::compaction::SUMMARIZE
+            ),
+        };
+        let wrote = harlo_engine::claude::summarize(
+            &program(),
+            std::path::Path::new(&session.location.directory),
+            &model,
+            resume.as_deref(),
+            &asked,
+            stop,
+        )
+        .await;
+        done.model = Some(model);
+        let ended = match wrote {
+            Ok(summary) => {
+                "completed".clone_into(&mut done.status);
+                done.summary = Some(summary);
+                let _ = self.store.put_setting(&resume_key(&session.id), "");
+                ("succeeded", None)
+            }
+            Err(_) if stop.is_cancelled() => {
+                "failed".clone_into(&mut done.status);
+                ("interrupted", None)
+            }
+            Err(why) => {
+                "failed".clone_into(&mut done.status);
+                done.error = Some(harlo_engine::ErrorInfo {
+                    kind: "compaction".to_owned(),
+                    message: why.clone(),
+                });
+                ("failed", Some(why))
+            }
+        };
+        hooks.emit(harlo_engine::Event::CompactionEnded {
+            compaction: Box::new(done),
+        });
+        ended
+    }
+
+    /// Runs session `session`'s turn through Claude Code: `delivered` are
+    /// the messages this run brought it, by ID.
+    ///
+    /// `own` is the turn as Harlo's own engine would run it: its agent,
+    /// model, rules and conversation are this turn's, and its tools are
+    /// offered to Claude Code where it has none of its own for the same
+    /// thing. `system` is added to Claude Code's own system prompt.
+    pub(crate) async fn run_claude(
+        self: &Arc<Self>,
+        session: &Session,
+        own: Turn,
+        system: String,
+        delivered: &[String],
+        stop: &CancellationToken,
+    ) -> (&'static str, Option<String>) {
         let key = resume_key(&session.id);
-        let resume = self.store.setting(&key).ok().flatten();
+        let resume = self.resume(&session.id);
+        // What an earlier run handed it and it never took in is said again.
+        let unheard = unheard_key(&session.id);
+        let mut told: Vec<String> = self
+            .store
+            .setting(&unheard)
+            .ok()
+            .flatten()
+            .and_then(|list| serde_json::from_str(&list).ok())
+            .unwrap_or_default();
+        told.extend(delivered.iter().cloned());
         let turn = ClaudeTurn {
             program: program(),
-            cwd: PathBuf::from(&session.location.directory),
-            agent: agent.to_owned(),
-            model,
-            prompt: prompt(history, resume.is_none()),
+            cwd: own.cwd.clone(),
+            agent: own.agent.clone(),
+            model: own.model.clone(),
+            prompt: prompt(&own.history, resume.is_none(), &told),
+            attached: attached(&own.history, &told),
             resume,
-            rules,
+            rules: own.rules.clone(),
+            steering: own.steering.clone(),
+            shadow: own.shadow.clone(),
+            system,
+            own: Some(own),
         };
         let hooks = crate::server::Hooks::new(self, &session.id, &session.location.directory);
         let ran = harlo_engine::claude::run(turn, &hooks, &hooks, stop).await;
         if let Some(claude) = &ran.session {
             let _ = self.store.put_setting(&key, claude);
         }
+        let mut left = ran.unheard;
+        if !ran.took_prompt {
+            left.splice(0..0, told);
+        }
+        let _ = self
+            .store
+            .put_setting(&unheard, &serde_json::json!(left).to_string());
         match ran.outcome {
             Outcome::Succeeded => ("succeeded", None),
             Outcome::Interrupted => ("interrupted", None),
@@ -189,7 +375,88 @@ mod tests {
 
     #[test]
     fn a_fresh_session_hears_the_conversation_so_far() {
-        assert_eq!(prompt(&[user("hi")], true), "hi");
-        assert_eq!(prompt(&[user("a"), user("b")], false), "a\n\nb");
+        assert_eq!(prompt(&[user("hi")], true, &[]), "hi");
+        assert_eq!(prompt(&[user("a"), user("b")], false, &[]), "a\n\nb");
+    }
+
+    #[test]
+    fn a_message_that_waited_in_the_queue_is_told_by_name() {
+        let named = |id: &str, text: &str| Message::User {
+            id: id.into(),
+            time: Created { created: 1 },
+            text: text.into(),
+            skills: Vec::new(),
+            files: Vec::new(),
+        };
+        let answer = |text: &str| {
+            Message::Assistant(Box::new(harlo_engine::Assistant {
+                id: "step".into(),
+                time: harlo_engine::StepTime::default(),
+                agent: "build".into(),
+                model: ModelRef {
+                    provider: PROVIDER.into(),
+                    model: "opus".into(),
+                    variant: None,
+                },
+                content: vec![harlo_engine::Part::Text { text: text.into() }],
+                finish: None,
+                raw_finish: None,
+                cost: 0.0,
+                tokens: harlo_engine::Tokens::default(),
+                error: None,
+                snapshot: None,
+            }))
+        };
+        // Written while the first run worked, so before its answer.
+        let history = [
+            named("m1", "write the guide"),
+            named("m2", "and count its words"),
+            answer("The guide is written."),
+        ];
+        let told = ["m2".to_owned()];
+        assert_eq!(prompt(&history, false, &told), "and count its words");
+        // A session Claude Code joins late hears the rest first.
+        assert_eq!(
+            prompt(&history, true, &told),
+            "The conversation so far, before you joined it:\n\nPerson: write the guide\n\n\
+             Assistant: The guide is written.\n\nNow: and count its words"
+        );
+        // Nothing named falls back on what was said since the last answer.
+        assert_eq!(prompt(&history, false, &[]), "");
+        assert_eq!(prompt(&history, false, &["gone".to_owned()]), "");
+    }
+
+    #[test]
+    fn after_a_summary_claude_code_begins_from_it() {
+        let named = |id: &str, text: &str| Message::User {
+            id: id.into(),
+            time: Created { created: 1 },
+            text: text.into(),
+            skills: Vec::new(),
+            files: Vec::new(),
+        };
+        let mut summary = harlo_engine::compaction::Compaction::pending("c1".into(), "manual");
+        "completed".clone_into(&mut summary.status);
+        summary.summary = Some("## Goal\n- a guide".into());
+        let history = [
+            named("m1", "write the guide"),
+            Message::Compaction(Box::new(summary)),
+            named("m2", "carry on"),
+        ];
+        // Its new session hears the summary, not what the summary stands for.
+        let told = ["m2".to_owned()];
+        let sent = prompt(&history, true, &told);
+        assert!(
+            sent.contains("Summary of the conversation before this: ## Goal"),
+            "{sent}"
+        );
+        assert!(sent.ends_with("Now: carry on"), "{sent}");
+        assert!(!sent.contains("write the guide"), "{sent}");
+        assert_eq!(prompt(&history, true, &[]), sent, "by where it is, too");
+        // Summarized as text, a conversation is told from its last summary.
+        assert_eq!(
+            conversation(&history),
+            "Summary of the conversation before this: ## Goal\n- a guide\n\nPerson: carry on"
+        );
     }
 }

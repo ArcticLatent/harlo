@@ -4,15 +4,68 @@
 
 import { Theme, Size } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Logic, State, Tab } from "data.slint";
-import { Icon, FileIcon, IconButton, Dot } from "widgets.slint";
+import { Logic, State, Tab, Keyboard } from "data.slint";
+import { Icon, FileIcon, IconButton, Dot, NameInk, FocusRing, Region, Regions, Pulse } from "widgets.slint";
 
 /// One tab: its icon, title and close button, with the shown one lit and
 /// underlined.
+///
+/// A strip of tabs is one Tab stop, on the shown tab: Left and Right move
+/// the keyboard along the strip, Enter or Space shows the tab it is on and
+/// Delete closes it.
 component TabView inherits Rectangle {
     in property <Tab> tab;
+    /// The width of the strip it's in: the shown tab stays in sight as it changes.
+    in property <length> strip-width;
+    /// Where it is in the strip, and the tab the keyboard is on there; -1
+    /// while the keyboard is elsewhere.
+    in property <int> index;
+    in property <int> keyed;
+    /// Counts up when the strip moves the keyboard to another tab.
+    in property <int> grab;
     callback selected();
     callback closed();
+    /// The wheel turned over it, by this much.
+    callback wheeled(length);
+    /// It got the keyboard, or lost it.
+    callback keyboard(bool);
+    /// Left (-1) or Right (1) was pressed on it, or Home (-2) or End (2).
+    callback step(int);
+
+    // The tab Tab stops on: the shown one, until the arrows move along.
+    property <bool> stop: root.keyed < 0 ? tab.active : root.index == root.keyed;
+
+    changed grab => {
+        if root.stop {
+            scope.focus();
+            root.ensure-visible(ScrollBehavior.instant);
+        }
+    }
+    // Told once Tab has moved on, so the strip's stop doesn't change
+    // under it on its way out.
+    property <bool> focused: scope.has-focus;
+    changed focused => { root.keyboard(self.focused); }
+
+    // The shown tab is brought into sight once the strip is laid out.
+    reveal := Timer {
+        interval: 0ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if tab.active {
+                root.ensure-visible(ScrollBehavior.instant);
+            }
+        }
+    }
+    changed tab => {
+        reveal.running = tab.active;
+    }
+    changed strip-width => {
+        reveal.running = tab.active;
+    }
+    init => {
+        reveal.running = tab.active;
+    }
 
     background: tab.active ? Theme.surface-raised-base
         : touch.pressed ? Theme.surface-base-active
@@ -21,6 +74,53 @@ component TabView inherits Rectangle {
     accessible-label: tab.title;
     accessible-item-selected: tab.active;
     accessible-action-default => { root.selected(); }
+
+    // Under the pointer's area: a click shows the tab and leaves the
+    // keyboard where it is.
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: root.stop;
+        focus-gained => { Keyboard.on = tab.title; }
+        focus-lost(reason) => {
+            if Keyboard.on == tab.title {
+                Keyboard.on = "";
+            }
+            Keyboard.held = false;
+            if reason != FocusReason.window-activation {
+                Keyboard.lost += 1;
+            }
+        }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                return reject;
+            }
+            if event.text == Key.Return || event.text == " " {
+                root.selected();
+                return accept;
+            }
+            if event.text == Key.LeftArrow {
+                root.step(-1);
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.step(1);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.step(-2);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.step(2);
+                return accept;
+            }
+            if event.text == Key.Delete && tab.closable {
+                root.closed();
+                return accept;
+            }
+            reject
+        }
+    }
 
     touch := TouchArea {
         mouse-cursor: MouseCursor.pointer;
@@ -32,6 +132,14 @@ component TabView inherits Rectangle {
                 root.closed();
             }
         }
+        scroll-event(event) => {
+            // The wheel moves the strip sideways; a sideways gesture already does.
+            if event.delta-y == 0 {
+                return reject;
+            }
+            root.wheeled(event.delta-y);
+            accept
+        }
     }
 
     HorizontalLayout {
@@ -40,9 +148,8 @@ component TabView inherits Rectangle {
         spacing: 7px;
 
         if tab.file-icon: FileIcon {
-            text: tab.glyph;
-            color: tab.active ? tab.glyph-color : tab.glyph-color.transparentize(0.55);
-            font-size: 13px;
+            icon: tab.icon;
+            opacity: tab.active ? 1 : 0.55;
         }
         if !tab.file-icon: Icon {
             text: tab.glyph;
@@ -57,6 +164,8 @@ component TabView inherits Rectangle {
                 background: Theme.icon-warning-base;
             }
         }
+        // Holds the title's room and reads it out; `NameInk` draws it, its
+        // ending kept in view so tabs that begin alike are told apart.
         Text {
             text: tab.title;
             accessible-label: tab.modified ? tab.title + ", unsaved changes" : tab.title;
@@ -67,18 +176,28 @@ component TabView inherits Rectangle {
             overflow: elide;
             vertical-alignment: center;
             font-size: Size.label;
-            color: tab.active ? Theme.text-strong
-                : touch.has-hover ? Theme.text-base : Theme.text-weak;
+            font-weight: 500;
+            color: transparent;
+            NameInk {
+                text: tab.title;
+                head: tab.head;
+                tail: tab.tail;
+                weight: 500;
+                ink: tab.active ? Theme.text-strong
+                    : touch.has-hover ? Theme.text-base : Theme.text-weak;
+            }
         }
         if tab.closable: VerticalLayout {
             alignment: center;
             IconButton {
                 width: 18px;
                 height: 18px;
-                border-radius: 4px;
+                border-radius: Size.radius-small;
                 label: "Close " + tab.title;
                 glyph: Icons.close;
                 glyph-size: 13px;
+                // Delete closes the tab the keyboard is on.
+                tab-stop: false;
                 clicked => { root.closed(); }
             }
         }
@@ -90,6 +209,9 @@ component TabView inherits Rectangle {
         height: 2px;
         background: Theme.accent-ink;
     }
+
+    if scope.has-focus: FocusRing { }
+    if scope.has-focus: Pulse { }
 }
 
 /// A small round button in a strip's header.
@@ -98,8 +220,13 @@ component HeaderButton inherits VerticalLayout {
     in property <string> glyph;
     callback clicked();
 
+    /// Gives it the keyboard.
+    public function take-focus() {
+        button.take-focus();
+    }
+
     alignment: center;
-    IconButton {
+    button := IconButton {
         label: root.label;
         glyph: root.glyph;
         glyph-size: 13px;
@@ -110,34 +237,74 @@ component HeaderButton inherits VerticalLayout {
 /// A row of tabs with a line under it; buttons go in as children, at its end.
 component TabStrip inherits Rectangle {
     in property <[Tab]> tabs;
+    /// The tab the keyboard is on, -1 while it is elsewhere, and a count
+    /// that goes up when it moves to another.
+    property <int> keyed: -1;
+    property <int> grab;
+    /// The part of the window it is for F6 (see `Region`), if one.
+    in property <int> region: -1;
     callback selected(int);
     callback closed(int);
 
     height: Size.tab-bar;
-    // Tabs past the strip's width are cut off rather than widening the window.
+    // Tabs past the strip's width scroll rather than widening the window.
     min-width: 0;
     clip: true;
 
-    HorizontalLayout {
-        for tab in root.tabs: HorizontalLayout {
-            horizontal-stretch: 0;
-            TabView {
-                horizontal-stretch: 0;
-                tab: tab;
-                selected => { root.selected(tab.key); }
-                closed => { root.closed(tab.key); }
-            }
-            Rectangle {
-                width: 1px;
-                background: Theme.border-weaker-base;
-            }
-        }
-        Rectangle { horizontal-stretch: 1; }
+    Region {
+        number: root.region;
+        entered => { root.grab += 1; }
         HorizontalLayout {
-            padding-left: 6px;
-            padding-right: 6px;
-            spacing: 2px;
-            @children
+            // The wheel scrolls it and the shown tab is kept in sight; it isn't
+            // dragged, so a press on a tab is a press at once.
+            flick := Flickable {
+                horizontal-stretch: 0;
+                min-width: 0;
+                interactive: false;
+
+                HorizontalLayout {
+                    for tab[index] in root.tabs: HorizontalLayout {
+                        horizontal-stretch: 0;
+                        TabView {
+                            horizontal-stretch: 0;
+                            tab: tab;
+                            strip-width: flick.width;
+                            index: index;
+                            keyed: root.keyed;
+                            grab: root.grab;
+                            selected => { root.selected(tab.key); }
+                            closed => { root.closed(tab.key); }
+                            keyboard(has) => {
+                                if has {
+                                    root.keyed = index;
+                                } else if root.keyed == index {
+                                    root.keyed = -1;
+                                }
+                            }
+                            step(by) => {
+                                root.keyed = by == -2 ? 0 : by == 2 ? root.tabs.length - 1
+                                    : clamp(index + by, 0, root.tabs.length - 1);
+                                root.grab += 1;
+                            }
+                            wheeled(by) => {
+                                flick.content-x = min(0px,
+                                    max(flick.width - flick.content-width, flick.content-x + by));
+                            }
+                        }
+                        Rectangle {
+                            width: 1px;
+                            background: Theme.border-weaker-base;
+                        }
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 2px;
+                @children
+            }
         }
     }
     Rectangle {
@@ -150,6 +317,7 @@ component TabStrip inherits Rectangle {
 /// The center's tabs: the open sessions, the editor and the start screen.
 export component DocumentTabs inherits TabStrip {
     tabs: State.documents;
+    region: Regions.tabs;
     selected(key) => { Logic.tab-selected(key); }
     closed(key) => { Logic.tab-closed(key); }
 }
@@ -159,26 +327,31 @@ export component DocumentTabs inherits TabStrip {
 export component TerminalStrip inherits Rectangle {
     background: Theme.background-base;
 
-    VerticalLayout {
-        TabStrip {
-            tabs: State.terminals;
-            selected(id) => { Logic.terminal-selected(id); }
-            closed(id) => { Logic.terminal-closed(id); }
+    // A terminal's programs use F6 themselves; Ctrl+F6 leaves it.
+    Region {
+        number: Regions.terminal;
+        keeps-f6: Keyboard.in-terminal;
+        VerticalLayout {
+            TabStrip {
+                tabs: State.terminals;
+                selected(id) => { Logic.terminal-selected(id); }
+                closed(id) => { Logic.terminal-closed(id); }
 
-            HeaderButton {
-                label: "New terminal";
-                glyph: Icons.plus;
-                clicked => { Logic.new-terminal(); }
+                HeaderButton {
+                    label: "New terminal";
+                    glyph: Icons.plus;
+                    clicked => { Logic.new-terminal(); }
+                }
+                HeaderButton {
+                    label: "Hide terminals";
+                    glyph: Icons.chevron-down;
+                    clicked => { Logic.toggle-terminal(); }
+                }
             }
-            HeaderButton {
-                label: "Hide terminals";
-                glyph: Icons.chevron-down;
-                clicked => { Logic.toggle-terminal(); }
+            Rectangle {
+                vertical-stretch: 1;
+                @children
             }
-        }
-        Rectangle {
-            vertical-stretch: 1;
-            @children
         }
     }
 }
@@ -189,55 +362,61 @@ export component PanelFrame inherits Rectangle {
     background: Theme.background-base;
     clip: true;
 
-    VerticalLayout {
-        Rectangle {
-            height: Size.tab-bar;
-            HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 6px;
-                spacing: 2px;
+    // The panel is a part of the window: F6 comes to its header, and Tab
+    // goes on into what it shows.
+    Region {
+        number: Regions.panel;
+        entered => { size.take-focus(); }
+        VerticalLayout {
+            Rectangle {
+                height: Size.tab-bar;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 6px;
+                    spacing: 2px;
 
-                Text {
-                    horizontal-stretch: 1;
-                    text: State.panel-title;
-                    overflow: elide;
-                    vertical-alignment: center;
-                    font-size: Size.label;
-                    font-weight: 600;
-                    color: Theme.text-strong;
-                    accessible-role: AccessibleRole.text;
-                }
-                if State.panel-refresh: HeaderButton {
-                    label: "Refresh";
-                    glyph: Icons.refresh;
-                    clicked => { Logic.refresh(State.panel); }
-                }
-                HeaderButton {
-                    label: State.maximized ? "Restore" : "Maximize";
-                    glyph: State.maximized ? Icons.restore : Icons.maximize;
-                    clicked => {
-                        if (State.maximized) {
-                            Logic.restore();
-                        } else {
-                            Logic.maximize(State.panel);
+                    Text {
+                        horizontal-stretch: 1;
+                        text: State.panel-title;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        font-size: Size.heading;
+                        font-weight: 600;
+                        color: Theme.text-strong;
+                        accessible-role: AccessibleRole.text;
+                    }
+                    if State.panel-refresh: HeaderButton {
+                        label: "Refresh";
+                        glyph: Icons.refresh;
+                        clicked => { Logic.refresh(State.panel); }
+                    }
+                    size := HeaderButton {
+                        label: State.maximized ? "Restore" : "Maximize";
+                        glyph: State.maximized ? Icons.restore : Icons.maximize;
+                        clicked => {
+                            if (State.maximized) {
+                                Logic.restore();
+                            } else {
+                                Logic.maximize(State.panel);
+                            }
                         }
                     }
+                    HeaderButton {
+                        label: "Close " + State.panel-title;
+                        glyph: Icons.close;
+                        clicked => { Logic.close-panel(); }
+                    }
                 }
-                HeaderButton {
-                    label: "Close " + State.panel-title;
-                    glyph: Icons.close;
-                    clicked => { Logic.close-panel(); }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border-weaker-base;
                 }
             }
             Rectangle {
-                y: parent.height - 1px;
-                height: 1px;
-                background: Theme.border-weaker-base;
+                vertical-stretch: 1;
+                @children
             }
-        }
-        Rectangle {
-            vertical-stretch: 1;
-            @children
         }
     }
 }
@@ -253,15 +432,49 @@ export component Grip inherits Rectangle {
     accessible-role: AccessibleRole.slider;
     accessible-label: root.label;
 
-    // The line in the middle of the grip.
+    // The line in the middle of the grip, thicker with the keyboard on it.
     Rectangle {
-        x: root.across ? 0 : (parent.width - 1px) / 2;
-        y: root.across ? (parent.height - 1px) / 2 : 0;
-        width: root.across ? parent.width : 1px;
-        height: root.across ? 1px : parent.height;
-        background: touch.pressed || touch.has-hover ? Theme.text-interactive-base
+        property <length> thick: scope.has-focus ? Size.focus-ring : 1px;
+        x: root.across ? 0 : (parent.width - self.thick) / 2;
+        y: root.across ? (parent.height - self.thick) / 2 : 0;
+        width: root.across ? parent.width : self.thick;
+        height: root.across ? self.thick : parent.height;
+        background: scope.has-focus ? Theme.border-interactive-focus
+            : touch.pressed || touch.has-hover ? Theme.text-interactive-base
             : Theme.border-weak-base;
     }
+
+    // With the keyboard on it, the arrow keys move the edge a step.
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-gained => { Keyboard.on = root.label; }
+        focus-lost(reason) => {
+            if Keyboard.on == root.label {
+                Keyboard.on = "";
+            }
+            Keyboard.held = false;
+            if reason != FocusReason.window-activation {
+                Keyboard.lost += 1;
+            }
+        }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                return reject;
+            }
+            if event.text == (root.across ? Key.UpArrow : Key.LeftArrow) {
+                Logic.resize(root.edge, -Size.grip-step);
+                Logic.resize-done();
+                return accept;
+            }
+            if event.text == (root.across ? Key.DownArrow : Key.RightArrow) {
+                Logic.resize(root.edge, Size.grip-step);
+                Logic.resize-done();
+                return accept;
+            }
+            reject
+        }
+    }
+    if scope.has-focus: Pulse { }
 
     touch := TouchArea {
         mouse-cursor: root.across ? MouseCursor.row-resize : MouseCursor.col-resize;

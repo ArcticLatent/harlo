@@ -126,11 +126,32 @@ fn password() -> Result<String, String> {
     }))
 }
 
+/// The file a start holds locked while it looks for a running service
+/// and brings one up, in `folder`; the lock goes when the file is dropped.
+///
+/// Blocks while another start holds it.
+fn start_lock(folder: &Path) -> Result<std::fs::File, String> {
+    let path = folder.join("service.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
+    file.lock()
+        .map_err(|e| format!("Couldn't lock {}: {e}", path.display()))?;
+    Ok(file)
+}
+
 /// Starts the service unless one already answers, and returns it.
 ///
 /// The new service runs on its own, in its own process group, with a
 /// random port and password; its output goes to `server.log` beside the
 /// registration.
+///
+/// Starts asked for at the same moment (a window and its phone bridge
+/// both find no service as they open) bring up one service between them:
+/// one start runs at a time, and the next finds what it started.
 ///
 /// # Errors
 ///
@@ -144,6 +165,17 @@ pub async fn start() -> Result<Registration, String> {
     let folder = state_folder();
     std::fs::create_dir_all(&folder)
         .map_err(|e| format!("Couldn't make {}: {e}", folder.display()))?;
+    // Held until this start's service answers, or it gives up.
+    let _one_at_a_time = {
+        let folder = folder.clone();
+        tokio::task::spawn_blocking(move || start_lock(&folder))
+            .await
+            .map_err(|e| format!("Couldn't wait for another start: {e}"))??
+    };
+    // (Another start may have brought one up while this one waited.)
+    if let Some(registration) = running().await {
+        return Ok(registration);
+    }
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

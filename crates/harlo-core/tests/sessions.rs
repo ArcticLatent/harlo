@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
-use harlo_core::sessions::{SessionSummary, VISIBLE_SESSIONS, compact_age, folder_name, visible};
+use harlo_core::sessions::{
+    SessionSummary, VISIBLE_SESSIONS, compact_age, ending, folder_name, visible,
+};
 
 fn rows(titles: &[&str]) -> Vec<SessionSummary> {
     titles
@@ -81,4 +83,39 @@ fn folders_are_named_by_their_last_part() {
     assert_eq!(folder_name("/home/u/code/harlo/"), "harlo");
     assert_eq!(folder_name("/"), "");
     assert_eq!(folder_name("relative"), "relative");
+}
+
+#[test]
+fn a_long_title_keeps_its_last_words_for_a_cut_in_its_middle() {
+    // Two that begin alike end differently.
+    assert_eq!(
+        ending("Add currency symbol to format_cents"),
+        Some(("Add currency symbol to", "format_cents"))
+    );
+    assert_eq!(
+        ending("Add currency symbol to formatted totals"),
+        Some(("Add currency symbol to formatted", "totals"))
+    );
+    // One long last word is cut by characters, as are words too short to tell.
+    assert_eq!(
+        ending("Rename the ledger_category_totals_by_month"),
+        Some(("Rename the ledger_category_totals", "_by_month"))
+    );
+    assert_eq!(
+        ending("Look at parser_configuration it"),
+        Some(("Look at parser_configu", "ration it"))
+    );
+    // Several short last words stay whole.
+    assert_eq!(
+        ending("Check the parser and then fix it"),
+        Some(("Check the parser and", "then fix it"))
+    );
+    // Other scripts are counted in characters, not bytes.
+    assert_eq!(
+        ending("Ändere die Währungsanzeige für Beträge"),
+        Some(("Ändere die Währungsanzeige", "für Beträge"))
+    );
+    // A short one isn't cut.
+    assert_eq!(ending("Git log check"), None);
+    assert_eq!(ending(""), None);
 }

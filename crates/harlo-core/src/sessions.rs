@@ -128,6 +128,44 @@ pub fn folder_name(directory: &str) -> &str {
         .unwrap_or(trimmed)
 }
 
+/// The shortest title cut in its middle. A shorter one fits its row, or
+/// loses so little at its end that the cut would cost more than it shows.
+const CUT_FROM: usize = 20;
+
+/// The most characters of a title's ending that stay in view: about a
+/// third of a row at the sidebar's usual width, so the beginning keeps most.
+const ENDING_MOST: usize = 14;
+
+/// The fewest characters whole last words must come to. Under it, as with
+/// a closing "it", the ending is taken by characters instead.
+const ENDING_LEAST: usize = 4;
+
+/// What stays in view of an ending that is one long word.
+const ENDING_WORD: usize = 9;
+
+/// A title in two parts, for a row that cuts it in its middle: all but its
+/// ending, and the ending, which is its last whole words where they fit.
+///
+/// Titles that begin alike are told apart by how they end. `None` for a
+/// title too short to cut.
+#[must_use]
+pub fn ending(title: &str) -> Option<(&str, &str)> {
+    if title.chars().count() < CUT_FROM {
+        return None;
+    }
+    // Where the last `count` characters start.
+    let last = |count: usize| title.char_indices().rev().nth(count - 1).map(|(at, _)| at);
+    let window = last(ENDING_MOST)?;
+    // The whole words after the window's first space. The row's "…" and
+    // the room it leaves stand for the space itself.
+    let words = title[window..]
+        .find(' ')
+        .map(|space| window + space + 1)
+        .filter(|at| title[*at..].trim().chars().count() >= ENDING_LEAST);
+    let at = words.or_else(|| last(ENDING_WORD))?;
+    Some((title[..at].trim_end(), &title[at..]))
+}
+
 /// Formats a session's age the way the sidebar shows it: `now`, `4m`, `4h`, `10d`, `1mo`, `2y`.
 #[must_use]
 pub fn compact_age(age: Duration) -> String {

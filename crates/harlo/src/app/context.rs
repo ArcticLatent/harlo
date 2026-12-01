@@ -69,8 +69,12 @@ pub struct Facts<'a> {
     pub context: Option<&'a SessionContext>,
     /// Why loading it failed.
     pub error: Option<&'a str>,
-    /// The model's name for people.
+    /// The name for people of the model that took the latest step, or of
+    /// the one chosen when none has.
     pub model: Option<String>,
+    /// The name of the model the next prompt goes to, when it's another
+    /// one than `model`.
+    pub next_model: Option<String>,
     /// How many tokens the model's context window holds, if known.
     pub limit: Option<u64>,
     /// The agent the session runs.
@@ -101,6 +105,12 @@ impl App {
         let known = model
             .as_ref()
             .and_then(|m| catalog?.model(&m.provider_id, &m.id));
+        // The model picked since the latest step, which the next prompt uses.
+        let next_model = self.current_model_choice().filter(|next| {
+            model
+                .as_ref()
+                .is_some_and(|m| (&m.provider_id, &m.id) != (&next.provider_id, &next.id))
+        });
         let agent = context
             .and_then(|c| c.agent.clone())
             .or_else(|| self.current_agent());
@@ -118,6 +128,7 @@ impl App {
             model: known
                 .map(|m| m.name.clone())
                 .or_else(|| model.map(|m| m.id)),
+            next_model: next_model.map(|next| next.name),
             limit: known.and_then(|m| m.context),
             agent,
             files: loaded.and_then(|l| l.files.as_deref()),

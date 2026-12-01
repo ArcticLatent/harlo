@@ -49,10 +49,11 @@ package() {
     install -Dm644 LICENSE "$lic/LICENSE"
     install -Dm644 THIRD-PARTY-NOTICES.md "$lic/THIRD-PARTY-NOTICES.md"
     install -Dm644 crates/harlo/ui/fonts/Fredoka-OFL.txt "$lic/fredoka-OFL.txt"
-    install -Dm644 crates/harlo/ui/fonts/MapleMono-OFL.txt "$lic/maple-mono-OFL.txt"
-    install -Dm644 crates/harlo/ui/fonts/FileIcons-LICENSE.txt "$lic/file-icons-LICENSE.txt"
+    install -Dm644 crates/harlo/ui/fonts/Inter-OFL.txt "$lic/inter-OFL.txt"
+    install -Dm644 crates/harlo/ui/fonts/JetBrainsMono-OFL.txt "$lic/jetbrains-mono-OFL.txt"
+    install -Dm644 crates/harlo/ui/file-icons/LICENSE "$lic/file-icons-LICENSE"
     install -Dm644 crates/harlo/sounds/LICENSE.txt "$lic/sounds-LICENSE.txt"
-    install -Dm644 crates/harlo-core/themes/TINTED-LICENSE "$lic/themes-LICENSE"
+    install -Dm644 crates/harlo-core/themes/native/CREDITS "$lic/themes-LICENSE"
     for f in crates/harlo/ui/images/providers/*-LICENSE; do
         install -Dm644 "$f" "$lic/provider-logos-$(basename "$f" -LICENSE | tr '[:upper:]' '[:lower:]')-LICENSE"
     done

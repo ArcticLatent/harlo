@@ -4,12 +4,15 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, Size } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, FileRow } from "data.slint";
-import { Icon, FileIcon, Press, QuietBar } from "widgets.slint";
+import { State, Logic, FileRow, Keyboard } from "data.slint";
+import { Icon, FileIcon, Press, QuietBar, ListKeys } from "widgets.slint";
 
 /// One file or folder, indented by depth; folders with a chevron.
 component Entry inherits Press {
     in property <FileRow> entry;
+
+    // The tree is one Tab stop (see `FilesPanel`).
+    tab-stop: false;
 
     height: 26px;
     label: root.entry.path;
@@ -32,19 +35,8 @@ component Entry inherits Press {
             font-size: 12px;
             color: root.entry.directory ? Theme.icon-quiet : transparent;
         }
-        if root.entry.directory: Icon {
-            text: root.entry.open ? Icons.folder-open : Icons.folder;
-            color: root.entry.ignored ? Theme.text-weaker : Theme.icon-base;
-        }
-        if !root.entry.directory && root.entry.icon == "": Icon {
-            text: Icons.file;
-            color: Theme.icon-quiet;
-            opacity: root.entry.ignored ? 0.5 : 1;
-        }
-        if !root.entry.directory && root.entry.icon != "": FileIcon {
-            text: root.entry.icon;
-            // The type's shape in the quiet tone: colour means state here.
-            color: Theme.icon-quiet;
+        FileIcon {
+            icon: root.entry.icon;
             opacity: root.entry.ignored ? 0.5 : 1;
         }
         Text {
@@ -54,13 +46,14 @@ component Entry inherits Press {
             overflow: elide;
             font-size: Size.label;
             color: root.entry.selected ? Theme.text-strong
-                : root.entry.ignored ? Theme.text-weaker : Theme.text-base;
+                : !root.entry.ignored ? Theme.text-base
+                : root.hovered ? Theme.text-weak : Theme.text-weaker;
         }
         if root.entry.loading: Text {
             text: "…";
             vertical-alignment: center;
             font-size: Size.small;
-            color: Theme.text-weak;
+            color: root.selected ? Theme.text-base : Theme.text-weak;
         }
     }
 }
@@ -97,19 +90,43 @@ export component FilesPanel inherits VerticalLayout {
             color: Theme.text-base;
         }
     }
-    if State.files-note == "": Rectangle {
+    // The tree is one Tab stop: Up and Down move along it, Enter opens a
+    // file, and Right opens a folder as Left shuts it.
+    if State.files-note == "": tree := ListKeys {
+        property <FileRow> under: State.file-rows[self.at];
         vertical-stretch: 1;
+        count: State.file-rows.length;
+        accessible-label: "Folder";
+        accessible-description: self.under.path;
+        moved(at) => {
+            folder.ensure-row-visible(at, ScrollBehavior.instant);
+            Keyboard.on = State.file-rows[at].path;
+        }
+        pressed => {
+            if self.under.directory {
+                Logic.file-toggle(self.under.path);
+            } else {
+                Logic.file-open(self.under.path);
+            }
+        }
+        side(at, by) => {
+            if !self.under.directory || self.under.open == (by > 0) {
+                return false;
+            }
+            Logic.file-toggle(self.under.path);
+            true
+        }
         folder := ListView {
             width: parent.width;
             height: parent.height;
-            accessible-label: "Folder";
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
             vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-            for entry in State.file-rows: HorizontalLayout {
+            for entry[index] in State.file-rows: HorizontalLayout {
                 padding-left: 8px;
                 padding-right: 8px;
                 Entry {
                     entry: entry;
+                    ringed: tree.has-focus && index == tree.at;
                 }
             }
         }

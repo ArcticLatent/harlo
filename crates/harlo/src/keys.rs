@@ -27,6 +27,8 @@ pub enum Key {
     PageUp,
     /// Page Down.
     PageDown,
+    /// F1, the key for help.
+    F1,
     /// Any other key.
     Other,
 }
@@ -44,6 +46,7 @@ mod named {
     pub const DOWN: char = '\u{F701}';
     pub const PAGE_UP: char = '\u{F72C}';
     pub const PAGE_DOWN: char = '\u{F72D}';
+    pub const F1: char = '\u{F704}';
 }
 
 /// A key press, with the modifiers held.
@@ -75,6 +78,7 @@ impl KeyPress {
                 named::DOWN => Key::Down,
                 named::PAGE_UP => Key::PageUp,
                 named::PAGE_DOWN => Key::PageDown,
+                named::F1 => Key::F1,
                 c if !c.is_control() => Key::Character(c.to_lowercase().next().unwrap_or(c)),
                 _ => Key::Other,
             },

@@ -2,17 +2,25 @@
 
 Harlo bundles the following assets. Rust crates are listed in `Cargo.lock`, and each carries its own licence.
 
+## Inter (fonts)
+
+`crates/harlo/ui/fonts/Inter-*.ttf`: the interface font. Copyright 2016 The Inter Project Authors. Version 4.1, the static TTF files of [its release](https://github.com/rsms/inter/releases/tag/v4.1), unchanged. `HarloReading-*.ttf` and `HarloHeading-Regular.ttf` in the same folder are modified copies made by `tools/reading-fonts.py`: the same letters with a larger line gap, so that messages are set with more room between their lines, under the family names "Harlo Reading" and "Harlo Heading". These fonts and the copies are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/Inter-OFL.txt`.
+
+## JetBrains Mono (fonts)
+
+`crates/harlo/ui/fonts/JetBrainsMono-*.ttf`: the code font. Copyright 2020 The JetBrains Mono Project Authors. Version 2.304, the TTF files of [its release](https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304), unchanged. `HarloCode-*.ttf` and `HarloInline-*.ttf` in the same folder are modified copies made by `tools/reading-fonts.py`: the same letters with a larger line gap, or with larger ascent, descent and capital-height measures and positioning rules that leave room at the ends of a run, under the family names "Harlo Code" and "Harlo Inline". These fonts and the copies are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/JetBrainsMono-OFL.txt`.
+
 ## Fredoka (fonts)
 
-`crates/harlo/ui/fonts/Fredoka-*.ttf`, and their subsets in `site/fonts/`. Copyright 2016 The Fredoka Project Authors. Version 2.001, from the variable font in [Google Fonts](https://github.com/google/fonts/tree/a60a77e14f28abd4ef243a1b5dfc48df0cec5205/ofl/fredoka), cut with fontTools into the four weights Harlo uses (400, 500, 600 and 700, at normal width), and given a font program that defines one empty function, so a renderer draws the letters at their designed widths instead of auto-hinting them. These fonts are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/Fredoka-OFL.txt`.
+`crates/harlo/ui/fonts/Fredoka-*.ttf`, and their subsets in `site/fonts/`: the wordmark's font in the window (its SemiBold), and the website's. Copyright 2016 The Fredoka Project Authors. Version 2.001, from the variable font in [Google Fonts](https://github.com/google/fonts/tree/a60a77e14f28abd4ef243a1b5dfc48df0cec5205/ofl/fredoka), cut with fontTools into four weights (400, 500, 600 and 700, at normal width), and given a font program that defines one empty function, so a renderer draws the letters at their designed widths instead of auto-hinting them. These fonts are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/Fredoka-OFL.txt`.
 
 ## Maple Mono (fonts)
 
-`crates/harlo/ui/fonts/MapleMono-*.ttf`, `ios/Harlo/Fonts/MapleMono-*.ttf`, and their subsets in `site/fonts/`. Copyright 2022 The Maple Mono Project Authors. Version 7.9, the hinted TTF files of [its release](https://github.com/subframe7536/maple-font/releases/tag/v7.9), unchanged. These fonts are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/MapleMono-OFL.txt`.
+`crates/harlo/ui/fonts/MapleMono-*.ttf`, `ios/Harlo/Fonts/MapleMono-*.ttf`, and their subsets in `site/fonts/`: the iPhone app's code font and the website's. Copyright 2022 The Maple Mono Project Authors. Version 7.9, the hinted TTF files of [its release](https://github.com/subframe7536/maple-font/releases/tag/v7.9), unchanged. These fonts are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/MapleMono-OFL.txt`.
 
-## Harlo File Icons (font)
+## Catppuccin Icons (file-type icons)
 
-`crates/harlo/ui/fonts/FileIcons.ttf`: file-type glyphs cut by `tools/file-icons.py` from the symbols font of [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) 3.4.0, which gathers them from Seti-UI, Devicons, Material Design Icons, Codicons, Octicons, Font Awesome and Font Logos. The font is licensed under the SIL Open Font License 1.1 and Nerd Fonts' own work under the MIT License; the glyphs are under MIT, Apache 2.0, CC BY 4.0 or the Unlicense. The details and full texts are in `crates/harlo/ui/fonts/FileIcons-LICENSE.txt`.
+`crates/harlo/ui/file-icons/latte/*.svg` and `mocha/*.svg`: the file and folder icons, and the table of which name gets which in `crates/harlo/src/file_icons/table.rs`. They come from [Catppuccin's icon theme for VS Code](https://github.com/catppuccin/vscode-icons), release 1.26.0: its Latte flavour for light themes and its Mocha flavour for dark ones, the drawings unchanged, brought in by `tools/file-icons.py`. Copyright (c) 2023 Catppuccin and (c) 2023 thang-nm, under the MIT License; the full text is in `crates/harlo/ui/file-icons/LICENSE`.
 
 ## Slint (UI toolkit)
 
@@ -52,4 +60,25 @@ The logos are trademarks of their owners and are used only to show which provide
 
 ## Colour themes
 
-`crates/harlo-core/themes/tinted.json`. These colour schemes are converted from Tinted Theming's Base16 collection (https://github.com/tinted-theming/schemes) by `tools/themes-update.sh`, at the commit in `crates/harlo-core/themes/TINTED_COMMIT`. Each scheme credits its own author. They are licensed under the MIT License; the full text is in `crates/harlo-core/themes/TINTED-LICENSE`, and Settings → About shows it.
+`crates/harlo-core/themes/native/*.json`. These themes are written for Harlo in its own theme format. Each takes the colours of its own project's palette as a reference; no theme file of those projects is copied. The palettes are under the MIT License, except where the table says otherwise.
+
+| Theme | Palette |
+|---|---|
+| Ayu Dark, Ayu Mirage, Ayu Light | https://github.com/ayu-theme/ayu-colors. Copyright (c) Konstantin Pschera, MIT |
+| Catppuccin Mocha, Macchiato, Frappé, Latte | https://github.com/catppuccin/catppuccin. Copyright (c) 2021 Catppuccin, MIT |
+| Dracula | https://github.com/dracula/dracula-theme. Copyright (c) 2023 Dracula Theme, MIT |
+| Everforest Dark, Everforest Light | https://github.com/sainnhe/everforest. Copyright (c) 2019 sainnhe, MIT |
+| Flexoki Dark, Flexoki Light | https://github.com/kepano/flexoki. Copyright (c) 2023 Steph Ango, MIT |
+| GitHub Dark, GitHub Dark Dimmed, GitHub Light | https://github.com/primer/primitives. Copyright (c) 2018 GitHub Inc., MIT |
+| Gruvbox Dark, Gruvbox Light | https://github.com/morhetz/gruvbox, by morhetz, which gives its licence as MIT/X11 |
+| Kanagawa, Kanagawa Dragon | https://github.com/rebelot/kanagawa.nvim. Copyright (c) 2021 Tommaso Laurenzi, MIT |
+| Material, Material Palenight, Material Lighter | The Material colours as https://github.com/kaicataldo/material.vim gives them. Copyright (c) 2017 Kai Cataldo, MIT |
+| Monokai | Wimer Hazenberg's Monokai (https://monokai.nl), its colours as https://github.com/tinted-theming/schemes (Copyright (c) 2022 Tinted Theming, MIT) and https://github.com/microsoft/vscode (Copyright (c) 2015 - present Microsoft Corporation, MIT) give them |
+| Nightfox, Dayfox | https://github.com/EdenEast/nightfox.nvim. Copyright (c) 2021 James Simpson, MIT |
+| Nord, Nord Light | https://github.com/nordtheme/nord. Copyright (c) 2016-present Sven Greb, MIT |
+| One Dark, One Light | https://github.com/atom/atom, `packages/one-dark-syntax` and `packages/one-light-syntax`. Copyright (c) 2011-2022 GitHub Inc., MIT |
+| Rosé Pine, Rosé Pine Moon, Rosé Pine Dawn | https://github.com/rose-pine/rose-pine-theme. Copyright (c) 2023 Rosé Pine, MIT |
+| Solarized Dark, Solarized Light | https://github.com/altercation/solarized. Copyright (c) 2011 Ethan Schoonover, MIT |
+| Tokyo Night, Tokyo Night Storm, Tokyo Night Moon, Tokyo Night Light | https://github.com/tokyo-night/tokyo-night-vscode-theme. Copyright (c) 2018-present Enkia, MIT. Tokyo Night Moon's colours and the darker surfaces of the three dark ones are as https://github.com/folke/tokyonight.nvim gives them, Apache License 2.0 |
+
+Their notices and the licence are in `crates/harlo-core/themes/native/CREDITS`, and Settings → About shows them. Harlo also reads theme files in the Zed editor's theme JSON format from the user's own folder; only the format is shared with that editor, and no code or theme of it is included.

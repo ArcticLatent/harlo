@@ -48,6 +48,19 @@ async fn a_provider_signs_in_with_a_key_and_is_removed() {
     let providers = client.providers(project).await.expect("providers");
     assert!(providers.iter().any(|p| p.id == "302ai"), "{providers:?}");
 
+    // A provider's models say which of them it has retired.
+    client
+        .connect_key("deepseek", "sk-scratch", &[])
+        .await
+        .expect("signed in");
+    let models = client.models(project).await.expect("models");
+    let mut its = models.iter().filter(|m| m.provider_id == "deepseek");
+    assert!(
+        its.clone().any(|m| m.retired),
+        "the retired ones are marked"
+    );
+    assert!(its.any(|m| !m.retired), "and only those");
+
     let refused = client
         .connect_key("azure", "k", &[])
         .await

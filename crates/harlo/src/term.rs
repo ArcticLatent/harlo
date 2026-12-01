@@ -630,7 +630,8 @@ impl Builder {
 /// The terminal's colours.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Palette {
-    /// The 256 indexed colours: 16 named ones, a 6×6×6 cube and greys.
+    /// The 256 indexed colours: the theme's 16 named ones, a 6×6×6 cube and
+    /// greys.
     indexed: Vec<Rgba>,
     /// The text colour.
     pub foreground: Rgba,
@@ -643,24 +644,19 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// The theme's text, background and status colours, with a fixed set
-    /// for the other named colours.
+    /// The theme's text, background and its sixteen named colours, then the
+    /// colours every terminal shares.
+    ///
+    /// The named colours are the scheme's own, normal and bright, as
+    /// [`Tokens::terminal`] gives them. The 240 after them are xterm's, the
+    /// same in every theme, so a program that asks for one by number gets
+    /// the colour it expects; a colour given as red, green and blue is drawn
+    /// as it is.
     #[must_use]
     pub fn new(t: &Tokens) -> Self {
-        /// The named colours the theme doesn't give, from black to bright
-        /// white; 1–4 and 8 are replaced from the theme.
-        const NAMED: [u32; 16] = [
-            0x18_1818, 0xac_4242, 0x90_a959, 0xf4_bf75, 0x6a_9fb5, 0xaa_759f, 0x75_b5aa, 0xd8_d8d8,
-            0x6b_6b6b, 0xc5_5555, 0xaa_c474, 0xfe_ca88, 0x82_b8c8, 0xc2_8cb8, 0x93_d3c3, 0xf8_f8f8,
-        ];
         let back = t.background_base;
         let lay = |c: Rgba| over(c, back);
-        let mut indexed: Vec<Rgba> = NAMED.iter().map(|&hex| rgb_hex(hex)).collect();
-        indexed[1] = lay(t.icon_critical_base);
-        indexed[2] = lay(t.icon_success_base);
-        indexed[3] = lay(t.icon_warning_base);
-        indexed[4] = lay(t.icon_info_base);
-        indexed[8] = lay(t.text_weaker);
+        let mut indexed: Vec<Rgba> = t.terminal().into_iter().map(lay).collect();
         // The 6×6×6 cube, then 24 greys, as xterm defines them.
         let level = |n: u8| if n == 0 { 0 } else { 55 + 40 * n };
         for r in 0..6 {
@@ -678,7 +674,7 @@ impl Palette {
             indexed,
             foreground: lay(t.text_base),
             background: lay(back),
-            selection: over(t.text_interactive_base.alpha(crate::theme::SELECTION), back),
+            selection: over(t.surface_selected.alpha(crate::theme::SELECTION), back),
             cursor: lay(t.text_base),
         }
     }
@@ -739,12 +735,6 @@ fn rgb(r: u8, g: u8, b: u8) -> Rgba {
         b: f32::from(b) / 255.0,
         a: 1.0,
     }
-}
-
-/// An opaque colour from `0xrrggbb`.
-fn rgb_hex(hex: u32) -> Rgba {
-    let [_, r, g, b] = hex.to_be_bytes();
-    rgb(r, g, b)
 }
 
 fn from_rgb(c: Rgb) -> Rgba {

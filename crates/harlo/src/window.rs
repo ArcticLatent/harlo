@@ -220,6 +220,10 @@ fn perform(window: &AppWindow, effect: Effect) {
     }
 }
 
+/// The folder in the config folder whose theme files Harlo offers beside
+/// its own, such as `~/.config/harlo/themes`.
+const THEMES_FOLDER: &str = "themes";
+
 /// Builds the app as `options` say: the servers to follow, and the layout
 /// saved last time.
 fn boot(options: &Options) -> App {
@@ -243,6 +247,11 @@ fn boot(options: &Options) -> App {
         .with_preferences(preferences)
         .notifying();
     app.config_folder = harlo_core::config::folder();
+    // Theme files the person put beside the config. The folder may hold
+    // files of other kinds, which are left out without a word.
+    if let Some(folder) = &app.config_folder {
+        let _not_themes = app.import_themes(&folder.join(THEMES_FOLDER));
+    }
     app.ssh_config = harlo_core::ssh::config_file();
     app.server_program = harlo_core::server::server_for_others();
     app.git_config = harlo_core::git::Global::new();
@@ -746,6 +755,10 @@ pub const CHOOSE_SOUND: i32 = 78;
 /// The About button that shows or hides the event sounds' licence.
 pub const SOUND_LICENCE: i32 = 79;
 
+/// The Models button that lists every model, or only those the model
+/// menus offer.
+pub const ALL_MODELS: i32 = 109;
+
 /// The Server button that adds and follows the SSH config's host numbered
 /// by its item.
 pub const FOLLOW_SSH_HOST: i32 = 80;
@@ -841,6 +854,57 @@ pub const ABOUT_LINKS: [&str; 4] = [
     concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new"),
     concat!(env!("CARGO_PKG_REPOSITORY"), "#skills"),
 ];
+
+/// The documentation on Harlo's website.
+pub const DOCS: &str = "https://harlo.run/docs";
+
+/// The General button that opens [`DOCS`].
+pub const OPEN_DOCS: i32 = 110;
+
+/// The documentation's part about what `app` shows.
+///
+/// A page of Settings has a part of its own, as the Changes panel, the
+/// setup guide and a session do; anything else opens the documentation at
+/// its start.
+#[must_use]
+pub fn docs_page(app: &App) -> String {
+    use app::{Section, Sheet};
+    let part = match app.sheets.open {
+        Some(Sheet::Settings) => match app.sheets.section {
+            Section::General | Section::Appearance => "settings",
+            Section::Notifications => "notifications",
+            Section::Shortcuts => "shortcuts",
+            Section::Voice => "dictation",
+            Section::Projects => "projects",
+            Section::Git => "commit",
+            Section::Providers => "providers",
+            Section::Models => "model-menu",
+            Section::LocalModels => "local-models",
+            Section::Agents => "agents",
+            Section::Extensions => "extensions",
+            Section::Tools => "websearch",
+            Section::Memory => "memory",
+            Section::Experimental => "experimental",
+            Section::Schedules => "schedules",
+            Section::Server => "server",
+            Section::Phone => "iphone",
+            Section::About => "help",
+        },
+        Some(Sheet::Setup) => "setup",
+        Some(Sheet::Stats) => "",
+        None => match app.panel {
+            Some(Panel::Changes) => "changes-panel",
+            Some(_) => "panels",
+            None if app.active.is_some() => "sessions",
+            None => "first-session",
+        },
+    };
+    if part.is_empty() {
+        DOCS.to_owned()
+    } else {
+        format!("{DOCS}#{part}")
+    }
+}
 
 /// [`ABOUT_LINKS`]' page on adding skills.
 pub const SKILLS_DOCS: i32 = 3;
@@ -999,6 +1063,8 @@ fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
         CHOOSE_DEFAULT_MODEL => Some(Message::TogglePicker(Picker::DefaultModel)),
         CHOOSE_INTERFACE_FONT..=SOUND_LICENCE => look_action(number, item),
         OPEN_SETUP => Some(Message::Sheet(SheetEvent::OpenSetup)),
+        OPEN_DOCS => Some(Message::OpenLink(DOCS.to_owned())),
+        ALL_MODELS => Some(Message::Sheet(SheetEvent::AllModels)),
         CHECK_UPDATE => Some(Message::Update(UpdateEvent::Check { asked: true })),
         INSTALL_UPDATE => Some(Message::Update(UpdateEvent::Install)),
         RESTART_HARLO => Some(Message::Update(UpdateEvent::Restart)),
@@ -1628,8 +1694,8 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
 }
 
 /// What a key press means anywhere in the window: closing or moving
-/// through an open menu, restoring a maximized panel, saving the file in
-/// the editor, or a shortcut.
+/// through an open menu, restoring a maximized panel, the documentation,
+/// saving the file in the editor, or a shortcut.
 #[must_use]
 pub fn window_key(app: &App, press: &KeyPress) -> Option<Message> {
     use crate::keys::Key;
@@ -1663,6 +1729,10 @@ pub fn window_key(app: &App, press: &KeyPress) -> Option<Message> {
     }
     if app.voice.listening == app::Listening::Recording && press.key == Key::Escape {
         return Some(Message::Voice(app::VoiceEvent::Cancel));
+    }
+    // F1 opens the documentation, at the part about what's in view.
+    if press.key == Key::F1 && !(press.command || press.shift || press.alt) {
+        return Some(Message::OpenLink(docs_page(app)));
     }
     // Ctrl+S saves the file whose editor is showing.
     if press.command

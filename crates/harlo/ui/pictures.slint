@@ -62,10 +62,31 @@ export component ThumbStrip inherits Rectangle {
     in property <length> gap: 8px;
     in property <bool> captioned;
     property <int> columns: max(1, Math.floor((root.width + root.gap) / (root.side + root.gap)));
+    /// The item the keyboard is on, -1 while it is elsewhere, and a count
+    /// that goes up when the arrow keys move it: the group is one Tab stop.
+    property <int> keyed: -1;
+    property <int> grab;
+    function go(to: int, count: int) -> bool {
+        root.keyed = clamp(to, 0, count - 1);
+        root.grab += 1;
+        true
+    }
 
     height: Math.ceil(root.pictures.length / root.columns) * (root.side + root.gap) - root.gap;
 
+    // The pictures are one Tab stop; the arrow keys move over them.
     for thumb[i] in root.pictures: PictureThumb {
+        tab-stop: root.keyed < 0 ? i == 0 : i == root.keyed;
+        grab: root.grab;
+        changed focused => {
+            if self.focused {
+                root.keyed = i;
+            } else if root.keyed == i {
+                root.keyed = -1;
+            }
+        }
+        step(dx, dy) => { root.go(i + dx + root.columns * dy, root.pictures.length) }
+        edge(last) => { root.go(last ? root.pictures.length - 1 : 0, root.pictures.length) }
         x: Math.mod(i, root.columns) * (root.side + root.gap);
         y: Math.floor(i / root.columns) * (root.side + root.gap);
         thumb: thumb;
@@ -82,6 +103,7 @@ component WordButton inherits Press {
     word := Text {
         text: root.text;
         font-size: Size.label;
+        font-weight: 500;
         color: Theme.text-base;
         accessible-role: none;
     }

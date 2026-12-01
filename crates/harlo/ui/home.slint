@@ -4,7 +4,7 @@
 import { Theme, Size } from "theme.slint";
 import { State } from "data.slint";
 import { Composer, PickerChip } from "composer.slint";
-import { ErrorLine } from "widgets.slint";
+import { ErrorLine, Region, Regions } from "widgets.slint";
 
 export component Home inherits Rectangle {
     background: Theme.background-base;
@@ -28,14 +28,21 @@ export component Home inherits Rectangle {
 
         Rectangle { height: 22px; }
 
-        HorizontalLayout {
-            alignment: center;
-            spacing: 6px;
-            PickerChip {
-                chip: State.folder-chip;
-            }
-            for chip in State.chips: PickerChip {
-                chip: chip;
+        // Where the session starts and with what: the part F6 comes to
+        // before the composer.
+        Region {
+            number: Regions.content;
+            height: chips.preferred-height;
+            entered => { folder.take-focus(); }
+            chips := HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                folder := PickerChip {
+                    chip: State.folder-chip;
+                }
+                for chip in State.chips: PickerChip {
+                    chip: chip;
+                }
             }
         }
 

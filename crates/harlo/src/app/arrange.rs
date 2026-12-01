@@ -69,6 +69,16 @@ impl App {
         fit::shown(self.width, self.wanted())
     }
 
+    /// Whether the right rail names its panels beside their icons: the
+    /// window has the room, and no maximized panel takes it.
+    #[must_use]
+    pub fn names_rail(&self) -> bool {
+        self.maximized.is_none()
+            && self
+                .shown()
+                .names_rail(self.width, self.preferences.chat_width.pixels())
+    }
+
     /// The side panels the user wants open, at their widths.
     fn wanted(&self) -> Wanted {
         Wanted {

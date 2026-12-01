@@ -90,7 +90,7 @@ class Gallery:
 
     def rail(self, e):
         """Whether an element is on the right rail."""
-        return e.x > self.h.size[0] - 70
+        return e.x > self.h.size[0] - 176
 
     def recover(self):
         for _ in range(3):
@@ -567,10 +567,10 @@ def scene_fonts(g):
     h.fill("Search settings", "font")
     h.click("Change")
     h.settle(0.6)
-    h.fill("Filter fonts", "Fredoka")
+    h.fill("Filter fonts", "Inter")
     h.key("Return")
     h.click("Change", index=1)
-    h.fill("Filter fonts", "Maple")
+    h.fill("Filter fonts", "JetBrains")
     h.key("Return")
     h.fill("Search settings", "")
     close_sheet(h)
@@ -803,10 +803,10 @@ def scene_subagents(g):
     g.cap("child", "The subagent's own session: its task, its tool calls and report, and the way back")
     h.click("Subagent of Test coverage", role=None)
     h.settle(0.8)
-    h.click("Subagents", role=None, where=lambda e: e.x > h.size[0] - 60)
+    h.click("Subagents", role=None, where=g.rail)
     h.settle(1.2)
     g.cap("panel", "The Subagents panel: the session's subagents, each opening its own session")
-    h.click("Subagents", role=None, where=lambda e: e.x > h.size[0] - 60)
+    h.click("Subagents", role=None, where=g.rail)
     h.settle(0.8)
 
 
@@ -826,8 +826,8 @@ return {
 
 
 def scene_codemode(g):
-    """A Code Mode script: its code cut short, each tool it called with how
-    that went, and the whole script on asking."""
+    """A Code Mode script: what it did on one line, then its code and each
+    tool it called, with how that went, on asking."""
     h = g.h
     open_project_session(h, title="Schedules check")
     ask(h, "Check the schedules and pause the stale nightly one.",
@@ -836,11 +836,11 @@ def scene_codemode(g):
          [("say", "There are no schedules yet, so there was nothing stale to pause.")]])
     h.wait_says("nothing stale to pause", timeout=60)
     h.settle(1)
-    g.cap("script", "A script: what it's for, its first lines, and each tool it called")
-    h.click("… 3 more lines", role=None)
+    g.cap("script", "A script: what it's for, on one line")
+    h.click("Show the script", role=None)
     h.settle(0.8)
-    g.cap("whole", "The whole script, shown on asking")
-    h.click("Show less", role=None)
+    g.cap("whole", "The script and each tool it called, shown on asking")
+    h.click("Hide the script", role=None)
     h.settle(0.5)
 
 
@@ -888,7 +888,7 @@ def scene_shell(g):
     h.api("PATCH", f"/api/session/{session}",
           {"permissions": [{"action": "shell", "resource": "*", "effect": "allow"}]})
     send(h, "!git log --oneline -3; ls")
-    h.wait("Ran", role=None, timeout=20)
+    h.wait("You ran", role=None, timeout=20)
     h.settle(0.8)
     g.cap("ran", "A shell command run with !: the command, then what it printed")
     send(h, "!ls missing-folder")

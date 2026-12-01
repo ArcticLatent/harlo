@@ -51,10 +51,12 @@ pub fn header(app: &App, id: &str, state: &State<'_>) {
     let agent = current.as_deref().and_then(|id| app.agent(id));
     let read_only = agent.as_ref().is_some_and(|a| a.read_only);
     state.set_session_agent_glyph(glyph(if read_only { Icon::Eye } else { Icon::Bot }));
-    state.set_session_agent_color(color(agent.as_ref().and_then(|a| a.color).map_or_else(
-        || crate::theme::ink(t, t.accent_base),
-        |c| crate::theme::ink(t, c),
-    )));
+    state.set_session_agent_color(color(
+        agent
+            .as_ref()
+            .and_then(|a| a.color)
+            .map_or(t.text_accent, |c| t.ink(c)),
+    ));
     let name = agent.map(|a| a.name).or(current).unwrap_or_default();
     state.set_session_agent(name.into());
     state.set_session_read_only(read_only);
@@ -82,9 +84,12 @@ pub fn inbox(app: &App, id: &str) -> Vec<InboxRow> {
     if let Some(activity) = app.activity(id).filter(|_| !app.needs_user(id)) {
         rows.push(activity_row(app, activity));
     }
-    // The agent's list, while something on it is still to do.
+    // The agent's list, while something on it is still to do. After a
+    // run that was stopped it's no longer what the agent is doing; the
+    // Todos panel keeps it.
     if let Some(todos) = app.todos(id)
         && todos.iter().any(|todo| !todo.status.is_settled())
+        && !app.left_off(id)
     {
         let (done, total) = todo_counts(todos);
         let current = todos

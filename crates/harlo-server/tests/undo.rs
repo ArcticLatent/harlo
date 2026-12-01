@@ -12,7 +12,7 @@ mod support;
 use std::path::Path;
 use std::time::Duration;
 
-use harlo_client::{Client, Delivery, Effect, Message, Prompt, Rule};
+use harlo_client::{About, Client, Delivery, Effect, Message, Prompt, Rule};
 use serde_json::{Value, json};
 use support::Sandbox;
 
@@ -138,7 +138,14 @@ async fn uncommitted_work_survives_and_keeping_removes_the_messages() {
     assert_eq!(read(&project.join("new.txt")), "made\n");
     stage(&sandbox, &id, &first).await;
     client.commit_revert(&id).await.expect("keep");
-    assert!(client.messages(&id).await.expect("messages").is_empty());
+    // The messages go; a note names the prompt that was undone, by its
+    // first words, and how many files went back.
+    let left = client.messages(&id).await.expect("messages");
+    assert!(
+        matches!(&*left, [Message::Note { text, about: About::Undo, .. }]
+            if text.starts_with("Undid “tool edit {") && text.ends_with("…” · 2 files put back")),
+        "{left:?}"
+    );
     assert_eq!(read(&project.join("a.txt")), "alpha\nmy uncommitted line\n");
 }
 

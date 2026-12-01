@@ -5,7 +5,7 @@
 import { Theme, Size } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Requests, InboxRow } from "data.slint";
-import { Icon, Press, HLine, Breathing, Spinner, ErrorLine } from "widgets.slint";
+import { Icon, Press, HLine, Breathing, Spinner, ErrorLine, Region, Regions, FocusRing } from "widgets.slint";
 import { Composer, PickerChip, Pickers } from "composer.slint";
 import { Timeline, TimelineScrollbar, PromptRail } from "timeline.slint";
 import { WaitingCards } from "waiting.slint";
@@ -324,8 +324,9 @@ component Header inherits Rectangle {
     }
 }
 
-/// An open session.
-/// A round button over the timeline's foot that goes back to the end.
+/// A round button at the timeline's foot that goes back to the end. It
+/// stands in the room beside the reading column, under the prompt rail,
+/// so it never covers the line being read.
 component JumpToEnd inherits Press {
     width: 34px;
     height: 34px;
@@ -336,7 +337,7 @@ component JumpToEnd inherits Press {
     lit: Theme.menu-edge.mix(Theme.icon-selected, 0.78);
     border-width: 1px;
     border-color: Theme.border-base;
-    drop-shadow-color: #00000066;
+    drop-shadow-color: Theme.shadow;
     drop-shadow-offset-y: 2px;
     drop-shadow-blur: 10px;
 
@@ -347,8 +348,11 @@ component JumpToEnd inherits Press {
     }
 }
 
+/// An open session.
 export component SessionView inherits Rectangle {
     property <length> column: timeline.column;
+    /// The room right of the reading column, without the scrollbar's.
+    property <length> gutter: (timeline.width - root.column) / 2 - 16px;
 
     background: Theme.background-base;
 
@@ -393,11 +397,52 @@ export component SessionView inherits Rectangle {
             column: root.column;
         }
         HLine { }
-        timeline := Timeline {
+        // The conversation is one Tab stop: with the keyboard on it the
+        // arrow keys, Page Up and Down, Home and End scroll it. What can
+        // be pressed in it follows in Tab's order.
+        reading := Region {
             vertical-stretch: 1;
-            end-moved => {
-                follow.running = true;
+            number: Regions.content;
+            tab-stop: true;
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Conversation";
+            entered => { self.focus(); }
+            key-pressed(event) => {
+                if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                    return reject;
+                }
+                if event.text == Key.UpArrow {
+                    timeline.line(-1);
+                    return accept;
+                }
+                if event.text == Key.DownArrow {
+                    timeline.line(1);
+                    return accept;
+                }
+                if event.text == Key.PageUp {
+                    timeline.page(-1);
+                    return accept;
+                }
+                if event.text == Key.PageDown || event.text == " " {
+                    timeline.page(1);
+                    return accept;
+                }
+                if event.text == Key.Home {
+                    timeline.scroll-to(0);
+                    return accept;
+                }
+                if event.text == Key.End {
+                    timeline.to-end();
+                    return accept;
+                }
+                reject
             }
+            timeline := Timeline {
+                end-moved => {
+                    follow.running = true;
+                }
+            }
+            if self.has-focus: FocusRing { }
         }
         HorizontalLayout {
             // Room between the timeline's last words and what sits above
@@ -430,8 +475,12 @@ export component SessionView inherits Rectangle {
                         PickerChip {
                             chip: chip;
                             compact: true;
-                            // Below this the names push Send out of the box.
-                            bare: root.column < 500px;
+                            // Below 500px all three names push Send out of
+                            // the box. The effort's goes first, then the
+                            // agent's, and the model's last: the header
+                            // names the agent, and which model answers is
+                            // what the person most needs beside Send.
+                            bare: root.column < 380px + chip.rank * 60px;
                         }
                     }
                 }
@@ -448,12 +497,13 @@ export component SessionView inherits Rectangle {
     // in each round would make Slint lay out again and again.
 
     // The rail sits in the space right of the column, which narrows for it.
+    // Its marks keep clear of the foot, where the button to the end stands.
     PromptRail {
         visible: timeline.railed && timeline.shown < 1;
-        x: timeline.x + (timeline.width + root.column) / 2
-            + ((timeline.width - root.column) / 2 - 16px - self.width) / 2;
-        y: timeline.y + 24px;
+        x: reading.x + (timeline.width + root.column) / 2 + (root.gutter - self.width) / 2;
+        y: reading.y + 24px;
         height: timeline.height - 48px;
+        foot: self.y + self.height - jump.y + 4px;
         reading-row: timeline.reading-row;
         fraction: timeline.fraction;
         jump(row) => { timeline.jump-to(row); }
@@ -461,8 +511,8 @@ export component SessionView inherits Rectangle {
 
     TimelineScrollbar {
         visible: timeline.shown < 1;
-        x: timeline.x + timeline.width - self.width;
-        y: timeline.y;
+        x: reading.x + timeline.width - self.width;
+        y: reading.y;
         height: timeline.height;
         fraction: timeline.fraction;
         shown: timeline.shown;
@@ -470,21 +520,25 @@ export component SessionView inherits Rectangle {
         page(direction) => { timeline.page(direction); }
     }
 
-    // Shown once the reader has scrolled away from the end.
-    JumpToEnd {
+    // Shown once the reader has scrolled away from the end: beside the
+    // column, on the rail's line. Where the window leaves no room there,
+    // it keeps to the timeline's right edge, over the ends of lines at most.
+    jump := JumpToEnd {
         visible: !timeline.following && timeline.content-height > timeline.visible-height;
-        x: (root.width - self.width) / 2;
-        y: timeline.y + timeline.height - self.height - 12px;
+        x: root.gutter >= self.width + 6px
+            ? reading.x + (timeline.width + root.column) / 2 + (root.gutter - self.width) / 2
+            : reading.x + timeline.width - self.width - 14px;
+        y: reading.y + timeline.height - self.height - 12px;
         clicked => { timeline.to-end(); }
     }
 
     // Pictures cover the timeline and the composer; the header stays.
     if State.pictures-grid: PictureGrid {
-        y: timeline.y;
+        y: reading.y;
         height: root.height - self.y;
     }
     if State.viewer-open: PictureViewer {
-        y: timeline.y;
+        y: reading.y;
         height: root.height - self.y;
     }
 }

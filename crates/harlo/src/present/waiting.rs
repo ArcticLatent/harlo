@@ -19,6 +19,7 @@ use super::{
     timeline::{diff_line, digits},
 };
 use crate::app::{App, StagedUndo};
+use crate::file_icons::{self, Flavor};
 use crate::ui::{Answer, ApprovalCard, CardFile, Choice, Question, QuestionCard, State, UndoCard};
 
 /// The most patch lines a file shows on an approval card.
@@ -132,7 +133,7 @@ fn undo_card(app: &App, staged: StagedUndo<'_>) -> UndoCard {
     let files: Vec<CardFile> = restores
         .iter()
         .map(|restore| {
-            let mut card = card_file(&restore.file, UNDO_LINES);
+            let mut card = card_file(app, &restore.file, UNDO_LINES);
             if let Some(lost) = restore.lost.filter(|n| *n > 0) {
                 let lines = if lost == 1 { "line" } else { "lines" };
                 card.warning = format!(
@@ -164,7 +165,7 @@ fn approval_card(app: &App, asked: &Permission, count: usize) -> ApprovalCard {
     let files: Vec<CardFile> = asked
         .files
         .iter()
-        .map(|file| card_file(file, PATCH_LINES))
+        .map(|file| card_file(app, file, PATCH_LINES))
         .collect();
     ApprovalCard {
         shown: true,
@@ -308,11 +309,12 @@ fn question(form: &str, field: &Field, draft: &Draft) -> Question {
 }
 
 /// A file's name, counts and first `limit` patch lines.
-fn card_file(file: &FileDiff, limit: usize) -> CardFile {
+fn card_file(app: &App, file: &FileDiff, limit: usize) -> CardFile {
     let lines = diff::lines(&file.patch);
     let hidden = lines.len().saturating_sub(limit);
     CardFile {
         name: file.file.as_str().into(),
+        icon: file_icons::file(&file.file).image(Flavor::of(&app.tokens)),
         added: count(file.additions),
         removed: count(file.deletions),
         lines: model({

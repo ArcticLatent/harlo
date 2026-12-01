@@ -48,7 +48,7 @@ pub enum Block {
     Quote(String),
     /// A horizontal rule.
     Rule,
-    /// A table, row by row from its header, cell by cell.
+    /// A table, row by row from its header, each cell as inline Markdown.
     Table(Vec<Vec<String>>),
 }
 
@@ -63,19 +63,23 @@ pub struct ListItem {
     pub text: String,
 }
 
+/// The Markdown the timeline reads: tables and struck-out text besides the
+/// basics. Nothing that rewrites the words, such as curling quotes or turning
+/// two hyphens into a dash, so a flag or a file name stays as it was written.
+const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES);
+
 /// Splits `markdown` into the blocks the timeline lists.
 ///
 /// Blocks come out in order. A code block that's still being written (no
 /// closing fence yet) holds everything after its opening fence.
 #[must_use]
 pub fn blocks(markdown: &str) -> Vec<Block> {
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
     let mut out = Vec::new();
     let mut depth = 0_usize;
     let mut start = 0;
     let mut code: Option<(String, String)> = None;
     let mut table: Option<Table> = None;
-    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(markdown, OPTIONS).into_offset_iter() {
         match event {
             Event::Start(tag) => {
                 if depth == 0 {
@@ -99,7 +103,7 @@ pub fn blocks(markdown: &str) -> Vec<Block> {
                         Tag::TableRow | Tag::TableHead => table.rows.push(Vec::new()),
                         Tag::TableCell => {
                             if let Some(row) = table.rows.last_mut() {
-                                row.push(String::new());
+                                row.push(cell_source(&markdown[range.clone()]));
                             }
                         }
                         _ => {}
@@ -119,12 +123,6 @@ pub fn blocks(markdown: &str) -> Vec<Block> {
             Event::Text(text) | Event::Code(text) | Event::InlineHtml(text) | Event::Html(text) => {
                 if let Some((_, body)) = &mut code {
                     body.push_str(&text);
-                } else if let Some(cell) = table
-                    .as_mut()
-                    .and_then(|t| t.rows.last_mut())
-                    .and_then(|row| row.last_mut())
-                {
-                    cell.push_str(&text);
                 } else if depth == 0 {
                     out.push(Block::Text(text.into_string()));
                 }
@@ -147,6 +145,14 @@ pub fn blocks(markdown: &str) -> Vec<Block> {
 #[derive(Debug, Default)]
 struct Table {
     rows: Vec<Vec<String>>,
+}
+
+/// A table cell's inline Markdown, from its place in the table's source.
+///
+/// A pipe escaped to keep it out of the table's own marks is a plain pipe
+/// again, code spans included, as a table is read.
+fn cell_source(source: &str) -> String {
+    source.trim().replace("\\|", "|")
 }
 
 /// The block a top-level element that just ended makes, if any.
@@ -178,7 +184,7 @@ fn finish(
 #[must_use]
 pub fn plain(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
-    for event in Parser::new_ext(markdown, Options::all()) {
+    for event in Parser::new_ext(markdown, OPTIONS) {
         match event {
             Event::Text(text) | Event::Code(text) => out.push_str(&text),
             // Breaks, and the ends of blocks, so words don't run together.
@@ -316,9 +322,17 @@ fn item_text(source: &str) -> String {
 }
 
 /// Table rows as lines of text, each column padded to its widest cell, as
-/// a screen reader reads a table out.
+/// a screen reader reads a table out. The cells are inline Markdown, and
+/// come out as their words.
 #[must_use]
 pub fn aligned(rows: &[Vec<String>]) -> String {
+    let rows: Vec<Vec<String>> = (rows.iter())
+        .map(|row| {
+            row.iter()
+                .map(|cell| plain(cell).trim().to_owned())
+                .collect()
+        })
+        .collect();
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let widths: Vec<usize> = (0..columns)
         .map(|c| {
@@ -446,8 +460,8 @@ impl Highlighter {
 /// Picks one of a theme's code colours.
 type CodeColor = fn(&Tokens) -> Rgba;
 
-/// Which code the theme's code colours go to, as Base16's styling guide
-/// assigns them: the grammar's scopes, and the token for them. A narrower scope wins.
+/// Which code each of the theme's code colours goes to: the grammar's
+/// scopes, and the token for them. A narrower scope wins.
 const CODE_SCOPES: &[(&str, CodeColor)] = &[
     ("comment, punctuation.definition.comment", |t| {
         t.syntax_comment
@@ -646,10 +660,7 @@ pub fn marked(t: &Tokens, text: &str, marked: &[usize], color: Rgba) -> String {
 
 /// The opening colour tag for `color`, made readable.
 fn font(t: &Tokens, color: Rgba) -> String {
-    format!(
-        "<font color=\"{}\">",
-        hex(code_color(crate::theme::ink(t, color)))
-    )
+    format!("<font color=\"{}\">", hex(code_color(t.ink(color))))
 }
 
 /// `text` escaped so Markdown shows it as written, on one paragraph per line.
@@ -670,9 +681,83 @@ pub fn escaped(text: &str) -> String {
     out
 }
 
+/// `text` as written, except that what sits between two backticks on one
+/// line shows as code.
+///
+/// It's for what a person typed: nothing else of Markdown applies, so a
+/// star stays a star, but a command they set in backticks reads as the
+/// agent's answer shows it. Only single backticks pair up; a run of them,
+/// such as a fence, stays as typed.
+#[must_use]
+pub fn escaped_with_code(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        let start = out.len();
+        let mut leading = true;
+        let mut from = 0;
+        for (open, close) in code_spans(line) {
+            escape_into(&mut out, &line[from..open], &mut leading);
+            // A code span's text is literal already: no escapes inside it.
+            out.push_str(&line[open..=close]);
+            leading = false;
+            from = close + 1;
+        }
+        escape_into(&mut out, &line[from..], &mut leading);
+        if out.len() == start {
+            out.push('\u{a0}');
+        }
+    }
+    out
+}
+
+/// Where `line`'s code spans open and close: pairs of single backticks
+/// with something other than spaces between them.
+fn code_spans(line: &str) -> Vec<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let alone = |at: usize| {
+        bytes[at] == b'`' && (at == 0 || bytes[at - 1] != b'`') && bytes.get(at + 1) != Some(&b'`')
+    };
+    let ticks: Vec<usize> = (0..bytes.len()).filter(|at| alone(*at)).collect();
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while let (Some(&open), Some(&close)) = (ticks.get(at), ticks.get(at + 1)) {
+        if line[open + 1..close].trim().is_empty() {
+            at += 1;
+        } else {
+            spans.push((open, close));
+            at += 2;
+        }
+    }
+    spans
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_person_set_in_backticks_shows_as_code_and_nothing_else_changes() {
+        assert_eq!(
+            escaped_with_code("Run `git log --oneline -3` *now*"),
+            "Run `git log --oneline -3` \\*now\\*"
+        );
+        // Two spans on a line, and one that never closes.
+        assert_eq!(
+            escaped_with_code("`a` or `b*` and `c"),
+            "`a` or `b*` and \\`c"
+        );
+        // An empty pair and a fence stay as typed.
+        assert_eq!(escaped_with_code("`` and ` `"), "\\`\\` and \\` \\`");
+        assert_eq!(escaped_with_code("```js"), "\\`\\`\\`js");
+        // A span never crosses a line.
+        assert_eq!(escaped_with_code("`a\nb`"), "\\`a\nb\\`");
+        // What it leaves alone is what `escaped` gives.
+        let plain = "  indented, with_underscores and a # mark\n\nlast";
+        assert_eq!(escaped_with_code(plain), escaped(plain));
+    }
 
     #[test]
     fn marked_letters_are_coloured_and_the_rest_shows_as_written() {
@@ -732,6 +817,40 @@ mod tests {
         assert_eq!(
             aligned(&[vec!["a".into(), "bb".into()], vec!["1".into(), "2".into()]]),
             "a  bb\n─────\n1  2"
+        );
+    }
+
+    #[test]
+    fn a_tables_cells_keep_what_was_written() {
+        let source = "| File | Change |\n|---|---|\n| `ledger/__main__.py` | Add `--csv`, or --tsv \\| both |\n| **new** `a \\| b` | \\| |\n";
+        let [Block::Table(rows)] = &*blocks(source) else {
+            panic!("one table");
+        };
+        assert_eq!(
+            rows,
+            &[
+                vec!["File".to_owned(), "Change".to_owned()],
+                vec![
+                    "`ledger/__main__.py`".to_owned(),
+                    "Add `--csv`, or --tsv | both".to_owned()
+                ],
+                vec!["**new** `a | b`".to_owned(), "|".to_owned()],
+            ]
+        );
+        // Without pipes at its edges, a table reads the same way.
+        let [Block::Table(bare)] = &*blocks("a | b\n---|---\n`x_y` | --z\n") else {
+            panic!("one table");
+        };
+        assert_eq!(bare[1], ["`x_y`", "--z"]);
+        // As words, the names and flags are still the ones written.
+        assert_eq!(plain(&rows[1][0]).trim(), "ledger/__main__.py");
+        assert_eq!(plain(&rows[1][1]).trim(), "Add --csv, or --tsv | both");
+        assert_eq!(
+            aligned(rows),
+            "File                Change\n\
+             ──────────────────────────────────────────────\n\
+             ledger/__main__.py  Add --csv, or --tsv | both\n\
+             new a | b           |"
         );
     }
 

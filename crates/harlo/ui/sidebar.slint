@@ -2,10 +2,10 @@
 // sessions in one virtualized list.
 
 import { ListView } from "std-widgets.slint";
-import { Theme, Size, Fonts } from "theme.slint";
+import { Theme, Size, Fonts, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, SidebarRow, RowKind } from "data.slint";
-import { Icon, Press, Dot, Breathing, Spinner, Field, VLine, ProjectMark, QuietBar, Makers } from "widgets.slint";
+import { State, Logic, SidebarRow, RowKind, Keyboard } from "data.slint";
+import { Icon, Press, Dot, Breathing, Spinner, Field, VLine, ProjectMark, QuietBar, Makers, NameInk, Region, Regions, ListKeys, FocusTrap } from "widgets.slint";
 
 /// Space between the sidebar's edge and its content.
 global Inset {
@@ -79,6 +79,8 @@ component SelectedBar inherits Rectangle {
 
 component Item inherits Rectangle {
     in property <SidebarRow> entry;
+    /// Whether the keyboard is on this row of the list.
+    in property <bool> keyed;
 
     height: entry.kind == RowKind.project ? 36px + (entry.gap ? 13px : 0)
         : entry.kind == RowKind.session ? 42px + (entry.gap ? 13px : 0)
@@ -134,7 +136,8 @@ component Item inherits Rectangle {
                 if !entry.other: Press {
                     width: 22px;
                     label: "Settings for " + entry.title;
-                    opacity: project-hover.has-hover ? 1 : 0;
+                    tab-stop: false;
+                    opacity: project-hover.has-hover || root.keyed ? 1 : 0;
                     clicked => { Logic.project-settings(entry.id); }
                     Icon {
                         text: Icons.settings;
@@ -145,6 +148,8 @@ component Item inherits Rectangle {
                 Press {
                     width: 22px;
                     label: entry.other ? "New session without a project" : "New session in " + entry.title;
+                    tab-stop: false;
+                    ringed: root.keyed;
                     clicked => { Logic.new-session(entry.id); }
                     Icon {
                         text: Icons.plus;
@@ -154,11 +159,17 @@ component Item inherits Rectangle {
             }
         }
 
-        if entry.kind == RowKind.session: Press {
+        if entry.kind == RowKind.session: session-row := Press {
+            // Muted text is resolved on the sidebar as it is; on the row
+            // under the pointer or selected it takes the secondary colour.
+            property <color> muted: entry.selected || self.hovered ? Theme.text-weak
+                : Theme.text-weaker;
             height: 42px;
             label: entry.title;
             selected: entry.selected;
             lit: Theme.selected-tint;
+            tab-stop: false;
+            ringed: root.keyed;
             clicked => { Logic.open-session(entry.id); }
             if entry.selected: SelectedBar {
                 height: parent.height - 16px;
@@ -178,16 +189,27 @@ component Item inherits Rectangle {
                         behind: Theme.background-stronger;
                     }
                 }
+                // Holds the name's room and reads it out; `NameInk` draws it.
                 Text {
-                    text: entry.title;
+                    // An answer not looked at yet stands out, as unread mail
+                    // does; the open session's name is a step heavier than the rest.
+                    property <int> weight: entry.unread ? 600 : entry.selected ? 500 : 400;
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: entry.title;
                     overflow: elide;
                     vertical-alignment: center;
-                    font-size: Size.text;
-                    // An answer not looked at yet stands out, as unread mail does.
-                    font-weight: entry.unread ? 600 : 400;
-                    color: entry.untitled ? Theme.text-weaker
-                        : entry.selected || entry.unread ? Theme.text-strong : Theme.text-weak;
+                    font-size: Size.label;
+                    font-weight: self.weight;
+                    color: transparent;
+                    NameInk {
+                        text: entry.title;
+                        head: entry.head;
+                        tail: entry.tail;
+                        weight: parent.weight;
+                        ink: entry.untitled ? session-row.muted
+                            : entry.selected || entry.unread ? Theme.text-strong : Theme.text-weak;
+                    }
                 }
                 // Runs without asking: marked beside what it's doing.
                 if entry.trusted: Icon {
@@ -198,7 +220,8 @@ component Item inherits Rectangle {
                 }
                 if entry.waiting: Icon {
                     text: entry.asking ? Icons.circle-question : Icons.shield-alert;
-                    color: entry.asking ? Theme.accent-ink : Theme.icon-warning-base;
+                    color: !entry.asking ? Theme.icon-warning-base
+                        : entry.selected ? Theme.selected-ink : Theme.accent-ink;
                     accessible-role: image;
                     accessible-label: entry.asking ? "Asks a question" : "Waits for approval";
                 }
@@ -207,7 +230,7 @@ component Item inherits Rectangle {
                     text: entry.detail;
                     vertical-alignment: center;
                     font-size: Size.small * 0.92;
-                    color: Theme.text-weaker;
+                    color: session-row.muted;
                 }
             }
         }
@@ -218,6 +241,8 @@ component Item inherits Rectangle {
             alignment: start;
             Press {
                 label: entry.title;
+                tab-stop: false;
+                ringed: root.keyed;
                 clicked => { Logic.toggle-more(entry.id); }
                 HorizontalLayout {
                     padding-left: 8px;
@@ -239,199 +264,242 @@ export component Sidebar inherits Rectangle {
     width: State.sidebar-width;
     background: Theme.background-stronger;
 
-    HorizontalLayout {
-        VerticalLayout {
-            // The header.
+    Region {
+        number: Regions.sidebar;
+        // F6 comes to the list; with no project yet, to the button that
+        // adds one.
+        entered => {
+            if State.sidebar-notice != "" {
+                add.take-focus();
+            }
+        }
+        HorizontalLayout {
             VerticalLayout {
-                padding-top: 10px;
-                padding-left: Inset.side;
-                padding-right: Inset.side;
-                padding-bottom: 7px;
+                // The header.
+                VerticalLayout {
+                    padding-top: 10px;
+                    padding-left: Inset.side;
+                    padding-right: Inset.side;
+                    padding-bottom: 7px;
 
-                HorizontalLayout {
-                    height: 40px;
-                    spacing: 6px;
-                    VerticalLayout {
-                        alignment: center;
-                        // Harlo's theme shows the logo's own colours; any
-                        // other theme tints its halves with its brand and
-                        // interactive colours.
-                        Rectangle {
-                            width: 23px;
-                            height: 24px;
-                            if Theme.own-logo: Image {
-                                width: 100%;
-                                height: 100%;
-                                source: @image-url("images/logo-mark.svg");
-                                accessible-role: none;
-                            }
-                            if !Theme.own-logo: Image {
-                                width: 100%;
-                                height: 100%;
-                                source: @image-url("images/logo-mark-left.svg");
-                                colorize: Theme.brand-ink;
-                                accessible-role: none;
-                            }
-                            if !Theme.own-logo: Image {
-                                width: 100%;
-                                height: 100%;
-                                source: @image-url("images/logo-mark-right.svg");
-                                colorize: Theme.accent-ink;
-                                accessible-role: none;
-                            }
-                        }
-                    }
-                    Text {
-                        text: "Harlo";
-                        vertical-alignment: center;
-                        font-size: Size.wordmark;
-                        font-weight: 600;
-                        color: Theme.text-strong;
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    VerticalLayout {
-                        alignment: center;
-                        Press {
-                            label: "Add a project";
-                            rest: Theme.control-fill;
-                            outlined: true;
-                            clicked => { Logic.add-project(); }
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 9px;
-                                padding-top: 5px;
-                                padding-bottom: 5px;
-                                spacing: 5px;
-                                Icon {
-                                    text: Icons.plus;
-                                    font-size: 11px;
-                                    color: Theme.icon-quiet;
+                    HorizontalLayout {
+                        height: 40px;
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            // Harlo's theme shows the logo's own colours; any
+                            // other theme tints its halves with its brand and
+                            // interactive colours.
+                            Rectangle {
+                                width: 23px;
+                                height: 24px;
+                                if Theme.own-logo: Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: @image-url("images/logo-mark.svg");
+                                    accessible-role: none;
                                 }
-                                Text {
-                                    text: "Project";
-                                    font-size: Size.small;
-                                    color: Theme.text-base;
+                                if !Theme.own-logo: Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: @image-url("images/logo-mark-left.svg");
+                                    colorize: Theme.brand-ink;
+                                    accessible-role: none;
+                                }
+                                if !Theme.own-logo: Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: @image-url("images/logo-mark-right.svg");
+                                    colorize: Theme.accent-ink;
                                     accessible-role: none;
                                 }
                             }
                         }
-                    }
-                }
-
-                Rectangle { height: 6px; }
-
-                // Which server Harlo follows, and how that's going.
-                Press {
-                    height: 31px;
-                    label: "Location: " + State.location-label;
-                    rest: Theme.control-fill;
-                    outlined: true;
-                    selected: State.picking-location;
-                    clicked => { Logic.toggle-locations(); }
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 7px;
+                        Text {
+                            text: "Harlo";
+                            vertical-alignment: center;
+                            font-family: Fonts.brand;
+                            font-size: Size.wordmark;
+                            font-weight: 600;
+                            color: Theme.text-strong;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
                         VerticalLayout {
                             alignment: center;
-                            Dot {
-                                background: State.status-color;
+                            add := Press {
+                                label: "Add a project";
+                                rest: Theme.control-fill;
+                                outlined: true;
+                                clicked => { Logic.add-project(); }
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 9px;
+                                    padding-top: 5px;
+                                    padding-bottom: 5px;
+                                    spacing: 5px;
+                                    Icon {
+                                        text: Icons.plus;
+                                        font-size: 11px;
+                                        color: Theme.icon-quiet;
+                                    }
+                                    Text {
+                                        text: "Project";
+                                        font-size: Size.small;
+                                        color: Theme.text-base;
+                                        accessible-role: none;
+                                    }
+                                }
                             }
                         }
-                        Icon {
-                            text: State.location-glyph;
-                            font-size: 13px;
+                    }
+
+                    Rectangle { height: 6px; }
+
+                    // Which server Harlo follows, and how that's going.
+                    Press {
+                        height: 31px;
+                        label: "Location: " + State.location-label;
+                        rest: Theme.control-fill;
+                        outlined: true;
+                        selected: State.picking-location;
+                        clicked => { Logic.toggle-locations(); }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 7px;
+                            VerticalLayout {
+                                alignment: center;
+                                Dot {
+                                    background: State.status-color;
+                                }
+                            }
+                            Icon {
+                                text: State.location-glyph;
+                                font-size: 13px;
+                            }
+                            Text {
+                                text: State.location-label;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                font-size: Size.label;
+                                color: Theme.text-strong;
+                            }
+                            Icon {
+                                text: Icons.chevron-down;
+                                font-size: 13px;
+                            }
                         }
-                        Text {
-                            text: State.location-label;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                            vertical-alignment: center;
-                            font-size: Size.label;
-                            color: Theme.text-strong;
+                    }
+
+                    Rectangle { height: 14px; }
+
+                    Press {
+                        height: 34px;
+                        label: "New session";
+                        clicked => { Logic.new-session(""); }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 10px;
+                            Icon {
+                                text: Icons.new-session;
+                                font-size: 17px;
+                                color: Theme.text-strong;
+                            }
+                            Text {
+                                text: "New session";
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                font-size: Size.label;
+                                font-weight: 500;
+                                color: Theme.text-base;
+                            }
+                            Text {
+                                text: "Ctrl+N";
+                                vertical-alignment: center;
+                                font-size: Size.small;
+                                color: Theme.text-weaker;
+                            }
                         }
-                        Icon {
-                            text: Icons.chevron-down;
-                            font-size: 13px;
-                        }
+                    }
+
+                    Rectangle { height: 12px; }
+
+                    Field {
+                        height: 36px;
+                        glyph: Icons.search;
+                        placeholder: "Filter sessions";
+                        edited(text) => { Logic.filter-edited(text); }
                     }
                 }
 
-                Rectangle { height: 14px; }
-
-                Press {
-                    height: 34px;
-                    label: "New session";
-                    clicked => { Logic.new-session(""); }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 10px;
-                        Icon {
-                            text: Icons.new-session;
-                            font-size: 17px;
-                            color: Theme.text-strong;
-                        }
-                        Text {
-                            text: "New session";
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                            font-size: Size.text;
-                            color: Theme.text-base;
-                        }
-                        Text {
-                            text: "Ctrl+N";
-                            vertical-alignment: center;
-                            font-size: Size.small;
-                            color: Theme.text-weaker;
-                        }
+                if State.sidebar-notice != "": VerticalLayout {
+                    padding-top: 12px;
+                    padding-left: Inset.side + 4px;
+                    padding-right: Inset.side + 4px;
+                    vertical-stretch: 1;
+                    alignment: start;
+                    Text {
+                        text: State.sidebar-notice;
+                        wrap: word-wrap;
+                        font-size: Size.label;
+                        color: Theme.text-weak;
                     }
                 }
 
-                Rectangle { height: 12px; }
-
-                Field {
-                    height: 36px;
-                    glyph: Icons.search;
-                    placeholder: "Filter sessions";
-                    edited(text) => { Logic.filter-edited(text); }
-                }
-            }
-
-            if State.sidebar-notice != "": VerticalLayout {
-                padding-top: 12px;
-                padding-left: Inset.side + 4px;
-                padding-right: Inset.side + 4px;
-                vertical-stretch: 1;
-                alignment: start;
-                Text {
-                    text: State.sidebar-notice;
-                    wrap: word-wrap;
-                    font-size: Size.label;
-                    color: Theme.text-weak;
-                }
-            }
-
-            if State.sidebar-notice == "": Rectangle {
-                vertical-stretch: 1;
-                sessions := ListView {
-                    width: parent.width;
-                    height: parent.height;
-                    vertical-scrollbar-policy: always-off;
-                    for row in State.sidebar-rows: Item {
-                        entry: row;
+                // The list is one Tab stop. Up and Down move along its rows,
+                // Home and End go to its ends; Enter or Space opens the session
+                // the keyboard is on, starts one in the project it is on, or
+                // shows more; on a project, Right opens its settings.
+                if State.sidebar-notice == "": list := ListKeys {
+                    property <SidebarRow> under: State.sidebar-rows[self.at];
+                    vertical-stretch: 1;
+                    count: State.sidebar-rows.length;
+                    start: State.sidebar-selected;
+                    region: Regions.sidebar;
+                    accessible-label: "Projects and sessions";
+                    accessible-description: self.under.title;
+                    moved(at) => {
+                        sessions.ensure-row-visible(at, ScrollBehavior.instant);
+                        Keyboard.on = State.sidebar-rows[at].title;
+                    }
+                    pressed => {
+                        if self.under.kind == RowKind.session {
+                            Logic.open-session(self.under.id);
+                        } else if self.under.kind == RowKind.project {
+                            Logic.new-session(self.under.id);
+                        } else {
+                            Logic.toggle-more(self.under.id);
+                        }
+                    }
+                    side(at, by) => {
+                        if by < 0 || self.under.kind != RowKind.project || self.under.other {
+                            return false;
+                        }
+                        Logic.project-settings(self.under.id);
+                        true
+                    }
+                    sessions := ListView {
+                        width: parent.width;
+                        height: parent.height;
+                        vertical-scrollbar-policy: always-off;
+                        for row[index] in State.sidebar-rows: Item {
+                            entry: row;
+                            keyed: list.has-focus && index == list.at;
+                        }
+                    }
+                    QuietBar {
+                        x: parent.width - self.width;
+                        height: parent.height;
+                        content-y <=> sessions.content-y;
+                        content-height: sessions.content-height;
+                        visible-height: sessions.visible-height;
                     }
                 }
-                QuietBar {
-                    x: parent.width - self.width;
-                    height: parent.height;
-                    content-y <=> sessions.content-y;
-                    content-height: sessions.content-height;
-                    visible-height: sessions.visible-height;
-                }
             }
+            VLine { }
         }
-        VLine { }
     }
 }
 
@@ -452,79 +520,105 @@ export component Locations inherits Rectangle {
         border-radius: Size.menu-radius;
         border-width: 1px;
         border-color: Theme.menu-edge;
-        drop-shadow-color: #00000073;
-        drop-shadow-offset-y: 10px;
-        drop-shadow-blur: 28px;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-offset-y: Elevation.overlay-offset;
+        drop-shadow-blur: Elevation.overlay-blur;
 
         // Clicks on the card stay on it.
         TouchArea { }
 
-        content := VerticalLayout {
-            padding: 6px;
-            spacing: 6px;
+        // The keyboard stays in the card while it is open; Escape closes it.
+        trap := FocusTrap {
+            label: "Where Harlo runs";
+            radius: card.border-radius;
+            content := VerticalLayout {
+                padding: 6px;
+                spacing: 6px;
 
-            VerticalLayout {
-                spacing: 2px;
-                for location[index] in State.locations: Press {
-                    label: location.label;
-                    clicked => { Logic.pick-location(index); }
-                    HorizontalLayout {
-                        padding: 8px;
-                        padding-top: 7px;
-                        padding-bottom: 7px;
-                        spacing: 9px;
-                        Icon {
-                            width: 14px;
-                            text: location.current ? Icons.check : "";
-                            color: Theme.icon-selected;
-                        }
-                        Icon {
-                            text: location.glyph;
-                        }
-                        VerticalLayout {
-                            spacing: 2px;
-                            Text {
-                                text: location.label;
-                                font-size: Size.label;
-                                color: Theme.text-strong;
+                // The servers are one Tab stop; Up and Down move along them.
+                servers := VerticalLayout {
+                    property <int> keyed: -1;
+                    property <int> grab;
+                    function go(to: int, count: int) -> bool {
+                        self.keyed = clamp(to, 0, count - 1);
+                        self.grab += 1;
+                        true
+                    }
+                    spacing: 2px;
+                    for location[index] in State.locations: Press {
+                        label: location.label;
+                        tab-stop: servers.keyed < 0 ? index == 0 : index == servers.keyed;
+                        grab: servers.grab;
+                        changed focused => {
+                            if self.focused {
+                                servers.keyed = index;
+                            } else if servers.keyed == index {
+                                servers.keyed = -1;
                             }
-                            Text {
-                                text: location.detail;
-                                font-size: 11.5px * Size.text-scale;
-                                color: Theme.text-weak;
-                                wrap: word-wrap;
+                        }
+                        step(dx, dy) => { servers.go(index + dy, State.locations.length) }
+                        edge(last) => { servers.go(last ? State.locations.length - 1 : 0, State.locations.length) }
+                        clicked => { Logic.pick-location(index); }
+                        HorizontalLayout {
+                            padding: 8px;
+                            padding-top: 7px;
+                            padding-bottom: 7px;
+                            spacing: 9px;
+                            Icon {
+                                width: 14px;
+                                text: location.current ? Icons.check : "";
+                                color: Theme.icon-selected;
+                            }
+                            Icon {
+                                text: location.glyph;
+                            }
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: location.label;
+                                    font-size: Size.label;
+                                    color: Theme.text-strong;
+                                }
+                                Text {
+                                    text: location.detail;
+                                    font-size: Size.tiny;
+                                    color: Theme.text-weak;
+                                    wrap: word-wrap;
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            Rectangle {
-                height: 1px;
-                background: Theme.menu-edge;
-            }
-
-            HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                padding-top: 4px;
-                padding-bottom: 4px;
-                spacing: 8px;
-                VerticalLayout {
-                    padding-top: 5px;
-                    alignment: start;
-                    Dot {
-                        background: State.status-color;
-                    }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.menu-edge;
                 }
-                Text {
-                    text: State.status-text;
-                    horizontal-stretch: 1;
-                    wrap: word-wrap;
-                    font-size: Size.small;
-                    color: Theme.text-base;
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        padding-top: 5px;
+                        alignment: start;
+                        Dot {
+                            background: State.status-color;
+                        }
+                    }
+                    Text {
+                        text: State.status-text;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                        font-size: Size.small;
+                        color: Theme.text-base;
+                    }
                 }
             }
         }
     }
+
+    init => { trap.take(); }
 }

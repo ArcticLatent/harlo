@@ -5,17 +5,33 @@
 //! back as the session's.
 //!
 //! Claude Code asks before acting; each request goes through the turn's
-//! permission rules and, when they say ask, to the person. Its questions
-//! reach the person the same way, and their answers go back with the
-//! request. Its session continues from turn to turn (`--resume`).
+//! permission rules and, when they say ask, to the person. It's set to ask
+//! before the calls it would otherwise make unasked too (a command it takes
+//! for read-only, a read or a search in its folder), so the rules decide
+//! those as well. Its questions reach the person the same way, and their
+//! answers go back with the request. Its session continues from turn to
+//! turn (`--resume`).
+//!
+//! A message sent to steer the turn is written to it while it works: it
+//! takes the message in after the call it's making, and says so by
+//! repeating it (`--replay-user-messages`). One it hadn't taken in when the
+//! turn ended is reported, to be said again next time.
+//!
+//! What Harlo offers a session beyond files, commands and the web (the
+//! todo list, subagents, skills, schedules, tool servers, background
+//! commands, notes) it gets as tools of Harlo's ([`own`]), which stand in
+//! for its own subagents and skills.
 //!
 //! It can also search the web for a turn on another model, with its own
 //! `WebSearch` tool and nothing else.
 
 // Rust guideline compliant 2026-10-09
 
-use std::path::PathBuf;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -23,11 +39,18 @@ use tokio::process::{ChildStdin, Command};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::ModelRef;
-use crate::message::{Assistant, Cache, ErrorInfo, Part, StepTime, Tokens, ToolState, ToolTime};
+use crate::message::Message;
+use crate::message::{
+    Assistant, Cache, ErrorInfo, Part, Snapshot, StepTime, Tokens, ToolState, ToolTime,
+};
 use crate::question::{Asked, Question};
-use crate::rules::{Effect, Rule, decide};
-use crate::turn::{Answer, Ask, Event, Gate, Outcome, Sink, now};
+use crate::rules::{Effect, OUTSIDE, Rule, decide};
+use crate::turn::{Answer, Ask, CallOf, Event, Gate, Outcome, Sink, Steering, Turn, now};
 use crate::{Error, id};
+
+mod own;
+
+use own::Own;
 
 /// The provider ID Claude Code's models are under.
 pub const PROVIDER: &str = "claude-agent";
@@ -45,10 +68,24 @@ pub struct ClaudeTurn {
     pub model: ModelRef,
     /// What to send.
     pub prompt: String,
+    /// The pictures and files sent with it, each from [`attached`].
+    pub attached: Vec<Value>,
     /// Claude Code's session to continue.
     pub resume: Option<String>,
     /// The permission rules its requests go through, in layers.
     pub rules: Vec<(String, Vec<Rule>)>,
+    /// Where it picks up what people send to steer it while it works.
+    pub steering: Option<Arc<dyn Steering>>,
+    /// Where the folder's files are recorded around a step that changes
+    /// them, so the step can be undone; `None` records nothing.
+    pub shadow: Option<crate::snapshot::Shadow>,
+    /// What's added to Claude Code's own system prompt: the agent's own
+    /// prompt and the notes kept for the project. Empty adds nothing.
+    pub system: String,
+    /// The session's turn as Harlo's own engine would run it, whose tools
+    /// Claude Code is offered where it has none of its own for the same
+    /// thing; `None` offers none.
+    pub own: Option<Turn>,
 }
 
 /// How a Claude Code turn went.
@@ -58,10 +95,34 @@ pub struct Ran {
     pub outcome: Outcome,
     /// Claude Code's session, to continue next time.
     pub session: Option<String>,
+    /// Whether it took in what it was sent to begin with.
+    pub took_prompt: bool,
+    /// The IDs of the steering messages it hadn't taken in when it ended.
+    pub unheard: Vec<String>,
 }
 
-/// The command that starts Claude Code for `turn`.
-fn command(turn: &ClaudeTurn) -> Command {
+/// How often what steers the turn is looked for while Claude Code works.
+///
+/// Claude Code takes a message in between two of its calls, so a look a
+/// few times a second loses nothing; each look is a lock and no more.
+const STEER_EVERY: Duration = Duration::from_millis(400);
+
+/// How long Claude Code has to begin on a steering message it was handed
+/// too late for the turn that just ended, before the turn is given up as
+/// over. It begins at once; this only bounds a version that never does.
+const LATE_STEER: Duration = Duration::from_secs(20);
+
+/// Settings that have Claude Code ask before the calls it makes unasked.
+///
+/// Left to itself it runs a command it takes for read-only, and reads and
+/// searches the folder it works in, without asking anyone: a rule that
+/// asks before commands, or refuses a file, would never see those calls.
+/// The names are Claude Code's tools.
+const ASKS: &str = r#"{"permissions":{"ask":["Bash","Read","Glob","Grep"]}}"#;
+
+/// The command that starts Claude Code for `turn`, offered Harlo's tools
+/// `own`.
+fn command(turn: &ClaudeTurn, own: Option<&Own>) -> Command {
     let mut command = Command::new(&turn.program);
     command.args([
         "-p",
@@ -70,8 +131,11 @@ fn command(turn: &ClaudeTurn) -> Command {
         "--output-format",
         "stream-json",
         "--verbose",
+        "--replay-user-messages",
         "--permission-prompt-tool",
         "stdio",
+        "--settings",
+        ASKS,
         "--model",
         &turn.model.model,
     ]);
@@ -80,6 +144,19 @@ fn command(turn: &ClaudeTurn) -> Command {
     }
     if let Some(session) = &turn.resume {
         command.args(["--resume", session]);
+    }
+    if !turn.system.is_empty() {
+        command.args(["--append-system-prompt", &turn.system]);
+    }
+    if let Some(own) = own {
+        command.args(["--mcp-config", &Own::servers()]);
+        let replaced = own.replaced();
+        if !replaced.is_empty() {
+            command.arg("--disallowedTools").args(replaced);
+        }
+        if own.runs_background() {
+            command.env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
+        }
     }
     command
         .current_dir(&turn.cwd)
@@ -92,10 +169,10 @@ fn command(turn: &ClaudeTurn) -> Command {
 
 /// A permission request as the engine names it: the action and what it
 /// acts on.
-fn action_of(cwd: &std::path::Path, tool: &str, input: &Value) -> (String, String) {
+fn action_of(cwd: &Path, tool: &str, input: &Value) -> (String, String) {
     let path = |key: &str| {
         let full = input[key].as_str().unwrap_or_default();
-        std::path::Path::new(full)
+        Path::new(full)
             .strip_prefix(cwd)
             .map_or_else(|_| full.to_owned(), |p| p.display().to_string())
     };
@@ -104,7 +181,8 @@ fn action_of(cwd: &std::path::Path, tool: &str, input: &Value) -> (String, Strin
             "shell".to_owned(),
             input["command"].as_str().unwrap_or_default().to_owned(),
         ),
-        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => ("edit".to_owned(), path("file_path")),
+        "Edit" | "Write" | "MultiEdit" => ("edit".to_owned(), path("file_path")),
+        "NotebookEdit" => ("edit".to_owned(), path("notebook_path")),
         "Read" => ("read".to_owned(), path("file_path")),
         "Glob" | "Grep" => (
             tool.to_lowercase(),
@@ -120,6 +198,35 @@ fn action_of(cwd: &std::path::Path, tool: &str, input: &Value) -> (String, Strin
         ),
         other => (other.to_owned(), "*".to_owned()),
     }
+}
+
+/// Everything a request is decided as, in the order it's decided.
+///
+/// A file outside the folder the turn works in is first decided as
+/// reaching outside it, by its real path, as the engine's own file tools
+/// are; then comes the request's own action.
+fn decided_as(cwd: &Path, tool: &str, input: &Value) -> Vec<(String, String)> {
+    let file = match tool {
+        "Read" | "Edit" | "Write" | "MultiEdit" => input["file_path"].as_str(),
+        "NotebookEdit" => input["notebook_path"].as_str(),
+        "Glob" | "Grep" => input["path"].as_str(),
+        _ => None,
+    };
+    let mut all = Vec::new();
+    if let Some(file) = file.filter(|f| !f.is_empty()) {
+        let real = crate::tools::real_path(&cwd.join(file));
+        if !real.starts_with(crate::tools::real_path(cwd)) {
+            let searched = matches!(tool, "Glob" | "Grep") && real.is_dir();
+            let resource = if searched {
+                format!("{}/*", real.display())
+            } else {
+                real.display().to_string()
+            };
+            all.push((OUTSIDE.to_owned(), resource));
+        }
+    }
+    all.push(action_of(cwd, tool, input));
+    all
 }
 
 /// Claude Code's tool for asking the person.
@@ -155,6 +262,49 @@ fn answered_input(input: &Value, questions: &[Question], answers: &[Vec<String>]
     Value::Object(input)
 }
 
+/// What asking about a call came to, kept until Claude Code reports how
+/// the call ended: it says only that the call failed, not who refused it.
+enum Decided {
+    /// The person declined it, with what they said.
+    Declined(Option<String>),
+    /// A rule refused it, with the refusal as the model reads it.
+    Denied(String),
+    /// The person answered its questions: the picks for each.
+    Answered(Vec<Vec<String>>),
+}
+
+impl Decided {
+    /// The error a refused call ends with; `None` for an answered one.
+    fn refusal(&self) -> Option<ErrorInfo> {
+        let (kind, message) = match self {
+            Self::Declined(said) => ("rejected", declined(said.as_deref())),
+            Self::Denied(said) => ("denied", said.clone()),
+            Self::Answered(_) => return None,
+        };
+        Some(ErrorInfo {
+            kind: kind.to_owned(),
+            message,
+        })
+    }
+}
+
+/// What the model is told of a call the person declined, with what they
+/// `said` if anything.
+fn declined(said: Option<&str>) -> String {
+    said.map_or_else(
+        || "The person declined this call.".to_owned(),
+        |said| format!("The person declined this call and said: {said}"),
+    )
+}
+
+/// A failed call's words without the tags Claude Code wraps them in.
+fn error_text(text: &str) -> &str {
+    let text = text.trim();
+    text.strip_prefix("<tool_use_error>")
+        .and_then(|inner| inner.strip_suffix("</tool_use_error>"))
+        .map_or(text, str::trim)
+}
+
 /// The text of a tool result's content.
 fn result_text(content: &Value) -> String {
     match content {
@@ -173,19 +323,91 @@ struct Step {
     assistant: Assistant,
     /// Claude Code's ID for the model message it stands for.
     claude: String,
+    /// The folder's files as its first call that changes them found them.
+    start: Option<String>,
+    /// The files its calls were let write, relative to the folder.
+    files: Vec<String>,
+}
+
+/// Whether Claude Code's tool `tool` leaves the folder's files as they
+/// are, so there's nothing of it to undo.
+fn only_looks(tool: &str) -> bool {
+    if let Some(own) = own::name(tool) {
+        return crate::tools::only_looks(own);
+    }
+    matches!(
+        tool,
+        "Read"
+            | "Glob"
+            | "Grep"
+            | "WebFetch"
+            | "WebSearch"
+            | "AskUserQuestion"
+            | "TodoWrite"
+            | "ToolSearch"
+            | "ListAgents"
+    )
 }
 
 /// What a run keeps while it reads Claude Code's output.
 struct Reading<'a, S: Sink> {
     turn: &'a ClaudeTurn,
     sink: &'a S,
+    /// Harlo's tools, when it's offered them.
+    own: Option<Own>,
     step: Option<Step>,
     session: Option<String>,
     /// Actions allowed from now on in this run (answered "always").
     always: Vec<(String, String)>,
+    /// What asking about a call came to, by the call's ID, until the call
+    /// ends.
+    decided: HashMap<String, Decided>,
+    /// Whether Claude Code repeats what it takes in, which a version
+    /// before `--replay-user-messages` doesn't.
+    replays: bool,
+    /// Whether it took in the turn's first message.
+    took_prompt: bool,
+    /// The steering messages written to it and not yet taken in, by ID.
+    steers: VecDeque<String>,
+    /// Since when it's waited on to begin a turn for a late steering
+    /// message.
+    waiting: Option<tokio::time::Instant>,
 }
 
 impl<S: Sink> Reading<'_, S> {
+    /// Writes what people sent to steer the turn to Claude Code, which
+    /// takes each in after the call it's making.
+    async fn steer(&mut self, stdin: &mut ChildStdin) {
+        let steers = self
+            .turn
+            .steering
+            .as_ref()
+            .map(|s| s.take())
+            .unwrap_or_default();
+        for message in steers {
+            let (id, said) = match &message {
+                Message::User {
+                    id,
+                    text,
+                    skills,
+                    files,
+                    ..
+                } => {
+                    // (A skill loaded with it is read before its text.)
+                    let mut whole: String = skills.iter().map(|s| s.text.as_str()).collect();
+                    whole.push_str(text);
+                    let with: Vec<Value> = files.iter().filter_map(attached).collect();
+                    (id, said_by_person(&whole, &with))
+                }
+                Message::Synthetic { id, text, .. } => (id, said_by_person(text, &[])),
+                _ => continue,
+            };
+            if send(stdin, &said).await.is_ok() {
+                self.steers.push_back(id.clone());
+            }
+        }
+    }
+
     /// The step for Claude Code's message `claude`, started if new.
     fn step_for(&mut self, claude: &str) -> &mut Step {
         if self.step.as_ref().is_some_and(|s| s.claude != claude) {
@@ -223,8 +445,47 @@ impl<S: Sink> Reading<'_, S> {
                     snapshot: None,
                 },
                 claude: claude.to_owned(),
+                start: None,
+                files: Vec::new(),
             }
         })
+    }
+
+    /// Records the folder's files before the step under way first changes
+    /// them, and notes the file `tool` is about to write.
+    ///
+    /// Claude Code asks before every call that changes something, and runs
+    /// it only once answered: recorded here, the files are as the call
+    /// finds them.
+    async fn before_change(&mut self, tool: &str, input: &Value) {
+        let (Some(shadow), Some(step)) = (&self.turn.shadow, self.step.as_mut()) else {
+            return;
+        };
+        if only_looks(tool) {
+            return;
+        }
+        if step.start.is_none() {
+            step.start = track(shadow).await;
+        }
+        let (action, file) = action_of(&self.turn.cwd, tool, input);
+        if action == "edit" && !step.files.contains(&file) {
+            step.files.push(file);
+        }
+    }
+
+    /// Ends the step under way, failed with `error` when given, with the
+    /// folder's files recorded as it leaves them when it changed them.
+    async fn close(&mut self, error: Option<ErrorInfo>) {
+        if let (Some(shadow), Some(step)) = (&self.turn.shadow, self.step.as_mut())
+            && let Some(start) = step.start.take()
+        {
+            step.assistant.snapshot = Some(Snapshot {
+                start: Some(start),
+                end: track(shadow).await,
+                files: std::mem::take(&mut step.files),
+            });
+        }
+        self.end_step(error);
     }
 
     /// Ends the step under way, failed with `error` when given.
@@ -236,15 +497,20 @@ impl<S: Sink> Reading<'_, S> {
         let failed = error.is_some();
         let assistant = &mut step.assistant;
         for part in &mut assistant.content {
-            if let Part::Tool { state, time, .. } = part
+            if let Part::Tool {
+                id, state, time, ..
+            } = part
                 && matches!(state, ToolState::Running { .. })
             {
+                // (Declined without a reason, the turn stops before
+                // Claude Code reports the call.)
+                let refused = self.decided.remove(id).and_then(|d| d.refusal());
                 *state = ToolState::Error {
                     input: state.input().clone(),
-                    error: ErrorInfo {
+                    error: refused.unwrap_or_else(|| ErrorInfo {
                         kind: "aborted".to_owned(),
                         message: "It ended before the call did.".to_owned(),
-                    },
+                    }),
                     metadata: Map::new(),
                 };
                 time.completed = Some(at);
@@ -335,8 +601,11 @@ impl<S: Sink> Reading<'_, S> {
                 }
                 Some("tool_use") => {
                     let call = block["id"].as_str().unwrap_or_default().to_owned();
-                    let name = block["name"].as_str().unwrap_or_default().to_owned();
-                    let input = block["input"].as_object().cloned().unwrap_or_default();
+                    // (One of Harlo's tools is shown as it is in Harlo.)
+                    let (name, input) = own::shown(
+                        block["name"].as_str().unwrap_or_default(),
+                        block["input"].as_object().cloned().unwrap_or_default(),
+                    );
                     sink.emit(Event::ToolInputStarted {
                         message: id.clone(),
                         call: call.clone(),
@@ -396,24 +665,40 @@ impl<S: Sink> Reading<'_, S> {
                 else {
                     continue;
                 };
-                if id != call {
+                // (A call of Harlo's own tool ended where it ran, with
+                // more than Claude Code repeats of it.)
+                if id != call || !matches!(state, ToolState::Running { .. }) {
                     continue;
                 }
                 let input = state.input().clone();
-                *state = if block["is_error"].as_bool() == Some(true) {
-                    ToolState::Error {
+                let failed = block["is_error"].as_bool() == Some(true);
+                *state = match self.decided.remove(call) {
+                    Some(decided) if failed => ToolState::Error {
+                        input,
+                        error: decided.refusal().unwrap_or_else(|| ErrorInfo {
+                            kind: "tool".to_owned(),
+                            message: error_text(&text).to_owned(),
+                        }),
+                        metadata: Map::new(),
+                    },
+                    None if failed => ToolState::Error {
                         input,
                         error: ErrorInfo {
                             kind: "tool".to_owned(),
-                            message: text.clone(),
+                            message: error_text(&text).to_owned(),
                         },
                         metadata: Map::new(),
-                    }
-                } else {
-                    ToolState::Completed {
-                        input,
-                        content: vec![json!({ "type": "text", "text": text })],
-                        metadata: Map::new(),
+                    },
+                    decided => {
+                        let mut metadata = Map::new();
+                        if let Some(Decided::Answered(answers)) = decided {
+                            metadata.insert("answers".to_owned(), json!(answers));
+                        }
+                        ToolState::Completed {
+                            input,
+                            content: vec![json!({ "type": "text", "text": text })],
+                            metadata,
+                        }
                     }
                 };
                 time.completed = Some(now());
@@ -439,63 +724,72 @@ impl<S: Sink> Reading<'_, S> {
         if tool == QUESTION_TOOL {
             return self.question(request, gate, stop).await;
         }
-        let (action, resource) = action_of(&self.turn.cwd, tool, input);
-        let allow = json!({ "behavior": "allow", "updatedInput": input });
-        if self.always.contains(&(action.clone(), resource.clone())) {
-            return (allow, false);
+        // (A call of Harlo's own tool is decided where it runs.)
+        if self.own.is_some() && own::name(tool).is_some() {
+            return (json!({ "behavior": "allow", "updatedInput": input }), false);
         }
-        let layers: Vec<(&str, &[Rule])> = self
-            .turn
+        // (The turn outlives this call: its rules are read while the
+        // answers kept for the turn change.)
+        let turn = self.turn;
+        let layers: Vec<(&str, &[Rule])> = turn
             .rules
             .iter()
             .map(|(n, r)| (n.as_str(), r.as_slice()))
             .collect();
-        let decision = decide(&layers, &action, &resource);
-        match decision.effect {
-            Effect::Allow => return (allow, false),
-            Effect::Deny => {
-                let said = format!("Refused: {action} on {resource} isn't allowed.");
-                return (json!({ "behavior": "deny", "message": said }), false);
-            }
-            Effect::Ask => {}
-        }
         let call = request["tool_use_id"].as_str().unwrap_or_default();
-        let message = self
-            .step
-            .as_ref()
-            .map(|s| s.assistant.id.clone())
-            .unwrap_or_default();
-        let ask = Ask {
-            id: id::ascending_id("per"),
-            message,
-            call: call.to_owned(),
-            action: action.clone(),
-            resources: vec![resource.clone()],
-            save: crate::rules::save_patterns(&action, std::slice::from_ref(&resource)),
-            metadata: input.as_object().cloned().unwrap_or_default(),
-            why: "Claude Code asks before this.".to_owned(),
-        };
-        let answer = tokio::select! {
-            a = gate.ask(ask) => a,
-            () = stop.cancelled() => Answer::Reject(None),
-        };
-        match answer {
-            Answer::Once => (allow, false),
-            Answer::Always => {
-                self.always.push((action, resource));
-                (allow, false)
+        for (action, resource) in decided_as(&turn.cwd, tool, input) {
+            if self.always.contains(&(action.clone(), resource.clone())) {
+                continue;
             }
-            Answer::Reject(Some(said)) => (
-                json!({ "behavior": "deny",
-                        "message": format!("The person declined this call and said: {said}") }),
-                false,
-            ),
-            Answer::Reject(None) => (
-                json!({ "behavior": "deny", "message": "The person declined this call.",
-                        "interrupt": true }),
-                true,
-            ),
+            let decision = decide(&layers, &action, &resource);
+            let why = decision.why();
+            match decision.effect {
+                Effect::Allow => continue,
+                Effect::Deny => {
+                    let said = format!("Refused: {action} on {resource} isn't allowed ({why}).");
+                    self.decided
+                        .insert(call.to_owned(), Decided::Denied(said.clone()));
+                    return (json!({ "behavior": "deny", "message": said }), false);
+                }
+                Effect::Ask => {}
+            }
+            let message = self
+                .step
+                .as_ref()
+                .map(|s| s.assistant.id.clone())
+                .unwrap_or_default();
+            let ask = Ask {
+                id: id::ascending_id("per"),
+                message,
+                call: call.to_owned(),
+                action: action.clone(),
+                resources: vec![resource.clone()],
+                save: crate::rules::save_patterns(&action, std::slice::from_ref(&resource)),
+                metadata: input.as_object().cloned().unwrap_or_default(),
+                why: format!("Asks because {why}."),
+            };
+            let answer = tokio::select! {
+                a = gate.ask(ask) => a,
+                () = stop.cancelled() => Answer::Reject(None),
+            };
+            match answer {
+                Answer::Once => {}
+                Answer::Always => self.always.push((action, resource)),
+                Answer::Reject(said) => {
+                    // Without a reason there's nothing to go on: the turn stops.
+                    let stops = said.is_none();
+                    let message = declined(said.as_deref());
+                    self.decided
+                        .insert(call.to_owned(), Decided::Declined(said));
+                    let mut answer = json!({ "behavior": "deny", "message": message });
+                    if stops {
+                        answer["interrupt"] = json!(true);
+                    }
+                    return (answer, stops);
+                }
+            }
         }
+        (json!({ "behavior": "allow", "updatedInput": input }), false)
     }
 }
 
@@ -541,10 +835,97 @@ impl<S: Sink> Reading<'_, S> {
                 true,
             );
         };
-        (
-            json!({ "behavior": "allow", "updatedInput": answered_input(input, &questions, &answers) }),
-            false,
-        )
+        let back = answered_input(input, &questions, &answers);
+        if let Some(call) = request["tool_use_id"].as_str() {
+            self.decided
+                .insert(call.to_owned(), Decided::Answered(answers));
+        }
+        (json!({ "behavior": "allow", "updatedInput": back }), false)
+    }
+
+    /// Answers `message`, which Claude Code sends the server of Harlo's
+    /// tools, running the call it asks for; with whether the turn stops:
+    /// a person refused the call without a reason.
+    async fn served(
+        &mut self,
+        message: &Value,
+        gate: &impl Gate,
+        stop: &CancellationToken,
+    ) -> (Value, bool) {
+        // (A notice takes no answer of its own; its request is still met.)
+        let quiet = json!({ "jsonrpc": "2.0", "result": {} });
+        if message["method"] != "tools/call" {
+            let answer = self.own.as_ref().and_then(|own| own.answer(message));
+            return (answer.unwrap_or(quiet), false);
+        }
+        // The call is the one Claude Code names, or else the last one of
+        // this tool still under way.
+        let (tool, _, named) = Own::asked(message);
+        let under_way = self.step.as_ref();
+        let call = named.map(str::to_owned).or_else(|| {
+            under_way?
+                .assistant
+                .content
+                .iter()
+                .rev()
+                .find_map(|p| match p {
+                    Part::Tool {
+                        id,
+                        name,
+                        state: ToolState::Running { .. },
+                        ..
+                    } if *name == tool => Some(id.clone()),
+                    _ => None,
+                })
+        });
+        let call = call.unwrap_or_default();
+        let message_id = under_way
+            .map(|s| s.assistant.id.clone())
+            .unwrap_or_default();
+        self.began(&call);
+        let Some(own) = self.own.as_mut() else {
+            return (quiet, false);
+        };
+        let at = CallOf {
+            message: &message_id,
+            call: &call,
+        };
+        let (state, answer, halt) = own.call(message, at, gate, stop).await;
+        self.ended(&call, &state);
+        (answer, halt)
+    }
+
+    /// Notes that the step's call `call` began to run.
+    fn began(&mut self, call: &str) {
+        for part in self.step.iter_mut().flat_map(|s| &mut s.assistant.content) {
+            if let Part::Tool { id, time, .. } = part
+                && id == call
+            {
+                time.ran = Some(now());
+            }
+        }
+    }
+
+    /// Ends the step's call `call` as `ended`.
+    fn ended(&mut self, call: &str, ended: &ToolState) {
+        let Some(step) = self.step.as_mut() else {
+            return;
+        };
+        for part in &mut step.assistant.content {
+            if let Part::Tool {
+                id, state, time, ..
+            } = part
+                && id == call
+            {
+                *state = ended.clone();
+                time.completed = Some(now());
+                self.sink.emit(Event::ToolEnded {
+                    message: step.assistant.id.clone(),
+                    call: call.to_owned(),
+                    state: ended.clone(),
+                });
+            }
+        }
     }
 
     /// Takes one event from Claude Code; how the turn ended, once it has.
@@ -561,15 +942,50 @@ impl<S: Sink> Reading<'_, S> {
                     self.session = Some(session.to_owned());
                 }
             }
-            Some("assistant") => self.assistant(&event["message"]),
+            Some("assistant") => {
+                // (A version that doesn't repeat messages: it began, so it
+                // took the first one in.)
+                self.took_prompt = true;
+                // Another model message: the step before it is over.
+                let claude = event["message"]["id"].as_str().unwrap_or_default();
+                if self.step.as_ref().is_some_and(|s| s.claude != claude) {
+                    self.close(None).await;
+                }
+                self.assistant(&event["message"]);
+            }
+            // What it took in, repeated: the turn's first message, then
+            // each steering message as it reaches it.
+            Some("user") if event["isReplay"] == true => {
+                if self.replays {
+                    self.steers.pop_front();
+                }
+                self.replays = true;
+                self.took_prompt = true;
+            }
             Some("user") => self.results(&event["message"]),
             Some("control_request") if event["request"]["subtype"] == "can_use_tool" => {
-                let (answer, halt) = self.permission(&event["request"], gate, stop).await;
+                let request = &event["request"];
+                let tool = request["tool_name"].as_str().unwrap_or_default();
+                self.before_change(tool, &request["input"]).await;
+                let (answer, halt) = self.permission(request, gate, stop).await;
                 let reply = json!({ "type": "control_response", "response": {
                     "subtype": "success", "request_id": event["request_id"], "response": answer,
                 } });
                 if send(stdin, &reply).await.is_err() || halt {
-                    self.end_step(None);
+                    self.close(None).await;
+                    return Some(Outcome::Interrupted);
+                }
+            }
+            Some("control_request")
+                if event["request"]["subtype"] == "mcp_message" && self.own.is_some() =>
+            {
+                let (answer, halt) = self.served(&event["request"]["message"], gate, stop).await;
+                let reply = json!({ "type": "control_response", "response": {
+                    "subtype": "success", "request_id": event["request_id"],
+                    "response": { "mcp_response": answer },
+                } });
+                if send(stdin, &reply).await.is_err() || halt {
+                    self.close(None).await;
                     return Some(Outcome::Interrupted);
                 }
             }
@@ -592,19 +1008,164 @@ impl<S: Sink> Reading<'_, S> {
                         .or_else(|| event["subtype"].as_str())
                         .unwrap_or("Claude Code failed.")
                         .to_owned();
-                    self.end_step(Some(ErrorInfo {
+                    self.close(Some(ErrorInfo {
                         kind: "provider".to_owned(),
                         message: why.clone(),
-                    }));
+                    }))
+                    .await;
                     return Some(Outcome::Failed(Error::provider(why)));
                 }
-                self.end_step(None);
+                self.close(None).await;
+                // A steering message it hasn't taken in gets a turn of its
+                // own, which begins at once.
+                if self.replays && !self.steers.is_empty() {
+                    self.waiting = Some(tokio::time::Instant::now() + LATE_STEER);
+                    return None;
+                }
                 return Some(Outcome::Succeeded);
             }
             _ => {}
         }
         None
     }
+}
+
+/// How long a short answer may take.
+const ANSWER_TIME: Duration = Duration::from_secs(30);
+
+/// How long writing a summary of a conversation may take.
+const SUMMARY_TIME: Duration = Duration::from_secs(300);
+
+/// What Claude Code is told when it summarizes a conversation it's handed
+/// as text.
+const SUMMARY_PROMPT: &str = "You write summaries of conversations between a person and a \
+                              coding agent, for the agent that carries on the work.";
+
+/// One request to Claude Code that leaves nothing behind: it's offered no
+/// tools, and its session isn't saved.
+struct Once<'a> {
+    program: &'a Path,
+    model: &'a str,
+    /// Instructions in place of Claude Code's own.
+    system: Option<&'a str>,
+    /// The session of its own to answer from.
+    resume: Option<&'a str>,
+    /// The folder it runs in: the one its session was made in.
+    cwd: PathBuf,
+    /// How long it may take.
+    limit: Duration,
+}
+
+impl Once<'_> {
+    /// Asks `prompt` and returns the answer.
+    ///
+    /// # Errors
+    ///
+    /// When Claude Code can't be started, fails, answers nothing, takes
+    /// longer than allowed or is stopped.
+    async fn ask(&self, prompt: &str, stop: &CancellationToken) -> Result<String, String> {
+        let program = self.program;
+        let mut command = Command::new(program);
+        command
+            .args(["-p", "--output-format", "json", "--model", self.model])
+            .args(["--tools", "", "--no-session-persistence"]);
+        if let Some(system) = self.system {
+            command.args(["--system-prompt", system]);
+        }
+        if let Some(session) = self.resume {
+            command.args(["--resume", session]);
+        }
+        let mut child = command
+            .current_dir(&self.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| format!("Couldn't start Claude Code ({}): {e}", program.display()))?;
+        let Some(mut stdin) = child.stdin.take() else {
+            return Err("Claude Code's pipes didn't open.".to_owned());
+        };
+        let read = async move {
+            stdin
+                .write_all(prompt.as_bytes())
+                .await
+                .map_err(|e| format!("Claude Code stopped listening: {e}"))?;
+            drop(stdin);
+            let out = child
+                .wait_with_output()
+                .await
+                .map_err(|e| format!("Claude Code didn't finish: {e}"))?;
+            let said: Value = serde_json::from_slice(&out.stdout)
+                .map_err(|e| format!("Claude Code's answer couldn't be read: {e}"))?;
+            match said["result"].as_str().map(str::trim) {
+                Some(text) if said["is_error"] != true && !text.is_empty() => Ok(text.to_owned()),
+                Some(why) if !why.is_empty() => Err(format!("Claude Code couldn't answer: {why}")),
+                _ => Err("Claude Code answered nothing.".to_owned()),
+            }
+        };
+        // (Dropped when stopped or late, the request ends with it.)
+        tokio::select! {
+            done = tokio::time::timeout(self.limit, read) => done.unwrap_or_else(|_| {
+                Err(format!("Claude Code didn't answer within {} seconds.", self.limit.as_secs()))
+            }),
+            () = stop.cancelled() => Err("Stopped.".to_owned()),
+        }
+    }
+}
+
+/// Asks Claude Code (`program`) for one short answer to `prompt`.
+///
+/// It answers under `system` on its quickest model: no tools, none of its
+/// own instructions and no session kept. It's how a session on Claude Code
+/// gets its name.
+///
+/// # Errors
+///
+/// When Claude Code can't be started, fails, answers nothing or takes over
+/// half a minute.
+pub async fn answer(program: &Path, system: &str, prompt: &str) -> Result<String, String> {
+    let once = Once {
+        program,
+        model: "haiku",
+        system: Some(system),
+        resume: None,
+        // (Away from the project, whose instructions a name doesn't need.)
+        cwd: std::env::temp_dir(),
+        limit: ANSWER_TIME,
+    };
+    once.ask(prompt, &CancellationToken::new()).await
+}
+
+/// Asks Claude Code (`program`) on `model` to answer `prompt` with a
+/// summary of a conversation.
+///
+/// With `resume`, the conversation is the session of its own that it
+/// holds, tool calls and all, which it reads from its cache; without, the
+/// prompt has to carry the conversation. `cwd` is the folder the session
+/// works in. The request itself isn't kept in the session.
+///
+/// # Errors
+///
+/// When Claude Code can't be started, fails, writes nothing, takes over
+/// five minutes or is stopped.
+pub async fn summarize(
+    program: &Path,
+    cwd: &Path,
+    model: &ModelRef,
+    resume: Option<&str>,
+    prompt: &str,
+    stop: &CancellationToken,
+) -> Result<String, String> {
+    let once = Once {
+        program,
+        model: &model.model,
+        system: resume.is_none().then_some(SUMMARY_PROMPT),
+        resume,
+        cwd: cwd.to_path_buf(),
+        limit: SUMMARY_TIME,
+    };
+    once.ask(prompt, stop).await
 }
 
 /// What Claude Code is told when it searches for another model's turn.
@@ -740,8 +1301,12 @@ pub async fn run(
     let failed = |why: String, session| Ran {
         outcome: Outcome::Failed(Error::provider(why)),
         session,
+        took_prompt: false,
+        unheard: Vec::new(),
     };
-    let mut child = match command(&turn).spawn() {
+    let mut turn = turn;
+    let own = turn.own.take().and_then(Own::new);
+    let mut child = match command(&turn, own.as_ref()).spawn() {
         Ok(child) => child,
         Err(e) => {
             return failed(
@@ -759,68 +1324,130 @@ pub async fn run(
         return failed("Claude Code's pipes didn't open.".to_owned(), None);
     };
     // What it says on stderr is kept for when it fails.
-    let said = tokio::spawn(async move {
-        let mut text = String::new();
-        if let Some(stderr) = stderr {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                text.push_str(&line);
-                text.push('\n');
-            }
-        }
-        text
-    });
-    let first = json!({ "type": "user", "session_id": "",
-        "message": { "role": "user", "content": [{ "type": "text", "text": turn.prompt }] },
-        "parent_tool_use_id": null });
-    if let Err(e) = send(&mut stdin, &first).await {
+    let said = tokio::spawn(all_of(stderr));
+    if let Err(e) = send(&mut stdin, &said_by_person(&turn.prompt, &turn.attached)).await {
         return failed(e.to_string(), turn.resume.clone());
     }
     let mut reading = Reading {
         turn: &turn,
         sink,
+        own,
         step: None,
         session: turn.resume.clone(),
         always: Vec::new(),
+        decided: HashMap::new(),
+        replays: false,
+        took_prompt: false,
+        steers: VecDeque::new(),
+        waiting: None,
     };
     let mut lines = BufReader::new(stdout).lines();
+    let mut look = tokio::time::interval(STEER_EVERY);
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let outcome = loop {
+        let late = reading.waiting;
         let line = tokio::select! {
             line = lines.next_line() => line,
+            _ = look.tick(), if turn.steering.is_some() => {
+                reading.steer(&mut stdin).await;
+                continue;
+            }
+            () = tokio::time::sleep_until(late.unwrap_or_else(tokio::time::Instant::now)),
+                if late.is_some() => break Outcome::Succeeded,
             () = stop.cancelled() => {
                 let _ = child.start_kill();
-                reading.end_step(Some(ErrorInfo { kind: "aborted".to_owned(), message: "Stopped.".to_owned() }));
+                reading.close(Some(ErrorInfo { kind: "aborted".to_owned(), message: "Stopped.".to_owned() })).await;
                 break Outcome::Interrupted;
             }
         };
         let Ok(Some(line)) = line else {
             let _ = child.wait().await;
-            let why = said.await.unwrap_or_default();
-            let last = why
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("it gave no reason");
-            let error = format!("Claude Code ended without finishing: {last}");
-            reading.end_step(Some(ErrorInfo {
-                kind: "provider".to_owned(),
-                message: error.clone(),
-            }));
+            let error = ended_early(&said.await.unwrap_or_default());
+            reading
+                .close(Some(ErrorInfo {
+                    kind: "provider".to_owned(),
+                    message: error.clone(),
+                }))
+                .await;
             break Outcome::Failed(Error::provider(error));
         };
         let Ok(event) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        // (It's at work again: on the late steering message.)
+        reading.waiting = None;
         if let Some(outcome) = reading.take(&event, &mut stdin, gate, stop).await {
             break outcome;
         }
     };
     drop(stdin);
     let _ = child.start_kill();
+    // A version that doesn't say what it took in is taken to have heard
+    // what it was sent.
+    let unheard = if reading.replays {
+        reading.steers.into_iter().collect()
+    } else {
+        Vec::new()
+    };
     Ran {
         outcome,
         session: reading.session,
+        took_prompt: reading.took_prompt,
+        unheard,
     }
+}
+
+/// Everything Claude Code writes on `stderr`, until it closes it.
+async fn all_of(stderr: Option<tokio::process::ChildStderr>) -> String {
+    let mut text = String::new();
+    if let Some(stderr) = stderr {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            text.push_str(&line);
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// What to say of a Claude Code that ended before its turn did, from what
+/// it wrote on stderr.
+fn ended_early(stderr: &str) -> String {
+    let last = stderr
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("it gave no reason");
+    format!("Claude Code ended without finishing: {last}")
+}
+
+/// Records the folder's files; `None`, logged, when that fails, and the
+/// step simply can't be undone.
+async fn track(shadow: &crate::snapshot::Shadow) -> Option<String> {
+    match shadow.track().await {
+        Ok(id) => Some(id),
+        Err(why) => {
+            tracing::warn!(name: "snapshot.failed", why, "couldn't record the folder's files");
+            None
+        }
+    }
+}
+
+/// A message from the person, as Claude Code reads one: its text, then
+/// what was sent with it.
+fn said_by_person(text: &str, attached: &[Value]) -> Value {
+    let mut content = vec![json!({ "type": "text", "text": text })];
+    content.extend(attached.iter().cloned());
+    json!({ "type": "user", "session_id": "",
+        "message": { "role": "user", "content": content },
+        "parent_tool_use_id": null })
+}
+
+/// A picture or a file sent with a message, as Claude Code reads one: a
+/// picture as an image, text under its name; none for other kinds.
+#[must_use]
+pub fn attached(file: &crate::attachment::File) -> Option<Value> {
+    crate::messages::block(&file.content()?)
 }
 
 /// The models Claude Code offers, asked of `program` in `cwd`: ID, name
@@ -912,9 +1539,160 @@ mod tests {
             ("mcp__x__y".to_owned(), "*".to_owned())
         );
         assert_eq!(
+            action_of(
+                cwd,
+                "NotebookEdit",
+                &json!({ "notebook_path": "/p/n.ipynb" })
+            ),
+            ("edit".to_owned(), "n.ipynb".to_owned())
+        );
+        assert_eq!(
             result_text(&json!([{ "type": "text", "text": "a" }, { "type": "text", "text": "b" }])),
             "a\nb"
         );
+    }
+
+    #[test]
+    fn a_file_outside_the_folder_is_decided_as_reaching_outside_first() {
+        let dir = tempfile::tempdir().expect("dir");
+        let project = dir.path().join("project");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&project).expect("project");
+        std::fs::create_dir_all(&other).expect("other");
+        std::os::unix::fs::symlink(&other, project.join("link")).expect("link");
+        let real = other.canonicalize().expect("real");
+        let own = |action: &str, resource: &str| (action.to_owned(), resource.to_owned());
+        let outside = |resource: String| (OUTSIDE.to_owned(), resource);
+
+        // Inside the folder: the request's own action alone.
+        let inside = project.join("src/a.rs");
+        assert_eq!(
+            decided_as(&project, "Read", &json!({ "file_path": inside })),
+            [own("read", "src/a.rs")]
+        );
+        assert_eq!(
+            decided_as(&project, "Bash", &json!({ "command": "ls" })),
+            [own("shell", "ls")]
+        );
+        assert_eq!(
+            decided_as(&project, "Grep", &json!({ "pattern": "x" })),
+            [own("grep", "x")]
+        );
+
+        // Outside it, by the real path: through a link, and a search of a folder.
+        let key = other.join("key");
+        assert_eq!(
+            decided_as(&project, "Edit", &json!({ "file_path": key })),
+            [
+                outside(real.join("key").display().to_string()),
+                own("edit", &key.display().to_string())
+            ]
+        );
+        assert_eq!(
+            decided_as(
+                &project,
+                "Read",
+                &json!({ "file_path": project.join("link/key") })
+            )[0],
+            outside(real.join("key").display().to_string())
+        );
+        assert_eq!(
+            decided_as(&project, "Glob", &json!({ "pattern": "*", "path": other }))[0],
+            outside(format!("{}/*", real.display()))
+        );
+    }
+
+    #[test]
+    fn a_message_goes_with_its_pictures_and_files() {
+        let picture =
+            crate::attachment::File::new(&[1, 2], "image/png", json!({"type":"inline"}), None);
+        let notes = crate::attachment::File::new(
+            b"alpha\n",
+            "text/plain",
+            json!({"type":"inline"}),
+            Some("a.txt".into()),
+        );
+        let binary = crate::attachment::File::new(&[0xff], "application/zip", json!({}), None);
+        let with: Vec<Value> = [picture, notes, binary]
+            .iter()
+            .filter_map(attached)
+            .collect();
+        let message = said_by_person("look", &with);
+        let content = message["message"]["content"].as_array().expect("blocks");
+        assert_eq!(content.len(), 3, "the text, the picture and the file");
+        assert_eq!(content[0], json!({ "type": "text", "text": "look" }));
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["source"]["media_type"], "image/png");
+        assert_eq!(content[1]["source"]["data"], "AQI=");
+        assert_eq!(content[2]["text"], "\n\nAttached file: a.txt\n\nalpha\n");
+    }
+
+    #[test]
+    fn claude_code_is_set_to_ask_before_what_it_would_run_unasked() {
+        let turn = ClaudeTurn {
+            program: "claude".into(),
+            cwd: "/p".into(),
+            agent: "build".into(),
+            model: ModelRef {
+                provider: PROVIDER.into(),
+                model: "opus".into(),
+                variant: None,
+            },
+            prompt: String::new(),
+            attached: Vec::new(),
+            resume: None,
+            rules: Vec::new(),
+            steering: None,
+            shadow: None,
+            system: "Review, don't change.".into(),
+            own: None,
+        };
+        let command = command(&turn, None);
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let at = args.iter().position(|a| a == "--settings").expect("set");
+        let settings: Value = serde_json::from_str(&args[at + 1]).expect("JSON");
+        assert_eq!(
+            settings["permissions"]["ask"],
+            json!(["Bash", "Read", "Glob", "Grep"])
+        );
+        // The agent's own prompt goes with Claude Code's; with none of
+        // Harlo's tools to offer, it's started with no server of them.
+        let at = args
+            .iter()
+            .position(|a| a == "--append-system-prompt")
+            .expect("its prompt");
+        assert_eq!(args[at + 1], "Review, don't change.");
+        assert!(!args.iter().any(|a| a == "--mcp-config"), "{args:?}");
+    }
+
+    #[test]
+    fn a_refusal_says_who_refused_and_a_failure_loses_its_tags() {
+        let declined = Decided::Declined(Some("Not here".to_owned()))
+            .refusal()
+            .expect("a refusal");
+        assert_eq!(declined.kind, "rejected");
+        assert_eq!(
+            declined.message,
+            "The person declined this call and said: Not here"
+        );
+        let silent = Decided::Declined(None).refusal().expect("a refusal");
+        assert_eq!(silent.message, "The person declined this call.");
+        let denied = Decided::Denied("Refused: shell on rm isn't allowed.".to_owned())
+            .refusal()
+            .expect("a refusal");
+        assert_eq!(denied.kind, "denied");
+        assert!(Decided::Answered(Vec::new()).refusal().is_none());
+
+        assert_eq!(
+            error_text("<tool_use_error>File has not been read yet.</tool_use_error>\n"),
+            "File has not been read yet."
+        );
+        assert_eq!(error_text("exit code 2"), "exit code 2");
+        assert_eq!(error_text("<tool_use_error>half"), "<tool_use_error>half");
     }
 
     #[test]

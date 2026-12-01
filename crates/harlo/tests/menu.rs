@@ -10,7 +10,7 @@ mod support;
 
 use harlo::app::Message;
 use harlo::text::Edit;
-use harlo_core::server::{Catalog, Command, McpResource, Update};
+use harlo_core::server::{Catalog, Command, FileMatch, McpResource, Update};
 use harlo_core::workspace::{Event, EventKind};
 use support::{Ui, demo, ui};
 
@@ -79,6 +79,44 @@ fn escape_closes_the_menu_until_the_word_changes() {
     ui.send(Message::Compose(Edit::at("", 0)));
     ui.send(Message::Compose(Edit::at("/", 1)));
     assert!(ui.shows("/review"), "a new word opens it again");
+}
+
+#[test]
+fn files_in_the_at_menu_show_the_icons_the_files_panel_gives_them() {
+    use harlo::file_icons::{self, Flavor};
+    use harlo::ui::State;
+    use slint::{ComponentHandle as _, Model as _};
+
+    let ui = chatting();
+    ui.send(Message::Compose(Edit::at("@", 1)));
+    // The answer to the menu's first search, as the server would give it.
+    let found = |path: &str, directory| FileMatch {
+        path: path.into(),
+        directory,
+    };
+    ui.send(Message::Found(
+        1,
+        Ok(vec![found("src/main.rs", false), found("src/", true)]),
+    ));
+    let items = ui.window.global::<State>().get_composer_menu();
+    let icon = |label: &str| {
+        items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| {
+                let labels: Vec<_> = items.iter().map(|item| item.label).collect();
+                panic!("{label} in the menu: {labels:?}")
+            })
+            .icon
+    };
+    assert_eq!(
+        icon("@src/main.rs"),
+        file_icons::file("src/main.rs").image(Flavor::Mocha)
+    );
+    assert_eq!(
+        icon("@src/"),
+        file_icons::folder("src", false).image(Flavor::Mocha)
+    );
 }
 
 /// MCP servers are often still starting when a folder's catalog is loaded,

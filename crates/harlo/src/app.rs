@@ -452,7 +452,7 @@ pub enum Message {
     /// A session's whole history loaded.
     History(String, Result<Vec<Entry>, String>),
     /// The end of a session's history loaded.
-    Recent(String, Result<Stretch, String>),
+    Recent(String, u64, Result<Stretch, String>),
     /// The history before a session's first row loaded: the session, where
     /// that history started, and it.
     Earlier(String, String, Result<Stretch, String>),
@@ -583,9 +583,13 @@ struct Sending {
 pub struct App {
     /// Colours for every widget, from the chosen theme.
     pub tokens: Tokens,
-    /// The bundled themes: Harlo's own dark and light first, then the rest
-    /// by name.
+    /// The themes to choose from: Harlo's own dark and light first, the
+    /// other bundled ones by name, then the imported ones.
     pub themes: Vec<Scheme>,
+    /// Each of `themes` resolved for its card in Settings, with the look
+    /// they were resolved with: made when the cards are first shown, and
+    /// dropped when the look or the list changes.
+    previews: std::sync::OnceLock<(theme::Look, Vec<Tokens>)>,
     /// Whether the desktop prefers dark, which Appearance's System follows.
     system_mode: harlo_core::theme::Mode,
     /// Servers the location picker offers.
@@ -790,13 +794,17 @@ impl App {
     /// `layout` arranges the window as it was last saved; its tabs for
     /// `location` reopen once the server connects.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one line for each field of the window's state"
+    )]
     pub fn new(location: Location, locations: Vec<Location>, layout: Layout) -> Self {
         let mut app = Self {
             tokens: theme::harlo(Mode::Dark).tokens(),
             themes: theme::bundled(),
-            // Until the window says otherwise, as Harlo looked before it
-            // followed the desktop.
-            system_mode: harlo_core::theme::Mode::Dark,
+            previews: std::sync::OnceLock::new(),
+            // Dark, as before Harlo followed the desktop, until the window says.
+            system_mode: Mode::Dark,
             locations,
             location,
             status: Status::Connecting { attempt: 1 },
@@ -1001,6 +1009,7 @@ impl App {
             shown,
             self.follow_folder(),
             self.follow_changes(),
+            self.follow_changed(),
             self.follow_context(),
             self.follow_files(),
             self.follow_notes(),
@@ -1283,8 +1292,11 @@ impl App {
                 self.unsend();
                 self.send_error = Some(reason);
             }
-            Message::History(id, result) => return self.loaded(&id, result.map(Stretch::from)),
-            Message::Recent(id, result) => return self.loaded(&id, result),
+            Message::History(id, result) => {
+                let asked = self.timelines.get(&id).map_or(0, Timeline::mark);
+                return self.loaded(&id, asked, result.map(Stretch::from));
+            }
+            Message::Recent(id, asked, result) => return self.loaded(&id, asked, result),
             Message::Earlier(id, from, result) => {
                 if let Some(timeline) = self.timelines.get_mut(&id) {
                     match result {
@@ -1606,6 +1618,8 @@ impl App {
         let Some(client) = self.client.clone() else {
             return Task::none();
         };
+        // (What live events bring from here on may be missing from it.)
+        let asked = self.timelines.get(&id).map_or(0, Timeline::mark);
         Task::perform(
             async move {
                 let result = client
@@ -1615,7 +1629,7 @@ impl App {
                     .map_err(|e| e.to_string());
                 (id, result)
             },
-            |(id, result)| Message::Recent(id, result),
+            move |(id, result)| Message::Recent(id, asked, result),
         )
     }
 
@@ -1854,14 +1868,14 @@ impl App {
     }
 
     /// Puts a loaded history, or the reason it failed, into its session's timeline.
-    fn loaded(&mut self, id: &str, result: Result<Stretch, String>) -> Task<Message> {
+    fn loaded(&mut self, id: &str, asked: u64, result: Result<Stretch, String>) -> Task<Message> {
         let busy = self.workspace.is_busy(id);
         let Some(timeline) = self.timelines.get_mut(id) else {
             return Task::none();
         };
         timeline.set_busy(busy);
         match result {
-            Ok(stretch) => timeline.set_end(stretch),
+            Ok(stretch) => timeline.set_end_asked(stretch, asked),
             Err(reason) => timeline.fail(reason),
         }
         Task::batch([self.check_undo(id), self.fill_screen(id)])
@@ -2332,6 +2346,24 @@ impl App {
         self.models = models;
     }
 
+    /// Returns the models their providers have retired, or say they will,
+    /// by key.
+    #[must_use]
+    pub fn retired_models(&self) -> HashSet<String> {
+        self.models_for
+            .as_ref()
+            .and_then(|folder| self.catalogs.get(folder))
+            .map(|catalog| {
+                catalog
+                    .models
+                    .iter()
+                    .filter(|m| m.retired)
+                    .map(|m| harlo_core::model_menu::key(&m.provider_id, &m.id))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Returns whether the model menus offer the model `id` of `provider`:
     /// as chosen in Settings → Models, else when it's recent.
     #[must_use]
@@ -2653,6 +2685,7 @@ fn stretch(history: &harlo_core::workspace::History) -> Stretch {
         entries: entries(&history.messages),
         earlier: history.earlier.clone(),
         opened_by: opening_agent(&history.messages).map(str::to_owned),
+        answered_by: harlo_core::timeline::last_model(&history.messages).cloned(),
     }
 }
 
@@ -2727,7 +2760,7 @@ async fn send(
     delivery: Delivery,
 ) -> Result<Box<Session>, String> {
     let failed = |e: server::Error| format!("Couldn't send: {e}");
-    let session = match target {
+    let mut session = match target {
         Some(id) => client.session(&id).await,
         None => client.create_session(&folder).await,
     }
@@ -2744,17 +2777,21 @@ async fn send(
                 .await
                 .map_err(failed)?;
         }
+        // (The session was read before these choices: what's handed
+        // back carries them.)
         if let Some(agent) = agent {
             client
                 .set_agent(&session.id, &agent)
                 .await
                 .map_err(failed)?;
+            session.agent = Some(agent);
         }
         if let Some(model) = model {
             client
                 .set_model(&session.id, &model)
                 .await
                 .map_err(failed)?;
+            session.model = Some(model);
         }
     }
     match outgoing {

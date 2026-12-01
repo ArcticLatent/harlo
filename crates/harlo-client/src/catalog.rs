@@ -36,6 +36,8 @@ pub struct Model {
     pub released: Option<i64>,
     /// Whether it costs nothing to use: no price, or a zero one.
     pub free: bool,
+    /// Whether its provider has retired it, or says it will.
+    pub retired: bool,
 }
 
 impl Model {
@@ -77,6 +79,7 @@ impl Model {
                     .iter()
                     .all(|c| c["input"].as_f64().is_none_or(|n| n == 0.0))
             }),
+            retired: value["status"] == "deprecated",
             provider_id,
             id,
         })

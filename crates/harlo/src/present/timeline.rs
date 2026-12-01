@@ -17,18 +17,19 @@ use harlo_core::diff::{self, LineKind};
 use harlo_core::server::{ShellRun, ShellStatus};
 use harlo_core::theme::{Rgba, Tokens};
 use harlo_core::timeline::{Compaction, Entry, summarize};
-use harlo_core::workspace::{Report, ToolStatus};
+use harlo_core::workspace::{About, Failure, Report, ToolStatus};
 use lucide_icons::Icon;
 use slint::{Model, ModelRc, SharedString, StyledText, VecModel};
 
 use super::glyph;
 use super::pictures::Slots;
+use crate::file_icons::{self, Flavor};
 use crate::markdown::{self, Block, Highlighter};
 use crate::model::{ChildState, Crew, duration, gist};
 use crate::theme::color;
 use crate::timeline::{Load, RowView, Shown, Timeline};
 use crate::ui::{
-    Chip, DiffLine, ListEntry, PromptMark, Shape, TableCell, TableColumn, Thumb, TimelineRow,
+    Chip, DiffLine, ListEntry, PromptMark, Shape, TableCell, TableLine, Thumb, TimelineRow,
 };
 
 /// Space above a row that starts an entry.
@@ -498,8 +499,8 @@ fn turns(next: &[Next<'_>], crew: &Crew) -> Vec<Option<String>> {
 /// Names `agent` at the start of `rows`: on the first one when it's a
 /// line, otherwise on a line of its own above them.
 fn start_turn(t: &Tokens, rows: &mut Vec<TimelineRow>, agent: &str, crew: &Crew) {
-    let tone = crew.color(agent).unwrap_or(t.accent_base);
-    let (name, tone) = (crew.name(agent), color(crate::theme::ink(t, tone)));
+    let tone = crew.color(agent).map_or(t.text_accent, |c| t.ink(c));
+    let (name, tone) = (crew.name(agent), color(tone));
     match rows.first_mut() {
         Some(first) if matches!(first.shape, Shape::Line | Shape::Group) => {
             first.turn = name.into();
@@ -695,31 +696,20 @@ fn entry_rows(
                 row.detail = agent.into();
             }
             row.label = text.into();
-            row.text = styled(&markdown::escaped(text));
+            // As typed, but for what they set in backticks, which reads as code.
+            row.text = styled(&markdown::escaped_with_code(text));
             row.undo = view.undo;
             row.sending = view.sending;
             row.fresh = view.fresh;
             row.pictures = thumbs(slots, pictures, true);
-            // Pictures show as themselves; other files by name.
-            let chips: Vec<Chip> = attachments
-                .iter()
-                .filter(|name| !pictures.iter().any(|p| &p.name == *name))
-                .map(|name| (Icon::Paperclip, name))
-                .chain(skills.iter().map(|name| (Icon::Sparkles, name)))
-                .map(|(icon, name)| Chip {
-                    glyph: glyph(icon),
-                    glyph_color: color(t.icon_base),
-                    label: name.as_str().into(),
-                    ..Chip::default()
-                })
-                .collect();
+            let chips = prompt_chips(t, attachments, pictures, skills);
             row.chips = ModelRc::new(VecModel::from(chips));
             vec![row]
         }
         // The caller builds answers, block by block.
         Entry::Answer { .. } => Vec::new(),
         Entry::Thought { text, .. } => {
-            let mut row = line(t, key, gap, Icon::ChevronRight, crate::theme::quiet_icon(t));
+            let mut row = line(t, key, gap, Icon::ChevronRight, t.icon_weak_base);
             row.label = "Thought".into();
             row.detail = summarize(text).into();
             vec![with(row)]
@@ -741,15 +731,12 @@ fn entry_rows(
             row.detail = error.as_deref().unwrap_or_default().into();
             vec![with(row)]
         }
-        Entry::Note { text, warning, .. } => {
-            let mut row = if *warning {
-                line(t, key, gap, Icon::CircleAlert, t.icon_warning_base)
-            } else {
-                line(t, key, gap, Icon::Sparkles, t.icon_base)
-            };
-            row.label = text.as_str().into();
-            vec![with(row)]
-        }
+        Entry::Note {
+            text,
+            warning,
+            about,
+            ..
+        } => vec![with(note_row(t, key, gap, text, *warning, about))],
         Entry::Compaction { state, .. } => vec![with(compaction_row(t, key, gap, state))],
         Entry::Shell { run, .. } => shell_rows(t, key, gap, run, view.whole, highlighter)
             .into_iter()
@@ -765,7 +752,10 @@ fn entry_rows(
             let mut row = blank(Shape::Subagent, key, gap);
             row.label = crew.name(agent).into();
             row.detail = task.as_str().into();
-            row.glyph_color = color(crew.color(agent).unwrap_or(t.text_interactive_base));
+            row.glyph_color = color(
+                crew.color(agent)
+                    .map_or(t.text_interactive_base, |c| t.ink(c)),
+            );
             row.child = child.as_deref().unwrap_or_default().into();
             let state = child.as_ref().and_then(|id| crew.children.get(id)).copied();
             let (note, note_color, working) = standing(t, *status, state);
@@ -775,7 +765,38 @@ fn entry_rows(
             vec![with(row)]
         }
         Entry::Report { report, .. } => vec![with(report_row(t, key, gap, crew, report))],
+        Entry::Model { model, .. } => vec![with(model_row(t, key, gap, &crew.model_name(model)))],
     }
+}
+
+/// A prompt's chips: the files sent with it, then the skills loaded.
+///
+/// Pictures show as themselves, so only other files get a chip, each with
+/// its type's icon.
+fn prompt_chips(
+    t: &Tokens,
+    attachments: &[String],
+    pictures: &[harlo_core::server::Picture],
+    skills: &[String],
+) -> Vec<Chip> {
+    let flavor = Flavor::of(t);
+    let files = attachments
+        .iter()
+        .filter(|name| !pictures.iter().any(|p| &p.name == *name))
+        .map(|name| (Icon::Paperclip, name, file_icons::file(name).image(flavor)));
+    let skills = skills
+        .iter()
+        .map(|name| (Icon::Sparkles, name, slint::Image::default()));
+    files
+        .chain(skills)
+        .map(|(glyph_icon, name, icon)| Chip {
+            glyph: glyph(glyph_icon),
+            glyph_color: color(t.icon_base),
+            icon,
+            label: name.as_str().into(),
+            ..Chip::default()
+        })
+        .collect()
 }
 
 /// A shell command the user ran: the command and how it ended, then
@@ -800,9 +821,10 @@ fn shell_rows(
     let mut head = match (run.status, &failed) {
         (ShellStatus::Running, _) => line(t, key, gap, Icon::LoaderCircle, t.text_interactive_base),
         (_, Some(_)) => line(t, key, gap, Icon::Terminal, t.icon_critical_base),
-        (_, None) => line(t, key, gap, Icon::Terminal, crate::theme::quiet_icon(t)),
+        (_, None) => line(t, key, gap, Icon::Terminal, t.icon_weak_base),
     };
-    head.label = "Ran".into();
+    // The person's own command, not a call of the agent's.
+    head.label = "You ran".into();
     head.detail = run.command.as_str().into();
     head.mono = true;
     head.working = run.status == ShellStatus::Running;
@@ -944,7 +966,7 @@ fn answer_rows(
                     let mark = format!(
                         "{} {}",
                         markdown::painted(t, source),
-                        markdown::colored(t, t.surface_interactive_base, "|")
+                        markdown::colored(t, t.text_interactive_base, "|")
                     );
                     row.text = styled(&mark);
                 }
@@ -999,7 +1021,7 @@ fn block_row(
         }
         Block::Table(rows) => {
             let mut row = blank(Shape::Table, key, gap);
-            row.columns = ModelRc::new(VecModel::from(table_columns(t, rows)));
+            row.table = ModelRc::new(VecModel::from(table_lines(t, rows)));
             row
         }
         Block::Quote(source) => {
@@ -1027,15 +1049,41 @@ fn block_row(
     row
 }
 
-/// A tool's row, then its diffs; `asking` while it waits for the user's approval.
-fn tool_rows(
+/// The line that says another model, called `name`, answers from here on.
+fn model_row(t: &Tokens, key: &str, gap: f32, name: &str) -> TimelineRow {
+    let mut row = line(t, key, gap, Icon::Sparkles, t.icon_weak_base);
+    row.label = format!("Switched to {name}").into();
+    row
+}
+
+/// A note's line, marked by what it's about.
+fn note_row(
     t: &Tokens,
-    view: &RowView<'_>,
+    key: &str,
     gap: f32,
-    slots: &mut Slots,
-    highlighter: &Highlighter,
-    asking: bool,
-) -> Vec<TimelineRow> {
+    text: &str,
+    warning: bool,
+    about: &About,
+) -> TimelineRow {
+    let quiet = t.icon_weak_base;
+    let mut row = match about {
+        _ if warning => line(t, key, gap, Icon::CircleAlert, t.icon_warning_base),
+        About::Command(command) => {
+            let mut row = line(t, key, gap, Icon::Terminal, quiet);
+            row.detail = command.as_str().into();
+            row.mono = true;
+            row
+        }
+        About::Undo => line(t, key, gap, Icon::Undo2, quiet),
+        About::Other => line(t, key, gap, Icon::Sparkles, t.icon_base),
+    };
+    row.label = text.into();
+    row
+}
+
+/// A tool call's line: its marker, what it was (or what the person
+/// decided about it), how long it took and how much it changed.
+fn tool_head(t: &Tokens, entry: &Entry, gap: f32, asking: bool) -> TimelineRow {
     let Entry::Tool {
         key,
         name,
@@ -1044,19 +1092,30 @@ fn tool_rows(
         status,
         took,
         files,
-        pictures,
-        error,
+        failure,
+        answers,
         script,
         ..
-    } = view.entry
+    } = entry
     else {
-        return Vec::new();
+        return blank(Shape::Line, entry.key(), gap);
     };
+    // A script's row says what it did, not its first line of code.
+    let titled =
+        (script.as_deref()).map(|script| script.title(detail, *status == ToolStatus::Failed));
+    let detail = titled.as_ref().unwrap_or(detail);
     let (icon, tone, working) = match status {
-        ToolStatus::Completed => (tool_icon(name), crate::theme::quiet_icon(t), false),
+        ToolStatus::Completed => (tool_icon(name), t.icon_weak_base, false),
+        // The person's own "no" isn't an error.
+        ToolStatus::Failed if *failure == Some(Failure::Declined) => {
+            (Icon::Ban, t.icon_warning_base, false)
+        }
+        ToolStatus::Failed if *failure == Some(Failure::Denied) => {
+            (Icon::ShieldX, t.icon_critical_base, false)
+        }
         ToolStatus::Failed => (Icon::X, t.icon_critical_base, false),
         // A question waits on the user, not the agent: it doesn't turn.
-        ToolStatus::Running | ToolStatus::Streaming if name == "question" => {
+        ToolStatus::Running | ToolStatus::Streaming if is_question(name) => {
             (Icon::CircleQuestionMark, t.text_weak, false)
         }
         // Nor does a call waiting for approval: it hasn't started.
@@ -1068,11 +1127,42 @@ fn tool_rows(
         }
     };
     let mut head = line(t, key, gap, icon, tone);
-    head.label = label.as_str().into();
-    head.detail = detail.as_str().into();
+    // What the call was says what was declined or refused.
+    let what = || match detail.as_str() {
+        "" => label.clone(),
+        detail => format!("{label} {detail}"),
+    };
     // A todo list's progress and a script's purpose are words; the rest is
     // code, a path or a pattern.
-    head.mono = !matches!(name.as_str(), "todowrite" | "todoread" | "todo" | "execute");
+    head.mono = !(is_question(name)
+        || matches!(
+            name.to_ascii_lowercase().as_str(),
+            "todowrite" | "todoread" | "todo" | "execute"
+        ));
+    match failure {
+        Some(Failure::Declined) => {
+            head.label = "You declined".into();
+            head.detail = what().into();
+        }
+        Some(Failure::Denied) => {
+            head.label = "Not allowed".into();
+            head.detail = what().into();
+        }
+        // The answer first: a long question gives way to it.
+        _ if !answers.is_empty() => {
+            head.label = "You answered".into();
+            head.detail = match (answers.as_slice(), detail.as_str()) {
+                (answers, "") => answers.join(" · "),
+                ([answer], asked) => format!("{answer} · to “{asked}”"),
+                (answers, _) => answers.join(" · "),
+            }
+            .into();
+        }
+        _ => {
+            head.label = label.as_str().into();
+            head.detail = detail.as_str().into();
+        }
+    }
     head.working = working;
     head.note = took.map(duration).unwrap_or_default().into();
     if !files.is_empty() {
@@ -1080,13 +1170,111 @@ fn tool_rows(
         head.added = count(files.iter().map(|f| f.additions).sum());
         head.removed = count(files.iter().map(|f| f.deletions).sum());
     }
-    let mut rows = vec![head];
-    if let Some(script) = script {
-        rows.extend(script_rows(t, key, script, view.whole, highlighter));
+    head
+}
+
+/// The words under a failed call's line: the tool's own, or what the
+/// person said as they declined it. The rest of a declined call's words
+/// are for the model.
+fn reason_shown(failure: Option<Failure>, error: Option<&str>) -> Option<String> {
+    match failure {
+        Some(Failure::Declined) => error.and_then(said).map(|said| format!("You said: {said}")),
+        _ => error.map(str::to_owned),
     }
-    if let Some(why) = error {
+}
+
+/// The line of a failure's report that says why, and how many more lines
+/// that say something it has.
+///
+/// A command's report carries its exit code on a line of its own, before
+/// or after what the command printed, and the reason is the last thing it
+/// printed. Any other report opens with its reason.
+fn reason_line(text: &str) -> (&str, usize) {
+    let lines: Vec<&str> = (text.lines().map(str::trim))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut said = lines.iter().copied().filter(|line| !is_exit_code(line));
+    let shown = if lines.iter().any(|line| is_exit_code(line)) {
+        said.next_back()
+    } else {
+        said.next()
+    };
+    let shown = shown.or_else(|| lines.first().copied());
+    (shown.unwrap_or_default(), lines.len().saturating_sub(1))
+}
+
+/// Whether `line` only gives a command's exit code, as `Exit code 1` and
+/// `(exit code 3)` do.
+fn is_exit_code(line: &str) -> bool {
+    let line = line.trim_matches(['(', ')']).to_ascii_lowercase();
+    line.strip_prefix("exit code").is_some_and(|code| {
+        let code = code.trim_start_matches(':').trim();
+        !code.is_empty() && code.chars().all(|c| c.is_ascii_digit() || c == '-')
+    })
+}
+
+/// A tool's row, then its diffs; `asking` while it waits for the user's approval.
+fn tool_rows(
+    t: &Tokens,
+    view: &RowView<'_>,
+    gap: f32,
+    slots: &mut Slots,
+    highlighter: &Highlighter,
+    asking: bool,
+) -> Vec<TimelineRow> {
+    let Entry::Tool {
+        key,
+        label,
+        files,
+        pictures,
+        error,
+        failure,
+        script,
+        ..
+    } = view.entry
+    else {
+        return Vec::new();
+    };
+    let mut head = tool_head(t, view.entry, gap, asking);
+    // A call that failed by itself is the agent's to sort out: one line
+    // says why, and the rest shows on asking.
+    let failed = *failure == Some(Failure::Tool);
+    let short = failed && !view.whole;
+    // A script's row says what it did; its source and its calls wait to be
+    // asked for, except while it waits to be allowed: then they're what the
+    // person decides on. One that failed offers them under its reason.
+    let open = view.whole || asking;
+    if script.is_some() && !failed && !asking {
+        head.more = if open {
+            "Hide the script"
+        } else {
+            "Show the script"
+        }
+        .into();
+    }
+    let mut rows = vec![head];
+    if let Some(script) = script
+        && open
+    {
+        rows.extend(script_rows(t, key, script, highlighter));
+    }
+    let why = reason_shown(*failure, error.as_deref());
+    if let Some(why) = why {
         let mut row = blank(Shape::Reason, key, 2.0);
-        row.label = why.as_str().into();
+        let (first, rest) = reason_line(&why);
+        if *failure == Some(Failure::Tool) && (rest > 0 || script.is_some()) {
+            row.more = match (short, rest) {
+                (false, _) => "Show less".into(),
+                (true, 0) => "Show the script".into(),
+                (true, 1) => "… 1 more line".into(),
+                (true, rest) => format!("… {rest} more lines").into(),
+            };
+        }
+        row.label = if short {
+            first.into()
+        } else {
+            why.as_str().into()
+        };
         rows.push(row);
     }
     if !pictures.is_empty() {
@@ -1114,6 +1302,7 @@ fn tool_rows(
             // A single file is named on the tool's row; several get headers.
             if at == 0 && files.len() > 1 {
                 row.label = file.file.as_str().into();
+                row.icon = file_icons::file(&file.file).image(Flavor::of(t));
                 row.added = count(file.additions);
                 row.removed = count(file.deletions);
             }
@@ -1140,38 +1329,23 @@ fn tool_rows(
     rows
 }
 
-/// A Code Mode script under its row: the JavaScript, cut short unless
-/// shown whole, then each tool it called with how that went.
+/// A Code Mode script under its row, once asked for: the JavaScript, then
+/// each tool it called with how that went.
 fn script_rows(
     t: &Tokens,
     key: &str,
     script: &harlo_core::timeline::Script,
-    whole: bool,
     highlighter: &Highlighter,
 ) -> Vec<TimelineRow> {
-    let lines: Vec<&str> = script.code.lines().collect();
-    let shown = if whole {
-        lines.len()
-    } else {
-        lines.len().min(SCRIPT_LINES)
-    };
     let mut code = blank(Shape::Code, key, 6.0);
-    code.text = styled(&highlighter.markup("javascript", &lines[..shown].join("\n")));
+    code.text = styled(&highlighter.markup("javascript", &script.code));
     code.label = script.code.as_str().into();
     // Told apart from the diffs, which count from 0.
     code.file = -1;
-    let hidden = lines.len() - shown;
-    code.more = if hidden > 0 {
-        format!("… {hidden} more lines").into()
-    } else if whole && lines.len() > SCRIPT_LINES {
-        "Show less".into()
-    } else {
-        SharedString::new()
-    };
     let mut rows = vec![code];
     for (index, call) in script.calls.iter().enumerate() {
         let (icon, tone, working) = match call.status {
-            ToolStatus::Completed => (Icon::CircleCheck, crate::theme::quiet_icon(t), false),
+            ToolStatus::Completed => (Icon::CircleCheck, t.icon_weak_base, false),
             ToolStatus::Failed => (Icon::X, t.icon_critical_base, false),
             ToolStatus::Running | ToolStatus::Streaming => {
                 (Icon::LoaderCircle, t.text_interactive_base, true)
@@ -1234,44 +1408,112 @@ const GOOD: [&str; 5] = ["done", "passed", "ok", "success", "succeeded"];
 /// See [`GOOD`].
 const BAD: [&str; 3] = ["failed", "error", "broken"];
 
-/// A table's rows as columns of cells, the heading first; a cell saying
-/// only that something went well or didn't, such as `Done` or `3 failed`,
-/// takes the success or error colour.
-fn table_columns(t: &Tokens, rows: &[Vec<String>]) -> Vec<TableColumn> {
+/// The most characters a column's longest cell has for the column to
+/// keep its width: a name, a path or a count, not a sentence.
+const SHORT_CELL: usize = 28;
+
+/// The most characters the columns that keep their width have between
+/// them, so they fit the narrowest reading column with room for a
+/// sentence beside them.
+const SHORT_CELLS: usize = 40;
+
+/// Which of a table's columns keep their width, given each one's longest
+/// cell in characters: the shortest first, while they fit together.
+fn short_columns(longest: &[usize]) -> Vec<bool> {
+    let mut order: Vec<usize> = (0..longest.len()).collect();
+    order.sort_by_key(|&c| longest[c]);
+    let mut short = vec![false; longest.len()];
+    let mut taken = 0;
+    for c in order {
+        if longest[c] > SHORT_CELL || taken + longest[c] > SHORT_CELLS {
+            break;
+        }
+        taken += longest[c];
+        short[c] = true;
+    }
+    short
+}
+
+/// A table's lines of cells, the heading first; a cell saying only that
+/// something went well or didn't, such as `Done` or `3 failed`, takes the
+/// success or error colour.
+///
+/// Each cell is the inline Markdown the answer gave it, drawn as an answer's
+/// text is, so code in a cell looks like code and reads as it was written.
+fn table_lines(t: &Tokens, rows: &[Vec<String>]) -> Vec<TableLine> {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-    (0..columns)
+    let texts: Vec<Vec<String>> = (rows.iter())
+        .map(|row| {
+            (0..columns)
+                .map(|c| {
+                    markdown::plain(row.get(c).map_or("", String::as_str))
+                        .trim()
+                        .to_owned()
+                })
+                .collect()
+        })
+        .collect();
+    let longest: Vec<usize> = (0..columns)
         .map(|c| {
-            let cells: Vec<TableCell> = (rows.iter().enumerate())
-                .map(|(r, row)| {
-                    let text = markdown::plain(row.get(c).map_or("", String::as_str));
-                    let text = text.trim();
+            (texts.iter())
+                .map(|row| row[c].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let short = short_columns(&longest);
+    (texts.iter().enumerate())
+        .map(|(r, row)| {
+            let cells: Vec<TableCell> = (row.iter().enumerate())
+                .map(|(c, text)| {
                     let last = text.rsplit(' ').next().unwrap_or("").to_lowercase();
                     let tone = if r == 0 {
                         t.text_weak
                     } else if GOOD.contains(&last.as_str()) {
-                        crate::theme::ink(t, t.icon_success_base)
+                        t.icon_success_base
                     } else if BAD.contains(&last.as_str()) {
-                        crate::theme::ink(t, t.icon_critical_base)
+                        t.icon_critical_base
                     } else {
                         t.text_base
                     };
+                    let source = rows[r].get(c).map_or("", String::as_str);
                     TableCell {
-                        text: text.into(),
+                        text: styled(&markdown::painted(t, source)),
                         tone: color(tone),
+                        short: short[c],
                     }
                 })
                 .collect();
-            TableColumn {
+            TableLine {
                 cells: ModelRc::new(VecModel::from(cells)),
             }
         })
         .collect()
 }
 
-/// The icon of the tool called `name`, by what it does.
+/// What the person said as they declined a call, from the sentence the
+/// server tells the model ("The person declined this call and said: …").
+fn said(error: &str) -> Option<&str> {
+    error
+        .split_once(" said: ")
+        .map(|(_, said)| said.trim())
+        .filter(|said| !said.is_empty())
+}
+
+/// Whether `name` is a tool that asks the person: Harlo's, or Claude
+/// Code's own.
+fn is_question(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "question" | "askuserquestion"
+    )
+}
+
+/// The icon of the tool called `name`, by what it does. Claude Code's own
+/// tools, named with capitals, are the same things.
 fn tool_icon(name: &str) -> Icon {
-    match name {
-        "edit" | "write" | "apply_patch" | "patch" | "multiedit" => Icon::FilePen,
+    match name.to_ascii_lowercase().as_str() {
+        "edit" | "write" | "apply_patch" | "patch" | "multiedit" | "notebookedit" => Icon::FilePen,
         "read" => Icon::BookOpen,
         "grep" | "glob" | "codesearch" => Icon::TextSearch,
         "list" | "ls" => Icon::FolderOpen,
@@ -1281,7 +1523,7 @@ fn tool_icon(name: &str) -> Icon {
         "search_sessions" => Icon::History,
         "task" => Icon::Bot,
         "skill" => Icon::Sparkles,
-        "question" => Icon::CircleQuestionMark,
+        "question" | "askuserquestion" => Icon::CircleQuestionMark,
         "execute" => Icon::Code,
         _ => Icon::Wrench,
     }
@@ -1382,7 +1624,8 @@ fn report_row(t: &Tokens, key: &str, gap: f32, crew: &Crew, report: &Report) -> 
     let words: Vec<String> = report
         .text
         .lines()
-        .map(|line| markdown::plain(line).trim().to_owned())
+        .filter(|line| !is_table_rule(line))
+        .map(|line| table_cells(markdown::plain(line).trim()))
         .collect();
     let gist = gist(&words.join("\n"));
     if !gist.is_empty() {
@@ -1390,6 +1633,29 @@ fn report_row(t: &Tokens, key: &str, gap: f32, crew: &Crew, report: &Report) -> 
         row.note = gist.into();
     }
     row
+}
+
+/// Whether `line` is the rule under a Markdown table's heading, such as
+/// `|---|:--|`: marks alone.
+fn is_table_rule(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with('|')
+        && line.contains('-')
+        && line.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+}
+
+/// A Markdown table row's cells in a line, with dots between them; any
+/// other line as it is.
+fn table_cells(line: &str) -> String {
+    let Some(row) = line.strip_prefix('|') else {
+        return line.to_owned();
+    };
+    row.trim_end_matches('|')
+        .split('|')
+        .map(str::trim)
+        .filter(|cell| !cell.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 #[cfg(test)]
@@ -1406,6 +1672,41 @@ mod tests {
         let mut row = blank(Shape::Line, label, 0.0);
         row.label = label.into();
         built(row)
+    }
+
+    #[test]
+    fn short_columns_keep_their_width_and_sentences_wrap() {
+        // A file name beside a sentence: the name's column stays.
+        assert_eq!(short_columns(&[22, 140]), [true, false]);
+        // All short: the table is as wide as it needs.
+        assert_eq!(short_columns(&[5, 8, 4]), [true, true, true]);
+        // Several middling columns: the shortest stay while they fit.
+        assert_eq!(short_columns(&[26, 12, 20]), [false, true, true]);
+        assert!(short_columns(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_failures_gist_is_the_line_that_says_why() {
+        assert_eq!(reason_line("\n  boom  \n\n at a\n at b\n"), ("boom", 2));
+        assert_eq!(reason_line("one line"), ("one line", 0));
+        assert_eq!(reason_line(""), ("", 0));
+        // A command's reason is the last thing it printed, whichever side
+        // its exit code is on.
+        assert_eq!(
+            reason_line("Exit code 1\nTraceback\n  File a\nValueError: no rows\n"),
+            ("ValueError: no rows", 3)
+        );
+        assert_eq!(
+            reason_line("F..\nFAILED (failures=1)\n(exit code 1)"),
+            ("FAILED (failures=1)", 2)
+        );
+        assert_eq!(
+            reason_line("error: no such file\n\nExit code: 2"),
+            ("error: no such file", 1)
+        );
+        // With nothing printed, the exit code is all there is to say.
+        assert_eq!(reason_line("Exit code 137"), ("Exit code 137", 0));
+        assert!(!is_exit_code("Exit code was odd"));
     }
 
     #[test]
@@ -1429,6 +1730,32 @@ mod tests {
             None,
             "outside a subagent's session"
         );
+    }
+
+    #[test]
+    fn a_reports_preview_shows_a_tables_words_without_its_marks() {
+        let report = Report {
+            child: "ses_child".into(),
+            agent: "explore".into(),
+            task: "Map the tests".into(),
+            state: "completed".into(),
+            text: "Three of four are tested.\n| Function | What the tests verify |\n|---|---|\n| `next` | the next tide |".into(),
+        };
+        let t = harlo_core::theme::harlo(harlo_core::theme::Mode::Dark).tokens();
+        let row = report_row(&t, "msg_r", 0.0, &Crew::default(), &report);
+        assert_eq!(
+            row.note.as_str(),
+            "Three of four are tested.\nFunction · What the tests verify\nnext · the next tide"
+        );
+    }
+
+    #[test]
+    fn a_declined_calls_reason_is_what_the_person_said() {
+        assert_eq!(
+            said("The person declined this call and said: not on this branch"),
+            Some("not on this branch")
+        );
+        assert_eq!(said("The person declined this call."), None);
     }
 
     #[test]

@@ -117,7 +117,7 @@ fn a_shell_command_shows_what_it_printed_and_a_background_one_stops() {
         &id,
         |kind| matches!(kind, EventKind::ShellEnded { run, .. } if run.status == ShellStatus::Exited),
     );
-    for words in ["Ran", "printf 'one\\ntwo\\n'; exit 2", "Exit 2"] {
+    for words in ["You ran", "printf 'one\\ntwo\\n'; exit 2", "Exit 2"] {
         assert!(ui.shows(words), "{words}");
     }
     assert!(ui.shows("one\ntwo"), "what it printed");

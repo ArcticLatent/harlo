@@ -14,7 +14,7 @@ use harlo::Driver;
 use harlo::app::{App, Message};
 use harlo::ui::AppWindow;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-use slint::platform::{PointerEventButton, WindowEvent};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle as _, LogicalPosition};
 
 /// The window size the design was drawn at.
@@ -29,6 +29,20 @@ pub struct Ui {
 /// How long a panel, the sidebar or the terminals take to slide open or
 /// closed, with room to spare: `Motion.slide` is 200 ms.
 pub const SLIDE_MS: u64 = 250;
+
+/// The parts of the window F6 goes round, as `Regions` numbers them in
+/// `ui/widgets.slint`.
+pub mod part {
+    pub const RAIL: i32 = 0;
+    pub const SIDEBAR: i32 = 1;
+    pub const TABS: i32 = 2;
+    pub const CONTENT: i32 = 3;
+    pub const COMPOSER: i32 = 4;
+    pub const CONTROLS: i32 = 5;
+    pub const PANEL: i32 = 6;
+    pub const PANELS: i32 = 7;
+    pub const TERMINAL: i32 = 8;
+}
 
 /// Opens the window on the testing backend, showing `app`.
 pub fn ui(app: App) -> Ui {
@@ -264,6 +278,72 @@ impl Ui {
         // The window reports its new size from its change handlers, which run
         // with the event loop's next turn.
         slint::platform::update_timers_and_animations();
+    }
+
+    /// Presses and lets go of `key`, with no other key held.
+    pub fn key(&self, key: Key) {
+        let text = slint::SharedString::from(key);
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        // What takes the keyboard next does so in its change handlers.
+        self.turn();
+    }
+
+    /// Presses `key` while `held`, such as Shift or Control, is down.
+    pub fn key_with(&self, held: Key, key: Key) {
+        let held = slint::SharedString::from(held);
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: held.clone() });
+        self.key(key);
+        window.dispatch_event(WindowEvent::KeyReleased { text: held });
+    }
+
+    /// The part of the window F6 last went to, one of [`part`]'s.
+    pub fn part(&self) -> i32 {
+        self.window.global::<harlo::ui::Keyboard>().get_region()
+    }
+
+    /// Presses F6 until the keyboard is in `part`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the round never comes to it: it isn't showing.
+    pub fn f6_to(&self, part: i32) {
+        for _ in 0..9 {
+            self.key(Key::F6);
+            if self.part() == part {
+                return;
+            }
+        }
+        panic!("F6 never reached part {part}");
+    }
+
+    /// Presses Tab until the keyboard is on what is labelled `label`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a dozen stops on it still isn't.
+    pub fn tab_to(&self, label: &str) {
+        for _ in 0..12 {
+            self.key(Key::Tab);
+            if self.keyboard_on() == label {
+                return;
+            }
+        }
+        panic!(
+            "Tab never reached {label:?}, last on {:?}",
+            self.keyboard_on()
+        );
+    }
+
+    /// The label of the button, row or tab the keyboard is on; empty when
+    /// it is in a text field, on a card or nowhere.
+    pub fn keyboard_on(&self) -> String {
+        self.window
+            .global::<harlo::ui::Keyboard>()
+            .get_on()
+            .to_string()
     }
 
     /// The tabs titled `title`, in the center or the terminals' strip.

@@ -123,7 +123,7 @@ export component ContextPanel inherits Rectangle {
             if root.counted && State.context-card.bar: Text {
                 text: State.context-card.percent;
                 wrap: word-wrap;
-                font-size: 16px * Size.text-scale;
+                font-size: Size.title;
                 font-weight: 600;
                 color: State.context-card.warn ? Theme.icon-warning-base : Theme.text-strong;
             }
@@ -357,18 +357,43 @@ component SubagentItem inherits Press {
             text: root.entry.detail;
             vertical-alignment: center;
             font-size: Size.small;
-            color: Theme.text-weaker;
+            // On the row under the pointer or selected, the secondary
+            // colour, which reads on those washes.
+            color: root.selected || root.hovered ? Theme.text-weak : Theme.text-weaker;
         }
     }
 }
 
 /// The Subagents panel: the open session's subagents.
 component SubagentsPanel inherits Rectangle {
+    /// The item the keyboard is on, -1 while it is elsewhere, and a count
+    /// that goes up when the arrow keys move it: the group is one Tab stop.
+    property <int> keyed: -1;
+    property <int> grab;
+    function go(to: int, count: int) -> bool {
+        root.keyed = clamp(to, 0, count - 1);
+        root.grab += 1;
+        true
+    }
     if State.subagents-note != "": Note { text: State.subagents-note; }
+    // The subagents are one Tab stop; Up and Down move along them.
     if State.subagents-note == "": Body {
         VerticalLayout {
             spacing: 2px;
-            for entry in State.subagent-rows: SubagentItem { entry: entry; }
+            for entry[index] in State.subagent-rows: SubagentItem {
+                entry: entry;
+                tab-stop: root.keyed < 0 ? index == 0 : index == root.keyed;
+                grab: root.grab;
+                changed focused => {
+                    if self.focused {
+                        root.keyed = index;
+                    } else if root.keyed == index {
+                        root.keyed = -1;
+                    }
+                }
+                step(dx, dy) => { root.go(index + dy, State.subagent-rows.length) }
+                edge(last) => { root.go(last ? State.subagent-rows.length - 1 : 0, State.subagent-rows.length) }
+            }
         }
     }
 }
@@ -416,7 +441,7 @@ component AsideItem inherits VerticalLayout {
     if !root.entry.waiting && root.entry.failed == "": StyledText {
         text: root.entry.answer;
         default-font-size: Size.label;
-        default-font-family: Fonts.sans;
+        default-font-family: Fonts.reading;
         default-color: Theme.text-base;
         link-color: Theme.link-ink;
         selectable: true;

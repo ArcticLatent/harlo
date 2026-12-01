@@ -42,6 +42,10 @@ the private bus are logged instead of shown.
 With HARLO_GUI_PREFS='{"setup_done": true}' at `start`, Harlo's saved preferences
 start as that JSON (any field left out keeps its default).
 
+With HARLO_GUI_THEMES=<folder> at `start`, the folder's theme files (*.json) are
+copied to the `themes` folder of Harlo's scratch config, where it reads imported
+themes from.
+
 With HARLO_GUI_API_LOG=<file> at `start`, Harlo reaches the server through
 tools/api-log.py, which records every request, response and event in <file>.
 
@@ -50,6 +54,11 @@ installed from that kind of package (a hard link under target/gui-installed
 beside an install-kind marker), so its updates show; HARLO_GUI_MANIFEST and
 HARLO_GUI_CHANGELOG then give the addresses of the update manifest and
 changelog it reads (by default nothing answers at either).
+
+With HARLO_GUI_ATTACH='{"dir": …, "url": …, "password": …, "project": …}' at
+`start`, no sandbox is started: Harlo follows the private server that is
+already running there (tools/real/showcase.py's, on real models), and `stop`
+leaves that server running. `server-restart` isn't for such a server.
 
 With HARLO_GUI_SHARED=1 at `start`, Harlo takes the sandbox for Harlo's
 server on this computer (and opens there, as "Local") (a registration in
@@ -223,6 +232,14 @@ def start_harlo(state):
         os.chmod(f"{registry}/service.json", 0o600)
         env["XDG_CONFIG_HOME"] = f"{state['sandbox']}/config"
         argv = [binary]
+    themes = os.environ.get("HARLO_GUI_THEMES")
+    if themes:
+        # Theme files to import, where Harlo looks for them.
+        folder = f"{env['XDG_CONFIG_HOME']}/harlo/themes"
+        os.makedirs(folder, exist_ok=True)
+        for name in sorted(os.listdir(themes)):
+            if name.endswith(".json"):
+                shutil.copyfile(os.path.join(themes, name), os.path.join(folder, name))
     state["harlo_pid"] = spawn(argv, env, f"{state['gui_root']}/harlo.log")
     # Wait for the window to map.
     for _ in range(100):
@@ -257,10 +274,17 @@ def cmd_start(args):
         server = subprocess.run(scoped(["cargo", "build", "-q", "-p", "harlo-server"]), cwd=REPO)
         if server.returncode != 0:
             fail("cargo build -p harlo-server failed")
-    sandbox = subprocess.run(
-        [f"{REPO}/tools/sandbox.sh"], capture_output=True, text=True, check=True
-    ).stdout
-    values = dict(line.split("=", 1) for line in sandbox.split() if "=" in line)
+    attach = os.environ.get("HARLO_GUI_ATTACH")
+    if attach:
+        # A private server something else started and will stop.
+        there = json.loads(attach)
+        values = {"DIR": there["dir"], "URL": there["url"], "PASSWORD": there["password"],
+                  "PROJECT": there["project"]}
+    else:
+        sandbox = subprocess.run(
+            [f"{REPO}/tools/sandbox.sh"], capture_output=True, text=True, check=True
+        ).stdout
+        values = dict(line.split("=", 1) for line in sandbox.split() if "=" in line)
     gui_root = tempfile.mkdtemp(prefix="harlo-gui.")
     for sub in ("home", "config", "data", "state", "cache", "shots"):
         os.makedirs(f"{gui_root}/{sub}")
@@ -273,6 +297,7 @@ def cmd_start(args):
         "binary": f"{REPO}/target/{'mcp/' if mcp else ''}debug/harlo", "shots": 0, "clip_pids": [],
         "mcp_port": free_port() if mcp else None,
         "shared": os.environ.get("HARLO_GUI_SHARED") == "1",
+        "attached": bool(attach),
         "installed": os.environ.get("HARLO_GUI_INSTALLED", ""),
         "manifest": os.environ.get("HARLO_GUI_MANIFEST", ""),
         "changelog": os.environ.get("HARLO_GUI_CHANGELOG", ""),
@@ -602,7 +627,8 @@ def cmd_stop(_args):
     ]:
         if pid:
             kill(pid)
-    subprocess.run([f"{REPO}/tools/sandbox.sh", "stop", state["sandbox"]], check=False)
+    if not state.get("attached"):
+        subprocess.run([f"{REPO}/tools/sandbox.sh", "stop", state["sandbox"]], check=False)
     time.sleep(0.3)
     if os.path.basename(state["gui_root"]).startswith("harlo-gui."):
         shutil.rmtree(state["gui_root"], ignore_errors=True)

@@ -28,6 +28,7 @@ fn project(id: &str, directory: &str) -> Project {
         color: None,
         icon: None,
         start: None,
+        active: 0,
     }
 }
 
@@ -260,6 +261,43 @@ fn new_sessions_are_fetched_and_new_projects_adopted() {
 }
 
 #[test]
+fn a_folder_keeps_its_sessions_when_its_repository_begins_again() {
+    // A project's ID is its repository's first commit: a folder put under
+    // git, or one whose history begins again, has a second project on the
+    // server, and sessions under each.
+    let before = Project {
+        name: Some("Earlier".into()),
+        active: 1,
+        ..project("p_before", "/code/app")
+    };
+    let after = Project {
+        name: Some("Now".into()),
+        active: 2,
+        ..project("p_after", "/code/app")
+    };
+    let mut ws = Workspace::new(Vec::new());
+    ws.resync(Snapshot {
+        projects: vec![before, after],
+        worktrees: HashMap::new(),
+        sessions: vec![
+            session("old", "p_before", "/code/app", 3.0),
+            session("new", "p_after", "/code/app", 1.0),
+        ],
+        ..Snapshot::default()
+    });
+
+    let sidebar = ws.sidebar(now());
+    assert_eq!(sidebar.len(), 1, "one folder, one row");
+    assert_eq!(ids(&sidebar[0].sessions), ["new", "old"]);
+    // Its name and settings are those of the project worked in last.
+    assert_eq!(sidebar[0].name, "Now");
+    assert_eq!(
+        ws.project("/code/app").map(|p| p.id.as_str()),
+        Some("p_after")
+    );
+}
+
+#[test]
 fn a_rename_right_after_creation_is_kept() {
     let mut ws = Workspace::new(Vec::new());
     ws.resync(snapshot());
@@ -411,6 +449,53 @@ fn a_loaded_inbox_follows_events_and_agents_change() {
     // A resync forgets inboxes; they're loaded again when shown.
     workspace.resync(snapshot());
     assert!(workspace.inbox("s1").is_empty());
+}
+
+#[test]
+fn a_copy_from_before_the_agent_and_model_were_chosen_does_not_undo_the_choice() {
+    let mut workspace = Workspace::new(vec!["/code/app".into()]);
+    workspace.resync(snapshot());
+    let before = workspace.session("s1").expect("known").clone();
+    let chosen = ModelRef {
+        provider_id: "claude-agent".into(),
+        id: "opus".into(),
+        variant: None,
+    };
+    let later = before.updated + 5.0;
+    let agent = EventKind::AgentSelected {
+        session_id: "s1".into(),
+        agent: "plan".into(),
+    };
+    let model = EventKind::ModelSelected {
+        session_id: "s1".into(),
+        model: chosen.clone(),
+    };
+    assert!(workspace.apply(&agent, later).is_empty());
+    assert!(workspace.apply(&model, later).is_empty());
+
+    // The session as it was read before the choices, arriving after them.
+    workspace.upsert(before);
+    let now = workspace.session("s1").expect("known");
+    assert_eq!(now.agent.as_deref(), Some("plan"));
+    assert_eq!(now.model.as_ref(), Some(&chosen));
+
+    // Chosen for a session not read yet: it's read again, with the choice.
+    let unknown = EventKind::AgentSelected {
+        session_id: "s_new".into(),
+        agent: "plan".into(),
+    };
+    assert_eq!(
+        workspace.apply(&unknown, later),
+        [Fetch::Session("s_new".into())]
+    );
+    let unknown = EventKind::ModelSelected {
+        session_id: "s_new".into(),
+        model: chosen,
+    };
+    assert_eq!(
+        workspace.apply(&unknown, later),
+        [Fetch::Session("s_new".into())]
+    );
 }
 
 fn asked(id: &str) -> Permission {

@@ -3,10 +3,10 @@
 // setup guide with its steps. A click outside the card or Esc closes them.
 
 import { AboutSlint, Palette } from "std-widgets.slint";
-import { Theme, Size, Fonts } from "theme.slint";
+import { Theme, Size, Fonts, Elevation, Space } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Requests, SheetRow, ThemeCard } from "data.slint";
-import { Field, Icon, IconButton, Press, HLine, VLine, Switch, ProjectMark, QuietScroll } from "widgets.slint";
+import { Field, Icon, IconButton, Press, HLine, VLine, Switch, ProjectMark, QuietScroll, FocusTrap } from "widgets.slint";
 import { CardButton, GhostButton } from "waiting.slint";
 
 /// A small button with a word on it, at the end of a row.
@@ -24,7 +24,8 @@ component ActionButton inherits Press {
 
     label-text := Text {
         text: root.text;
-        font-size: Size.small;
+        font-size: Size.label;
+        font-weight: 500;
         color: root.risky ? Theme.risky-ink : Theme.text-strong;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -47,7 +48,8 @@ component ChoiceButton inherits Press {
 
     words := Text {
         text: root.text;
-        font-size: Size.small;
+        font-size: Size.label;
+        font-weight: 500;
         color: root.selected ? Theme.text-strong : Theme.text-weak;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -90,6 +92,8 @@ component ThemeTile inherits Press {
     in property <ThemeCard> card;
     height: 96px;
     label: root.card.name;
+    // The name starts at the tile's edge: the outline stands clear of it.
+    ring-gap: Space.xs;
     rest: transparent;
     hover: transparent;
     lit: transparent;
@@ -99,7 +103,7 @@ component ThemeTile inherits Press {
     preview := Rectangle {
         y: 0;
         height: 68px;
-        border-radius: 6px;
+        border-radius: Size.radius;
         background: root.card.background;
         border-width: root.card.chosen ? 2px : 1px;
         border-color: root.card.chosen ? Theme.border-interactive-focus
@@ -111,13 +115,22 @@ component ThemeTile inherits Press {
             x: 0;
             width: parent.width * 0.28;
             background: root.card.sidebar;
+            // The open session, on the selection's tint.
+            Rectangle {
+                x: 4px;
+                y: 8px;
+                width: parent.width - 8px;
+                height: 12px;
+                border-radius: 3px;
+                background: root.card.selected;
+            }
             for line[index] in 2: Rectangle {
                 x: 8px;
-                y: 12px + index * 10px;
+                y: 12px + index * 12px;
                 width: parent.width - 16px - index * 8px;
                 height: 4px;
                 border-radius: 2px;
-                background: root.card.weak;
+                background: index == 0 ? root.card.text : root.card.weak;
             }
         }
         // A reply: a line of text, a quieter one, and a line of code.
@@ -189,13 +202,34 @@ component ThemeGrid inherits Rectangle {
     property <int> columns: max(1, floor((root.width + root.gap) / (150px + root.gap)));
     property <length> tile-width: (root.width - (root.columns - 1) * root.gap) / root.columns;
     property <int> rows: ceil(root.cards.length / root.columns);
+    /// The item the keyboard is on, -1 while it is elsewhere, and a count
+    /// that goes up when the arrow keys move it: the group is one Tab stop.
+    property <int> keyed: -1;
+    property <int> grab;
+    function go(to: int, count: int) -> bool {
+        root.keyed = clamp(to, 0, count - 1);
+        root.grab += 1;
+        true
+    }
     height: root.rows * (96px + root.gap);
 
+    // Tab stops on the chosen theme; the arrow keys move over the cards.
     for card[index] in root.cards: ThemeTile {
         x: mod(index, root.columns) * (root.tile-width + root.gap);
         y: floor(index / root.columns) * (96px + root.gap);
         width: root.tile-width;
         card: card;
+        tab-stop: root.keyed < 0 ? card.chosen : index == root.keyed;
+        grab: root.grab;
+        changed focused => {
+            if self.focused {
+                root.keyed = index;
+            } else if root.keyed == index {
+                root.keyed = -1;
+            }
+        }
+        step(dx, dy) => { root.go(index + dx + root.columns * dy, root.cards.length) }
+        edge(last) => { root.go(last ? root.cards.length - 1 : 0, root.cards.length) }
         clicked => { Logic.pick-theme(card.id); }
     }
 }
@@ -214,6 +248,15 @@ component ThemeHeading inherits Text {
 /// in as many as it takes without.
 component Choices inherits Rectangle {
     in property <SheetRow> entry;
+    /// The item the keyboard is on, -1 while it is elsewhere, and a count
+    /// that goes up when the arrow keys move it: the group is one Tab stop.
+    property <int> keyed: -1;
+    property <int> grab;
+    function go(to: int, count: int) -> bool {
+        root.keyed = clamp(to, 0, count - 1);
+        root.grab += 1;
+        true
+    }
     border-radius: Size.radius + 2px;
     border-width: 1px;
     border-color: Theme.control-edge;
@@ -224,6 +267,17 @@ component Choices inherits Rectangle {
             text: option;
             label: root.entry.name == "" ? option : root.entry.name + ": " + option;
             selected: root.entry.setting == index;
+            tab-stop: root.keyed < 0 ? index == max(0, root.entry.setting) : index == root.keyed;
+            grab: root.grab;
+            changed focused => {
+                if self.focused {
+                    root.keyed = index;
+                } else if root.keyed == index {
+                    root.keyed = -1;
+                }
+            }
+            step(dx, dy) => { root.go(index + dx + dy, root.entry.options.length) }
+            edge(last) => { root.go(last ? root.entry.options.length - 1 : 0, root.entry.options.length) }
             clicked => { Logic.choose(root.entry.choice, index); }
         }
     }
@@ -236,7 +290,7 @@ component ChoiceLabel inherits VerticalLayout {
     spacing: 2px;
     Text {
         text: root.entry.name;
-        font-size: Size.small;
+        font-size: Size.label;
         color: Theme.text-base;
         accessible-role: AccessibleRole.text;
     }
@@ -269,9 +323,12 @@ component ChoiceRow inherits Rectangle {
         spacing: 2px;
         for option in root.entry.options: Rectangle {
             min-width: max(70px, word.preferred-width + 20px);
+            // Measured as the options are drawn, or they wouldn't fit the
+            // line and would wrap.
             word := Text {
                 text: option;
-                font-size: Size.small;
+                font-size: Size.label;
+                font-weight: 500;
                 accessible-role: none;
             }
         }
@@ -411,7 +468,7 @@ component RowBody inherits VerticalLayout {
             Rectangle {
                 width: 28px;
                 height: 28px;
-                border-radius: 6px;
+                border-radius: Size.radius;
                 background: Theme.control-fill;
                 if root.entry.logo: Image {
                     width: 16px;
@@ -437,14 +494,14 @@ component RowBody inherits VerticalLayout {
                 alignment: start;
                 Text {
                     text: root.entry.name;
-                    font-size: Size.small;
+                    font-size: Size.label;
                     color: Theme.text-strong;
                     vertical-alignment: center;
                     accessible-role: AccessibleRole.text;
                 }
                 // A short tag after the name, such as "Recommended".
                 if root.entry.hint != "": Rectangle {
-                    border-radius: 4px;
+                    border-radius: Size.radius-small;
                     border-width: 1px;
                     border-color: Theme.control-edge;
                     width: tag.preferred-width + 10px;
@@ -457,7 +514,8 @@ component RowBody inherits VerticalLayout {
                     }
                 }
             }
-            Text {
+            // Without a second line, the name is level with the button.
+            if root.entry.value != "": Text {
                 text: root.entry.value;
                 font-size: Size.small;
                 color: Theme.text-weak;
@@ -514,7 +572,7 @@ component RowBody inherits VerticalLayout {
                     if token != "|": Rectangle {
                         height: 22px;
                         width: max(22px, cap.preferred-width + 14px);
-                        border-radius: 4px;
+                        border-radius: Size.radius-small;
                         border-width: 1px;
                         border-color: Theme.control-edge;
                         background: Theme.control-fill;
@@ -545,7 +603,7 @@ component RowBody inherits VerticalLayout {
             horizontal-stretch: 1;
             text: root.entry.name;
             font-family: root.entry.mono-name ? Fonts.mono : Fonts.sans;
-            font-size: root.entry.mono-name ? Size.code : Size.small;
+            font-size: root.entry.mono-name ? Size.code : Size.label;
             color: Theme.text-base;
             overflow: elide;
             vertical-alignment: center;
@@ -609,18 +667,37 @@ component RowBody inherits VerticalLayout {
         Text {
             horizontal-stretch: 1;
             text: root.entry.name;
-            font-size: Size.small;
+            font-size: Size.label;
             color: Theme.text-base;
             vertical-alignment: center;
             accessible-role: AccessibleRole.text;
         }
-        HorizontalLayout {
+        swatches := HorizontalLayout {
+            // One Tab stop, on the colour chosen; Left and Right move.
+            property <int> keyed: -1;
+            property <int> grab;
+            function go(to: int, count: int) -> bool {
+                self.keyed = clamp(to, 0, count - 1);
+                self.grab += 1;
+                true
+            }
             spacing: 4px;
             for tint[index] in root.entry.colors: Swatch {
                 tint: tint;
                 none: index == 0;
                 label: root.entry.name + ": " + root.entry.options[index];
                 selected: root.entry.setting == index;
+                tab-stop: swatches.keyed < 0 ? index == max(0, root.entry.setting) : index == swatches.keyed;
+                grab: swatches.grab;
+                changed focused => {
+                    if self.focused {
+                        swatches.keyed = index;
+                    } else if swatches.keyed == index {
+                        swatches.keyed = -1;
+                    }
+                }
+                step(dx, dy) => { swatches.go(index + dx + dy, root.entry.colors.length) }
+                edge(last) => { swatches.go(last ? root.entry.colors.length - 1 : 0, root.entry.colors.length) }
                 clicked => { Logic.choose(root.entry.choice, index); }
             }
         }
@@ -656,7 +733,7 @@ component RowBody inherits VerticalLayout {
                 spacing: 2px;
                 Text {
                     text: root.entry.name;
-                    font-size: Size.small;
+                    font-size: Size.label;
                     font-weight: 600;
                     color: Theme.text-strong;
                     overflow: elide;
@@ -708,7 +785,7 @@ component RowBody inherits VerticalLayout {
     // A long name, such as a sign-in form's question, sits above the field.
     if root.entry.kind == 6 && root.entry.name.character-count > 12: Text {
         text: root.entry.name;
-        font-size: Size.small;
+        font-size: Size.label;
         color: Theme.text-base;
         wrap: word-wrap;
         accessible-role: AccessibleRole.text;
@@ -722,7 +799,7 @@ component RowBody inherits VerticalLayout {
             // wider than it and takes what it needs.)
             width: max(72px, self.preferred-width);
             text: root.entry.name;
-            font-size: Size.small;
+            font-size: Size.label;
             color: Theme.text-base;
             vertical-alignment: center;
             accessible-role: AccessibleRole.text;
@@ -796,7 +873,7 @@ component RowBody inherits VerticalLayout {
             alignment: center;
             Text {
                 text: root.entry.name;
-                font-size: Size.small;
+                font-size: Size.label;
                 color: Theme.text-base;
                 accessible-role: AccessibleRole.text;
             }
@@ -875,7 +952,7 @@ component SectionButton inherits Press {
         width: 2px;
         height: parent.height - 10px;
         border-radius: 1px;
-        background: Theme.accent-ink;
+        background: Theme.selected-ink;
     }
 
     HorizontalLayout {
@@ -885,12 +962,13 @@ component SectionButton inherits Press {
         Icon {
             text: root.glyph;
             font-size: 14px;
-            color: root.selected ? Theme.accent-ink : Theme.icon-base;
+            color: root.selected ? Theme.selected-ink : Theme.icon-base;
         }
         Text {
             horizontal-stretch: 1;
             text: root.text;
-            font-size: Size.small;
+            font-size: Size.label;
+            font-weight: root.selected ? 500 : 400;
             color: root.selected ? Theme.text-strong : Theme.text-base;
             vertical-alignment: center;
             overflow: elide;
@@ -907,7 +985,7 @@ component SheetHead inherits HorizontalLayout {
     Text {
         horizontal-stretch: 1;
         text: State.sheet-title;
-        font-size: 16px * Size.text-scale;
+        font-size: Size.title;
         font-weight: 600;
         color: Theme.text-strong;
         vertical-alignment: center;
@@ -948,6 +1026,15 @@ component SheetRows inherits VerticalLayout {
 
 /// Settings' search and its list of sections, under their groups.
 component SectionList inherits Rectangle {
+    /// The item the keyboard is on, -1 while it is elsewhere, and a count
+    /// that goes up when the arrow keys move it: the group is one Tab stop.
+    property <int> keyed: -1;
+    property <int> grab;
+    function go(to: int, count: int) -> bool {
+        root.keyed = clamp(to, 0, count - 1);
+        root.grab += 1;
+        true
+    }
     // Under glass it lets the card's blur through.
     background: Theme.surface-inset-base.with-alpha(Theme.glass ? 0.5 : 1);
 
@@ -959,7 +1046,7 @@ component SectionList inherits Rectangle {
         Text {
             height: 26px;
             text: "Settings";
-            font-size: 16px * Size.text-scale;
+            font-size: Size.title;
             font-weight: 600;
             color: Theme.text-strong;
             accessible-role: AccessibleRole.text;
@@ -968,7 +1055,6 @@ component SectionList inherits Rectangle {
             height: 32px;
             glyph: Icons.search;
             placeholder: "Search settings";
-            fill: Theme.surface-raised-strong;
             text <=> State.settings-query;
             edited(text) => { Logic.settings-search(text); }
         }
@@ -999,6 +1085,17 @@ component SectionList inherits Rectangle {
                         text: section.title;
                         glyph: section.glyph;
                         selected: State.settings-section == index && State.settings-query == "";
+                        tab-stop: root.keyed < 0 ? index == (State.settings-query == "" ? State.settings-section : 0) : index == root.keyed;
+                        grab: root.grab;
+                        changed focused => {
+                            if self.focused {
+                                root.keyed = index;
+                            } else if root.keyed == index {
+                                root.keyed = -1;
+                            }
+                        }
+                        step(dx, dy) => { root.go(index + dy, State.settings-sections.length) }
+                        edge(last) => { root.go(last ? State.settings-sections.length - 1 : 0, State.settings-sections.length) }
                         clicked => { Logic.pick-section(index); }
                     }
                 }
@@ -1034,7 +1131,7 @@ component StepButton inherits Press {
                 }
                 if !root.done || root.selected: Text {
                     text: root.number;
-                    font-size: 11px;
+                    font-size: 11px * Size.text-scale;
                     font-weight: 600;
                     color: root.selected ? Theme.text-on-brand-base : Theme.text-weak;
                     horizontal-alignment: center;
@@ -1046,7 +1143,8 @@ component StepButton inherits Press {
         Text {
             horizontal-stretch: 1;
             text: root.text;
-            font-size: Size.small;
+            font-size: Size.label;
+            font-weight: root.selected ? 500 : 400;
             color: root.selected ? Theme.text-strong : Theme.text-base;
             vertical-alignment: center;
             overflow: elide;
@@ -1057,6 +1155,15 @@ component StepButton inherits Press {
 
 /// The setup guide's steps.
 component StepList inherits Rectangle {
+    /// The item the keyboard is on, -1 while it is elsewhere, and a count
+    /// that goes up when the arrow keys move it: the group is one Tab stop.
+    property <int> keyed: -1;
+    property <int> grab;
+    function go(to: int, count: int) -> bool {
+        root.keyed = clamp(to, 0, count - 1);
+        root.grab += 1;
+        true
+    }
     background: Theme.surface-inset-base.with-alpha(Theme.glass ? 0.5 : 1);
 
     VerticalLayout {
@@ -1067,7 +1174,7 @@ component StepList inherits Rectangle {
         Text {
             height: 26px;
             text: "Set up Harlo";
-            font-size: 16px * Size.text-scale;
+            font-size: Size.title;
             font-weight: 600;
             color: Theme.text-strong;
             accessible-role: AccessibleRole.text;
@@ -1078,6 +1185,17 @@ component StepList inherits Rectangle {
             number: index + 1;
             done: index < State.setup-step;
             selected: index == State.setup-step;
+            tab-stop: root.keyed < 0 ? index == State.setup-step : index == root.keyed;
+            grab: root.grab;
+            changed focused => {
+                if self.focused {
+                    root.keyed = index;
+                } else if root.keyed == index {
+                    root.keyed = -1;
+                }
+            }
+            step(dx, dy) => { root.go(index + dy, State.setup-steps.length) }
+            edge(last) => { root.go(last ? State.setup-steps.length - 1 : 0, State.setup-steps.length) }
             clicked => { Logic.setup-step(index); }
         }
         Rectangle { vertical-stretch: 1; }
@@ -1134,8 +1252,9 @@ component RangeButton inherits Press {
 
     Text {
         text: root.text;
-        font-size: Size.small;
-        color: root.selected ? Theme.accent-ink : Theme.text-weak;
+        font-size: Size.label;
+        font-weight: 500;
+        color: root.selected ? Theme.selected-ink : Theme.text-weak;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -1143,6 +1262,15 @@ component RangeButton inherits Press {
 
 /// The stats' range buttons, numbers and day bars.
 component StatsHead inherits VerticalLayout {
+    /// The item the keyboard is on, -1 while it is elsewhere, and a count
+    /// that goes up when the arrow keys move it: the group is one Tab stop.
+    property <int> keyed: -1;
+    property <int> grab;
+    function go(to: int, count: int) -> bool {
+        root.keyed = clamp(to, 0, count - 1);
+        root.grab += 1;
+        true
+    }
     alignment: start;
     spacing: 16px;
 
@@ -1159,6 +1287,17 @@ component StatsHead inherits VerticalLayout {
                     width: 96px;
                     text: range;
                     selected: State.stat-range == index;
+                    tab-stop: root.keyed < 0 ? index == State.stat-range : index == root.keyed;
+                    grab: root.grab;
+                    changed focused => {
+                        if self.focused {
+                            root.keyed = index;
+                        } else if root.keyed == index {
+                            root.keyed = -1;
+                        }
+                    }
+                    step(dx, dy) => { root.go(index + dx + dy, 3) }
+                    edge(last) => { root.go(last ? 3 - 1 : 0, 3) }
                     clicked => { Logic.stats-range(index); }
                 }
             }
@@ -1207,11 +1346,12 @@ component StatsHead inherits VerticalLayout {
         }
         HorizontalLayout {
             spacing: 8px;
-            // The scale: the busiest day at the top, none at the foot.
-            VerticalLayout {
-                width: 16px;
+            // The scale: the busiest day at the top, none at the foot. As
+            // wide as the busiest day's number, however many digits.
+            scale := VerticalLayout {
+                width: max(16px, peak.preferred-width);
                 height: 56px;
-                Text {
+                peak := Text {
                     text: State.stat-peak;
                     horizontal-alignment: right;
                     font-size: Size.small * 0.9;
@@ -1254,7 +1394,7 @@ component StatsHead inherits VerticalLayout {
         }
         // How far back the chart goes, under it, past the scale.
         HorizontalLayout {
-            padding-left: 24px;
+            padding-left: scale.width + 8px;
             Text {
                 horizontal-stretch: 1;
                 text: State.stat-from;
@@ -1278,12 +1418,14 @@ component StatsHead inherits VerticalLayout {
 /// The card over the window, which it shades. The shade takes no clicks, so
 /// the rail buttons at either edge still switch pages.
 export component SheetLayer inherits Rectangle {
+    /// The right rail's width: wider while it names its panels.
+    property <length> right-rail: State.rail-named ? Size.rail-named : Size.rail;
     background: Theme.scrim;
 
     // A click outside the card, between the rails, closes it.
     TouchArea {
         x: Size.rail;
-        width: root.width - 2 * Size.rail;
+        width: root.width - Size.rail - root.right-rail;
         clicked => { Logic.close-sheet(); }
     }
 
@@ -1294,102 +1436,113 @@ export component SheetLayer inherits Rectangle {
             root.height - 96px);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        background: Theme.card;
+        background: Theme.dialog;
         backdrop-blur: Theme.card-blur;
         border-radius: Size.menu-radius;
         border-width: 1px;
         border-color: Theme.menu-edge;
-        drop-shadow-color: #00000073;
-        drop-shadow-offset-y: 10px;
-        drop-shadow-blur: 28px;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-offset-y: Elevation.overlay-offset;
+        drop-shadow-blur: Elevation.overlay-blur;
         clip: true;
 
         // Clicks on the card stay on it.
         TouchArea { }
 
-        if State.sheet == 1: VerticalLayout {
-            SheetHead { }
-            HLine { }
-            stats-scroll := QuietScroll {
-                vertical-stretch: 1;
-                VerticalLayout {
-                    alignment: start;
-                    padding: 20px;
-                    padding-top: 4px;
-                    spacing: 6px;
-                    StatsHead { }
-                    SheetRows { room: stats-scroll.visible-width - 40px; }
-                }
-            }
-        }
-
-        if State.sheet == 2: HorizontalLayout {
-            SectionList {
-                width: min(220px, card.width * 0.32);
-            }
-            VLine { }
-            VerticalLayout {
-                horizontal-stretch: 1;
+        // The keyboard stays in the card while it is open; Escape closes it.
+        trap := FocusTrap {
+            label: State.sheet == 1 ? "Stats" : State.sheet == 2 ? "Settings" : "Set up Harlo";
+            radius: card.border-radius;
+            if State.sheet == 1: VerticalLayout {
                 SheetHead { }
                 HLine { }
-                settings-scroll := QuietScroll {
+                stats-scroll := QuietScroll {
                     vertical-stretch: 1;
-                    // Another page, such as a provider's sign-in, starts
-                    // at its top.
-                    property <string> page: State.sheet-page;
-                    changed page => { self.content-y = 0; }
                     VerticalLayout {
                         alignment: start;
                         padding: 20px;
                         padding-top: 4px;
                         spacing: 6px;
-                        SheetRows { room: settings-scroll.visible-width - 40px; }
-                        // The last section, About, ends with Slint's notice.
-                        if State.settings-section == State.settings-sections.length - 1
-                            && State.settings-query == "": HorizontalLayout {
-                            padding-top: 20px;
+                        StatsHead { }
+                        SheetRows { room: stats-scroll.visible-width - 40px; }
+                    }
+                }
+            }
+
+            if State.sheet == 2: HorizontalLayout {
+                SectionList {
+                    width: min(220px, card.width * 0.32);
+                }
+                VLine { }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    SheetHead { }
+                    HLine { }
+                    settings-scroll := QuietScroll {
+                        vertical-stretch: 1;
+                        // Another page, such as a provider's sign-in, starts
+                        // at its top.
+                        property <string> page: State.sheet-page;
+                        changed page => { self.content-y = 0; }
+                        VerticalLayout {
                             alignment: start;
-                            // Slint's badge, small: it credits the toolkit. It draws
-                            // in the desktop's scheme, so its tile does too, and
-                            // its words show in either of Harlo's.
-                            Rectangle {
-                                width: 130px;
-                                height: 100px;
-                                border-radius: 10px;
-                                background: Palette.background;
-                                AboutSlint {
-                                    width: 100%;
-                                    height: 100%;
+                            padding: 20px;
+                            padding-top: 4px;
+                            spacing: 6px;
+                            SheetRows { room: settings-scroll.visible-width - 40px; }
+                            // The last section, About, ends with Slint's notice.
+                            if State.settings-section == State.settings-sections.length - 1
+                                && State.settings-query == "": HorizontalLayout {
+                                padding-top: 20px;
+                                alignment: start;
+                                // Slint's badge, small: it credits the toolkit. It draws
+                                // in the desktop's scheme, so its tile does too, and
+                                // its words show in either of Harlo's.
+                                Rectangle {
+                                    width: 130px;
+                                    height: 100px;
+                                    border-radius: 10px;
+                                    background: Palette.background;
+                                    AboutSlint {
+                                        width: 100%;
+                                        height: 100%;
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        if State.sheet == 3: HorizontalLayout {
-            StepList {
-                width: min(200px, card.width * 0.3);
-            }
-            VLine { }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                SheetHead { }
-                HLine { }
-                steps-scroll := QuietScroll {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                        alignment: start;
-                        padding: 20px;
-                        padding-top: 12px;
-                        spacing: 6px;
-                        SheetRows { room: steps-scroll.visible-width - 40px; }
-                    }
+            if State.sheet == 3: HorizontalLayout {
+                StepList {
+                    width: min(200px, card.width * 0.3);
                 }
-                HLine { }
-                StepFoot { }
+                VLine { }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    SheetHead { }
+                    HLine { }
+                    steps-scroll := QuietScroll {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            alignment: start;
+                            padding: 20px;
+                            padding-top: 12px;
+                            spacing: 6px;
+                            SheetRows { room: steps-scroll.visible-width - 40px; }
+                        }
+                    }
+                    HLine { }
+                    StepFoot { }
+                }
             }
         }
     }
+
+    // Another page of the three has other controls: the card has the
+    // keyboard again.
+    property <int> sheet: State.sheet;
+    changed sheet => { trap.take(); }
+    init => { trap.take(); }
 }

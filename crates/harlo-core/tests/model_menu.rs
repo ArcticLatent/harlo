@@ -41,6 +41,7 @@ fn model(
         family: family.map(str::to_owned),
         released,
         free,
+        retired: false,
     }
 }
 
@@ -86,6 +87,25 @@ fn the_newest_of_each_recent_family_shows_unless_chosen_otherwise() {
     );
     assert!(!offered("paid", "opencode"), "old and paid");
     assert!(offered("gpt-5.1", "anthropic"), "families are per provider");
+
+    // One its provider has retired waits to be chosen, dated or not, and
+    // leaves its family's place to the next newest.
+    let retired = |id: &str, released| Model {
+        retired: true,
+        ..model("openai", id, Some("gpt"), released, false)
+    };
+    let models = [
+        retired("gpt-4", None),
+        retired("gpt-5.2", Some(days_ago(2))),
+        model("openai", "gpt-5.1", Some("gpt"), Some(days_ago(10)), false),
+    ];
+    let defaults = shown_by_default(&models, now());
+    let offered = |id: &str| shown(&no_choices, &defaults, &key("openai", id));
+    assert!(!offered("gpt-4"), "retired and undated");
+    assert!(!offered("gpt-5.2"), "retired, however new");
+    assert!(offered("gpt-5.1"), "the newest that isn't retired");
+    let wanted = BTreeMap::from([(key("openai", "gpt-4"), true)]);
+    assert!(shown(&wanted, &defaults, &key("openai", "gpt-4")), "chosen");
 
     let choices = BTreeMap::from([
         (key("openai", "gpt-5"), true),

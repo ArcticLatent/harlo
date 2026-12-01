@@ -2,10 +2,10 @@
 // and menus that choose a session's folder, agent, model and shield.
 
 import { ListView } from "std-widgets.slint";
-import { Theme, Size, Fonts, Motion, Curves } from "theme.slint";
+import { Theme, Size, Fonts, Motion, Curves, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Requests, Chip, MenuItem, AttachedChip } from "data.slint";
-import { Icon, IconButton, Press, Dot, Breathing, Spinner, Field, HoverTip, QuietBar } from "widgets.slint";
+import { Icon, FileIcon, IconButton, Press, Dot, Breathing, Spinner, Field, HoverTip, QuietBar, Region, Regions } from "widgets.slint";
 import { PictureThumb } from "pictures.slint";
 
 /// The picker numbers, as Rust's `Picker::index` gives them.
@@ -71,7 +71,11 @@ component AttachedView inherits Rectangle {
                 side: 30px;
             }
         }
-        if root.chip.thumb.slot < 0: Icon {
+        if root.chip.thumb.slot < 0 && root.chip.icon.width > 0: FileIcon {
+            icon: root.chip.icon;
+            size: 14px;
+        }
+        if root.chip.thumb.slot < 0 && root.chip.icon.width == 0: Icon {
             text: root.chip.glyph;
             font-size: 12px;
         }
@@ -150,7 +154,7 @@ export component PickerChip inherits Press {
     if root.bare: HoverTip {
         text: chip.label;
         above: true;
-        hovered: root.hovered;
+        hovered: root.hovered || root.focused;
         pressed: root.pressed;
         button-x: root.absolute-position.x;
         button-y: root.absolute-position.y;
@@ -187,7 +191,8 @@ export component PickerChip inherits Press {
             text: chip.note;
             vertical-alignment: center;
             font-size: Size.small;
-            color: Theme.text-weak;
+            // A chip under the pointer or open is lighter still.
+            color: root.hovered || root.selected ? Theme.text-base : Theme.text-weak;
         }
         if !root.bare: Icon {
             text: Icons.chevron-down;
@@ -214,7 +219,7 @@ component ShieldButton inherits Press {
     HoverTip {
         text: State.shield-label == "" ? "Permissions: the agent's own rules" : "Permissions";
         above: true;
-        hovered: root.hovered;
+        hovered: root.hovered || root.focused;
         pressed: root.pressed;
         button-x: root.absolute-position.x;
         button-y: root.absolute-position.y;
@@ -249,11 +254,16 @@ component ShieldButton inherits Press {
 component MenuRow inherits Press {
     in property <MenuItem> item;
     in property <bool> highlighted;
+    // The arrow keys move along a menu and Enter picks: no Tab stops.
+    tab-stop: false;
     /// Whether names are code, such as commands, in a column of their own
     /// before what they do.
     in property <bool> columns;
     /// The accent marks the row the keys are on, and the current choice.
-    property <color> ink: root.highlighted || item.selected ? Theme.accent-ink : Theme.text-strong;
+    /// The row the keys are on is tinted with the accent, so there it is
+    /// the colour resolved against that tint.
+    property <color> ink: root.highlighted ? Theme.selected-ink
+        : item.selected ? Theme.accent-ink : Theme.text-strong;
 
     height: item.below != "" ? Size.menu-row + Size.two-line-extra : Size.menu-row;
     label: item.label;
@@ -265,11 +275,15 @@ component MenuRow inherits Press {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 8px;
-        if item.glyph != "": Icon {
+        if item.icon.width > 0: FileIcon {
+            icon: item.icon;
+        }
+        if item.icon.width == 0 && item.glyph != "": Icon {
             width: 15px;
             text: item.glyph;
             font-size: 13px;
-            color: root.highlighted || item.selected ? Theme.accent-ink : Theme.icon-quiet;
+            color: root.highlighted ? Theme.selected-ink
+                : item.selected ? Theme.accent-ink : Theme.icon-quiet;
         }
         // A name without a description, such as a file's path, takes the room.
         if root.columns: Text {
@@ -281,7 +295,7 @@ component MenuRow inherits Press {
             overflow: elide;
             font-family: Fonts.mono;
             font-size: Size.code;
-            color: root.highlighted ? Theme.accent-ink : Theme.text-strong;
+            color: root.highlighted ? Theme.selected-ink : Theme.text-strong;
         }
         if root.columns && item.description != "": Text {
             horizontal-stretch: 1;
@@ -319,7 +333,8 @@ component MenuRow inherits Press {
                     text: item.marks;
                     max-lines: 1;
                     default-font-size: Size.label;
-                    default-color: item.selected ? Theme.accent-ink : Theme.text-strong;
+                    default-color: !item.selected ? Theme.text-strong
+                        : root.highlighted ? Theme.selected-ink : Theme.accent-ink;
                 }
             }
             if item.below != "": Text {
@@ -357,9 +372,9 @@ component ComposerMenu inherits Rectangle {
     border-radius: Size.menu-radius;
     border-width: 1px;
     border-color: Theme.menu-edge;
-    drop-shadow-color: #00000073;
-    drop-shadow-offset-y: 10px;
-    drop-shadow-blur: 28px;
+    drop-shadow-color: Theme.shadow;
+    drop-shadow-offset-y: Elevation.overlay-offset;
+    drop-shadow-blur: Elevation.overlay-blur;
 
     TouchArea { }
 
@@ -442,11 +457,11 @@ export component Composer inherits Rectangle {
             input.anchor-position-byte-offset);
     }
 
-    background: Theme.surface-raised-base;
+    background: Theme.surface-composer;
     border-radius: Size.composer-radius;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.border-interactive-base : Theme.composer-edge;
-    drop-shadow-color: #0000004d;
+    border-color: input.has-focus ? Theme.border-interactive-base : Theme.input-edge;
+    drop-shadow-color: Theme.shadow-weak;
     drop-shadow-offset-y: 6px;
     drop-shadow-blur: 22px;
     height: body.preferred-height;
@@ -460,170 +475,178 @@ export component Composer inherits Rectangle {
 
         if State.attached.length > 0 || State.pasting: Attachments { }
 
-        keys := FocusScope {
+        Region {
+            number: Regions.composer;
             height: 56px;
-            capture-key-pressed(event) => {
-                if (Logic.composer-key(event.text, event.modifiers.control,
-                        event.modifiers.shift, event.modifiers.alt)) {
-                    return accept;
+            entered => { input.focus(); }
+            keys := FocusScope {
+                capture-key-pressed(event) => {
+                    if (Logic.composer-key(event.text, event.modifiers.control,
+                            event.modifiers.shift, event.modifiers.alt)) {
+                        return accept;
+                    }
+                    reject
                 }
-                reject
-            }
 
-            Text {
-                x: 0;
-                y: 0;
-                width: 100%;
-                text: root.placeholder;
-                visible: input.text == "";
-                font-size: Size.text;
-                color: Theme.text-weak;
-                overflow: elide;
-                accessible-role: none;
-            }
+                Text {
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    text: root.placeholder;
+                    visible: input.text == "";
+                    font-size: Size.text;
+                    color: Theme.text-weak;
+                    overflow: elide;
+                    accessible-role: none;
+                }
 
-            input := TextInput {
-                x: 0;
-                y: 0;
-                width: 100%;
-                height: 100%;
-                single-line: false;
-                wrap: word-wrap;
-                font-size: Size.text;
-                color: Theme.text-strong;
-                selection-background-color: Theme.selection;
-                accessible-label: root.placeholder;
-                edited => { root.report(); }
-                cursor-position-changed => { root.report(); }
+                input := TextInput {
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    height: 100%;
+                    single-line: false;
+                    wrap: word-wrap;
+                    font-size: Size.text;
+                    color: Theme.text-strong;
+                    selection-background-color: Theme.selection;
+                    accessible-label: root.placeholder;
+                    edited => { root.report(); }
+                    cursor-position-changed => { root.report(); }
+                }
             }
         }
 
-        HorizontalLayout {
-            spacing: 14px;
+        Region {
+            number: Regions.controls;
             height: 26px;
+            entered => { attach.take-focus(); }
+            HorizontalLayout {
+                spacing: 14px;
 
-            VerticalLayout {
-                alignment: center;
-                Press {
-                    label: "Attach files";
-                    width: 24px;
-                    height: 24px;
-                    clicked => { Logic.attach(); }
-                    HoverTip {
-                        text: "Attach files or pictures";
-                        keys: "";
-                        above: true;
-                        hovered: parent.hovered;
-                        pressed: parent.pressed;
-                        button-x: parent.absolute-position.x;
-                        button-y: parent.absolute-position.y;
-                        button-width: parent.width;
-                        button-height: parent.height;
-                    }
-                    Icon {
-                        text: Icons.circle-plus;
-                        font-size: 17px;
-                    }
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                ShieldButton { }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            if State.voice-note != "": Text {
-                text: State.voice-note;
-                vertical-alignment: center;
-                font-size: 11.5px * Size.text-scale;
-                color: State.voice >= 2 ? Theme.text-base : Theme.text-weak;
-            }
-            if root.hint != "" && State.voice-note == "": Text {
-                text: root.hint;
-                vertical-alignment: center;
-                font-size: 11.5px * Size.text-scale;
-                color: Theme.text-weak;
-            }
-            @children
-            if State.voice > 0: VerticalLayout {
-                alignment: center;
-                Press {
-                    label: State.voice == 2 ? "Stop dictating" : "Dictate";
-                    width: 24px;
-                    height: 24px;
-                    clicked => { Logic.dictate(); }
-                    HoverTip {
-                        text: parent.label;
-                        keys: "Ctrl+Shift+D";
-                        above: true;
-                        hovered: parent.hovered;
-                        pressed: parent.pressed;
-                        button-x: parent.absolute-position.x;
-                        button-y: parent.absolute-position.y;
-                        button-width: parent.width;
-                        button-height: parent.height;
-                    }
-                    // Breathes while it listens.
-                    if State.voice == 2: Breathing {
+                VerticalLayout {
+                    alignment: center;
+                    attach := Press {
+                        label: "Attach files";
+                        width: 24px;
+                        height: 24px;
+                        clicked => { Logic.attach(); }
+                        HoverTip {
+                            text: "Attach files or pictures";
+                            keys: "";
+                            above: true;
+                            hovered: parent.hovered || parent.focused;
+                            pressed: parent.pressed;
+                            button-x: parent.absolute-position.x;
+                            button-y: parent.absolute-position.y;
+                            button-width: parent.width;
+                            button-height: parent.height;
+                        }
                         Icon {
-                            text: Icons.mic;
-                            font-size: 16px;
-                            color: Theme.icon-critical-base;
+                            text: Icons.circle-plus;
+                            font-size: 17px;
                         }
                     }
-                    if State.voice != 2: Icon {
-                        text: Icons.mic;
-                        font-size: 16px;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ShieldButton { }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if State.voice-note != "": Text {
+                    text: State.voice-note;
+                    vertical-alignment: center;
+                    font-size: Size.tiny;
+                    color: State.voice >= 2 ? Theme.text-base : Theme.text-weak;
+                }
+                if root.hint != "" && State.voice-note == "": Text {
+                    text: root.hint;
+                    vertical-alignment: center;
+                    font-size: Size.tiny;
+                    color: Theme.text-weak;
+                }
+                @children
+                if State.voice > 0: VerticalLayout {
+                    alignment: center;
+                    Press {
+                        label: State.voice == 2 ? "Stop dictating" : "Dictate";
+                        width: 24px;
+                        height: 24px;
+                        clicked => { Logic.dictate(); }
+                        HoverTip {
+                            text: parent.label;
+                            keys: "Ctrl+Shift+D";
+                            above: true;
+                            hovered: parent.hovered || parent.focused;
+                            pressed: parent.pressed;
+                            button-x: parent.absolute-position.x;
+                            button-y: parent.absolute-position.y;
+                            button-width: parent.width;
+                            button-height: parent.height;
+                        }
+                        // Breathes while it listens.
+                        if State.voice == 2: Breathing {
+                            Icon {
+                                text: Icons.mic;
+                                font-size: 16px;
+                                color: Theme.icon-critical-base;
+                            }
+                        }
+                        if State.voice != 2: Icon {
+                            text: Icons.mic;
+                            font-size: 16px;
+                        }
                     }
                 }
-            }
-            if root.busy: VerticalLayout {
-                alignment: center;
-                Press {
-                    label: "Stop";
-                    width: 24px;
-                    height: 24px;
-                    rest: Theme.control-fill;
-                    outlined: true;
-                    clicked => { Logic.stop(); }
-                    HoverTip {
-                        text: "Stop the run";
-                        keys: "";
-                        above: true;
-                        hovered: parent.hovered;
-                        pressed: parent.pressed;
-                        button-x: parent.absolute-position.x;
-                        button-y: parent.absolute-position.y;
-                        button-width: parent.width;
-                        button-height: parent.height;
-                    }
-                    Icon {
-                        text: Icons.square;
-                        font-size: 13px;
+                if root.busy: VerticalLayout {
+                    alignment: center;
+                    Press {
+                        label: "Stop";
+                        width: 24px;
+                        height: 24px;
+                        rest: Theme.control-fill;
+                        outlined: true;
+                        clicked => { Logic.stop(); }
+                        HoverTip {
+                            text: "Stop the run";
+                            keys: "";
+                            above: true;
+                            hovered: parent.hovered || parent.focused;
+                            pressed: parent.pressed;
+                            button-x: parent.absolute-position.x;
+                            button-y: parent.absolute-position.y;
+                            button-width: parent.width;
+                            button-height: parent.height;
+                        }
+                        Icon {
+                            text: Icons.square;
+                            font-size: 13px;
+                        }
                     }
                 }
-            }
-            VerticalLayout {
-                alignment: center;
-                // Filled with the brand colour once there's something to send.
-                Press {
-                    property <bool> ready: State.can-send && !State.sending;
-                    label: "Send";
-                    width: 28px;
-                    height: 28px;
-                    border-radius: self.height / 2;
-                    enabled: self.ready;
-                    rest: self.ready ? Theme.surface-brand-base : transparent;
-                    hover: Theme.surface-brand-hover;
-                    lit: Theme.surface-brand-hover;
-                    clicked => { Logic.send(); }
-                    if State.sending: Spinner {
-                        size: 15px;
-                        tint: Theme.icon-selected;
-                    }
-                    if !State.sending: Icon {
-                        text: Icons.send;
-                        font-size: 15px;
-                        color: parent.ready ? Theme.text-on-brand-base : Theme.text-weaker;
+                VerticalLayout {
+                    alignment: center;
+                    // Filled with the brand colour once there's something to send.
+                    Press {
+                        property <bool> ready: State.can-send && !State.sending;
+                        label: "Send";
+                        width: 28px;
+                        height: 28px;
+                        border-radius: self.height / 2;
+                        enabled: self.ready;
+                        rest: self.ready ? Theme.surface-brand-base : transparent;
+                        hover: Theme.surface-brand-hover;
+                        lit: Theme.surface-brand-hover;
+                        clicked => { Logic.send(); }
+                        if State.sending: Spinner {
+                            size: 15px;
+                            tint: Theme.icon-selected;
+                        }
+                        if !State.sending: Icon {
+                            text: Icons.send;
+                            font-size: 15px;
+                            color: parent.ready ? Theme.text-on-brand-base : Theme.text-weaker;
+                        }
                     }
                 }
             }
@@ -669,7 +692,8 @@ export component PickerMenu inherits Rectangle {
         x: root.finding ? (root.width - self.width) / 2
             : Requests.anchor-x.clamp(8px, root.width - self.width - 8px
             - (State.picker < Pickers.first-in-settings
-            || State.picker >= Pickers.session-menu ? Size.rail : 0));
+            || State.picker >= Pickers.session-menu
+            ? (State.rail-named ? Size.rail-named : Size.rail) : 0));
         // The finder keeps its field in one place as its list grows.
         y: root.finding ? max(8px, min(root.height * 12%, root.height - self.height - 8px))
             : self.below + self.height > root.height - 8px
@@ -681,9 +705,9 @@ export component PickerMenu inherits Rectangle {
         border-radius: Size.menu-radius;
         border-width: 1px;
         border-color: Theme.menu-edge;
-        drop-shadow-color: #00000073;
-        drop-shadow-offset-y: 10px;
-        drop-shadow-blur: 28px;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-offset-y: Elevation.overlay-offset;
+        drop-shadow-blur: Elevation.overlay-blur;
 
         TouchArea { }
 
@@ -777,6 +801,7 @@ export component PickerMenu inherits Rectangle {
             if State.picker == Pickers.folder: Press {
                 height: Size.menu-row;
                 label: "Add project…";
+                tab-stop: false;
                 clicked => { Logic.menu-action(); }
                 HorizontalLayout {
                     padding-left: 10px;

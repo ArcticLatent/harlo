@@ -90,6 +90,8 @@ fn history() -> Vec<Entry> {
             pictures: vec![picture("plot.png", &png(60, 20))],
             error: None,
             script: None,
+            answers: Vec::new(),
+            failure: None,
         },
     ]
 }

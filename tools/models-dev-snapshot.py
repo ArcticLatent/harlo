@@ -24,6 +24,9 @@ def trim(catalog):
         kept = {k: provider[k] for k in PROVIDER if k in provider}
         models = {}
         for mid, model in provider.get("models", {}).items():
+            # (Only what a conversation runs on: no image, video, speech or embedding models.)
+            if model.get("type", "chat") != "chat":
+                continue
             m = {k: model[k] for k in MODEL if k in model}
             if "modalities" in model:
                 m["input"] = model["modalities"].get("input", [])

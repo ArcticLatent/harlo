@@ -2,10 +2,10 @@
 // calls and their diffs, and subagents, in one virtualized list.
 
 import { ListView } from "std-widgets.slint";
-import { Theme, Size, Fonts, Motion, Curves } from "theme.slint";
+import { Theme, Size, Space, Fonts, Motion, Curves, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, Shape, TimelineRow, DiffLine, Chip, PromptMark } from "data.slint";
-import { Icon, Press, HLine, Breathing, Spinner } from "widgets.slint";
+import { State, Logic, Shape, TimelineRow, DiffLine, Chip, PromptMark, Keyboard } from "data.slint";
+import { Icon, FileIcon, Press, HLine, Breathing, Spinner, FocusRing, Pulse } from "widgets.slint";
 import { ThumbStrip } from "pictures.slint";
 import { Avatars, AvatarFace } from "rails.slint";
 
@@ -35,6 +35,8 @@ export global Column {
 component TurnMark inherits HorizontalLayout {
     in property <string> agent;
     in property <color> tint;
+    // Whether nothing follows it on its line, which then needs no divider.
+    in property <bool> alone;
 
     horizontal-stretch: 0;
     spacing: 7px;
@@ -47,10 +49,10 @@ component TurnMark inherits HorizontalLayout {
         text: root.agent;
         vertical-alignment: center;
         font-size: Size.speaker;
-        font-weight: 500;
+        font-weight: 600;
         color: root.tint;
     }
-    VerticalLayout {
+    if !root.alone: VerticalLayout {
         alignment: center;
         padding-left: 3px;
         padding-right: 3px;
@@ -85,19 +87,22 @@ component Glyph inherits Rectangle {
 export component Counts inherits HorizontalLayout {
     in property <int> added;
     in property <int> removed;
+    /// Whether the counts sit on a selected item, whose wash they must
+    /// read on.
+    in property <bool> selected;
 
     spacing: 4px;
     if root.added > 0 || root.removed == 0: Text {
         text: "+\{root.added}";
         vertical-alignment: center;
         font-size: Size.small;
-        color: Theme.added-ink;
+        color: root.selected ? Theme.added-ink-selected : Theme.added-ink;
     }
     if root.removed > 0: Text {
         text: "−\{root.removed}";
         vertical-alignment: center;
         font-size: Size.small;
-        color: Theme.removed-ink;
+        color: root.selected ? Theme.removed-ink-selected : Theme.removed-ink;
     }
 }
 
@@ -126,10 +131,11 @@ export component LinkButton inherits Press {
     }
 }
 
-/// Answer text: Markdown, in the body colour, with links that open.
+/// Answer text: Markdown, in the body colour, with links that open. Its
+/// lines stand 1.5 times its size apart in Harlo's own font.
 component Prose inherits StyledText {
     default-font-size: Size.answer;
-    default-font-family: Fonts.sans;
+    default-font-family: Fonts.reading;
     default-color: Theme.text-base;
     link-color: Theme.link-ink;
     selectable: true;
@@ -151,7 +157,7 @@ component PromptRow inherits Rectangle {
         root.shown = 1;
     }
 
-    height: hover.y + bubble.preferred-height;
+    height: who.height + 4px + bubble.preferred-height;
     opacity: root.shown;
 
     // The user's avatar and "You", or the agent that handed a subagent
@@ -177,19 +183,19 @@ component PromptRow inherits Rectangle {
             text: root.item.detail != "" ? root.item.detail : "You";
             vertical-alignment: center;
             font-size: Size.speaker;
-            font-weight: 500;
+            font-weight: 600;
             color: root.item.detail != "" ? Theme.agent-ink : Theme.accent-ink;
             accessible-role: none;
         }
     }
 
-    // The bubble and its Undo sit inside, so the pointer over either
-    // counts as on the prompt.
+    // The whole prompt, the line above its bubble included: Fork and Undo
+    // sit on that line, so the pointer over them counts as on the prompt
+    // and the words keep the bubble's whole width.
     hover := TouchArea {
-        y: who.height + 4px;
-        height: bubble.preferred-height;
         bubble := Rectangle {
-            y: (1 - root.shown) * Motion.rise;
+            y: who.height + 4px + (1 - root.shown) * Motion.rise;
+            height: root.height - who.height - 4px;
             // Read out as the prompt; its Prose reads out nothing itself.
             accessible-role: groupbox;
             accessible-label: root.item.label;
@@ -201,9 +207,7 @@ component PromptRow inherits Rectangle {
                 padding-top: 11px;
                 padding-bottom: 11px;
                 padding-left: 14px;
-                // Room for Fork and Undo, so they never cover the words and
-                // the words don't move when they show.
-                padding-right: root.item.undo ? 148px : 16px;
+                padding-right: 16px;
                 spacing: 8px;
                 // Only what was said.
                 if root.item.label != "": Prose {
@@ -227,7 +231,11 @@ component PromptRow inherits Rectangle {
                             padding-left: 8px;
                             padding-right: 8px;
                             spacing: 5px;
-                            Icon {
+                            if chip.icon.width > 0: FileIcon {
+                                icon: chip.icon;
+                                size: 14px;
+                            }
+                            if chip.icon.width == 0: Icon {
                                 text: chip.glyph;
                                 font-size: 11px;
                             }
@@ -243,13 +251,15 @@ component PromptRow inherits Rectangle {
             }
         }
 
-        if root.item.undo && hover.has-hover: HorizontalLayout {
-          x: parent.width - self.preferred-width - 6px;
-          y: 6px;
+        // Shown under the pointer, or with the keyboard on one of them.
+        if root.item.undo: HorizontalLayout {
+          x: parent.width - self.preferred-width;
+          y: (who.height - self.height) / 2;
           height: 22px;
           spacing: 4px;
+          opacity: hover.has-hover || fork.focused || undo.focused ? 1 : 0;
           // A new session with what came before, this prompt in its composer.
-          Press {
+          fork := Press {
             width: fork-label.preferred-width;
             label: "Fork from here";
             rest: Theme.card;
@@ -272,7 +282,7 @@ component PromptRow inherits Rectangle {
                 }
             }
           }
-          Press {
+          undo := Press {
             width: undo-label.preferred-width;
             label: "Undo";
             rest: Theme.card;
@@ -309,6 +319,7 @@ component LineRow inherits Rectangle {
         if root.item.turn != "": TurnMark {
             agent: root.item.turn;
             tint: root.item.turn-color;
+            alone: root.item.glyph == "" && root.item.label == "" && root.item.detail == "";
         }
         if root.item.glyph != "": Glyph {
             glyph: root.item.glyph;
@@ -327,13 +338,22 @@ component LineRow inherits Rectangle {
             text: root.item.detail;
             vertical-alignment: center;
             // Before a button the words keep their width, so the button follows them.
-            horizontal-stretch: root.item.action == "" ? 1 : 0;
+            horizontal-stretch: root.item.action == "" && root.item.more == "" ? 1 : 0;
             overflow: elide;
             font-size: root.item.mono ? Size.code : Size.small;
             font-family: root.item.mono ? Fonts.mono : Fonts.sans;
             color: !root.item.mono ? Theme.text-weaker
                 : root.item.nested ? Theme.link-ink : Theme.text-base;
         }
+        // What's folded under the row, such as a script's source.
+        if root.item.more != "": VerticalLayout {
+            alignment: center;
+            LinkButton {
+                text: root.item.more;
+                clicked => { Logic.toggle-diff(root.item.key); }
+            }
+        }
+        if root.item.more != "": Rectangle { horizontal-stretch: 1; }
         if root.item.counts: Counts {
             added: root.item.added;
             removed: root.item.removed;
@@ -459,6 +479,36 @@ component DiffRow inherits Rectangle {
     height: body.preferred-height;
 
     // A changed file opens the Changes panel on it, at this edit's turn.
+    // Its first row is the Tab stop for all of it.
+    if root.item.top: scope := FocusScope {
+        focus-on-click: false;
+        accessible-role: AccessibleRole.button;
+        accessible-label: "Review " + root.item.label;
+        accessible-action-default => { Logic.review(root.item.key, root.item.file); }
+        focus-gained => {
+            Keyboard.on = "Review " + root.item.label;
+            root.ensure-visible(ScrollBehavior.instant);
+        }
+        focus-lost(reason) => {
+            Keyboard.on = "";
+            Keyboard.held = false;
+            if reason != FocusReason.window-activation {
+                Keyboard.lost += 1;
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ")
+                    && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                Logic.review(root.item.key, root.item.file);
+                return accept;
+            }
+            reject
+        }
+        if self.has-focus: FocusRing {
+            border-radius: Size.radius;
+        }
+        if self.has-focus: Pulse { }
+    }
     TouchArea {
         mouse-cursor: MouseCursor.pointer;
         clicked => { Logic.review(root.item.key, root.item.file); }
@@ -468,9 +518,13 @@ component DiffRow inherits Rectangle {
         if root.item.top && root.item.label != "": HorizontalLayout {
             padding-bottom: 6px;
             spacing: 8px;
+            FileIcon {
+                icon: root.item.icon;
+            }
             Text {
                 text: root.item.label;
                 horizontal-stretch: 1;
+                vertical-alignment: center;
                 overflow: elide;
                 font-family: Fonts.mono;
                 font-size: Size.code;
@@ -645,14 +699,26 @@ component RowView inherits Rectangle {
             font-size: Size.label;
             color: Theme.text-weak;
         }
-        // Under the call's name, past its marker, and wrapped in full.
-        if root.item.shape == Shape.reason: HorizontalLayout {
-            padding-left: 23px;
-            Text {
-                text: root.item.label;
-                wrap: word-wrap;
-                font-size: Size.small;
-                color: Theme.text-weak;
+        // Under the call's name, past its marker, and wrapped in full. A
+        // failure cut to its first line shows the rest on asking.
+        if root.item.shape == Shape.reason: VerticalLayout {
+            HorizontalLayout {
+                padding-left: 23px;
+                Text {
+                    text: root.item.label;
+                    wrap: word-wrap;
+                    font-size: Size.small;
+                    color: Theme.text-weak;
+                }
+            }
+            if root.item.more != "": HorizontalLayout {
+                // (The button's own padding brings its text under the words.)
+                padding-left: 17px;
+                alignment: start;
+                LinkButton {
+                    text: root.item.more;
+                    clicked => { Logic.toggle-diff(root.item.key); }
+                }
             }
         }
         if root.item.shape == Shape.prompt: PromptRow {
@@ -669,8 +735,9 @@ component RowView inherits Rectangle {
             accessible-label: root.item.label;
             // Headings rank by size and weight, below the session's title.
             default-color: Theme.text-strong;
-            default-font-size: root.item.level == 1 ? Size.answer * 1.3
-                : root.item.level == 2 ? Size.answer * 1.2 : Size.answer * 1.1;
+            default-font-family: Fonts.heading;
+            default-font-size: (root.item.level == 1 ? 20px
+                : root.item.level == 2 ? 18px : 16px) * Size.text-scale;
         }
         if root.item.shape == Shape.list: VerticalLayout {
             spacing: 4px;
@@ -683,6 +750,8 @@ component RowView inherits Rectangle {
                     width: entry.marker == "•" || entry.marker == "◦" ? 14px : 20px;
                     horizontal-alignment: center;
                     text: entry.marker;
+                    // The words' font, so the marker sits on their first line.
+                    font-family: Fonts.reading;
                     font-size: Size.answer;
                     color: Theme.text-weaker;
                     accessible-role: none;
@@ -694,40 +763,42 @@ component RowView inherits Rectangle {
                 }
             }
         }
+        // A grid: each column as wide as it needs while the table fits the
+        // column, and long cells wrapped, their row growing, when it doesn't.
         if root.item.shape == Shape.table: HorizontalLayout {
             alignment: start;
             accessible-role: table;
             accessible-label: root.item.label;
-            Rectangle {
-                width: cells.preferred-width;
-                height: cells.preferred-height;
-                cells := HorizontalLayout {
-                    for column in root.item.columns: VerticalLayout {
-                        min-width: 110px;
-                        for cell[r] in column.cells: HorizontalLayout {
-                            height: r == 0 ? 30px : 24px;
-                            padding-right: 28px;
-                            Text {
-                                text: cell.text;
-                                vertical-alignment: r == 0 ? center : bottom;
-                                overflow: elide;
-                                font-size: r == 0 ? Size.small : Size.answer;
-                                color: cell.tone;
-                                accessible-role: none;
+            VerticalLayout {
+                GridLayout {
+                    for line[r] in root.item.table: Row {
+                        for cell[c] in line.cells: VerticalLayout {
+                            HorizontalLayout {
+                                padding-top: r == 0 ? 7px : 5px;
+                                padding-bottom: r == 0 ? 7px : 0;
+                                padding-right: 28px;
+                                Prose {
+                                    text: cell.text;
+                                    // A column of short cells keeps its width;
+                                    // the long ones give way and wrap.
+                                    min-width: cell.short ? self.preferred-width : 96px;
+                                    vertical-alignment: TextVerticalAlignment.top;
+                                    default-font-size: r == 0 ? Size.small : Size.answer;
+                                    default-color: cell.tone;
+                                    accessible-role: none;
+                                }
+                            }
+                            // The line under the heading, unbroken across cells.
+                            if r == 0: Rectangle {
+                                height: 1px;
+                                background: Theme.border-weak-base;
                             }
                         }
-                        // Room under the last row, above the closing line.
-                        Rectangle { height: 8px; }
                     }
                 }
-                // Lines under the heading and the last row.
-                Rectangle {
-                    y: 30px;
-                    height: 1px;
-                    background: Theme.border-weak-base;
-                }
-                Rectangle {
-                    y: parent.height - 1px;
+                // Room under the last row, above the closing line.
+                Rectangle { height: 8px; }
+                table-end := Rectangle {
                     height: 1px;
                     background: Theme.border-weak-base;
                 }
@@ -755,7 +826,7 @@ component RowView inherits Rectangle {
                     text: root.item.text;
                     accessible-role: text;
                     accessible-label: root.item.label;
-                    default-font-family: Fonts.mono;
+                    default-font-family: Fonts.listing;
                     default-font-size: Size.code;
                 }
                 // A script cut short shows the rest on asking.
@@ -816,13 +887,16 @@ component RowView inherits Rectangle {
 export component Timeline inherits ListView {
     /// Whether the view is at the end, and keeps there as rows grow.
     out property <bool> following: true;
-    /// Whether the prompt rail has room beside the column. It needs two
-    /// prompts; the column narrows to make room for it, and only on the
-    /// number of prompts, never on the rows' heights, so it settles at once.
-    out property <bool> railed: State.prompt-marks.length >= 2
-        && self.visible-width - 2 * Column.rail >= Column.narrowest;
+    /// Whether the window leaves room beside the column for the prompt
+    /// rail and the button to the end. The column narrows to make that
+    /// room on the window's width alone, never on what the session holds,
+    /// so it's as wide with one prompt as with ten and the button never
+    /// stands on the words.
+    property <bool> roomy: self.visible-width - 2 * Column.rail >= Column.narrowest;
+    /// Whether the prompt rail shows beside the column. It needs two prompts.
+    out property <bool> railed: State.prompt-marks.length >= 2 && root.roomy;
     /// The column's width, which the header and composer line up with.
-    out property <length> column: min(Column.width, self.visible-width - 2 * (root.railed ? Column.rail : Column.margin));
+    out property <length> column: min(Column.width, self.visible-width - 2 * (root.roomy ? Column.rail : Column.margin));
     property <length> left: (self.visible-width - self.column) / 2;
     property <length> end: min(0, self.visible-height - self.content-height);
 
@@ -942,6 +1016,12 @@ export component Timeline inherits ListView {
         root.following = self.content-y <= root.end + 4px;
     }
 
+    /// Scrolls a few lines up (`direction` -1) or down (1).
+    public function line(direction: int) {
+        self.content-y = clamp(self.content-y - direction * 3 * Size.text * 1.5, root.end, 0);
+        root.following = self.content-y <= root.end + Space.xs;
+    }
+
     /// Goes to the end again, if still following.
     public function catch-up() {
         if root.following {
@@ -988,7 +1068,7 @@ export component TimelineScrollbar inherits Rectangle {
         background: Theme.icon-quiet;
         opacity: root.active ? 0.9 : 0.55;
 
-        animate width, opacity { duration: 120ms; easing: ease-out; }
+        animate width, opacity { duration: Motion.quick; easing: ease-out; }
     }
 
     touch := TouchArea {
@@ -1024,16 +1104,20 @@ export component PromptRail inherits Rectangle {
     in property <float> reading-row;
     /// How far down the timeline is, from 0 at the top to 1 at the end.
     in property <float> fraction;
+    /// The room at its foot the marks keep out of, for what stands there.
+    in property <length> foot;
     /// Asks to jump to the prompt at `row`.
     callback jump(row: int);
 
     /// The space each mark takes, which is also where it can be pressed.
     property <length> pitch: 12px;
     property <int> count: State.prompt-marks.length;
-    property <int> fit: max(1, floor(root.height / root.pitch));
+    property <int> fit: max(1, floor((root.height - root.foot) / root.pitch));
     property <int> shown: min(root.count, root.fit);
     property <int> first: clamp(round(root.fraction * root.count - root.shown / 2), 0, root.count - root.shown);
-    property <length> top: (root.height - root.shown * root.pitch) / 2;
+    // Centred, and moved up only as far as the foot needs.
+    property <length> top: min((root.height - root.shown * root.pitch) / 2,
+        root.height - root.foot - root.shown * root.pitch);
 
     width: 28px;
     accessible-role: navigation;
@@ -1065,7 +1149,7 @@ export component PromptRail inherits Rectangle {
             // Full strength: a 2px mark needs all its colour to be seen.
             background: parent.hot ? Theme.text-strong : parent.current ? Theme.accent-ink : Theme.icon-quiet;
 
-            animate width { duration: 120ms; easing: ease-out; }
+            animate width { duration: Motion.quick; easing: ease-out; }
         }
 
         touch := TouchArea {
@@ -1084,9 +1168,9 @@ export component PromptRail inherits Rectangle {
             border-radius: Size.radius;
             border-width: 1px;
             border-color: Theme.menu-edge;
-            drop-shadow-color: #00000059;
-            drop-shadow-offset-y: 4px;
-            drop-shadow-blur: 14px;
+            drop-shadow-color: Theme.shadow-weak;
+            drop-shadow-offset-y: Elevation.raised-offset;
+            drop-shadow-blur: Elevation.raised-blur;
 
             tip := Text {
                 x: 10px;

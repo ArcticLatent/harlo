@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::{aside, pictures};
 use crate::server::{ShellRun, ShellStatus};
 use crate::timeline::{Change, Compaction, Entry, Live, Script};
-use crate::workspace::{EventKind, Message, ToolStatus};
+use crate::workspace::{About, EventKind, Message, ToolStatus};
 
 /// Rows a phone gets of a session: the latest ones. A long session's whole
 /// timeline is far too much for a phone, which refuses WebSocket messages
@@ -261,10 +261,21 @@ pub fn row(entry: &Entry) -> Value {
                 &format!("Couldn't summarize the conversation: {why}"),
             ),
         },
-        Entry::Note { key, text, warning } => {
-            notice(key, if *warning { "warning" } else { "info" }, text)
+        Entry::Note {
+            key,
+            text,
+            warning,
+            about,
+        } => {
+            let level = if *warning { "warning" } else { "info" };
+            match about {
+                About::Command(command) => notice(key, level, &format!("{text}: {command}")),
+                About::Other | About::Undo => notice(key, level, text),
+            }
         }
         Entry::Shell { key, run } => shell_row(key, run),
+        // (The phone names models by their IDs.)
+        Entry::Model { key, model } => notice(key, "info", &format!("Switched to {}", model.id)),
     }
 }
 
@@ -505,6 +516,8 @@ mod tests {
             pictures: Vec::new(),
             error: Some(why.to_owned()),
             script: None,
+            answers: Vec::new(),
+            failure: None,
         };
         let refused = "The person declined this call and said: Keep the name";
         let row = super::row(&failed(refused));
@@ -542,6 +555,8 @@ mod tests {
                     call("project.grep"),
                 ],
             })),
+            answers: Vec::new(),
+            failure: None,
         };
         let row = super::row(&entry);
         assert_eq!(row["callId"], "call_9");

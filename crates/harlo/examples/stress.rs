@@ -398,6 +398,7 @@ fn snapshot() -> Snapshot {
             color: None,
             icon: None,
             start: None,
+            active: 0,
         }],
         worktrees: HashMap::from([("p_stress".to_owned(), vec![FOLDER.to_owned()])]),
         sessions: vec![Session {
@@ -474,6 +475,8 @@ fn history() -> Vec<Entry> {
                     pictures: Vec::new(),
                     error: None,
                     script: None,
+                    answers: Vec::new(),
+                    failure: None,
                 }
             }
         })

@@ -211,7 +211,7 @@ fn now() -> ZonedDateTime {
 
 /// Common cron schedules in words: a fixed minute and hour every day, on
 /// weekdays, or on one day of the week.
-fn cron_words(cron: &str) -> Option<String> {
+pub(crate) fn cron_words(cron: &str) -> Option<String> {
     /// Days of the week, as cron numbers them from Sunday.
     const DAYS: [&str; 7] = [
         "Sundays",

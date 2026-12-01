@@ -11,7 +11,7 @@
 // Rust guideline compliant 2026-10-09
 
 use harlo_engine::snapshot::{Attribution, FileUndo, Restored};
-use harlo_engine::{Message, Part};
+use harlo_engine::{Created, Message, Part, ascending_id, now};
 use serde_json::{Value, json};
 
 use crate::git;
@@ -83,7 +83,8 @@ impl Server {
                     ran_command: step
                         .content
                         .iter()
-                        .any(|p| matches!(p, Part::Tool { name, .. } if name == "shell")),
+                        // (`Bash` is what Claude Code calls its own.)
+                        .any(|p| matches!(p, Part::Tool { name, .. } if name == "shell" || name == "Bash")),
                 };
                 let done = shadow
                     .undo(start, end, &who)
@@ -122,6 +123,10 @@ impl Server {
 
     /// Keeps session `id`'s staged undo: the undone messages go for good.
     ///
+    /// A note takes their place, so the session says a turn was undone:
+    /// to the person by the prompt's first words and how many files were
+    /// put back, to the model without quoting what's gone.
+    ///
     /// # Errors
     ///
     /// Fails when there's no such session or nothing is staged.
@@ -131,7 +136,13 @@ impl Server {
             return Err(Refusal::Bad("No undo is staged.".to_owned()));
         };
         let from = revert["messageID"].as_str().unwrap_or_default();
+        let prompt = match self.store.message(from)? {
+            Some((_, Message::User { text, .. })) => text,
+            _ => String::new(),
+        };
         self.store.remove_messages_from(id, from)?;
+        let files = revert["files"].as_array().map_or(0, Vec::len);
+        self.store.put_message(id, &undone(&prompt, files))?;
         self.change(id, |s| s.revert = None)?;
         self.emit(
             "session.revert.committed",
@@ -214,6 +225,46 @@ impl Server {
 }
 
 /// The staged undo as clients read it.
+/// How much of an undone prompt its note quotes.
+const QUOTED: usize = 60;
+
+/// The note a kept undo leaves where its messages were: `prompt` is what
+/// the undone turn was asked, `files` how many files the undo put back.
+fn undone(prompt: &str, files: usize) -> Message {
+    let line = prompt.lines().find(|line| !line.trim().is_empty());
+    let what = match line.map(str::trim) {
+        Some(line) if line.chars().count() > QUOTED => {
+            let cut: String = line.chars().take(QUOTED).collect();
+            format!("“{}…”", cut.trim_end())
+        }
+        Some(line) => format!("“{line}”"),
+        None => "a turn".to_owned(),
+    };
+    let (people, model) = match files {
+        0 => (
+            format!("Undid {what}"),
+            "The person undid a turn here. Its messages were removed.".to_owned(),
+        ),
+        n => {
+            let files = if n == 1 { "file" } else { "files" };
+            (
+                format!("Undid {what} · {n} {files} put back"),
+                format!(
+                    "The person undid a turn here. Its messages were removed, and the {n} \
+                     {files} it changed are as they were before it."
+                ),
+            )
+        }
+    };
+    Message::Synthetic {
+        id: ascending_id("msg"),
+        time: Created { created: now() },
+        text: model,
+        description: Some(people),
+        metadata: Some(json!({ "source": "undo" })),
+    }
+}
+
 fn public(revert: &Value) -> Value {
     json!({
         "messageID": revert["messageID"],
@@ -231,5 +282,45 @@ fn kept_why(outcome: &Restored) -> &'static str {
         Restored::Ambiguous => "ambiguous",
         Restored::DuringCommand => "changed while a command ran",
         Restored::Restored | Restored::Merged => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(message: &Message) -> (&str, &str) {
+        match message {
+            Message::Synthetic {
+                text,
+                description: Some(people),
+                ..
+            } => (people, text),
+            other => panic!("a note: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_note_names_the_prompt_to_people_and_not_to_the_model() {
+        let note = undone("\n  Add a roadmap to the README  \nwith three items", 1);
+        let (people, model) = said(&note);
+        assert_eq!(
+            people,
+            "Undid “Add a roadmap to the README” · 1 file put back"
+        );
+        assert!(!model.contains("roadmap"), "{model}");
+
+        let long = "word ".repeat(40);
+        let note = undone(&long, 0);
+        let (people, _) = said(&note);
+        assert_eq!(
+            people.chars().count(),
+            "Undid “…”".chars().count() + 59,
+            "{people}"
+        );
+        assert!(people.ends_with("word…”"), "cut at a word's end: {people}");
+
+        // A prompt of pictures alone has no words to name it by.
+        assert_eq!(said(&undone("", 2)).0, "Undid a turn · 2 files put back");
     }
 }

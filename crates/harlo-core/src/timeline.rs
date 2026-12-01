@@ -8,7 +8,8 @@
 //! Keys: a prompt is its message ID; text and reasoning are
 //! `{message}/text/{n}` and `{message}/thought/{n}`, counted per kind within
 //! the message; a tool call is `{message}/tool/{call ID}`; a subagent's
-//! report is the ID of the message it arrives as.
+//! report is the ID of the message it arrives as; a change of model is
+//! `{message}/model`, by the first step the new model took.
 
 // Rust guideline compliant 2026-10-09
 
@@ -16,7 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use harlo_client::{
-    EventKind, FileDiff, Message, Part, Picture, Report, ScriptCall, ShellRun, ToolCall, ToolStatus,
+    About, EventKind, Failure, FileDiff, Message, ModelRef, Part, Picture, Report, ScriptCall,
+    ShellRun, ToolCall, ToolStatus,
 };
 use serde_json::Value;
 
@@ -83,8 +85,20 @@ pub enum Entry {
         pictures: Vec<Picture>,
         /// Why it failed, when it did and the tool said.
         error: Option<String>,
+        /// How it failed, when it did.
+        failure: Option<Failure>,
+        /// What the person answered a question call, an answer per question.
+        answers: Vec<String>,
         /// A Code Mode script's code and calls; `None` for other tools.
         script: Option<Box<Script>>,
+    },
+    /// A model other than the one that gave the reply before answers
+    /// from here on.
+    Model {
+        /// Stable row key.
+        key: String,
+        /// The model answering.
+        model: ModelRef,
     },
     /// Work handed to a subagent, which runs in a child session.
     Subagent {
@@ -139,6 +153,8 @@ pub enum Entry {
         text: String,
         /// Whether it's a problem.
         warning: bool,
+        /// What it's about.
+        about: About,
     },
 }
 
@@ -162,6 +178,54 @@ pub enum Compaction {
     Failed(String),
 }
 
+impl Script {
+    /// What the script's row says about it, given `detail`, the row's own words.
+    ///
+    /// A script that says what it's for in a comment keeps those words.
+    /// One whose few calls each did something that can be said plainly says
+    /// that, such as `Scheduled “Morning tests” · weekdays at 09:00`.
+    /// Otherwise the row names the tools it called, such as `read ×8, grep`,
+    /// in the order it first called each. One that called nothing keeps its
+    /// first line, unless it `failed`: then the reason under the row says
+    /// more than a line of code does.
+    #[must_use]
+    pub fn title(&self, detail: &str, failed: bool) -> String {
+        if script_purpose(&self.code).is_some() {
+            return detail.to_owned();
+        }
+        let said: Vec<String> = self
+            .calls
+            .iter()
+            .map_while(|call| call_said(&call.tool, &call.input))
+            .collect();
+        if !said.is_empty() && said.len() == self.calls.len() && said.len() <= SAID_CALLS {
+            return said.join(" · ");
+        }
+        let mut tools: Vec<(&str, usize)> = Vec::new();
+        for call in &self.calls {
+            match tools.iter_mut().find(|(tool, _)| *tool == call.tool) {
+                Some((_, count)) => *count += 1,
+                None => tools.push((&call.tool, 1)),
+            }
+        }
+        if tools.is_empty() {
+            return if failed {
+                String::new()
+            } else {
+                detail.to_owned()
+            };
+        }
+        let named: Vec<String> = tools
+            .iter()
+            .map(|(tool, count)| match count {
+                1 => (*tool).to_owned(),
+                count => format!("{tool} ×{count}"),
+            })
+            .collect();
+        named.join(", ")
+    }
+}
+
 impl Entry {
     /// The row's stable key.
     #[must_use]
@@ -176,7 +240,25 @@ impl Entry {
             | Self::Stopped { key, .. }
             | Self::Compaction { key, .. }
             | Self::Shell { key, .. }
+            | Self::Model { key, .. }
             | Self::Note { key, .. } => key,
+        }
+    }
+
+    /// Whether a folded run of tool calls still shows this row.
+    ///
+    /// What the person decided stays in sight (an answer they gave, a call
+    /// they declined), and so does a call that failed or that a rule
+    /// refused. A call that never ran because of one of those doesn't.
+    #[must_use]
+    pub fn stands_out(&self) -> bool {
+        match self {
+            Self::Tool {
+                failure: Some(Failure::Tool | Failure::Declined | Failure::Denied),
+                ..
+            } => true,
+            Self::Tool { answers, .. } => !answers.is_empty(),
+            _ => false,
         }
     }
 
@@ -320,20 +402,42 @@ fn step_rows(rows: &mut Vec<Entry>, id: &str, parts: &[Part]) {
                     });
                 }
             }
+            Part::Tool(call) if is_hidden(&call.name) => {}
             Part::Tool(call) => rows.push(tool(id, call)),
         }
     }
 }
 
+/// Claude Code's lookup of a tool's definition before it calls the tool.
+const TOOL_SEARCH: &str = "toolsearch";
+
+/// Whether calls of the tool `name` are left out of the timeline: they
+/// say how an agent's program works, not what the agent did.
+fn is_hidden(name: &str) -> bool {
+    name.eq_ignore_ascii_case(TOOL_SEARCH)
+}
+
+/// Whether `a` and `b` are the same model, at any reasoning level.
+fn same_model(a: &ModelRef, b: &ModelRef) -> bool {
+    a.provider_id == b.provider_id && a.id == b.id
+}
+
+fn model_key(message: &str) -> String {
+    format!("{message}/model")
+}
+
 /// Turns a session's messages into timeline rows, oldest first.
 ///
 /// Empty text and reasoning are skipped, as are message kinds the timeline
-/// doesn't show (agent switches) and successful run ends.
+/// doesn't show (agent switches) and successful run ends. A step by another
+/// model than the step before it is marked with a row of its own.
 #[must_use]
 pub fn entries(messages: &[Message]) -> Vec<Entry> {
     let mut rows = Vec::new();
     // Whether a step answered the latest prompt already.
     let mut answered = true;
+    // The model of the step before.
+    let mut before: Option<&ModelRef> = None;
     for message in messages {
         match message {
             Message::User {
@@ -354,7 +458,11 @@ pub fn entries(messages: &[Message]) -> Vec<Entry> {
                 });
             }
             Message::Assistant {
-                id, agent, parts, ..
+                id,
+                agent,
+                model,
+                parts,
+                ..
             } => {
                 // The prompt's first step names the agent that answered it.
                 if !answered {
@@ -366,6 +474,15 @@ pub fn entries(messages: &[Message]) -> Vec<Entry> {
                     {
                         *by = Some(agent.clone());
                     }
+                }
+                if let Some(model) = model {
+                    if before.is_some_and(|before| !same_model(before, model)) {
+                        rows.push(Entry::Model {
+                            key: model_key(id),
+                            model: model.clone(),
+                        });
+                    }
+                    before = Some(model);
                 }
                 step_rows(&mut rows, id, parts);
             }
@@ -393,15 +510,17 @@ pub fn entries(messages: &[Message]) -> Vec<Entry> {
                 key: id.clone(),
                 text: format!("Loaded the {name} skill"),
                 warning: false,
+                about: About::Other,
             }),
             Message::Report { id, report } => rows.push(Entry::Report {
                 key: id.clone(),
                 report: report.clone(),
             }),
-            Message::Note { id, text } => rows.push(Entry::Note {
+            Message::Note { id, text, about } => rows.push(Entry::Note {
                 key: id.clone(),
                 text: text.clone(),
                 warning: false,
+                about: about.clone(),
             }),
             Message::Shell { run, .. } => rows.push(Entry::Shell {
                 key: run.shell_id.clone(),
@@ -461,8 +580,19 @@ fn tool(message: &str, call: &ToolCall) -> Entry {
         todos: todo_list(&call.name, &call.input),
         pictures: call.pictures.clone(),
         error: reason(call.error.as_deref()),
+        failure: call.failure,
+        answers: call.answers.clone(),
         script: script_of(&call.name, &call.input, &call.calls),
     }
+}
+
+/// The last model that took a step in `messages`, if any did.
+#[must_use]
+pub fn last_model(messages: &[Message]) -> Option<&ModelRef> {
+    messages.iter().rev().find_map(|message| match message {
+        Message::Assistant { model, .. } => model.as_ref(),
+        _ => None,
+    })
 }
 
 /// The Code Mode tool, which runs a script that calls other tools.
@@ -515,12 +645,10 @@ fn changes(name: &str, status: ToolStatus, input: &Value, files: &[FileDiff]) ->
     if status != ToolStatus::Completed {
         return Vec::new();
     }
-    if !files.is_empty() || name != "write" {
+    if !files.is_empty() || !name.eq_ignore_ascii_case("write") {
         return files.to_vec();
     }
-    let path = input["path"]
-        .as_str()
-        .or_else(|| input["filePath"].as_str());
+    let path = PATH_KEYS.into_iter().find_map(|key| input[key].as_str());
     match (path, input["content"].as_str()) {
         (Some(path), Some(content)) => vec![crate::diff::written(path, content)],
         _ => Vec::new(),
@@ -583,6 +711,20 @@ pub struct Live {
     waiting: HashMap<String, Waiting>,
     /// Reports from subagents shown already, waiting to be read by the agent.
     reported: HashSet<String>,
+    /// Calls under way that the timeline leaves out.
+    hidden: HashSet<String>,
+    /// The model of the last step seen.
+    model: Option<ModelRef>,
+}
+
+/// How a tool call ended, for its row.
+#[derive(Debug, Default)]
+struct Ended<'a> {
+    took: Option<Duration>,
+    pictures: &'a [Picture],
+    error: Option<&'a str>,
+    failure: Option<Failure>,
+    answers: &'a [String],
 }
 
 impl Live {
@@ -590,6 +732,12 @@ impl Live {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Says which model took the last step of the history the rows came
+    /// from, so the first live step by another one is marked.
+    pub fn answered_by(&mut self, model: Option<ModelRef>) {
+        self.model = model;
     }
 
     /// Returns the changes `kind`, which happened at `time` (ms since the Unix
@@ -674,6 +822,35 @@ impl Live {
                 key: thought_key(message_id, ordinal),
                 text: text.clone(),
             })],
+            EventKind::StepStarted {
+                message_id,
+                model: Some(model),
+                ..
+            } => {
+                let changed = self
+                    .model
+                    .as_ref()
+                    .is_some_and(|before| !same_model(before, model));
+                self.model = Some(model.clone());
+                if changed {
+                    vec![Change::Put(Entry::Model {
+                        key: model_key(message_id),
+                        model: model.clone(),
+                    })]
+                } else {
+                    Vec::new()
+                }
+            }
+            EventKind::ToolStarted { call_id, name, .. } if is_hidden(name) => {
+                self.hidden.insert(call_id.clone());
+                Vec::new()
+            }
+            EventKind::ToolCalled { call_id, .. } | EventKind::ToolProgress { call_id, .. }
+                if self.hidden.contains(call_id) =>
+            {
+                Vec::new()
+            }
+            EventKind::ToolEnded { call_id, .. } if self.hidden.remove(call_id) => Vec::new(),
             EventKind::ToolStarted {
                 message_id,
                 call_id,
@@ -689,7 +866,7 @@ impl Live {
                     calls: Vec::new(),
                     files: Vec::new(),
                 };
-                let change = Change::Put(open.entry(ToolStatus::Streaming, None, &[], &[], None));
+                let change = Change::Put(open.entry(ToolStatus::Streaming, &[], &Ended::default()));
                 self.tools.insert(call_id.clone(), open);
                 vec![change]
             }
@@ -700,10 +877,8 @@ impl Live {
                     let files = open.files.clone();
                     vec![Change::Put(open.entry(
                         ToolStatus::Running,
-                        None,
                         &files,
-                        &[],
-                        None,
+                        &Ended::default(),
                     ))]
                 }
                 None => vec![Change::Reload],
@@ -719,10 +894,8 @@ impl Live {
                     open.files.clone_from(files);
                     vec![Change::Put(open.entry(
                         ToolStatus::Running,
-                        None,
                         files,
-                        &[],
-                        None,
+                        &Ended::default(),
                     ))]
                 }
                 // Progress before the call is known: the reload after the run
@@ -733,6 +906,8 @@ impl Live {
                 call_id,
                 failed,
                 error,
+                failure,
+                answers,
                 files,
                 child,
                 pictures,
@@ -755,10 +930,14 @@ impl Live {
                     let took = millis(time - open.started);
                     let row = Change::Put(open.entry(
                         status,
-                        Some(took),
                         files,
-                        pictures,
-                        error.as_deref(),
+                        &Ended {
+                            took: Some(took),
+                            pictures,
+                            error: error.as_deref(),
+                            failure: *failure,
+                            answers,
+                        },
                     ));
                     // A script's last calls are in its stored result, not
                     // its last progress.
@@ -775,6 +954,7 @@ impl Live {
                 key: format!("{message_id}/failed"),
                 text: format!("The model failed: {error}"),
                 warning: true,
+                about: About::Other,
             })],
             EventKind::RetryScheduled {
                 session_id,
@@ -785,11 +965,13 @@ impl Live {
                 key: format!("{session_id}/retry"),
                 text: format!("Retrying (attempt {attempt}): {error}"),
                 warning: true,
+                about: About::Other,
             })],
             EventKind::SkillActivated { name, .. } => vec![Change::Put(Entry::Note {
                 key: format!("skill/{name}/{time}"),
                 text: format!("Loaded the {name} skill"),
                 warning: false,
+                about: About::Other,
             })],
             EventKind::CompactionStarted { session_id } => {
                 vec![Change::Put(Entry::Compaction {
@@ -821,6 +1003,7 @@ impl Live {
             // A finished run reloads, so the rows match what the server stored.
             EventKind::Done { .. } => {
                 self.tools.clear();
+                self.hidden.clear();
                 vec![Change::Reload]
             }
             _ => Vec::new(),
@@ -829,14 +1012,7 @@ impl Live {
 }
 
 impl OpenTool {
-    fn entry(
-        &self,
-        status: ToolStatus,
-        took: Option<Duration>,
-        files: &[FileDiff],
-        pictures: &[Picture],
-        error: Option<&str>,
-    ) -> Entry {
+    fn entry(&self, status: ToolStatus, files: &[FileDiff], ended: &Ended<'_>) -> Entry {
         if self.name == SUBAGENT {
             return subagent(self.key.clone(), &self.input, None, status);
         }
@@ -846,11 +1022,13 @@ impl OpenTool {
             label: tool_label(&self.name),
             detail: self.detail.clone(),
             status,
-            took,
+            took: ended.took,
             files: changes(&self.name, status, &self.input, files),
             todos: todo_list(&self.name, &self.input),
-            pictures: pictures.to_vec(),
-            error: reason(error),
+            pictures: ended.pictures.to_vec(),
+            error: reason(ended.error),
+            failure: ended.failure,
+            answers: ended.answers.to_vec(),
             script: script_of(&self.name, &self.input, &self.calls),
         }
     }
@@ -858,20 +1036,37 @@ impl OpenTool {
 
 /// Tallies a run of tool calls in a few words: "4 files edited · 1 command run".
 ///
-/// `calls` are the tools' own names with how each went, in order. Calls of
-/// the same kind are counted together, in the order each kind first appears;
-/// failed ones are counted on their own at the end ("1 failed"), so a call
-/// that didn't happen isn't described as done.
+/// `calls` are the tools' own names with how each went, and how it failed
+/// if it did, in order. Calls of the same kind are counted together, in the
+/// order each kind first appears; ones that didn't happen are counted on
+/// their own at the end by why ("1 declined · 1 failed"), so none is
+/// described as done.
 #[must_use]
-pub fn tools_summary<'a>(calls: impl IntoIterator<Item = (&'a str, ToolStatus)>) -> String {
+pub fn tools_summary<'a>(
+    calls: impl IntoIterator<Item = (&'a str, ToolStatus, Option<Failure>)>,
+) -> String {
     let mut kinds: Vec<(&'static str, usize)> = Vec::new();
-    let mut failed = 0_usize;
-    for (name, status) in calls {
+    // The tools with no kind of their own, by the names people see.
+    let mut others: Vec<String> = Vec::new();
+    // Declined by the person, refused by a rule, not run, failed.
+    let mut ended = [0_usize; 4];
+    for (name, status, failure) in calls {
         if status == ToolStatus::Failed {
-            failed += 1;
+            ended[match failure {
+                Some(Failure::Declined) => 0,
+                Some(Failure::Denied) => 1,
+                Some(Failure::Skipped) => 2,
+                Some(Failure::Tool) | None => 3,
+            }] += 1;
             continue;
         }
         let kind = tool_kind(name);
+        if kind == "other" {
+            let label = tool_label(name);
+            if !others.contains(&label) {
+                others.push(label);
+            }
+        }
         match kinds.iter_mut().find(|(k, _)| *k == kind) {
             Some((_, count)) => *count += 1,
             None => kinds.push((kind, 1)),
@@ -895,23 +1090,50 @@ pub fn tools_summary<'a>(calls: impl IntoIterator<Item = (&'a str, ToolStatus)>)
                 "todo" => "todos updated".to_owned(),
                 "web" => format!("{n} {} fetched", plural("page", "pages")),
                 "task" => format!("{n} {} started", plural("agent", "agents")),
-                _ => format!("{n} {} used", plural("tool", "tools")),
+                "question" => format!("{n} {} asked", plural("question", "questions")),
+                "script" => format!("{n} {} run", plural("script", "scripts")),
+                "skill" => format!("{n} {} loaded", plural("skill", "skills")),
+                // One tool is named; several are only counted.
+                _ => match (others.as_slice(), n) {
+                    ([tool], 1) => format!("{tool} used"),
+                    ([tool], _) => format!("{tool} used {n} times"),
+                    _ => format!("{n} tools used"),
+                },
             }
         })
-        .chain((failed > 0).then(|| format!("{failed} failed")))
+        .chain(
+            ended
+                .into_iter()
+                .zip(["declined", "not allowed", "not run", "failed"])
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, how)| format!("{n} {how}")),
+        )
         .collect();
     phrases.join(" · ")
 }
 
+/// The argument names a tool's path goes by: Harlo's tools and Claude
+/// Code's own spell it differently.
+const PATH_KEYS: [&str; 5] = ["filePath", "path", "file", "file_path", "notebook_path"];
+
+/// A tool's name without its capitals: Claude Code's own tools (`Bash`,
+/// `WebFetch`) are the same things as the tools named in small letters.
+fn small(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
 fn tool_kind(name: &str) -> &'static str {
-    match name {
-        "edit" | "write" | "apply_patch" | "patch" | "multiedit" => "edit",
+    match small(name).as_str() {
+        "edit" | "write" | "apply_patch" | "patch" | "multiedit" | "notebookedit" => "edit",
         "read" => "read",
-        "grep" | "glob" | "list" | "ls" | "codesearch" => "search",
+        "grep" | "glob" | "list" | "ls" | "codesearch" | "search_sessions" => "search",
         "bash" | "shell" => "bash",
         "todowrite" | "todoread" | "todo" => "todo",
         "webfetch" | "websearch" => "web",
         "task" => "task",
+        "question" | "askuserquestion" => "question",
+        SCRIPT => "script",
+        "skill" => "skill",
         _ => "other",
     }
 }
@@ -920,7 +1142,7 @@ fn tool_kind(name: &str) -> &'static str {
 /// and the searches say what they look for: `glob` is `Find files`.
 #[must_use]
 pub fn tool_label(name: &str) -> String {
-    match name {
+    match small(name).as_str() {
         "bash" | "shell" => "Bash".to_owned(),
         "glob" => "Find files".to_owned(),
         "grep" => "Search in files".to_owned(),
@@ -929,9 +1151,18 @@ pub fn tool_label(name: &str) -> String {
         "websearch" => "Search".to_owned(),
         "search_sessions" => "Search sessions".to_owned(),
         "apply_patch" | "patch" => "Patch".to_owned(),
+        "multiedit" | "notebookedit" => "Edit".to_owned(),
+        "askuserquestion" => "Question".to_owned(),
+        "background_shell" => "Background shell".to_owned(),
         SCRIPT => "Script".to_owned(),
-        other => {
-            let mut chars = other.chars();
+        // A tool from outside (an MCP server's, a plugin's) is offered as
+        // `<server>_<tool>`, or by Claude Code as `mcp__<server>__<tool>`:
+        // its row says both, apart.
+        _ => {
+            if let Some((server, tool)) = outside_tool(name) {
+                return format!("{server} · {tool}");
+            }
+            let mut chars = name.chars();
             chars.next().map_or_else(String::new, |first| {
                 first.to_uppercase().chain(chars).collect()
             })
@@ -939,11 +1170,20 @@ pub fn tool_label(name: &str) -> String {
     }
 }
 
+/// The server and tool of an outside tool's `name`, if it has both.
+fn outside_tool(name: &str) -> Option<(&str, &str)> {
+    let (server, tool) = match name.strip_prefix("mcp__") {
+        Some(rest) => rest.split_once("__")?,
+        None => name.split_once('_')?,
+    };
+    (!server.is_empty() && !tool.is_empty()).then_some((server, tool))
+}
+
 /// The argument that says what a tool call did: its path, command, pattern or URL.
 #[must_use]
 pub fn tool_detail(name: &str, input: &Value) -> String {
     let field = |key: &str| input.get(key).and_then(Value::as_str);
-    let found = match name {
+    let found = match small(name).as_str() {
         "bash" | "shell" => field("command"),
         "grep" | "glob" => field("pattern"),
         "webfetch" => field("url"),
@@ -953,6 +1193,8 @@ pub fn tool_detail(name: &str, input: &Value) -> String {
             .or_else(|| field("session"))
             .or_else(|| field("message")),
         "task" => field("description"),
+        // The first thing it asks; the answer shows before it.
+        "question" | "askuserquestion" => input["questions"][0]["question"].as_str(),
         // The script shows below; its row says what it's for, if it says.
         SCRIPT => return script_summary(field("code").unwrap_or_default()),
         _ => None,
@@ -960,7 +1202,7 @@ pub fn tool_detail(name: &str, input: &Value) -> String {
     if let Some(found) = found {
         return first_line(found).to_owned();
     }
-    if let Some(path) = ["filePath", "path", "file"].into_iter().find_map(field) {
+    if let Some(path) = PATH_KEYS.into_iter().find_map(field) {
         return path.to_owned();
     }
     if let Some(todos) = todo_list(name, input) {
@@ -976,6 +1218,53 @@ pub fn tool_detail(name: &str, input: &Value) -> String {
         .and_then(|o| o.values().find_map(Value::as_str))
         .map(|s| first_line(s).to_owned())
         .unwrap_or_default()
+}
+
+/// How many calls a script's row says in words before it names tools
+/// instead: a row is one line, and three acts fill it.
+const SAID_CALLS: usize = 3;
+
+/// What a script's call did, in words, for the calls that have them: the
+/// server's schedule tools. `input` is what the call was given, where the
+/// server said.
+fn call_said(tool: &str, input: &Value) -> Option<String> {
+    let said = match tool {
+        "automation.create" => {
+            let name = input["name"].as_str().filter(|name| !name.is_empty());
+            let trigger = &input["trigger"];
+            let when = match trigger["type"].as_str() {
+                Some("cron") => trigger["cron"].as_str().map(|cron| {
+                    crate::schedules::cron_words(cron)
+                        .map_or_else(|| format!("cron {cron}"), |words| lower_first(&words))
+                }),
+                Some("every") => trigger["every"]
+                    .as_str()
+                    .map(|every| format!("every {every}")),
+                Some("at") => trigger["at"].as_str().map(str::to_owned),
+                _ => None,
+            };
+            match (name, when) {
+                (Some(name), Some(when)) => format!("Scheduled “{name}” · {when}"),
+                (Some(name), None) => format!("Scheduled “{name}”"),
+                (None, Some(when)) => format!("Made a schedule · {when}"),
+                (None, None) => "Made a schedule".to_owned(),
+            }
+        }
+        "automation.list" => "Looked at the schedules".to_owned(),
+        "automation.pause" => "Paused a schedule".to_owned(),
+        "automation.resume" => "Resumed a schedule".to_owned(),
+        "automation.delete" => "Deleted a schedule".to_owned(),
+        _ => return None,
+    };
+    Some(said)
+}
+
+/// `text` with its first letter small, for words that follow others.
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(chars).collect()
+    })
 }
 
 /// What a script's call was given, in one short line: its main text
@@ -996,13 +1285,17 @@ pub fn call_detail(input: &Value) -> String {
 
 /// What a script is for: its first comment, or else its first line.
 fn script_summary(code: &str) -> String {
-    let lines = || code.lines().map(str::trim).filter(|l| !l.is_empty());
-    lines()
-        .find_map(|l| l.strip_prefix("//").map(str::trim))
-        .filter(|comment| !comment.is_empty())
-        .or_else(|| lines().next())
+    script_purpose(code)
+        .or_else(|| code.lines().map(str::trim).find(|l| !l.is_empty()))
         .unwrap_or_default()
         .to_owned()
+}
+
+/// What a script says it's for: its first comment, if it has one.
+fn script_purpose(code: &str) -> Option<&str> {
+    code.lines()
+        .find_map(|l| l.trim().strip_prefix("//").map(str::trim))
+        .filter(|comment| !comment.is_empty())
 }
 
 /// The first line of some reasoning, without Markdown emphasis or heading marks.

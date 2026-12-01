@@ -1,4 +1,4 @@
-//! Settings → Models: which models the model menus offer. Recent ones show
+//! Settings → Models: which models the model menus offer. Current ones show
 //! until the user chooses; a switch shows or hides each, and the menus
 //! follow.
 
@@ -48,21 +48,27 @@ fn model(id: &str, name: &str, family: &str, days: Option<u64>) -> Model {
         family: Some(family.into()),
         released: days.map(days_ago),
         free: false,
+        retired: false,
     }
 }
 
 /// The window with "pi update" open, its folder offering a new model, the
 /// one it superseded, and an undated one.
 fn window() -> Ui {
+    offering(vec![
+        model("gpt-5", "Old Model", "gpt", Some(120)),
+        model("gpt-5.1", "New Model", "gpt", Some(10)),
+        model("custom", "Plain Model", "custom", None),
+    ])
+}
+
+/// The window with "pi update" open, its folder offering `models`.
+fn offering(models: Vec<Model>) -> Ui {
     let mut app = demo::app();
     let _ = app.update(Message::OpenSession(PI_UPDATE.into()));
     let _ = app.update(Message::History(PI_UPDATE.into(), Ok(Vec::new())));
     let catalog = Catalog {
-        models: vec![
-            model("gpt-5", "Old Model", "gpt", Some(120)),
-            model("gpt-5.1", "New Model", "gpt", Some(10)),
-            model("custom", "Plain Model", "custom", None),
-        ],
+        models,
         ..Catalog::default()
     };
     let _ = app.update(Message::Catalog(folder(), Ok(Box::new(catalog))));
@@ -84,6 +90,10 @@ fn offered(ui: &Ui, name: &str) -> bool {
 fn recent_models_show_and_a_switch_shows_or_hides_each() {
     let ui = window();
     assert!(offered(&ui, "New Model"), "the newest of its family");
+    ui.send(Message::TogglePicker(Picker::Model));
+    assert!(ui.shows("OpenAI"), "its provider by name, not by ID");
+    assert!(!ui.shows("openai"));
+    ui.send(Message::ClosePicker);
     assert!(offered(&ui, "Plain Model"), "undated");
     assert!(!offered(&ui, "Old Model"), "superseded");
 
@@ -94,10 +104,21 @@ fn recent_models_show_and_a_switch_shows_or_hides_each() {
             .find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
             .unwrap_or_else(|| panic!("a switch for {name}"))
     };
-    assert_eq!(switch("Old Model").accessible_checked(), Some(false));
+    // The page lists what the menus offer; the rest shows on asking.
+    assert!(ui.shows("Listing 2 models"));
+    assert!(ui.shows("Not listed: 1 not in the menus"));
+    assert!(ui.find("Old Model").is_empty(), "not offered, so folded");
     assert_eq!(switch("New Model").accessible_checked(), Some(true));
-    switch("Old Model").invoke_accessible_default_action();
+    // One switched off here stays listed, to be switched back on.
     switch("New Model").invoke_accessible_default_action();
+    assert_eq!(switch("New Model").accessible_checked(), Some(false));
+    ui.press("Show all");
+    assert!(ui.shows("Listing all 3 models"));
+    assert_eq!(switch("Old Model").accessible_checked(), Some(false));
+    ui.press("Show fewer");
+    assert!(ui.find("Old Model").is_empty(), "folded again");
+    ui.press("Show all");
+    switch("Old Model").invoke_accessible_default_action();
     assert_eq!(switch("Old Model").accessible_checked(), Some(true));
     assert_eq!(
         ui.app().preferences.models.get("openai/gpt-5.1"),
@@ -113,4 +134,39 @@ fn recent_models_show_and_a_switch_shows_or_hides_each() {
 
     assert!(offered(&ui, "Old Model"), "shown by choice");
     assert!(!offered(&ui, "New Model"), "hidden by choice");
+}
+
+#[test]
+fn models_their_provider_retired_wait_in_settings_until_switched_on() {
+    // No dates, as Harlo's server sends them: every current model shows.
+    let retired = Model {
+        retired: true,
+        ..model("gpt-4", "Retired Model", "gpt", None)
+    };
+    let ui = offering(vec![retired, model("gpt-6", "Current Model", "gpt", None)]);
+    assert!(offered(&ui, "Current Model"));
+    assert!(!offered(&ui, "Retired Model"), "not until it's wanted");
+
+    ui.send(Message::Sheet(SheetEvent::Open(Section::Models)));
+    assert!(ui.shows("Listing 1 model"));
+    assert!(ui.shows("Not listed: 1 older"));
+    assert!(
+        ui.find("Retired Model").is_empty(),
+        "folded with the older ones"
+    );
+    assert!(!ui.find("Current Model").is_empty());
+
+    // A search finds it wherever it is, and its switch offers it.
+    ui.fill("Search models", "retired");
+    let switch = ui
+        .find("Retired Model")
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
+        .expect("its switch");
+    assert_eq!(switch.accessible_checked(), Some(false));
+    switch.invoke_accessible_default_action();
+    ui.fill("Search models", "");
+    assert!(!ui.find("Retired Model").is_empty(), "listed once switched");
+    ui.send(Message::Sheet(SheetEvent::Close));
+    assert!(offered(&ui, "Retired Model"), "shown by choice");
 }

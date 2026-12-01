@@ -1,7 +1,8 @@
 """Undo a turn from the window: the agent edits a file next to the
 person's uncommitted work; Undo on the prompt puts the file back and shows
 what it restored; Cancel undo brings the agent's edit back; Undo again
-and keep it: the prompt and its answer go, the person's work stays."""
+and keep it: the prompt and its answer go, a line says what was undone,
+the person's work stays."""
 
 from _common import open_project_session, send
 
@@ -46,6 +47,8 @@ def run(h, s):
     h.wait_gone("Files restored to before this prompt", role=None, timeout=20)
     h.settle(1)
     s.expect(not h.says("Changed alpha to omega"), "the answer is gone")
+    undone = h.says("Undid “tool edit")
+    s.expect(undone and undone.endswith("· 1 file put back"), f"a line says what was undone: {undone!r}")
     s.expect(content(h, "a.txt") == "alpha\n", "a.txt stays restored")
     s.expect(content(h, "notes.txt") == "my uncommitted notes\n", "the person's work stays")
     h.shot("kept")

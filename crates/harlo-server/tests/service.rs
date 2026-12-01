@@ -83,3 +83,62 @@ fn the_service_starts_once_and_unregisters_when_stopped() {
     }
     assert!(registration(home).is_none(), "the record goes with it");
 }
+
+/// The servers running with `home` as their home, by process ID.
+#[cfg(target_os = "linux")]
+fn servers(home: &Path) -> Vec<u32> {
+    let wanted = format!("HOME={}", home.display());
+    std::fs::read_dir("/proc")
+        .expect("/proc")
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            let read =
+                |what: &str| std::fs::read(format!("/proc/{pid}/{what}")).unwrap_or_default();
+            let serves = read("cmdline")
+                .split(|b| *b == 0)
+                .any(|arg| arg == b"serve");
+            serves
+                && read("environ")
+                    .split(|b| *b == 0)
+                    .any(|var| var == wanted.as_bytes())
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn starts_asked_for_at_once_bring_up_one_service() {
+    let home = tempfile::tempdir().expect("scratch");
+    let home = home.path();
+    // A window and its phone bridge both ask as they open.
+    let asked: Vec<_> = (0..4)
+        .map(|_| {
+            let home = home.to_owned();
+            std::thread::spawn(move || service(&home, "start"))
+        })
+        .collect();
+    let ended: Vec<std::process::Output> = asked
+        .into_iter()
+        .map(|start| start.join().expect("a start"))
+        .collect();
+    // (Whatever was started is stopped before anything is judged.)
+    let running = servers(home);
+    for pid in &running {
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+    }
+    let said: Vec<String> = ended
+        .iter()
+        .map(|output| {
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        })
+        .collect();
+    let pid = registration(home).expect("registered")["pid"]
+        .as_u64()
+        .expect("pid");
+    assert_eq!(running, [u32::try_from(pid).expect("a pid")], "one service");
+    // Every start answers with that one.
+    for line in &said {
+        assert!(line.contains(&format!("(process {pid})")), "{line}");
+    }
+}

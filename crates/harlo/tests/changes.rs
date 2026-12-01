@@ -19,7 +19,8 @@ use harlo_core::git::{FileState, Status};
 use harlo_core::server::{FileDiff, Update};
 use harlo_core::timeline::Entry;
 use harlo_core::workspace::{Event, EventKind, ToolStatus};
-use slint::Model as _;
+use slint::platform::Key;
+use slint::{ComponentHandle as _, Model as _};
 use support::{Ui, WINDOW, demo, ui_at};
 
 /// "pi update" in the demo data.
@@ -96,6 +97,38 @@ fn panel_at(loaded: ChangesLoaded, size: (f32, f32)) -> Ui {
     ui
 }
 
+#[test]
+fn the_changes_button_counts_the_sessions_files_with_the_panel_closed_or_open() {
+    let mut app = demo::app();
+    let _ = app.update(Message::OpenSession(PI_UPDATE.into()));
+    let _ = app.update(Message::History(PI_UPDATE.into(), Ok(Vec::new())));
+    let ui = ui_at(app, WINDOW);
+    let count = || ui.window.global::<harlo::ui::State>().get_changes_count();
+    assert_eq!(count(), 0, "nothing counted yet");
+
+    // Opening the session asked for the count.
+    let counted = |n, files| Message::Changes(ChangesEvent::Counted(n, PI_UPDATE.into(), files));
+    ui.send(counted(1, Ok(4)));
+    assert_eq!(count(), 4);
+    // An answer nobody waits for changes nothing.
+    ui.send(counted(1, Ok(9)));
+    assert_eq!(count(), 4);
+
+    // A run that ends is counted again; a count that fails keeps the last.
+    ui.send(event(EventKind::Done {
+        session_id: PI_UPDATE.into(),
+        outcome: "completed".into(),
+    }));
+    ui.send(counted(2, Err("unreachable".into())));
+    assert_eq!(count(), 4);
+
+    // The panel's own list is the newest count.
+    ui.open("Changes");
+    let load = Message::Changes(ChangesEvent::Loaded(1, Box::new(found(None))));
+    ui.send(load);
+    assert_eq!(count(), 1);
+}
+
 fn event(kind: EventKind) -> Message {
     Message::Server(Update::Event(Event {
         id: "evt".into(),
@@ -134,6 +167,17 @@ fn the_panel_lists_the_session_and_uncommitted_files() {
     assert!(ui.shows("to origin/main"));
     // Diffs stay closed until asked for.
     assert!(!ui.shows("PORT = 9877"));
+    // Each file's row has its type's icon, as the Files panel shows it.
+    let rows = slint::ComponentHandle::global::<harlo::ui::State>(&ui.window).get_change_rows();
+    let icon = |name: &str| {
+        rows.iter()
+            .find(|row| row.text == name)
+            .expect("the file's row")
+            .icon
+    };
+    let mocha = |path: &str| harlo::file_icons::file(path).image(harlo::file_icons::Flavor::Mocha);
+    assert_eq!(icon("check.py"), mocha("src/check.py"));
+    assert_eq!(icon("notes.md"), mocha("notes.md"));
 }
 
 #[test]
@@ -426,6 +470,8 @@ fn an_edit_opens_its_turn_on_the_hunk_it_changed() {
             pictures: Vec::new(),
             error: None,
             script: None,
+            answers: Vec::new(),
+            failure: None,
         },
     ];
     ui.send(Message::History(PI_UPDATE.into(), Ok(history)));
@@ -607,4 +653,52 @@ fn only_changed_lines_show_with_a_break_where_unchanged_ones_are_left_out() {
     ui.button("src/two.py").invoke_accessible_default_action();
     assert!(ui.shows("first new") && ui.shows("last old"));
     assert!(!ui.shows("kept one") && !ui.shows("kept two"));
+}
+
+#[test]
+fn the_keyboard_moves_along_the_list_as_one_tab_stop() {
+    let ui = panel(found(Some(status(
+        vec![
+            state("src/check.py", true, false),
+            state("notes.md", false, true),
+        ],
+        0,
+    ))));
+    let rows: Vec<String> = slint::ComponentHandle::global::<harlo::ui::State>(&ui.window)
+        .get_change_rows()
+        .iter()
+        .map(|row| row.text.to_string())
+        .collect();
+    // F6 goes to the panel, and Tab on from its header to the list, on
+    // its first row.
+    ui.f6_to(support::part::PANEL);
+    ui.tab_to(&rows[0]);
+
+    // Down moves along the rows; Enter opens a file's diff and shuts it.
+    let file = rows
+        .iter()
+        .position(|text| text == "notes.md")
+        .expect("the file's row");
+    for _ in 0..file {
+        ui.key(Key::DownArrow);
+    }
+    assert_eq!(ui.keyboard_on(), "notes.md");
+    ui.key(Key::Return);
+    assert!(ui.shows("My notes"), "its diff");
+    ui.key(Key::Space);
+    assert!(!ui.shows("My notes"), "shut again");
+
+    // Tab leaves the list, and Shift+Tab comes back to the row it was on.
+    ui.key(Key::Tab);
+    assert!(!rows.contains(&ui.keyboard_on()), "{}", ui.keyboard_on());
+    ui.key_with(Key::Shift, Key::Tab);
+    assert_eq!(ui.keyboard_on(), "notes.md");
+
+    // Down goes into an open diff's lines, where Enter comments on one:
+    // the comment's field takes the keyboard.
+    ui.key(Key::Return);
+    ui.key(Key::DownArrow);
+    ui.key(Key::Return);
+    assert!(ui.shows("Comment on this line"), "the comment's field");
+    assert_eq!(ui.keyboard_on(), "");
 }

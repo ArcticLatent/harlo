@@ -208,7 +208,7 @@ def leave_settings(h):
 
 
 def rail(h):
-    return lambda e: e.x > h.size[0] - 70
+    return lambda e: e.x > h.size[0] - 176
 
 
 class Sitting:

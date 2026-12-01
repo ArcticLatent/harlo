@@ -80,7 +80,8 @@ pub fn name(id: &str) -> Option<&'static str> {
         "anthropic" => "Anthropic",
         "openai" => "OpenAI",
         "zai-coding-plan" => "Z.ai",
-        "claude-code" => "Claude",
+        // The server's own name for it, as Providers lists it.
+        "claude-code" => "Claude Agent",
         "google" => "Google",
         "xai" => "xAI",
         "deepseek" => "DeepSeek",

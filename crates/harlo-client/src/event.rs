@@ -157,6 +157,10 @@ pub enum Kind {
         failed: bool,
         /// Why it failed, when it did.
         error: Option<String>,
+        /// How it failed, when it did.
+        failure: Option<crate::types::Failure>,
+        /// What the person answered, for a `question` call.
+        answers: Vec<String>,
         /// The files it changed, such as an edit's.
         files: Vec<FileDiff>,
         /// The child session it started, for a call handing work to a subagent.
@@ -667,6 +671,12 @@ fn decode(kind: &str, data: Value) -> Result<Kind, serde_json::Error> {
             call_id: text_of(&data, "id"),
             failed: kind == "session.tool.failed",
             error: (kind == "session.tool.failed").then(|| error_of(&data)),
+            failure: (kind == "session.tool.failed")
+                .then(|| crate::types::Failure::of(data["error"]["type"].as_str())),
+            answers: data["metadata"]
+                .as_object()
+                .map(crate::types::answers_given)
+                .unwrap_or_default(),
             files: data["metadata"]
                 .as_object()
                 .map(crate::types::proposed_files)

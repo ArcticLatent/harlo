@@ -16,7 +16,7 @@ use super::{
     timeline::{diff_line, digits},
 };
 use crate::app::{App, ChangedFile, Changes, GitAction, List, Panel};
-use crate::file_icons;
+use crate::file_icons::{self, Flavor};
 use crate::ui::{ChangeRow, ChangesFoot, DiffLine, State};
 
 /// The most lines a file's diff shows under it before "N more lines".
@@ -124,6 +124,8 @@ impl Lists {
 /// Builds the side list's rows, and where the selected one sits.
 struct Builder<'a> {
     changes: &'a Changes,
+    /// The flavour of file icons that suits the theme.
+    flavor: Flavor,
     /// Maximized: files select rather than open.
     wide: bool,
     rows: Vec<ChangeRow>,
@@ -137,6 +139,7 @@ impl<'a> Builder<'a> {
     fn new(app: &'a App, wide: bool) -> Self {
         Self {
             changes: &app.changes,
+            flavor: Flavor::of(&app.tokens),
             wide,
             rows: Vec::new(),
             y: 0.0,
@@ -252,7 +255,7 @@ impl<'a> Builder<'a> {
         let selected = changes.selected.as_deref() == Some(key.as_str());
         let open = !self.wide && changes.open.contains(&key) && !file.lines.is_empty();
         let (folder, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
-        let icon = file_icons::icon(name);
+        let icon = file_icons::file(&file.path).image(self.flavor);
         // A file deleted outside the server's view has nothing to count.
         let deleted = file.git.is_none() && file.lines.is_empty() && file.additions == 0;
         if selected && (self.wide || changes.hunk.is_none_or(|h| h == 0) || !open) {
@@ -263,12 +266,7 @@ impl<'a> Builder<'a> {
             row.key = key.as_str().into();
             row.text = name.into();
             row.aside = folder.into();
-            // A plain file shows a plain page.
-            row.icon = if file_icons::plain(name) {
-                SharedString::new()
-            } else {
-                icon.glyph.to_string().into()
-            };
+            row.icon = icon;
             row.added = count(file.additions);
             row.removed = count(file.deletions);
             row.counts = !deleted;

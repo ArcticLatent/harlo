@@ -10,7 +10,9 @@ use harlo_core::timeline::{
     Change, Compaction, Entry, Live, Todo, TodoStatus, current_todos, entries, summarize,
     tool_detail, tool_label, tools_summary,
 };
-use harlo_core::workspace::{EventKind, InboxItem, Message, Part, Report, ToolCall, ToolStatus};
+use harlo_core::workspace::{
+    EventKind, Failure, InboxItem, Message, ModelRef, Part, Report, ToolCall, ToolStatus,
+};
 use serde_json::json;
 
 fn call(name: &str, input: serde_json::Value, took_ms: Option<f64>) -> Part {
@@ -25,6 +27,8 @@ fn call(name: &str, input: serde_json::Value, took_ms: Option<f64>) -> Part {
         pictures: Vec::new(),
         error: None,
         calls: Vec::new(),
+        answers: Vec::new(),
+        failure: None,
     })
 }
 
@@ -50,6 +54,7 @@ fn a_failed_call_keeps_why() {
             }),
         ],
         files: Vec::new(),
+        model: None,
     }]);
     assert!(matches!(&rows[0], Entry::Tool { error: Some(why), .. }
             if why == "File not found: src/lexer.rs"));
@@ -57,9 +62,9 @@ fn a_failed_call_keeps_why() {
     assert!(matches!(&rows[1], Entry::Tool { error: None, .. }));
 }
 
-#[test]
-fn messages_become_rows_in_order() {
-    let messages = vec![
+/// A session with every kind of message, some of which show no row.
+fn every_kind() -> Vec<Message> {
+    vec![
         Message::User {
             id: "msg_1".into(),
             text: "Fix the port".into(),
@@ -86,6 +91,7 @@ fn messages_become_rows_in_order() {
                 Part::Text("Changed the **port**.".into()),
             ],
             files: Vec::new(),
+            model: None,
         },
         Message::Idle {
             id: "msg_3".into(),
@@ -111,8 +117,12 @@ fn messages_become_rows_in_order() {
             outcome: "interrupted".into(),
             error: None,
         },
-    ];
-    let rows = entries(&messages);
+    ]
+}
+
+#[test]
+fn messages_become_rows_in_order() {
+    let rows = entries(&every_kind());
     let keys: Vec<&str> = rows.iter().map(Entry::key).collect();
     assert_eq!(
         keys,
@@ -144,6 +154,8 @@ fn messages_become_rows_in_order() {
             pictures: Vec::new(),
             error: None,
             script: None,
+            answers: Vec::new(),
+            failure: None,
         }
     );
     assert!(
@@ -182,6 +194,14 @@ fn tools_have_readable_labels_and_details() {
     assert_eq!(tool_label("todowrite"), "Todo");
     assert_eq!(tool_label("shell"), "Bash");
     assert_eq!(tool_label("search_sessions"), "Search sessions");
+    assert_eq!(tool_label("background_shell"), "Background shell");
+    // An outside tool says its server and its tool, apart.
+    assert_eq!(tool_label("rates_convert"), "rates · convert");
+    assert_eq!(
+        tool_label("mcp__git_hub__list_issues"),
+        "git_hub · list_issues"
+    );
+    assert_eq!(tool_label("_odd"), "_odd");
     assert_eq!(tool_label(""), "");
 
     // A search of earlier sessions says its words, or what it read.
@@ -237,6 +257,7 @@ fn long_details_are_shortened() {
         agent: "build".into(),
         parts: vec![call("bash", json!({ "command": long }), None)],
         files: Vec::new(),
+        model: None,
     }]);
     let Entry::Tool { detail, .. } = &rows[0] else {
         panic!("a tool row: {rows:?}");
@@ -250,7 +271,7 @@ fn a_run_of_tools_is_summed_up() {
     let done = |names: &[&'static str]| {
         names
             .iter()
-            .map(|n| (*n, ToolStatus::Completed))
+            .map(|n| (*n, ToolStatus::Completed, None))
             .collect::<Vec<_>>()
     };
     assert_eq!(
@@ -266,7 +287,16 @@ fn a_run_of_tools_is_summed_up() {
     );
     assert_eq!(
         tools_summary(done(&["read", "grep", "glob", "webfetch", "mystery"])),
-        "1 file read · 2 searches · 1 page fetched · 1 tool used"
+        "1 file read · 2 searches · 1 page fetched · Mystery used"
+    );
+    // A tool with no kind of its own is named; several are counted.
+    assert_eq!(
+        tools_summary(done(&["lsp", "lsp", "execute", "skill", "skill"])),
+        "Lsp used 2 times · 1 script run · 2 skills loaded"
+    );
+    assert_eq!(
+        tools_summary(done(&["lsp", "mystery", "search_sessions"])),
+        "2 tools used · 1 search"
     );
     assert_eq!(tools_summary([]), "");
 }
@@ -275,16 +305,27 @@ fn a_run_of_tools_is_summed_up() {
 fn failed_calls_are_counted_as_failed() {
     assert_eq!(
         tools_summary([
-            ("read", ToolStatus::Completed),
-            ("edit", ToolStatus::Failed),
-            ("todowrite", ToolStatus::Failed),
+            ("read", ToolStatus::Completed, None),
+            ("edit", ToolStatus::Failed, Some(Failure::Tool)),
+            ("todowrite", ToolStatus::Failed, None),
         ]),
         "1 file read · 2 failed"
     );
     assert_eq!(
-        tools_summary([("bash", ToolStatus::Failed)]),
+        tools_summary([("bash", ToolStatus::Failed, None)]),
         "1 failed",
         "nothing described as done"
+    );
+    // The person's "no", a rule's, and a call left out after one of them
+    // aren't failures of the tool.
+    assert_eq!(
+        tools_summary([
+            ("bash", ToolStatus::Failed, Some(Failure::Declined)),
+            ("bash", ToolStatus::Failed, Some(Failure::Skipped)),
+            ("read", ToolStatus::Failed, Some(Failure::Denied)),
+            ("edit", ToolStatus::Failed, Some(Failure::Tool)),
+        ]),
+        "1 declined · 1 not allowed · 1 not run · 1 failed"
     );
 }
 
@@ -306,6 +347,8 @@ fn glob(status: ToolStatus, detail: &str, took_ms: Option<u64>) -> Change {
         pictures: Vec::new(),
         error: None,
         script: None,
+        answers: Vec::new(),
+        failure: None,
     })
 }
 
@@ -375,6 +418,8 @@ fn stream() -> Vec<(EventKind, f64)> {
             files: Vec::new(),
             child: None,
             pictures: Vec::new(),
+            answers: Vec::new(),
+            failure: None,
         }),
         3_500.0,
     );
@@ -463,6 +508,8 @@ fn events_it_cannot_place_ask_for_a_reload() {
             files: Vec::new(),
             child: None,
             pictures: Vec::new(),
+            answers: Vec::new(),
+            failure: None,
         }),
         0.0,
     );
@@ -554,6 +601,7 @@ fn edits_and_writes_carry_their_changes() {
             ),
         ],
         files: Vec::new(),
+        model: None,
     }];
     let rows = entries(&messages);
     assert_eq!(files_of(&rows[0]), [("a.txt".to_owned(), 1, 1)]);
@@ -602,6 +650,8 @@ fn edits_and_writes_carry_their_changes() {
                 files,
                 child: None,
                 pictures: Vec::new(),
+                answers: Vec::new(),
+                failure: None,
             }),
             2.0,
         );
@@ -637,6 +687,7 @@ fn handing_work_to_a_subagent_is_a_card_and_its_report_a_row() {
                 }
             })],
             files: Vec::new(),
+            model: None,
         },
         Message::Report {
             id: "msg_r".into(),
@@ -674,6 +725,7 @@ fn a_follow_up_names_the_child_it_goes_to() {
         agent: "build".into(),
         parts: vec![call("subagent", input, None)],
         files: Vec::new(),
+        model: None,
     }]);
     assert!(
         matches!(rows.as_slice(), [Entry::Subagent { child: Some(c), .. }] if c == "ses_child"),
@@ -712,6 +764,8 @@ fn a_live_subagent_call_and_report_need_no_reload() {
             files: Vec::new(),
             child: Some("ses_child".into()),
             pictures: Vec::new(),
+            answers: Vec::new(),
+            failure: None,
         }),
         3.0,
     );
@@ -796,6 +850,7 @@ fn the_todo_list_is_the_last_one_written() {
             Part::Tool(failed),
         ],
         files: Vec::new(),
+        model: None,
     }]);
     assert_eq!(
         current_todos(&rows),
@@ -871,6 +926,7 @@ fn a_prompt_names_the_agent_that_answered_it() {
         agent: agent.into(),
         parts: vec![Part::Text("Done".into())],
         files: Vec::new(),
+        model: None,
     };
     let rows = entries(&[
         user("msg_1"),
@@ -894,6 +950,56 @@ fn script_call(tool: &str, status: ToolStatus) -> harlo_core::server::ScriptCall
         status,
         input: json!({ "path": "src/main.rs" }),
     }
+}
+
+#[test]
+fn a_scripts_row_says_what_it_is_for_or_what_it_called() {
+    use harlo_core::timeline::Script;
+    let script = |code: &str, tools: &[&str]| Script {
+        code: code.to_owned(),
+        calls: tools
+            .iter()
+            .map(|tool| script_call(tool, ToolStatus::Completed))
+            .collect(),
+    };
+    // Its own comment says it best.
+    let told = script("// Gather the logs\nreturn 1;", &["read"]);
+    assert_eq!(told.title("Gather the logs", false), "Gather the logs");
+    // Without one, the tools it called, counted, in the order it met them.
+    let bare = script("return await all();", &["read", "grep", "read", "read"]);
+    assert_eq!(bare.title("return await all();", false), "read ×3, grep");
+    // One that called nothing keeps its line, unless it failed: the reason
+    // under the row says more than code does.
+    let alone = script("return 6 * 7;", &[]);
+    assert_eq!(alone.title("return 6 * 7;", false), "return 6 * 7;");
+    assert_eq!(alone.title("return 6 * 7;", true), "");
+    // A schedule made says its name and when, from what the call was given.
+    let mut made = script(
+        "return await tools.automation.create(a);",
+        &["automation.create"],
+    );
+    made.calls[0].input = json!({
+        "name": "Morning tests",
+        "trigger": { "type": "cron", "cron": "0 9 * * 1-5" },
+    });
+    assert_eq!(
+        made.title("return await…", false),
+        "Scheduled “Morning tests” · weekdays at 09:00"
+    );
+    made.calls[0].input =
+        json!({ "name": "Tidy", "trigger": { "type": "every", "every": "2 hours" } });
+    assert_eq!(made.title("", false), "Scheduled “Tidy” · every 2 hours");
+    // An earlier server didn't say what the call was given.
+    made.calls[0].input = serde_json::Value::Null;
+    assert_eq!(made.title("", false), "Made a schedule");
+    let both = script("…", &["automation.list", "automation.delete"]);
+    assert_eq!(
+        both.title("", false),
+        "Looked at the schedules · Deleted a schedule"
+    );
+    // Words only when every call has them.
+    let mixed = script("…", &["automation.list", "read"]);
+    assert_eq!(mixed.title("", false), "automation.list, read");
 }
 
 #[test]
@@ -923,6 +1029,7 @@ fn a_script_shows_its_code_its_calls_and_what_it_changed() {
         agent: "build".into(),
         parts: vec![Part::Tool(failed)],
         files: Vec::new(),
+        model: None,
     }]);
     let Entry::Tool {
         label,
@@ -1029,6 +1136,8 @@ fn a_running_script_shows_its_calls_and_files_as_they_come() {
             files: Vec::new(),
             child: None,
             pictures: Vec::new(),
+            answers: Vec::new(),
+            failure: None,
         }),
         1_500.0,
     );
@@ -1050,4 +1159,177 @@ fn a_running_script_shows_its_calls_and_files_as_they_come() {
         1_600.0,
     );
     assert!(stray.is_empty());
+}
+
+fn step(id: &str, model: &str, parts: Vec<Part>) -> Message {
+    Message::Assistant {
+        id: id.into(),
+        agent: "build".into(),
+        model: Some(ModelRef {
+            provider_id: "openai".into(),
+            id: model.into(),
+            variant: None,
+        }),
+        parts,
+        files: Vec::new(),
+    }
+}
+
+#[test]
+fn a_step_by_another_model_is_marked() {
+    let say = |text: &str| vec![Part::Text(text.into())];
+    let rows = entries(&[
+        step("msg_1", "gpt", say("one")),
+        step("msg_2", "gpt", say("two")),
+        step("msg_3", "opus", say("three")),
+    ]);
+    let keys: Vec<&str> = rows.iter().map(Entry::key).collect();
+    assert_eq!(
+        keys,
+        [
+            "msg_1/text/0",
+            "msg_2/text/0",
+            "msg_3/model",
+            "msg_3/text/0"
+        ]
+    );
+    assert!(matches!(&rows[2], Entry::Model { model, .. } if model.id == "opus"));
+
+    // Live, the first step by another model than the history's last is too.
+    let mut live = Live::new();
+    live.answered_by(
+        harlo_core::timeline::last_model(&[step("msg_1", "gpt", say("one"))]).cloned(),
+    );
+    let started = |message: &str, model: &str| {
+        session(|session_id| EventKind::StepStarted {
+            session_id,
+            message_id: message.into(),
+            agent: Some("build".into()),
+            model: Some(ModelRef {
+                provider_id: "openai".into(),
+                id: model.into(),
+                variant: None,
+            }),
+        })
+    };
+    assert!(live.apply(&started("msg_2", "gpt"), 0.0).is_empty());
+    let changed = live.apply(&started("msg_3", "opus"), 0.0);
+    assert!(
+        matches!(&*changed, [Change::Put(Entry::Model { key, .. })] if key == "msg_3/model"),
+        "{changed:?}"
+    );
+    assert!(live.apply(&started("msg_4", "opus"), 0.0).is_empty());
+}
+
+#[test]
+fn claude_codes_own_tools_are_the_same_tools() {
+    assert_eq!(
+        tools_summary([
+            ("Bash", ToolStatus::Completed, None),
+            ("bash", ToolStatus::Completed, None),
+            ("Read", ToolStatus::Completed, None),
+            ("WebFetch", ToolStatus::Completed, None),
+        ]),
+        "2 commands run · 1 file read · 1 page fetched"
+    );
+    assert_eq!(tool_label("WebFetch"), "Fetch");
+    assert_eq!(tool_label("Grep"), "Search in files");
+    assert_eq!(
+        tool_detail("Read", &json!({ "file_path": "src/lexer.rs" })),
+        "src/lexer.rs"
+    );
+    assert_eq!(
+        tool_detail(
+            "question",
+            &json!({ "questions": [{ "question": "Which unit?", "options": [] }] })
+        ),
+        "Which unit?"
+    );
+    // Claude Code's own question tool is a question like Harlo's.
+    let asked = json!({ "questions": [{ "question": "Which unit?", "options": [] }] });
+    assert_eq!(tool_detail("AskUserQuestion", &asked), "Which unit?");
+    assert_eq!(tool_label("AskUserQuestion"), "Question");
+    assert_eq!(
+        tools_summary([("AskUserQuestion", ToolStatus::Completed, None)]),
+        "1 question asked"
+    );
+}
+
+#[test]
+fn a_tool_lookup_is_left_out() {
+    let rows = entries(&[step(
+        "msg_1",
+        "opus",
+        vec![
+            call(
+                "ToolSearch",
+                json!({ "query": "select:mcp__harlo__subagent" }),
+                None,
+            ),
+            call("read", json!({ "path": "a.rs" }), None),
+        ],
+    )]);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(matches!(&rows[0], Entry::Tool { name, .. } if name == "read"));
+
+    // Its live events change nothing, and ask for no reload.
+    let mut live = Live::new();
+    let changes = [
+        session(|session_id| EventKind::ToolStarted {
+            session_id,
+            message_id: "m".into(),
+            call_id: "c".into(),
+            name: "ToolSearch".into(),
+        }),
+        session(|session_id| EventKind::ToolCalled {
+            session_id,
+            message_id: "m".into(),
+            call_id: "c".into(),
+            input: json!({ "query": "select:mcp__harlo__subagent" }),
+        }),
+        session(|session_id| EventKind::ToolEnded {
+            session_id,
+            message_id: "m".into(),
+            call_id: "c".into(),
+            failed: false,
+            error: None,
+            failure: None,
+            answers: Vec::new(),
+            files: Vec::new(),
+            child: None,
+            pictures: Vec::new(),
+        }),
+    ]
+    .map(|event| live.apply(&event, 0.0));
+    assert!(changes.iter().all(Vec::is_empty), "{changes:?}");
+}
+
+#[test]
+fn what_the_person_decided_and_what_failed_stand_out() {
+    let ended = |failure: Option<Failure>, answers: &[&str]| {
+        let Part::Tool(call) = call("bash", json!({ "command": "git log" }), None) else {
+            unreachable!("a tool call");
+        };
+        let rows = entries(&[step(
+            "msg_1",
+            "gpt",
+            vec![Part::Tool(ToolCall {
+                status: if failure.is_some() {
+                    ToolStatus::Failed
+                } else {
+                    ToolStatus::Completed
+                },
+                failure,
+                answers: answers.iter().map(|a| (*a).to_owned()).collect(),
+                ..call
+            })],
+        )]);
+        rows[0].stands_out()
+    };
+    assert!(!ended(None, &[]), "a call that went well");
+    assert!(ended(None, &["Feet"]), "an answer");
+    assert!(ended(Some(Failure::Declined), &[]));
+    assert!(ended(Some(Failure::Denied), &[]));
+    assert!(ended(Some(Failure::Tool), &[]));
+    assert!(!ended(Some(Failure::Skipped), &[]), "it never ran");
 }

@@ -215,6 +215,13 @@ impl fmt::Display for ModelChoice {
     }
 }
 
+/// What people call the provider with the server's ID `id`: its maker's
+/// name where Harlo knows one, else the ID itself.
+#[must_use]
+pub fn provider_name(id: &str) -> &str {
+    harlo_core::makers::name(id).unwrap_or(id)
+}
+
 /// An agent the picker offers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentChoice {
@@ -485,14 +492,19 @@ pub fn items(app: &App, picker: Picker) -> Vec<Item> {
                 .filter(|model| chosen(model) || app.model_shown(&model.provider_id, &model.id))
                 .filter(|model| {
                     matches(
-                        &format!("{} {}", model.name, model.provider_id),
+                        &format!(
+                            "{} {} {}",
+                            model.name,
+                            model.provider_id,
+                            provider_name(&model.provider_id)
+                        ),
                         &app.picker_filter,
                     )
                 })
                 .map(|model| Item {
                     selected: chosen(model),
                     label: model.name.clone(),
-                    detail: Some(model.provider_id.clone()),
+                    detail: Some(provider_name(&model.provider_id).to_owned()),
                     below: None,
                     dot: None,
                     glyph: None,
@@ -579,10 +591,10 @@ fn font_items(app: &App, picker: Picker) -> Vec<Item> {
 }
 
 /// The font Harlo's interface uses unless another is chosen.
-pub const OWN_INTERFACE_FONT: &str = "Fredoka";
+pub const OWN_INTERFACE_FONT: &str = "Inter";
 
 /// The font Harlo's code uses unless another is chosen.
-pub const OWN_CODE_FONT: &str = "Maple Mono";
+pub const OWN_CODE_FONT: &str = "JetBrains Mono";
 
 /// The number of `kind` in [`Kind::ALL`].
 fn kind_number(kind: Kind) -> i32 {
@@ -778,6 +790,8 @@ pub struct Crew {
     pub asked_by: Option<String>,
     /// The tool calls waiting for the user's approval, by row key.
     pub asking: HashSet<String>,
+    /// Models' names for people, by provider and model ID.
+    pub models: HashMap<(String, String), String>,
 }
 
 impl Crew {
@@ -793,6 +807,16 @@ impl Crew {
     #[must_use]
     pub fn color(&self, agent: &str) -> Option<Rgba> {
         self.agents.get(agent).and_then(|a| a.color)
+    }
+
+    /// The model's name for people, or its ID when the catalog doesn't
+    /// know it.
+    #[must_use]
+    pub fn model_name(&self, model: &harlo_core::workspace::ModelRef) -> String {
+        self.models
+            .get(&(model.provider_id.clone(), model.id.clone()))
+            .cloned()
+            .unwrap_or_else(|| model.id.clone())
     }
 }
 

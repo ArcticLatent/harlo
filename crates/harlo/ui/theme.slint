@@ -1,15 +1,36 @@
 // The theme: colours set from the app's theme tokens, and the design's sizes
 // and fonts.
 
-import "fonts/Fredoka-Regular.ttf";
-import "fonts/Fredoka-Medium.ttf";
+// The interface: Inter, as released.
+import "fonts/Inter-Regular.ttf";
+import "fonts/Inter-Medium.ttf";
+import "fonts/Inter-SemiBold.ttf";
+import "fonts/Inter-Bold.ttf";
+// Code in rows, paths, commands and the terminal: JetBrains Mono, as released.
+import "fonts/JetBrainsMono-Regular.ttf";
+import "fonts/JetBrainsMono-Bold.ttf";
+import "fonts/JetBrainsMono-Italic.ttf";
+import "fonts/JetBrainsMono-BoldItalic.ttf";
+// Messages and listings draw from cuts of the same fonts whose lines stand
+// further apart (tools/reading-fonts.py): styled text spaces its lines by the
+// font's own measures and takes no line height or weight of its own.
+import "fonts/HarloReading-Regular.ttf";
+import "fonts/HarloReading-Bold.ttf";
+import "fonts/HarloReading-Italic.ttf";
+import "fonts/HarloReading-BoldItalic.ttf";
+import "fonts/HarloHeading-Regular.ttf";
+import "fonts/HarloCode-Regular.ttf";
+import "fonts/HarloCode-Bold.ttf";
+import "fonts/HarloCode-Italic.ttf";
+import "fonts/HarloCode-BoldItalic.ttf";
+// Code inside a sentence: the code font with measures that keep the frame
+// styled text draws around it clear of its letters.
+import "fonts/HarloInline-Regular.ttf";
+import "fonts/HarloInline-Bold.ttf";
+import "fonts/HarloInline-Italic.ttf";
+import "fonts/HarloInline-BoldItalic.ttf";
+// The wordmark's face, and nothing else's.
 import "fonts/Fredoka-SemiBold.ttf";
-import "fonts/Fredoka-Bold.ttf";
-import "fonts/MapleMono-Regular.ttf";
-import "fonts/MapleMono-Bold.ttf";
-import "fonts/MapleMono-Italic.ttf";
-import "fonts/MapleMono-BoldItalic.ttf";
-import "fonts/FileIcons.ttf";
 
 /// Colours, from the theme's tokens; Rust sets them when the theme loads.
 export global Theme {
@@ -18,6 +39,9 @@ export global Theme {
     in property <color> surface-inset-base: #161616;
     in property <color> surface-raised-base: #1c1c1c;
     in property <color> surface-raised-strong: #242424;
+    /// The composer, and the cards that wait above it: what floats in the
+    /// conversation.
+    in property <color> surface-composer: #1c1c1c;
     in property <color> surface-base-hover: #ffffff10;
     in property <color> surface-base-active: #ffffff18;
     in property <color> surface-brand-base: #fab283;
@@ -47,10 +71,13 @@ export global Theme {
     in property <color> border-interactive-hover: #4568b0;
     in property <color> border-interactive-focus: #5b80cf;
     /// The brand colour as text and icons, such as a project's name, and
-    /// the accent as icons and accent lines, such as the open tab's
-    /// underline; see `ink` in Rust.
+    /// the accent as text, icons and accent lines, such as the open tab's
+    /// underline: each made to read on every surface.
     in property <color> brand-ink: #fab283;
     in property <color> accent-ink: #a1c4fc;
+    /// The accent as text and icons on the selected item, whose tint is made
+    /// of the accent: resolved against that tint, and readable off it too.
+    in property <color> selected-ink: #a1c4fc;
     /// Agents' names and icons, in the scheme's second accent.
     in property <color> agent-ink: #c4adf4;
     /// Links in answers.
@@ -67,15 +94,23 @@ export global Theme {
     in property <color> control-fill: #d2d3d508;
     in property <color> control-edge: #3a3b3e;
     in property <color> control-edge-hover: #46484b;
+    /// A switch's track while it is off.
+    in property <color> switch-off: #46484b;
     /// A text field's fill: a little sunken into what it sits on.
     in property <color> field-fill: #1c1d1f8c;
     /// The outline of a button for something that can't be taken back.
     in property <color> risky-edge: #584046;
-    /// The fill of a menu card, and its outline.
+    /// The fill of a menu card and of a dialog's, and their outline.
     in property <color> menu-fill: #252628;
+    in property <color> dialog-fill: #252628;
     in property <color> menu-edge: #414449;
-    /// The outline of the composer.
-    in property <color> composer-edge: #2e3440;
+    /// The shadow under a menu or dialog, and the fainter one under the
+    /// composer and cards: far lighter on a light theme.
+    in property <color> shadow: #00000073;
+    in property <color> shadow-weak: #0000004d;
+    /// The outline of a text field and of the composer: their boundary,
+    /// which shows on every surface.
+    in property <color> input-edge: #6b7280;
     /// Selected text's highlight.
     in property <color> selection: #9dbefe4c;
     /// The tint under an added diff line, and under a removed one.
@@ -101,13 +136,21 @@ export global Theme {
     /// Added and removed lines and counts in diffs.
     in property <color> added-ink: #6ce78a;
     in property <color> removed-ink: #ffb1b2;
+    /// The counts on a selected item, resolved against its wash.
+    in property <color> added-ink-selected: #6ce78a;
+    in property <color> removed-ink-selected: #ffb1b2;
 
     /// Whether menus and dialogs are glass: translucent, blurring what's
     /// under them (Skia only; elsewhere they're just translucent).
     in property <bool> glass: false;
-    /// A menu's or dialog's fill, and how much it blurs what's under it.
-    out property <color> card: root.glass ? root.menu-fill.with-alpha(0.7)
+    /// How opaque a glass menu or dialog is; a light theme's keeps more of
+    /// its own colour.
+    in property <float> glass-fill: 0.7;
+    /// A menu's fill, a dialog's, and how much they blur what's under them.
+    out property <color> card: root.glass ? root.menu-fill.with-alpha(root.glass-fill)
         : root.menu-fill;
+    out property <color> dialog: root.glass ? root.dialog-fill.with-alpha(root.glass-fill)
+        : root.dialog-fill;
     out property <length> card-blur: root.glass ? 24px : 0px;
 }
 
@@ -123,6 +166,9 @@ export global Size {
     in property <length> chat-width: 780px;
     /// Width of the left and right rails.
     out property <length> rail: 56px;
+    /// The right rail with its panels' names beside their icons: room
+    /// for the longest, "Side questions", and a count after it.
+    out property <length> rail-named: 164px;
     /// Width of the sidebar.
     out property <length> sidebar: 288px;
     /// A square rail button.
@@ -132,27 +178,38 @@ export global Size {
     /// Body text.
     out property <length> text: 14px * root.text-scale;
     /// Prompts and answers in the timeline.
-    out property <length> answer: 14.5px * root.text-scale;
-    /// Who speaks there, "You" or the agent: a little larger than what's said.
-    out property <length> speaker: 16px * root.text-scale;
+    out property <length> answer: 14px * root.text-scale;
+    /// Who speaks there, "You" or the agent: what's said in size, heavier.
+    out property <length> speaker: 14px * root.text-scale;
     /// Code, paths and commands.
-    out property <length> code: 12.5px * root.code-scale;
+    out property <length> code: 13px * root.code-scale;
     /// Secondary text.
-    out property <length> small: 12.5px * root.text-scale;
-    /// Project names and hints.
+    out property <length> small: 12px * root.text-scale;
+    /// The smallest text: a count in a badge, a key's name.
+    out property <length> tiny: 11.5px * root.text-scale;
+    /// A page's or a card's title.
+    out property <length> title: 16px * root.text-scale;
+    /// Sidebar rows, buttons, tabs, project names and hints.
     out property <length> label: 13px * root.text-scale;
     /// The wordmark beside the logo.
     out property <length> wordmark: 27px;
-    /// Panel titles.
-    out property <length> title: 19px * root.text-scale;
+    /// Panel headings.
+    out property <length> heading: 15px * root.text-scale;
     /// The open session's title.
-    out property <length> session-title: 18.5px * root.text-scale;
+    out property <length> session-title: 18px * root.text-scale;
     /// Height of a tab strip.
     out property <length> tab-bar: 34px;
     /// The empty state's question.
     out property <length> headline: 26px * root.text-scale;
     /// Corner radius of buttons and fields.
     out property <length> radius: 6px;
+    /// Corner radius of what sits inside a button or a row: a badge, a
+    /// swatch, a small mark.
+    out property <length> radius-small: 4px;
+    /// How thick the outline round what has the keyboard is.
+    out property <length> focus-ring: 2px;
+    /// How far an arrow key moves an edge between two parts of the window.
+    out property <length> grip-step: 16px;
     /// Corner radius of the composer.
     out property <length> composer-radius: 8px;
     /// Corner radius of a menu card.
@@ -163,21 +220,61 @@ export global Size {
     out property <length> two-line-extra: 16px;
 }
 
+/// Room between things and inside them, in steps.
+///
+/// New layout takes its paddings and gaps from here. Lengths measured from
+/// the design that fall between two steps stay as they are; the design-token
+/// check keeps their number from growing.
+export global Space {
+    out property <length> xxs: 2px;
+    out property <length> xs: 4px;
+    out property <length> s: 6px;
+    out property <length> m: 8px;
+    out property <length> l: 12px;
+    out property <length> xl: 16px;
+    out property <length> xxl: 24px;
+}
+
+/// How far above the window something floats: its shadow's size. The
+/// shadow's colour is the theme's (`Theme.shadow`, `Theme.shadow-weak`).
+export global Elevation {
+    /// A card lying on the window: the composer, a waiting card.
+    out property <length> raised-offset: 4px;
+    out property <length> raised-blur: 14px;
+    /// A panel floating over it: a menu, a dialog.
+    out property <length> overlay-offset: 10px;
+    out property <length> overlay-blur: 28px;
+}
+
 /// Font families.
 export global Fonts {
     /// The interface font: Harlo's own unless Settings → Appearance names
     /// another.
-    in property <string> sans: "Fredoka";
-    /// Code, paths, commands and the terminal; Harlo's own unless chosen.
-    in property <string> mono: "Maple Mono";
+    in property <string> sans: "Inter";
+    /// Code in rows, paths, commands and the terminal; Harlo's own unless
+    /// chosen.
+    in property <string> mono: "JetBrains Mono";
+    /// Messages: the interface font with lines 1.5 times its size apart, or
+    /// the chosen font as it comes.
+    in property <string> reading: "Harlo Reading";
+    /// Headings in a message: the interface font's SemiBold, or the chosen
+    /// font as it comes.
+    in property <string> heading: "Harlo Heading";
+    /// Code blocks, diffs and the editor: the code font with lines 1.45
+    /// times its size apart, or the chosen font as it comes.
+    in property <string> listing: "Harlo Code";
+    /// The wordmark.
+    out property <string> brand: "Fredoka";
     /// File-type icons.
-    out property <string> file-icons: "Harlo File Icons";
 }
 
 /// Motion: short and quiet. It confirms that something happened (a prompt
 /// went out, a file was attached, the sidebar opened) or that work is going
 /// on, and never delays anything.
 export global Motion {
+    /// How often the window asks whether what has the keyboard is still
+    /// there.
+    out property <duration> watch: 100ms;
     /// How long motion takes as a share of its design, from Settings →
     /// Appearance; 0 turns it off.
     in property <float> speed: 1;
@@ -186,6 +283,9 @@ export global Motion {
     out property <length> rise: 8px;
     /// How long the sidebar takes to slide open or closed.
     out property <duration> slide: 200ms * root.speed;
+    /// How long a small change of state takes, such as a scroll bar
+    /// widening under the pointer.
+    out property <duration> quick: 120ms * root.speed;
     /// How long the pointer rests on a rail button before its name shows.
     /// A wait, not motion, so the motion setting leaves it alone.
     out property <duration> tip-delay: 450ms;

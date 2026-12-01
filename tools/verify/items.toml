@@ -101,8 +101,8 @@ checks = ["window:settings_sections", "unit:harlo:sheets"]
 
 [[item]]
 id = "appearance"
-title = "Appearance: light and dark, Base16/Base24 colour themes, contrast, sizes, glass"
-checks = ["window:appearance", "unit:harlo:appearance", "unit:harlo-core:theme"]
+title = "Appearance: light and dark, the colour themes, contrast, sizes, glass"
+checks = ["window:appearance", "unit:harlo:appearance", "unit:harlo-core:theme_semantic", "unit:harlo-core:theme_contrast"]
 
 [[item]]
 id = "pages"

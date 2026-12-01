@@ -611,6 +611,9 @@ pub enum Event {
     /// Show the model with this provider and id in the model menus, or
     /// hide it.
     ToggleModel(String, String),
+    /// List every model on the Models page, or only those the model
+    /// menus offer.
+    AllModels,
     /// Have an event play this sound, from
     /// [`harlo_core::notifications::SOUNDS`], or none; it plays once as
     /// it's chosen.
@@ -669,6 +672,19 @@ pub enum Event {
     SetUp(u64, Box<SetUp>),
 }
 
+/// What Settings → Models lists: the models the model menus offer, until
+/// the rest are asked for or searched.
+#[derive(Debug, Default)]
+pub struct ModelList {
+    /// What the list is narrowed to.
+    pub filter: String,
+    /// Whether every model is listed, not only those the menus offer.
+    pub all: bool,
+    /// The models switched since the page opened, by key: one switched
+    /// off stays listed, to be switched back on.
+    pub touched: std::collections::HashSet<String>,
+}
+
 /// The pages' state.
 #[derive(Debug, Default)]
 pub struct Sheets {
@@ -723,8 +739,8 @@ pub struct Sheets {
     pub template_words: bool,
     /// Whether About shows the event sounds' licence.
     pub sound_licence: bool,
-    /// What Settings → Models is narrowed to.
-    pub model_filter: String,
+    /// What Settings → Models lists.
+    pub model_list: ModelList,
     /// Which of Extensions' tabs shows, by its place in
     /// [`SettingChoice::ExtensionsTab`]'s options.
     pub extensions_tab: usize,
@@ -832,6 +848,7 @@ impl App {
             | Event::TemplateWords
             | Event::SoundLicence
             | Event::Sound(..)
+            | Event::AllModels
             | Event::ToggleModel(..)) => {
                 return self.look_event(event);
             }
@@ -881,7 +898,7 @@ impl App {
         match section {
             Section::Schedules => self.load_schedules(),
             Section::Models => {
-                self.sheets.model_filter.clear();
+                self.sheets.model_list = ModelList::default();
                 self.load_setup()
             }
             Section::Agents => self.load_approvals(),
@@ -924,10 +941,14 @@ impl App {
             }
             Event::ToggleModel(provider, id) => {
                 let shown = self.model_shown(&provider, &id);
-                self.preferences
-                    .models
-                    .insert(harlo_core::model_menu::key(&provider, &id), !shown);
+                let key = harlo_core::model_menu::key(&provider, &id);
+                self.sheets.model_list.touched.insert(key.clone());
+                self.preferences.models.insert(key, !shown);
                 self.save_preferences()
+            }
+            Event::AllModels => {
+                self.sheets.model_list.all = !self.sheets.model_list.all;
+                Task::none()
             }
             Event::SoundLicence => {
                 self.sheets.sound_licence = !self.sheets.sound_licence;
@@ -1025,7 +1046,7 @@ impl App {
                 self.plugin_event(super::PluginEvent::Fill(usize::from(at), value.to_owned()))
             }
             Field::ModelFilter => {
-                value.clone_into(&mut self.sheets.model_filter);
+                value.clone_into(&mut self.sheets.model_list.filter);
                 Task::none()
             }
             Field::LocalSearch => self.local_event(super::LocalEvent::Search(value.to_owned())),

@@ -18,7 +18,7 @@ use harlo_core::workspace::{Event, EventKind};
 use i_slint_backend_testing::AccessibleRole;
 use slint::ComponentHandle as _;
 use slint::LogicalPosition;
-use slint::platform::{PointerEventButton, WindowEvent};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
 use support::{Ui, demo, ui};
 
 /// "pi update" in the demo data.
@@ -101,6 +101,80 @@ fn the_tree_lists_the_folder_and_opens_folders_in_place() {
     assert!(ui.shows("main.rs"));
     ui.press("src");
     assert!(!ui.shows("main.rs"), "closed again");
+}
+
+#[test]
+fn files_and_folders_show_their_types_icons_in_the_themes_flavour() {
+    use harlo::app::{SettingChoice, SheetEvent};
+    use harlo::file_icons::{self, Flavor};
+    use harlo::ui::State;
+    use slint::Model as _;
+
+    let (ui, root) = with_tree();
+    let icon = |ui: &Ui, name: &str| {
+        ui.window
+            .global::<State>()
+            .get_file_rows()
+            .iter()
+            .find(|row| row.name == name)
+            .expect("its row")
+            .icon
+    };
+    // A dark theme: Mocha's drawings, a file's by its name, a folder's by its.
+    assert_eq!(
+        icon(&ui, "README.md"),
+        file_icons::file("README.md").image(Flavor::Mocha)
+    );
+    assert_eq!(
+        icon(&ui, "logo.png"),
+        file_icons::file("logo.png").image(Flavor::Mocha)
+    );
+    assert_ne!(icon(&ui, "README.md"), icon(&ui, "logo.png"));
+    assert_eq!(
+        icon(&ui, "src"),
+        file_icons::folder("src", false).image(Flavor::Mocha)
+    );
+    // An open folder shows its open drawing.
+    ui.send(files(FilesEvent::Toggle("src".into())));
+    assert_eq!(
+        icon(&ui, "src"),
+        file_icons::folder("src", true).image(Flavor::Mocha)
+    );
+
+    // The editor's tab shows the file's icon too.
+    open(&ui, &root, "README.md", "# Demo\n");
+    let tab = |ui: &Ui| {
+        ui.window
+            .global::<State>()
+            .get_documents()
+            .iter()
+            .find(|tab| tab.title == "README.md")
+            .expect("the file's tab")
+    };
+    assert!(tab(&ui).file_icon);
+    assert_eq!(
+        tab(&ui).icon,
+        file_icons::file("README.md").image(Flavor::Mocha)
+    );
+
+    // A light window, chosen while it's open: Latte's, at once.
+    ui.send(Message::Sheet(SheetEvent::Choose(
+        SettingChoice::Appearance,
+        1,
+    )));
+    assert_eq!(ui.app().mode(), harlo_core::theme::Mode::Light);
+    assert_eq!(
+        icon(&ui, "README.md"),
+        file_icons::file("README.md").image(Flavor::Latte)
+    );
+    assert_eq!(
+        icon(&ui, "src"),
+        file_icons::folder("src", true).image(Flavor::Latte)
+    );
+    assert_eq!(
+        tab(&ui).icon,
+        file_icons::file("README.md").image(Flavor::Latte)
+    );
 }
 
 #[test]
@@ -365,4 +439,45 @@ fn a_middle_click_closes_a_tab() {
     }
     assert!(ui.app().fs.open.is_empty());
     assert!(ui.tabs("README.md").is_empty());
+}
+
+#[test]
+fn the_keyboard_moves_along_the_tree_as_one_tab_stop() {
+    let (ui, root) = with_tree();
+    // F6 goes to the panel, and Tab on from its header to the tree.
+    ui.f6_to(support::part::PANEL);
+    ui.tab_to("src");
+    ui.key(Key::DownArrow);
+    assert_eq!(ui.keyboard_on(), "target");
+    ui.key(Key::UpArrow);
+    assert_eq!(ui.keyboard_on(), "src");
+
+    // Right opens a folder and Left shuts it.
+    ui.key(Key::RightArrow);
+    ui.send(files(FilesEvent::Listed {
+        root: root.clone(),
+        folder: "src".into(),
+        entries: Ok(vec![entry("src/main.rs", false)]),
+        ignored: HashSet::new(),
+    }));
+    assert!(ui.shows("main.rs"));
+    ui.key(Key::DownArrow);
+    assert_eq!(ui.keyboard_on(), "src/main.rs");
+    ui.key(Key::UpArrow);
+    ui.key(Key::LeftArrow);
+    assert!(!ui.shows("main.rs"), "shut again");
+
+    // Enter opens a file.
+    ui.key(Key::End);
+    assert_eq!(ui.keyboard_on(), "README.md");
+    ui.key(Key::Return);
+    assert_eq!(ui.app().fs.shown, Some(key(&root, "README.md")));
+
+    // Tab leaves the tree: no row is a stop of its own.
+    ui.key(Key::Tab);
+    let after = ui.keyboard_on();
+    assert!(
+        !["src", "target", "README.md", "logo.png"].contains(&after.as_str()),
+        "{after}"
+    );
 }

@@ -202,7 +202,7 @@ fn subagent_row(app: &App, child: &SessionSummary) -> SubagentRow {
         tone: color(
             agent
                 .and_then(|a| a.color)
-                .map_or_else(|| crate::theme::quiet_icon(t), |c| crate::theme::ink(t, c)),
+                .map_or(t.icon_weak_base, |c| t.ink(c)),
         ),
         selected: app.active.as_deref() == Some(child.id.as_str()),
         busy: child.busy,
@@ -281,9 +281,21 @@ fn usage(facts: &ContextFacts<'_>) -> Vec<Fact> {
     };
     let mut rows = Vec::new();
     if let Some(model) = &facts.model {
+        // With another model picked since, both say which they are.
+        let label = if facts.next_model.is_some() {
+            "Last reply by"
+        } else {
+            "Model"
+        };
         rows.push(Fact {
             kind: 0,
-            ..fact("Model", model.clone())
+            ..fact(label, model.clone())
+        });
+    }
+    if let Some(next) = &facts.next_model {
+        rows.push(Fact {
+            kind: 0,
+            ..fact("Next prompt goes to", next.clone())
         });
     }
     if let Some(agent) = &facts.agent {

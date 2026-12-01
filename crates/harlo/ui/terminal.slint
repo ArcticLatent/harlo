@@ -7,6 +7,7 @@
 
 import { Theme, Size, Fonts } from "theme.slint";
 import { State, Logic, Requests, Keyboard, TermLine } from "data.slint";
+import { Regions, Pulse } from "widgets.slint";
 
 /// The terminal's text size.
 global Cells {
@@ -92,6 +93,13 @@ export component TerminalView inherits Rectangle {
             keys.focus();
         }
     }
+    // F6 came round to the terminals.
+    property <int> enter: Keyboard.enter;
+    changed enter => {
+        if Keyboard.region == Regions.terminal {
+            keys.focus();
+        }
+    }
 
     // Copies and pastes through a field's clipboard, the only one the
     // window has.
@@ -158,9 +166,21 @@ export component TerminalView inherits Rectangle {
         }
     }
 
+    // The terminal answers the window that it has the keyboard.
+    if keys.has-focus: Pulse {
+        lasting: true;
+    }
+
     keys := FocusScope {
         accessible-role: AccessibleRole.text-input;
         accessible-label: "Terminal screen";
+        // The terminals are where the keyboard was, should it be lost.
+        focus-gained => { Keyboard.last = Regions.terminal; }
+        focus-lost(reason) => {
+            if reason != FocusReason.window-activation {
+                Keyboard.lost += 1;
+            }
+        }
         changed has-focus => {
             Keyboard.in-terminal = self.has-focus;
         }

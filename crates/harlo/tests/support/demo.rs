@@ -38,6 +38,7 @@ fn project(id: &str, directory: &str) -> ServerProject {
         color: None,
         icon: None,
         start: None,
+        active: 0,
     }
 }
 

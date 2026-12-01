@@ -1,12 +1,12 @@
 {
   "colors": {
     "chat": {
-      "divider": "#e6d9d5",
-      "userMessageBackground": "#f2e9e0"
+      "divider": "#ded1ce",
+      "userMessageBackground": "#f3ebe2"
     },
     "markdown": {
       "inlineCode": "#296a45",
-      "inlineCodeBackground": "#f2e9e0",
+      "inlineCodeBackground": "#f3ebe2",
       "link": "#405b9d"
     },
     "primary": {
@@ -20,15 +20,15 @@
     },
     "surface": {
       "background": "#faf5ef",
-      "elevated": "#f2e9e0",
+      "elevated": "#f3ebe2",
       "foreground": "#3f3543",
-      "muted": "#fefdfc",
+      "muted": "#f4ede5",
       "mutedForeground": "#635667",
-      "subtle": "#f2e9e0"
+      "subtle": "#f3ebe2"
     },
     "syntax": {
       "base": {
-        "background": "#f2e9e0",
+        "background": "#f3ebe2",
         "comment": "#716373",
         "function": "#405b9d",
         "keyword": "#704a92",

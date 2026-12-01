@@ -58,6 +58,8 @@ pub struct Stretch {
     pub earlier: Option<String>,
     /// The agent whose step opens it, answering a prompt before it.
     pub opened_by: Option<String>,
+    /// The model that took its last step, if a model took one.
+    pub answered_by: Option<harlo_core::workspace::ModelRef>,
 }
 
 impl From<Vec<Entry>> for Stretch {
@@ -244,6 +246,24 @@ impl Timeline {
     /// first row is one already shown. Otherwise the stretch is all there
     /// is, until what came before it is read again.
     pub fn set_end(&mut self, stretch: Stretch) {
+        self.set_end_asked(stretch, self.stamps);
+    }
+
+    /// How far the rows have come: what a history asked for now was asked
+    /// at, for [`Timeline::set_end_asked`].
+    #[must_use]
+    pub fn mark(&self) -> u64 {
+        self.stamps
+    }
+
+    /// Replaces the rows with the end of a history asked for at `asked`
+    /// (a [`Timeline::mark`]), as [`Timeline::set_end`] does.
+    ///
+    /// A row a live event brought after that, which the history doesn't
+    /// have, stays at the end: the history may have been read before the
+    /// row's message was stored, as when a command run with `!` ends while
+    /// the session's history is on its way.
+    pub fn set_end_asked(&mut self, stretch: Stretch, asked: u64) {
         let kept = (stretch.entries.first())
             .and_then(|first| self.index.get(first.key()).copied())
             .unwrap_or(0);
@@ -252,7 +272,8 @@ impl Timeline {
             self.opened_by = stretch.opened_by;
             self.fetching = false;
         }
-        self.fill(kept, stretch.entries);
+        self.live.answered_by(stretch.answered_by);
+        self.fill(kept, stretch.entries, asked);
     }
 
     /// Puts the stretch of history that `from` leads to before the rows.
@@ -319,8 +340,9 @@ impl Timeline {
         self.above
     }
 
-    /// Replaces the rows from `kept` on with `entries`.
-    fn fill(&mut self, kept: usize, entries: Vec<Entry>) {
+    /// Replaces the rows from `kept` on with `entries`, a history asked
+    /// for at `asked`.
+    fn fill(&mut self, kept: usize, entries: Vec<Entry>, asked: u64) {
         let mut old = std::mem::take(&mut self.rows);
         let replaced = old.split_off(kept);
         self.rows = old;
@@ -329,7 +351,9 @@ impl Timeline {
         let mut by_key: HashMap<String, Row> = HashMap::with_capacity(old.len());
         let loaded: std::collections::HashSet<&str> = entries.iter().map(Entry::key).collect();
         for row in old {
-            let unsaved = (self.busy && row.live) || row.unsaved;
+            // (A live row newer than the request may not be in a history
+            // read before it was stored.)
+            let unsaved = (row.live && (self.busy || row.stamp > asked)) || row.unsaved;
             if unsaved && !loaded.contains(row.entry.key()) {
                 in_flight.push(row);
             } else {
@@ -556,6 +580,9 @@ impl Timeline {
     }
 
     /// Rebuilds the items: rows, with runs of tool calls folded into groups.
+    ///
+    /// A folded group keeps the rows that [`Entry::stands_out`] under its
+    /// header.
     fn regroup(&mut self) {
         let mut items = Vec::with_capacity(self.rows.len());
         let mut at = 0;
@@ -579,6 +606,11 @@ impl Timeline {
             });
             if open {
                 items.extend(run.clone().map(Item::Row));
+            } else {
+                // Folded, it still shows what the person decided and what
+                // went wrong.
+                let kept = run.clone().filter(|at| self.rows[*at].entry.stands_out());
+                items.extend(kept.map(Item::Row));
             }
             at = run.end;
         }
@@ -644,7 +676,8 @@ impl Timeline {
     /// What the timeline shows, in order.
     #[must_use]
     pub fn items(&self) -> Vec<Shown<'_>> {
-        // The open group the rows that follow belong to, if any.
+        // The group the rows that follow belong to, if any: all of an open
+        // one's, and the ones a folded one keeps.
         let mut group: Option<Range<usize>> = None;
         self.items
             .iter()
@@ -670,11 +703,16 @@ impl Timeline {
                     open,
                     running,
                 } => {
-                    group = open.then(|| rows.clone());
+                    group = Some(rows.clone());
                     let names = self.rows[rows.clone()]
                         .iter()
                         .filter_map(|row| match &row.entry {
-                            Entry::Tool { name, status, .. } => Some((name.as_str(), *status)),
+                            Entry::Tool {
+                                name,
+                                status,
+                                failure,
+                                ..
+                            } => Some((name.as_str(), *status, *failure)),
                             _ => None,
                         });
                     Shown::Group {
@@ -739,7 +777,7 @@ pub struct RowView<'a> {
     /// Whether it can be undone, which the window offers under the pointer:
     /// a stored prompt, with no run going.
     pub undo: bool,
-    /// Whether it's inside an open group, and indented.
+    /// Whether it's under a group's header, and indented.
     pub nested: bool,
     /// Whether it's a prompt still on its way to the server.
     pub sending: bool,

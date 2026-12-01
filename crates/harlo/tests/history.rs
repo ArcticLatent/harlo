@@ -10,7 +10,9 @@ mod support;
 
 use harlo::app::Message;
 use harlo::timeline::{Event as TimelineEvent, Stretch, Timeline};
+use harlo_core::server::{ShellRun, ShellStatus};
 use harlo_core::timeline::Entry;
+use harlo_core::workspace::EventKind;
 use i_slint_backend_testing::AccessibleRole;
 use support::{Ui, demo, ui};
 
@@ -48,11 +50,52 @@ fn after(earlier: &str, entries: Vec<Entry>) -> Stretch {
         entries,
         earlier: Some(earlier.to_owned()),
         opened_by: None,
+        answered_by: None,
     }
 }
 
 fn keys(timeline: &Timeline) -> Vec<&str> {
     timeline.entries().map(Entry::key).collect()
+}
+
+/// The person's own command `id`, ended.
+fn ran(id: &str) -> EventKind {
+    EventKind::ShellEnded {
+        session_id: "ses".into(),
+        run: ShellRun {
+            shell_id: id.into(),
+            command: "git status --short".into(),
+            status: ShellStatus::Exited,
+            exit: Some(0),
+            output: " M src/app.js\n".into(),
+            truncated: false,
+        },
+    }
+}
+
+#[test]
+fn a_history_read_before_a_command_ended_keeps_the_commands_row() {
+    let mut timeline = Timeline::new("ses");
+    timeline.set_end(after("at-4", questions(4, 6)));
+    // The history is asked for again, as when the session is opened; the
+    // person's command ends before it arrives, and its message isn't in it.
+    let asked = timeline.mark();
+    let _ = timeline.apply(&ran("sh_1"), 1.0);
+    timeline.set_end_asked(after("at-4", questions(4, 6)), asked);
+    assert_eq!(keys(&timeline).last(), Some(&"sh_1"), "the command stays");
+    assert_eq!(timeline.len(), 5);
+
+    // A history asked for after it, which has it, puts it in its place.
+    let mut read = questions(4, 6);
+    let shown = timeline.entries().last().expect("the command").clone();
+    read.insert(2, shown);
+    timeline.set_end_asked(after("at-4", read), timeline.mark());
+    assert_eq!(keys(&timeline)[2], "sh_1");
+    assert_eq!(timeline.len(), 5);
+
+    // One asked for after it that doesn't have it: it was taken back.
+    timeline.set_end_asked(after("at-4", questions(4, 6)), timeline.mark());
+    assert!(!keys(&timeline).contains(&"sh_1"));
 }
 
 #[test]
@@ -83,6 +126,7 @@ fn a_prompt_answered_in_the_next_stretch_gets_its_agent() {
         entries: vec![answer(1)],
         earlier: Some("at-1".to_owned()),
         opened_by: Some("plan".to_owned()),
+        answered_by: None,
     });
     timeline.add_earlier("at-1", vec![prompt(0), answer(0), prompt(1)].into());
     let agents: Vec<Option<&str>> = timeline
@@ -166,6 +210,7 @@ fn going_back_to_the_start_asks_for_what_came_before_and_keeps_the_place() {
     let _ = app.update(Message::OpenSession(PI_UPDATE.into()));
     let _ = app.update(Message::Recent(
         PI_UPDATE.into(),
+        0,
         Ok(after("at-60", questions(60, 120))),
     ));
     let ui = ui(app);

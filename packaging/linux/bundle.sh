@@ -44,10 +44,11 @@ LIC=$APPDIR/usr/share/licenses/harlo
 install -Dm644 LICENSE "$LIC/LICENSE"
 install -Dm644 THIRD-PARTY-NOTICES.md "$LIC/THIRD-PARTY-NOTICES.md"
 install -Dm644 crates/harlo/ui/fonts/Fredoka-OFL.txt "$LIC/fredoka-OFL.txt"
-install -Dm644 crates/harlo/ui/fonts/MapleMono-OFL.txt "$LIC/maple-mono-OFL.txt"
-install -Dm644 crates/harlo/ui/fonts/FileIcons-LICENSE.txt "$LIC/file-icons-LICENSE.txt"
+install -Dm644 crates/harlo/ui/fonts/Inter-OFL.txt "$LIC/inter-OFL.txt"
+install -Dm644 crates/harlo/ui/fonts/JetBrainsMono-OFL.txt "$LIC/jetbrains-mono-OFL.txt"
+install -Dm644 crates/harlo/ui/file-icons/LICENSE "$LIC/file-icons-LICENSE"
 install -Dm644 crates/harlo/sounds/LICENSE.txt "$LIC/sounds-LICENSE.txt"
-install -Dm644 crates/harlo-core/themes/TINTED-LICENSE "$LIC/themes-LICENSE"
+install -Dm644 crates/harlo-core/themes/native/CREDITS "$LIC/themes-LICENSE"
 for f in crates/harlo/ui/images/providers/*-LICENSE; do
     name=$(basename "$f" -LICENSE | tr '[:upper:]' '[:lower:]')
     install -Dm644 "$f" "$LIC/provider-logos-$name-LICENSE"

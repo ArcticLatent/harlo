@@ -213,6 +213,24 @@ pub struct Decision {
     pub because: Option<(String, Rule)>,
 }
 
+impl Decision {
+    /// Why it was decided so, to end a sentence: the rule that decided and
+    /// its layer, or that no rule covers it.
+    #[must_use]
+    pub fn why(&self) -> String {
+        self.because.as_ref().map_or_else(
+            || "no rule covers it".to_owned(),
+            |(layer, rule)| {
+                format!(
+                    "the {layer} rule \"{} {}\" says {:?}",
+                    rule.action, rule.resource, rule.effect
+                )
+                .to_lowercase()
+            },
+        )
+    }
+}
+
 /// The rules every session's default agent starts from.
 ///
 /// Everything in the project runs, except reading secrets, shell

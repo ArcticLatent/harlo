@@ -76,7 +76,7 @@ fn a_subscription_shows_the_account_and_a_console_sign_in_doesnt_count() {
             },
         },
     )));
-    assert!(ui.shows("Signed in with console, not a subscription"));
+    assert!(ui.shows("Signed in with an Anthropic Console account, not a subscription"));
     ui.button("Sign in");
 }
 

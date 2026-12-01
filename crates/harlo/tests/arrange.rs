@@ -52,6 +52,9 @@ fn question_at(ui: &support::Ui) -> (f32, f32) {
 #[test]
 fn a_panel_slides_in_and_out() {
     let ui = ui(demo::app());
+    // Once the window has been up a moment, the rail beside the panel
+    // slides with it: the panel takes the room of the rail's names.
+    ui.wait(300);
     let (closed, _) = question_at(&ui);
 
     ui.press("Todos");
@@ -130,6 +133,30 @@ fn a_narrow_window_folds_the_panel_then_the_sidebar() {
     ui.resize(fit::WINDOW.0);
     assert!(ui.app().panel_shown(Panel::Changes));
     assert!(ui.app().shown().sidebar.is_some());
+}
+
+#[test]
+fn the_right_rail_names_its_panels_while_the_window_has_the_room() {
+    let ui = ui_at(demo::app(), fit::WINDOW);
+    assert!(ui.app().names_rail(), "a wide window with no panel open");
+    ui.wait(support::SLIDE_MS);
+    let wide = ui.button("Subagents").size().width;
+    assert!(wide > 100.0, "the name shows beside the icon: {wide}");
+
+    // A panel takes the room, and the rail is icons again.
+    ui.open("Files");
+    assert!(!ui.app().names_rail());
+    let narrow = ui.button("Subagents").size().width;
+    assert!(narrow < 40.0, "the icon alone: {narrow}");
+
+    // The column's width counts: one without a limit needs more room.
+    let shown = fit::Shown {
+        sidebar: Some(fit::SIDEBAR),
+        panel: None,
+    };
+    assert!(shown.names_rail(fit::WINDOW.0, Some(780.0)));
+    assert!(!shown.names_rail(1440.0, Some(780.0)));
+    assert!(!shown.names_rail(fit::WINDOW.0, None));
 }
 
 #[test]
@@ -265,4 +292,67 @@ fn the_center_has_a_tab_for_each_session() {
     ui.press(&format!("Close {}", FIRST.1));
     assert!(ui.tabs(FIRST.1).is_empty());
     assert_eq!(ui.app().active.as_deref(), Some(SECOND.0));
+}
+
+/// Where a tab is across the window: its left and right edges.
+fn span(tab: &i_slint_backend_testing::ElementHandle) -> (f32, f32) {
+    let at = tab.absolute_position();
+    (at.x, at.x + tab.size().width)
+}
+
+#[test]
+fn the_tab_strip_scrolls_and_keeps_the_shown_tab_in_sight() {
+    /// More sessions than a narrow center has room for tabs.
+    const OPENED: usize = 8;
+    /// The window's width for this test: room for about three tabs.
+    const NARROW: f32 = 1000.0;
+
+    let ui = ui(demo::app());
+    ui.resize(NARROW);
+    // (The demo's older sessions: each has a title of its own.)
+    let sessions: Vec<(String, String)> = (0..OPENED)
+        .map(|i| {
+            let id = format!("ses_demo_{:02}", 12 + i);
+            let title = ui.app().title(&id);
+            (id, title)
+        })
+        .collect();
+    for (id, _) in &sessions {
+        ui.send(Message::OpenSession(id.clone()));
+    }
+    ui.wait(50);
+
+    // The strip ends where the right rail begins. (A tab scrolled out of
+    // sight isn't found at all.)
+    let rail = ui.button("Context").absolute_position().x;
+    let shown = |title: &str| {
+        ui.tabs(title)
+            .first()
+            .map(span)
+            .is_some_and(|(left, right)| left >= 0.0 && right <= rail + 1.0)
+    };
+    let (first, last) = (&sessions[0].1, &sessions[OPENED - 1].1);
+    assert!(shown(last), "the session opened last is the one shown");
+    assert!(!shown(first), "the first tab is out of sight to the left");
+
+    // Showing another session brings its tab into sight.
+    ui.send(Message::OpenSession(sessions[0].0.clone()));
+    ui.wait(50);
+    assert!(shown(first), "the first tab is back in sight");
+    assert!(!shown(last), "and the last one makes way");
+
+    // The wheel moves the strip along, as far as its ends.
+    let before = span(&ui.tabs(first)[0]).0;
+    ui.wheel(first, -2);
+    assert!(!shown(first), "wheeling down moves the tabs to the left");
+    assert_eq!(
+        ui.app().active.as_deref(),
+        Some(sessions[0].0.as_str()),
+        "the session shown stays the same"
+    );
+    ui.wheel(&sessions[3].1, 20);
+    assert!(
+        (span(&ui.tabs(first)[0]).0 - before).abs() < 1.0,
+        "and wheeling up stops at the first tab"
+    );
 }

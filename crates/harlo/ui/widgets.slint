@@ -2,13 +2,14 @@
 // a breathing indicator, a fading error line and a one-line text field.
 
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Size, Fonts, Motion, Curves } from "theme.slint";
+import { Theme, Size, Space, Fonts, Motion, Curves } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Tips } from "data.slint";
+import { Tips, Keyboard, State } from "data.slint";
 
-/// A button's name, shown above or below it once the pointer rests on it,
-/// with the keys that do the same. Put it inside the button and pass the
-/// button's state; it takes no room.
+/// A button's name, shown above or below it once the pointer rests on it
+/// or the keyboard comes to it, with the keys that do the same. Put it
+/// inside the button and pass the button's state (`hovered` for either);
+/// it takes no room.
 export component HoverTip {
     in property <string> text;
     in property <string> keys;
@@ -42,9 +43,18 @@ export component HoverTip {
             }
         }
     }
+    // The menu a button opens matters more than its name, which the
+    // keyboard on the button would keep showing over it.
+    property <int> picker: State.picker;
+    changed picker => {
+        if State.picker >= 0 && Tips.text == root.text {
+            Tips.text = "";
+        }
+    }
     Timer {
         interval: Motion.tip-delay;
-        running: root.hovered && !root.quiet && root.text != "" && Tips.text != root.text;
+        running: root.hovered && !root.quiet && root.text != "" && Tips.text != root.text
+            && State.picker < 0;
         triggered => {
             Tips.keys = root.keys;
             Tips.leftward = false;
@@ -103,17 +113,353 @@ export component ProjectMark inherits Rectangle {
     }
 }
 
-/// A file-type icon from the bundled font.
-export component FileIcon inherits Text {
-    font-family: Fonts.file-icons;
-    font-size: 14px;
-    horizontal-alignment: center;
-    vertical-alignment: center;
+/// A file's or a folder's icon by its type: a drawing in its own colours,
+/// which Rust hands over in the flavour that suits the theme. It stands
+/// centred in whatever height its row gives it.
+export component FileIcon inherits Rectangle {
+    in property <image> icon;
+    /// The drawings are made for 16px, where their one-pixel lines are sharp.
+    in property <length> size: 16px;
+
+    width: root.size;
+    Image {
+        // On whole pixels, so the lines stay sharp.
+        y: Math.round((parent.height - self.height) / 2px) * 1px;
+        width: root.size;
+        height: root.size;
+        source: root.icon;
+        image-fit: contain;
+        accessible-role: none;
+    }
+}
+
+/// Draws a name on one line over the text that holds its room, such as a
+/// session's in the sidebar or on a tab. One too long for its room is cut in
+/// its middle, so its last words still show: names that begin alike are told
+/// apart by how they end.
+///
+/// It goes inside a clear `Text` with the same name, size and weight. That
+/// text is what a row or a tab sizes, and what a screen reader reads; a
+/// component around it would be sized for the name it first had.
+export component NameInk inherits Rectangle {
+    in property <string> text;
+    /// The name without its last words, and those words; both empty for a
+    /// name too short to cut.
+    in property <string> head;
+    in property <string> tail;
+    in property <int> weight: 400;
+    in property <brush> ink;
+
+    // Made again for each name and size: in the window, a text asked for its
+    // natural width keeps answering for the name it first had (Slint 1.19.1).
+    for name in [{ text: root.text, size: Size.label }]: Rectangle {
+        property <bool> cut: root.tail != "" && whole.preferred-width > self.width;
+
+        whole := Text {
+            width: parent.width;
+            height: parent.height;
+            text: name.text;
+            overflow: elide;
+            vertical-alignment: center;
+            font-size: name.size;
+            font-weight: root.weight;
+            // Drawn clear while the name is cut: it still measures the name.
+            color: parent.cut ? transparent : root.ink;
+            accessible-role: none;
+        }
+        if self.cut: Rectangle {
+            Text {
+                x: 0;
+                // The room before the last words, less a space: a name a space
+                // too long keeps its words apart, and a longer one ends in "…".
+                width: max(0px, min(end.x - 3px, self.preferred-width));
+                height: parent.height;
+                text: root.head;
+                overflow: elide;
+                vertical-alignment: center;
+                font-size: name.size;
+                font-weight: root.weight;
+                color: root.ink;
+                accessible-role: none;
+            }
+            // The last words, at the row's end.
+            end := Text {
+                x: max(0px, parent.width - self.preferred-width);
+                height: parent.height;
+                text: root.tail;
+                vertical-alignment: center;
+                font-size: name.size;
+                font-weight: root.weight;
+                color: root.ink;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+/// The outline round what has the keyboard. It is drawn inside its parent's
+/// edge, so a clipped list doesn't cut it, and over the parent's content.
+export component FocusRing inherits Rectangle {
+    border-width: Size.focus-ring;
+    border-color: Theme.border-interactive-focus;
     accessible-role: none;
+}
+
+/// Answers the window that what has the keyboard is still there. It
+/// goes inside whatever takes the keyboard and can go away, shown only
+/// while it has it: `if scope.has-focus: Pulse { }`. Losing the keyboard
+/// in the usual way sets `Keyboard.held` false.
+export component Pulse {
+    /// Whether what it is in stays as long as the window does, a terminal
+    /// for one: the window then asks only after something lost the
+    /// keyboard, not all the while.
+    in property <bool> lasting;
+    property <int> ping: Keyboard.ping;
+    width: 0;
+    height: 0;
+    changed ping => { Keyboard.pong = self.ping; }
+    init => {
+        Keyboard.pong = Keyboard.ping;
+        if !self.lasting {
+            Keyboard.held = true;
+        }
+    }
+}
+
+/// Keeps the keyboard inside a card over the window while it is open.
+/// The card itself has the keyboard first, outlined; Tab goes to its first
+/// control, and from its last comes round to the card again, as Shift+Tab
+/// does the other way.
+export component FocusTrap inherits Rectangle {
+    /// The card's name for screen readers, and its corners' radius.
+    in property <string> label;
+    in property <length> radius;
+    property <int> enter: Keyboard.enter;
+
+    /// Gives the card the keyboard.
+    public function take() {
+        front.focus();
+    }
+
+    // Something inside went away with the keyboard on it.
+    changed enter => {
+        if Keyboard.region == Regions.overlay {
+            front.focus();
+        }
+    }
+
+    FocusScope {
+        width: 0;
+        height: 0;
+        focus-on-click: false;
+        focus-gained => { tail.focus(); }
+    }
+    front := FocusScope {
+        width: 0;
+        height: 0;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        accessible-role: AccessibleRole.groupbox;
+        accessible-label: root.label;
+    }
+    if front.has-focus || tail.has-focus: Pulse {
+        lasting: true;
+    }
+
+    @children
+
+    tail := FocusScope {
+        width: 0;
+        height: 0;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+    }
+    FocusScope {
+        width: 0;
+        height: 0;
+        focus-on-click: false;
+        focus-gained => { front.focus(); }
+    }
+    if front.has-focus || tail.has-focus: FocusRing {
+        border-radius: root.radius;
+    }
+}
+
+/// A list that is one Tab stop. With the keyboard on it Up and Down move
+/// along its rows, Page Up and Page Down by a screenful, Home and End to
+/// its ends, and Enter or Space presses the row the keyboard is on.
+///
+/// The rows take no Tab stop of their own: the one at `at` draws the
+/// outline while the list has the keyboard. The list holds the rows as
+/// its children, and scrolls the row into view when `moved` says so.
+export component ListKeys inherits FocusScope {
+    in property <int> count;
+    /// The row the keyboard starts on when it comes to the list; below 0,
+    /// the row it was on before.
+    in property <int> start: -1;
+    /// How many rows Page Up and Page Down move by.
+    in property <int> page: 10;
+    /// The part of the window that F6 enters at this list, if one.
+    in property <int> region: -1;
+    /// The row the keyboard is on, kept inside the rows there are.
+    out property <int> at: clamp(self.cursor, 0, max(0, self.count - 1));
+    property <int> cursor;
+    property <int> enter: Keyboard.enter;
+    /// The keyboard came to row `at`: the list brings it into view.
+    callback moved(at: int);
+    /// Enter was pressed on row `at`, or Space (`space`).
+    callback pressed(at: int, space: bool);
+    /// Left (`by` -1) or Right (1) was pressed on row `at`; true when the
+    /// row had a use for it.
+    callback side(at: int, by: int) -> bool;
+
+    function move(to: int) {
+        self.cursor = clamp(to, 0, max(0, self.count - 1));
+        self.moved(self.cursor);
+    }
+
+    focus-on-click: false;
+    accessible-role: AccessibleRole.list;
+    changed enter => {
+        if self.region >= 0 && Keyboard.region == self.region {
+            self.focus();
+        }
+    }
+    focus-gained(reason) => {
+        // Back from another window, it is where it was.
+        if reason != FocusReason.window-activation {
+            self.move(self.start >= 0 ? self.start : self.cursor);
+        }
+    }
+    focus-lost(reason) => {
+        Keyboard.on = "";
+        Keyboard.held = false;
+        if reason != FocusReason.window-activation {
+            Keyboard.lost += 1;
+        }
+    }
+    key-pressed(event) => {
+        if event.modifiers.control || event.modifiers.alt || event.modifiers.meta || self.count == 0 {
+            return reject;
+        }
+        if event.text == Key.UpArrow {
+            self.move(self.at - 1);
+            return accept;
+        }
+        if event.text == Key.DownArrow {
+            self.move(self.at + 1);
+            return accept;
+        }
+        if event.text == Key.PageUp {
+            self.move(self.at - self.page);
+            return accept;
+        }
+        if event.text == Key.PageDown {
+            self.move(self.at + self.page);
+            return accept;
+        }
+        if event.text == Key.Home {
+            self.move(0);
+            return accept;
+        }
+        if event.text == Key.End {
+            self.move(self.count - 1);
+            return accept;
+        }
+        if event.text == Key.Return || event.text == " " {
+            self.pressed(self.at, event.text == " ");
+            return accept;
+        }
+        if event.text == Key.LeftArrow {
+            return self.side(self.at, -1) ? accept : reject;
+        }
+        if event.text == Key.RightArrow {
+            return self.side(self.at, 1) ? accept : reject;
+        }
+        reject
+    }
+
+    @children
+
+    if self.has-focus: Pulse { }
+}
+
+/// A part of the window that F6 moves the keyboard between: the rails,
+/// the sidebar, the tabs, the conversation, the composer and its buttons,
+/// the panel and the terminals, numbered in that order (`Regions`). One
+/// numbered below 0 is no part of its own. Tab doesn't leave
+/// the composer, the editor or a terminal, which use it themselves; F6
+/// does, and Shift+F6 goes back.
+///
+/// It sees F6 pressed on anything inside it and says so; when the keyboard
+/// comes to it, `entered` gives it to what the region starts on.
+export component Region inherits FocusScope {
+    in property <int> number;
+    /// Whether plain F6 is left to what is inside, as in a terminal, whose
+    /// programs use it; Ctrl+F6 then moves on.
+    in property <bool> keeps-f6;
+    /// Whether Tab stops on the region itself, which then takes keys of
+    /// its own (`key-pressed`): a conversation scrolls with them.
+    in property <bool> tab-stop;
+    property <int> enter: Keyboard.enter;
+    callback entered();
+
+    focus-on-click: false;
+    focus-on-tab-navigation: root.tab-stop;
+    focus-lost(reason) => {
+        Keyboard.held = false;
+        if reason != FocusReason.window-activation {
+            Keyboard.lost += 1;
+        }
+    }
+    changed enter => {
+        if Keyboard.region == root.number {
+            root.entered();
+        }
+    }
+    if root.tab-stop && self.has-focus: Pulse { }
+    capture-key-pressed(event) => {
+        if root.number >= 0 {
+            Keyboard.last = root.number;
+        }
+        if root.number < 0 || event.text != Key.F6 || event.modifiers.alt || event.modifiers.meta
+                || State.sheet > 0 || State.picker >= 0
+                || (root.keeps-f6 && !event.modifiers.control) {
+            return reject;
+        }
+        Keyboard.from = root.number;
+        Keyboard.back = event.modifiers.shift;
+        Keyboard.leave += 1;
+        accept
+    }
+}
+
+/// The parts of the window, as `Region` numbers them.
+export global Regions {
+    out property <int> rail: 0;
+    out property <int> sidebar: 1;
+    out property <int> tabs: 2;
+    out property <int> content: 3;
+    out property <int> composer: 4;
+    /// The buttons under the composer's text, which Tab doesn't reach from
+    /// the text.
+    out property <int> controls: 5;
+    out property <int> panel: 6;
+    out property <int> panels: 7;
+    out property <int> terminal: 8;
+    out property <int> count: 9;
+    /// No part of the window but a card over it, which keeps the keyboard
+    /// (`FocusTrap`).
+    out property <int> overlay: 100;
 }
 
 /// A surface that reacts to the pointer and can be pressed; its children
 /// draw on top. `rest` and `hover` are its fills; `selected` holds it lit.
+///
+/// Tab stops on it, where it shows an outline, and Enter or Space presses
+/// it. A row of a list, a tree or a strip of tabs is not a stop of its own
+/// (`tab-stop: false` on all but the group's current row): the arrow keys
+/// move within the group, which the row asks for with `step`.
 export component Press inherits Rectangle {
     in property <string> label;
     /// More about it, for screen readers: what it shows beside its label.
@@ -128,9 +474,38 @@ export component Press inherits Rectangle {
     in property <bool> outlined;
     out property <bool> hovered: touch.has-hover;
     out property <bool> pressed: touch.pressed;
+    /// Whether Tab stops here.
+    in property <bool> tab-stop: true;
+    /// In a group: counts up when the group moves the keyboard to its
+    /// current row, which is the one Tab stops on, and takes it.
+    in property <int> grab;
+    /// Shows the outline though the keyboard is its list's, not its own:
+    /// the current row of a list that scrolls its rows away.
+    in property <bool> ringed;
+    /// How far outside the button the outline is drawn, for one whose
+    /// content reaches its edge.
+    in property <length> ring-gap;
+    /// Whether it has the keyboard.
+    out property <bool> focused: scope.has-focus;
     callback clicked();
     /// Pressed with the right button, for a second action.
     callback right-clicked();
+    /// An arrow key was pressed on it: across (`dx`) or down (`dy`) by one.
+    /// Its group moves the keyboard and says so; alone, nothing takes it.
+    callback step(dx: int, dy: int) -> bool;
+    /// Home (`false`) or End (`true`) was pressed on it.
+    callback edge(last: bool) -> bool;
+
+    /// Gives it the keyboard.
+    public function take-focus() {
+        scope.focus();
+    }
+
+    changed grab => {
+        if root.tab-stop {
+            scope.focus();
+        }
+    }
 
     border-radius: Size.radius;
     background: root.selected || (touch.pressed && root.enabled) ? root.lit
@@ -147,6 +522,61 @@ export component Press inherits Rectangle {
         }
     }
 
+    // Under the pointer's area, so a click presses and never moves the
+    // keyboard: what is being typed into keeps it.
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.tab-stop;
+        focus-gained => {
+            Keyboard.on = root.label;
+            // In a list that scrolls, what has the keyboard is in sight.
+            root.ensure-visible(ScrollBehavior.instant);
+        }
+        focus-lost(reason) => {
+            if Keyboard.on == root.label {
+                Keyboard.on = "";
+            }
+            Keyboard.held = false;
+            if reason != FocusReason.window-activation {
+                Keyboard.lost += 1;
+            }
+        }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                return reject;
+            }
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            // The Menu key does what the other mouse button does.
+            if event.text == Key.Menu {
+                root.right-clicked();
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                return root.step(0, -1) ? accept : reject;
+            }
+            if event.text == Key.DownArrow {
+                return root.step(0, 1) ? accept : reject;
+            }
+            if event.text == Key.LeftArrow {
+                return root.step(-1, 0) ? accept : reject;
+            }
+            if event.text == Key.RightArrow {
+                return root.step(1, 0) ? accept : reject;
+            }
+            if event.text == Key.Home {
+                return root.edge(false) ? accept : reject;
+            }
+            if event.text == Key.End {
+                return root.edge(true) ? accept : reject;
+            }
+            reject
+        }
+    }
+
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
@@ -159,6 +589,15 @@ export component Press inherits Rectangle {
     }
 
     @children
+
+    if scope.has-focus || root.ringed: FocusRing {
+        x: -root.ring-gap;
+        y: -root.ring-gap;
+        width: parent.width + 2 * root.ring-gap;
+        height: parent.height + 2 * root.ring-gap;
+        border-radius: root.border-radius + root.ring-gap;
+    }
+    if scope.has-focus: Pulse { }
 }
 
 /// The model makers' logos, in `harlo_core::makers::LOGOS`' order; each
@@ -264,7 +703,7 @@ export component IconButton inherits Press {
     HoverTip {
         text: root.tip;
         keys: root.keys;
-        hovered: root.hovered;
+        hovered: root.hovered || root.focused;
         pressed: root.pressed;
         button-x: root.absolute-position.x;
         button-y: root.absolute-position.y;
@@ -314,7 +753,7 @@ export component QuietBar inherits Rectangle {
         border-radius: self.width / 2;
         background: Theme.icon-quiet;
         opacity: root.active ? 0.9 : 0.5;
-        animate width, opacity { duration: 120ms; easing: ease-out; }
+        animate width, opacity { duration: Motion.quick; easing: ease-out; }
     }
 
     touch := TouchArea {
@@ -458,7 +897,7 @@ export component Field inherits Rectangle {
     in property <string> label;
     in property <string> glyph;
     in property <brush> fill: Theme.field-fill;
-    in property <brush> idle-edge: Theme.control-edge;
+    in property <brush> idle-edge: Theme.input-edge;
     in property <length> text-size: Size.text;
     /// Hides what's typed, as for a token.
     in property <bool> secret;
@@ -534,13 +973,48 @@ export component Switch inherits Rectangle {
     width: 34px;
     height: 20px;
     border-radius: self.height / 2;
-    background: root.on ? Theme.surface-interactive-base : Theme.control-edge-hover;
+    background: root.on ? Theme.surface-interactive-base : Theme.switch-off;
     animate background { duration: Motion.appear; easing: Curves.settle; }
     accessible-role: checkbox;
     accessible-checkable: true;
     accessible-checked: root.on;
     accessible-label: root.label;
     accessible-action-default => { root.toggled(); }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-gained => {
+            Keyboard.on = root.label;
+            root.ensure-visible(ScrollBehavior.instant);
+        }
+        focus-lost(reason) => {
+            if Keyboard.on == root.label {
+                Keyboard.on = "";
+            }
+            Keyboard.held = false;
+            if reason != FocusReason.window-activation {
+                Keyboard.lost += 1;
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ")
+                    && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                root.toggled();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    // Round the switch with a gap, so it shows beside either state's fill.
+    if scope.has-focus: FocusRing {
+        x: -Space.xs;
+        y: -Space.xs;
+        width: parent.width + 2 * Space.xs;
+        height: parent.height + 2 * Space.xs;
+        border-radius: self.height / 2;
+    }
+    if scope.has-focus: Pulse { }
 
     Rectangle {
         width: parent.height - 4px;

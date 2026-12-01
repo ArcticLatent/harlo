@@ -1,0 +1,109 @@
+These themes are written for Harlo. Each takes the colours of its own
+project's palette as a reference; no theme file of those projects is copied.
+The palettes are under the MIT License, which follows their notices, except
+where a line says otherwise.
+
+
+Ayu Dark, Ayu Mirage, Ayu Light: https://github.com/ayu-theme/ayu-colors
+
+Copyright (c) Konstantin Pschera (kons.ch)
+
+
+Catppuccin Mocha, Catppuccin Macchiato, Catppuccin Frappé, Catppuccin Latte: https://github.com/catppuccin/catppuccin
+
+Copyright (c) 2021 Catppuccin
+
+
+Dracula: https://github.com/dracula/dracula-theme
+
+Copyright (c) 2023 Dracula Theme
+
+
+Everforest Dark, Everforest Light: https://github.com/sainnhe/everforest
+
+Copyright (c) 2019 sainnhe
+
+
+Flexoki Dark, Flexoki Light: https://github.com/kepano/flexoki
+
+Copyright (c) 2023 Steph Ango
+
+
+GitHub Dark, GitHub Dark Dimmed, GitHub Light: https://github.com/primer/primitives
+
+Copyright (c) 2018 GitHub Inc.
+
+
+Gruvbox Dark, Gruvbox Light: https://github.com/morhetz/gruvbox, by morhetz,
+which gives its licence as MIT/X11
+
+
+Kanagawa, Kanagawa Dragon: https://github.com/rebelot/kanagawa.nvim
+
+Copyright (c) 2021 Tommaso Laurenzi
+
+
+Material, Material Palenight, Material Lighter: the Material colours as https://github.com/kaicataldo/material.vim gives them
+
+Copyright (c) 2017 Kai Cataldo
+
+
+Monokai: Wimer Hazenberg's Monokai (https://monokai.nl), its colours as https://github.com/tinted-theming/schemes and https://github.com/microsoft/vscode give them
+
+Copyright (c) 2022 Tinted Theming (https://github.com/tinted-theming)
+Copyright (c) 2015 - present Microsoft Corporation
+
+
+Nightfox, Dayfox: https://github.com/EdenEast/nightfox.nvim
+
+Copyright (c) 2021 James Simpson
+
+
+Nord, Nord Light: https://github.com/nordtheme/nord
+
+Copyright (c) 2016-present Sven Greb
+
+
+One Dark, One Light: https://github.com/atom/atom, packages/one-dark-syntax and packages/one-light-syntax
+
+Copyright (c) 2011-2022 GitHub Inc.
+
+
+Rosé Pine, Rosé Pine Moon, Rosé Pine Dawn: https://github.com/rose-pine/rose-pine-theme
+
+Copyright (c) 2023 Rosé Pine
+
+
+Solarized Dark, Solarized Light: https://github.com/altercation/solarized
+
+Copyright (c) 2011 Ethan Schoonover
+
+
+Tokyo Night, Tokyo Night Storm, Tokyo Night Moon, Tokyo Night Light: https://github.com/tokyo-night/tokyo-night-vscode-theme
+
+Copyright (c) 2018-present Enkia
+
+Tokyo Night Moon's colours, and the darker surfaces of the three dark ones,
+are as https://github.com/folke/tokyonight.nvim gives them, under the Apache
+License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

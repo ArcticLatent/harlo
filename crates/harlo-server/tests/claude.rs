@@ -2,7 +2,10 @@
 //! offered; a session on one runs its turn through Claude Code, whose
 //! request to run a command waits for the person, and the next turn
 //! continues Claude Code's session. A question Claude Code asks is a card
-//! the person answers.
+//! the person answers. What steers its turn reaches it as it works, a
+//! message that waited is the next turn's, and what it wrote is undone
+//! with its prompt. It's offered Harlo's own tools where it has none of its
+//! own for the same thing, and a call of one runs as Harlo's.
 //!
 //! The stand-in sits in the scratch folder and is named by
 //! `HARLO_CLAUDE_PATH`; the real Claude Code is never run.
@@ -14,7 +17,7 @@ mod support;
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
-use harlo_client::{Delivery, Message, ModelRef, PermissionReply, Prompt};
+use harlo_client::{Delivery, Failure, Message, ModelRef, Part, PermissionReply, Prompt, ToolCall};
 use support::Sandbox;
 
 /// A stand-in Claude Code: it lists Opus and Sonnet, and for a message
@@ -25,6 +28,12 @@ here = os.path.dirname(os.path.abspath(__file__))
 open(os.path.join(here, "args.log"), "a").write(json.dumps(sys.argv[1:]) + "\n")
 def say(v):
     print(json.dumps(v), flush=True)
+if "--permission-prompt-tool" not in sys.argv and "--no-session-persistence" in sys.argv:
+    # Asked for one answer and nothing kept: a summary of its own session, or a session's name.
+    sys.stdin.read()
+    answer = "Goal: greet the stand-in" if "--resume" in sys.argv else "Greeting The Stand-In"
+    say({"type": "result", "subtype": "success", "is_error": False, "result": answer})
+    sys.exit(0)
 efforts = ["low", "medium", "high"]
 for line in sys.stdin:
     msg = json.loads(line)
@@ -77,6 +86,23 @@ async fn allow_until(sandbox: &Sandbox, id: &str, wanted: &str) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("never said {wanted:?}: {}", said(sandbox, id).await);
+}
+
+/// The tool calls of session `id` so far.
+async fn calls(sandbox: &Sandbox, id: &str) -> Vec<ToolCall> {
+    let messages = sandbox.client().messages(id).await.expect("messages");
+    messages
+        .into_iter()
+        .filter_map(|m| match m {
+            Message::Assistant { parts, .. } => Some(parts),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|part| match part {
+            Part::Tool(call) => Some(call),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The assistant text of session `id` so far.
@@ -174,11 +200,140 @@ async fn claude_code_runs_a_turn_that_asks_first_and_resumes() {
         .expect("prompt");
     allow_until(&sandbox, &session.id, "You said: again").await;
     let log = args();
-    let turns: Vec<&str> = log.lines().filter(|l| l.contains("--model")).collect();
+    let turns: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("--permission-prompt-tool"))
+        .collect();
     assert_eq!(turns.len(), 2, "{log}");
+    // The session is named by Claude Code, on its quickest model.
+    let named = client.session(&session.id).await.expect("session");
+    assert_eq!(
+        named.title.as_deref(),
+        Some("Greeting The Stand-In"),
+        "{log}"
+    );
     assert!(turns[0].contains(r#""--effort", "high""#), "{log}");
     assert!(!turns[0].contains("--resume"));
     assert!(turns[1].contains(r#""--resume", "cc-1""#), "{log}");
+    summarized(&sandbox, &session.id, &args).await;
+}
+
+/// Claude Code says only that a call failed. The session still records
+/// that the person declined it, and what they said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_the_person_declined_is_recorded_as_declined() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let claude = scratch.path().join("claude");
+    std::fs::write(&claude, STAND_IN).expect("stand-in");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let path = claude.to_str().expect("utf-8");
+    let sandbox = Sandbox::start_with_env(&[("HARLO_CLAUDE_PATH", path)]).await;
+    let client = sandbox.client();
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    client
+        .connect_external("claude-agent", "claude-login")
+        .await
+        .expect("connected");
+    let mut offered = false;
+    for _ in 0..200 {
+        let models = client.models(&folder).await.expect("models");
+        offered = models.iter().any(|m| m.provider_id == "claude-agent");
+        if offered {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(offered, "Claude Code's models are offered");
+    let session = client.create_session(&folder).await.expect("session");
+    let model = ModelRef {
+        provider_id: "claude-agent".into(),
+        id: "opus".into(),
+        variant: None,
+    };
+    client.set_model(&session.id, &model).await.expect("model");
+    client
+        .prompt(&session.id, &Prompt::new("hello", Delivery::Queue))
+        .await
+        .expect("prompt");
+
+    let mut asked = None;
+    for _ in 0..200 {
+        asked = client
+            .permissions(&session.id)
+            .await
+            .expect("permissions")
+            .into_iter()
+            .next();
+        if asked.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let asked = asked.expect("it asks");
+    client
+        .reply_permission(
+            &session.id,
+            &asked.id,
+            PermissionReply::Reject,
+            Some("Not in this folder"),
+        )
+        .await
+        .expect("declined");
+    for _ in 0..200 {
+        if said(&sandbox, &session.id)
+            .await
+            .contains("You said: hello")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let calls = calls(&sandbox, &session.id).await;
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].failure, Some(Failure::Declined), "{calls:?}");
+    let why = calls[0].error.as_deref().unwrap_or_default();
+    assert!(why.ends_with("said: Not in this folder"), "{why}");
+}
+
+/// Summarizes session `id`, which has run two turns on the stand-in, and
+/// checks its next turn: `args` reads the stand-in's logged arguments.
+async fn summarized(sandbox: &Sandbox, id: &str, args: &dyn Fn() -> String) {
+    let client = sandbox.client();
+    // Summarized, the conversation is Claude Code's own session, which it
+    // summarizes itself; its next turn begins a new one from the summary.
+    client.compact(id).await.expect("compact");
+    let mut all = String::new();
+    for _ in 0..200 {
+        all = said(sandbox, id).await;
+        if all.contains("greet the stand-in") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(all.contains("greet the stand-in"), "the summary: {all}");
+    client
+        .prompt(id, &Prompt::new("carry on", Delivery::Queue))
+        .await
+        .expect("prompt");
+    allow_until(sandbox, id, "Now: carry on").await;
+    let all = said(sandbox, id).await;
+    assert!(
+        all.contains("You said: The conversation so far")
+            && all.contains("Summary of the conversation before this: Goal"),
+        "{all}"
+    );
+    let log = args();
+    let turns: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("--permission-prompt-tool"))
+        .collect();
+    assert_eq!(turns.len(), 3, "{log}");
+    assert!(!turns[2].contains("--resume"), "a new session: {log}");
+    let summary = log
+        .lines()
+        .find(|l| l.contains("--no-session-persistence") && l.contains("--resume"))
+        .expect("a summary run");
+    assert!(summary.contains(r#""--resume", "cc-1""#), "{summary}");
 }
 
 /// A stand-in Claude Code that asks which colour, as the real one asks
@@ -219,6 +374,197 @@ for line in sys.stdin:
          "result": "done"})
     break
 "#;
+
+/// A stand-in Claude Code that repeats what it takes in, as the real one
+/// does: for a message beginning `first` it starts work, waits for one
+/// more message and takes that into the same turn; any other it answers.
+const LISTENING: &str = r#"#!/usr/bin/env python3
+import json, sys
+def say(v):
+    print(json.dumps(v), flush=True)
+def heard(text):
+    say({"type": "user", "isReplay": True,
+         "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+def models(msg):
+    say({"type": "control_response", "response": {"subtype": "success",
+         "request_id": msg["request_id"], "response": {"models": [
+             {"value": "opus", "displayName": "Opus", "supportedEffortLevels": []}]}}})
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "control_request":
+        models(msg)
+        continue
+    if msg.get("type") != "user":
+        continue
+    text = msg["message"]["content"][0]["text"]
+    say({"type": "system", "subtype": "init", "session_id": "cc-1"})
+    heard(text)
+    if text.startswith("first"):
+        say({"type": "assistant", "message": {"id": "m1", "content": [
+            {"type": "text", "text": "Working on: " + text}]}})
+        more = json.loads(sys.stdin.readline())["message"]["content"][0]["text"]
+        heard(more)
+        say({"type": "assistant", "message": {"id": "m2", "content": [
+            {"type": "text", "text": "Heard: " + more}]}})
+    else:
+        say({"type": "assistant", "message": {"id": "m3", "content": [
+            {"type": "text", "text": "Got: [" + text + "]"}]}})
+    say({"type": "result", "subtype": "success", "is_error": False, "session_id": "cc-1",
+         "result": "done"})
+    break
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_code_hears_what_steers_its_turn_and_what_waited_in_the_queue() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let claude = scratch.path().join("claude");
+    std::fs::write(&claude, LISTENING).expect("stand-in");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let path = claude.to_str().expect("utf-8");
+    let sandbox = Sandbox::start_with_env(&[("HARLO_CLAUDE_PATH", path)]).await;
+    let client = sandbox.client();
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    client
+        .connect_external("claude-agent", "claude-login")
+        .await
+        .expect("connected");
+    // (Its models are asked for once it's connected.)
+    for _ in 0..200 {
+        let models = client.models(&folder).await.expect("models");
+        if models.iter().any(|m| m.provider_id == "claude-agent") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let session = client.create_session(&folder).await.expect("session");
+    let model = ModelRef {
+        provider_id: "claude-agent".into(),
+        id: "opus".into(),
+        variant: None,
+    };
+    client.set_model(&session.id, &model).await.expect("model");
+    let send = |text: &'static str, delivery| {
+        let (client, id) = (sandbox.client(), session.id.clone());
+        async move {
+            client
+                .prompt(&id, &Prompt::new(text, delivery))
+                .await
+                .expect("prompt");
+        }
+    };
+
+    send("first thing", Delivery::Queue).await;
+    // (Its run has begun once the message is in the conversation.)
+    allow_until(&sandbox, &session.id, "first thing").await;
+    // While it works: one message to wait for the run's end, then one to
+    // steer the run.
+    send("third thing", Delivery::Queue).await;
+    send("second thing", Delivery::Steer).await;
+
+    // The steering message reaches the turn that's running.
+    allow_until(&sandbox, &session.id, "Heard: second thing").await;
+    // The one that waited is the next turn's message: all of it, and
+    // nothing else, though it was written before the first turn's answers.
+    allow_until(&sandbox, &session.id, "Got: [third thing]").await;
+}
+
+/// A stand-in Claude Code that writes `notes.md` in its folder once it's
+/// let, asking first as the real one does.
+const WRITING: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+def say(v):
+    print(json.dumps(v), flush=True)
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "control_request":
+        say({"type": "control_response", "response": {"subtype": "success",
+             "request_id": msg["request_id"], "response": {"models": [
+                 {"value": "opus", "displayName": "Opus", "supportedEffortLevels": []}]}}})
+        continue
+    if msg.get("type") != "user":
+        continue
+    target = os.path.join(os.getcwd(), "notes.md")
+    write = {"file_path": target, "content": "made by the turn\n"}
+    say({"type": "system", "subtype": "init", "session_id": "cc-1"})
+    say({"type": "assistant", "message": {"id": "m1", "content": [
+        {"type": "tool_use", "id": "t1", "name": "Write", "input": write}]}})
+    say({"type": "control_request", "request_id": "r1", "request": {
+        "subtype": "can_use_tool", "tool_name": "Write", "input": write, "tool_use_id": "t1"}})
+    answer = json.loads(sys.stdin.readline())["response"]["response"]
+    if answer["behavior"] == "allow":
+        open(target, "w").write(write["content"])
+    say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1",
+        "content": "written", "is_error": False}]}})
+    say({"type": "assistant", "message": {"id": "m2", "content": [
+        {"type": "text", "text": "Wrote the notes."}]}})
+    say({"type": "result", "subtype": "success", "is_error": False, "session_id": "cc-1",
+         "result": "done"})
+    break
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_claude_code_wrote_is_undone_with_its_prompt() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let claude = scratch.path().join("claude");
+    std::fs::write(&claude, WRITING).expect("stand-in");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let path = claude.to_str().expect("utf-8");
+    let sandbox = Sandbox::start_with_env(&[("HARLO_CLAUDE_PATH", path)]).await;
+    let client = sandbox.client();
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    client
+        .connect_external("claude-agent", "claude-login")
+        .await
+        .expect("connected");
+    for _ in 0..200 {
+        let models = client.models(&folder).await.expect("models");
+        if models.iter().any(|m| m.provider_id == "claude-agent") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let session = client.create_session(&folder).await.expect("session");
+    let model = ModelRef {
+        provider_id: "claude-agent".into(),
+        id: "opus".into(),
+        variant: None,
+    };
+    client.set_model(&session.id, &model).await.expect("model");
+    client
+        .prompt(
+            &session.id,
+            &Prompt::new("write the notes", Delivery::Queue),
+        )
+        .await
+        .expect("prompt");
+    allow_until(&sandbox, &session.id, "Wrote the notes.").await;
+    let notes = sandbox.project().join("notes.md");
+    assert!(notes.exists(), "the turn wrote it");
+
+    let messages = client.messages(&session.id).await.expect("messages");
+    let prompt = messages
+        .iter()
+        .find_map(|m| match m {
+            Message::User { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .expect("the prompt");
+    // (An undo waits for the run to be over.)
+    let mut staged = None;
+    for _ in 0..200 {
+        if let Ok(revert) = client.stage_revert(&session.id, &prompt, true).await {
+            staged = Some(revert);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(staged.is_some(), "the undo is staged");
+    assert!(!notes.exists(), "the file the turn made is gone again");
+
+    // Cancelled, it's back.
+    client.cancel_revert(&session.id).await.expect("cancelled");
+    assert!(notes.exists(), "the file is back");
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn claude_codes_question_waits_for_the_person_and_gets_their_answer() {
@@ -305,6 +651,11 @@ async fn claude_codes_question_waits_for_the_person_and_gets_their_answer() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(all.contains("Chosen: Blue, questions kept"), "{all}");
+    // What the person chose stays with the call, for the transcript.
+    let calls = calls(&sandbox, &session.id).await;
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].answers, ["Blue"], "{calls:?}");
+    assert_eq!(calls[0].failure, None, "{calls:?}");
 }
 
 /// A stand-in Claude Code for web searches: it connects, and for a search
@@ -410,10 +761,196 @@ async fn claude_agent_searches_the_web_when_chosen() {
     let log = std::fs::read_to_string(scratch.path().join("args.log")).expect("args");
     let search = log
         .lines()
-        .find(|l| l.contains("--tools"))
+        .find(|l| l.contains(r#""WebSearch""#))
         .expect("a search run");
     assert!(
         search.contains(r#""--tools", "WebSearch""#) && search.contains(r#""haiku""#),
         "{search}"
     );
+}
+
+/// A stand-in Claude Code that works with the tools Harlo offers it: it
+/// asks Harlo's server of them what there is, keeps a todo list, and
+/// hands a task to a subagent. Started for that subagent, it answers the
+/// task; told the subagent's answer, it says so.
+const USING: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+open(os.path.join(here, "args.log"), "a").write(json.dumps(sys.argv[1:]) + "\n")
+def say(v):
+    print(json.dumps(v), flush=True)
+if "--permission-prompt-tool" not in sys.argv and "--no-session-persistence" in sys.argv:
+    sys.stdin.read()
+    say({"type": "result", "subtype": "success", "is_error": False, "result": "A Name"})
+    sys.exit(0)
+later = []
+def answered():
+    # (What a person sends meanwhile is taken in after the turn.)
+    while True:
+        msg = json.loads(sys.stdin.readline())
+        if msg.get("type") == "control_response":
+            return msg["response"]["response"]
+        later.append(msg)
+asked = 0
+def harlo(method, params):
+    global asked
+    asked += 1
+    say({"type": "control_request", "request_id": "h%d" % asked, "request": {
+        "subtype": "mcp_message", "server_name": "harlo",
+        "message": {"jsonrpc": "2.0", "id": asked, "method": method, "params": params}}})
+    return answered()["mcp_response"]["result"]
+def call(step, tool, args):
+    use = "toolu_" + tool
+    name = "mcp__harlo__" + tool
+    say({"type": "assistant", "message": {"id": step, "content": [
+        {"type": "tool_use", "id": use, "name": name, "input": args}]}})
+    say({"type": "control_request", "request_id": "p" + tool, "request": {
+        "subtype": "can_use_tool", "tool_name": name, "input": args, "tool_use_id": use}})
+    assert answered()["behavior"] == "allow"
+    result = harlo("tools/call", {"name": tool, "arguments": args,
+                                  "_meta": {"claudecode/toolUseId": use}})
+    say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": use,
+        "content": result["content"], "is_error": bool(result.get("isError"))}]}})
+    return result["content"][0]["text"]
+def text_of(step, text):
+    say({"type": "assistant", "message": {"id": step, "content": [{"type": "text", "text": text}]}})
+turns = 0
+while True:
+    if later:
+        msg = later.pop(0)
+    else:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        msg = json.loads(line)
+    if msg.get("type") == "control_request":
+        say({"type": "control_response", "response": {"subtype": "success",
+             "request_id": msg["request_id"], "response": {"models": [
+                 {"value": "opus", "displayName": "Opus", "supportedEffortLevels": []}]}}})
+        continue
+    if msg.get("type") != "user":
+        continue
+    turns += 1
+    text = msg["message"]["content"][0]["text"]
+    say({"type": "system", "subtype": "init", "session_id": "cc-%d" % os.getpid()})
+    say({"type": "user", "isReplay": True, "message": msg["message"]})
+    if "You are a subagent" in text:
+        text_of("c%d" % turns, "The child looked: nothing found.")
+    elif "<background-result" in text:
+        text_of("r%d" % turns, "The report came: " + ("nothing found" if "nothing found" in text else "?"))
+    else:
+        told = harlo("initialize", {"protocolVersion": "2025-06-18"})["instructions"]
+        names = sorted(t["name"] for t in harlo("tools/list", {})["tools"])
+        kept = call("m1", "todowrite", {"todos": [{"content": "Look around", "status": "in_progress"}]})
+        agent = told.split("Agents: ")[1].split(".")[0].split(", ")[0]
+        call("m2", "subagent", {"agent": agent, "description": "Look around", "prompt": "Look."})
+        text_of("m3", "Offered: " + " ".join(names) + ". Told of the skill: "
+                + str("- release: Cuts a release." in told) + ". Kept: " + kept)
+    say({"type": "result", "subtype": "success", "is_error": False,
+         "session_id": "cc-%d" % os.getpid(), "result": "done"})
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_code_works_with_the_tools_harlo_offers_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let claude = scratch.path().join("claude");
+    std::fs::write(&claude, USING).expect("stand-in");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let path = claude.to_str().expect("utf-8");
+    let sandbox = Sandbox::start_with_env(&[("HARLO_CLAUDE_PATH", path)]).await;
+    let client = sandbox.client();
+    let project = sandbox.project();
+    let folder = project.to_str().expect("utf-8").to_owned();
+    // The project keeps a todo list for its sessions, and has a skill.
+    std::fs::write(
+        project.join("harlo.json"),
+        r#"{ "experimental": { "todo": true } }"#,
+    )
+    .expect("config");
+    let skill = project.join(".harlo/skills/release");
+    std::fs::create_dir_all(&skill).expect("skill folder");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\ndescription: Cuts a release.\n---\nTag it, then build it.\n",
+    )
+    .expect("skill");
+    client
+        .connect_external("claude-agent", "claude-login")
+        .await
+        .expect("connected");
+    for _ in 0..200 {
+        let models = client.models(&folder).await.expect("models");
+        if models.iter().any(|m| m.provider_id == "claude-agent") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let session = client.create_session(&folder).await.expect("session");
+    let model = ModelRef {
+        provider_id: "claude-agent".into(),
+        id: "opus".into(),
+        variant: None,
+    };
+    client.set_model(&session.id, &model).await.expect("model");
+    client
+        .prompt(&session.id, &Prompt::new("look around", Delivery::Queue))
+        .await
+        .expect("prompt");
+
+    // It's offered what it has none of its own for, and told of the skill
+    // before it looks the tool up.
+    allow_until(&sandbox, &session.id, "Offered: ").await;
+    let text = said(&sandbox, &session.id).await;
+    let offered = text
+        .split("Offered: ")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .expect("the tools");
+    for tool in ["background_shell", "skill", "subagent", "todowrite"] {
+        assert!(offered.split(' ').any(|t| t == tool), "{tool} in {offered}");
+    }
+    for theirs in ["read", "edit", "shell", "webfetch", "question"] {
+        assert!(
+            !offered.split(' ').any(|t| t == theirs),
+            "{theirs} in {offered}"
+        );
+    }
+    assert!(text.contains("Told of the skill: True"), "{text}");
+    assert!(text.contains("Kept: "), "{text}");
+    // Its calls are shown as Harlo's own tools, under their names.
+    assert!(text.contains(r#"name: "todowrite""#), "{text}");
+    assert!(text.contains(r#"name: "subagent""#), "{text}");
+    assert!(!text.contains("mcp__harlo__"), "{text}");
+    assert!(text.contains("Look around"), "the list is kept: {text}");
+
+    // The subagent is a session of its own, run through Claude Code too,
+    // and its answer comes back to the session that started it.
+    let children = client.child_sessions(&session.id).await.expect("children");
+    assert_eq!(children.len(), 1, "{children:?}");
+    allow_until(
+        &sandbox,
+        &children[0].id,
+        "The child looked: nothing found.",
+    )
+    .await;
+    allow_until(&sandbox, &session.id, "The report came: nothing found").await;
+
+    // It was started with Harlo's server of tools, without its own
+    // subagents and skills, and with no background of its own.
+    let log = std::fs::read_to_string(scratch.path().join("args.log")).expect("args");
+    let turn: Vec<String> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Vec<String>>(line).ok())
+        .find(|args| args.iter().any(|a| a == "--permission-prompt-tool"))
+        .expect("a turn");
+    let at = turn
+        .iter()
+        .position(|a| a == "--mcp-config")
+        .expect("servers");
+    assert!(turn[at + 1].contains(r#""harlo""#), "{turn:?}");
+    let at = turn
+        .iter()
+        .position(|a| a == "--disallowedTools")
+        .expect("what it does without");
+    assert_eq!(turn[at + 1..at + 5], ["Task", "Agent", "TaskStop", "Skill"]);
 }

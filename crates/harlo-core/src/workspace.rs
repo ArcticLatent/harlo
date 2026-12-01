@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[doc(inline)]
 pub use harlo_client::{
-    Event, EventKind, FileDiff, Form, History, InboxItem, Message, ModelRef, Part, Permission,
-    Project as ServerProject, Report, Revert, Session, Tokens, ToolCall, ToolStatus,
+    About, Event, EventKind, Failure, FileDiff, Form, History, InboxItem, Message, ModelRef, Part,
+    Permission, Project as ServerProject, Report, Revert, Session, Tokens, ToolCall, ToolStatus,
 };
 
 use crate::sessions::{Project, SessionSummary, Worktree, folder_name};
@@ -182,10 +182,7 @@ impl Workspace {
                 Vec::new()
             }
             EventKind::AgentSelected { session_id, agent } => {
-                if let Some(s) = self.sessions.get_mut(session_id) {
-                    s.agent = Some(agent.clone());
-                }
-                Vec::new()
+                self.chose(session_id, time, |s| s.agent = Some(agent.clone()))
             }
             EventKind::InboxAdded { session_id, item } => {
                 if let Some(inbox) = self.inboxes.get_mut(session_id) {
@@ -219,10 +216,7 @@ impl Workspace {
                 Vec::new()
             }
             EventKind::ModelSelected { session_id, model } => {
-                if let Some(s) = self.sessions.get_mut(session_id) {
-                    s.model = Some(model.clone());
-                }
-                Vec::new()
+                self.chose(session_id, time, |s| s.model = Some(model.clone()))
             }
             EventKind::Busy { session_id } => {
                 self.busy.insert(session_id.clone());
@@ -429,9 +423,16 @@ impl Workspace {
     }
 
     /// Returns the server's project whose main folder is `directory`.
+    ///
+    /// A folder can have more than one: a project's ID is its repository's
+    /// first commit, so a folder gets a new one when it's put under git or
+    /// its history begins again. The one worked in last is the folder's own.
     #[must_use]
     pub fn project(&self, directory: &str) -> Option<&ServerProject> {
-        self.projects.values().find(|p| p.directory == directory)
+        self.projects
+            .values()
+            .filter(|p| p.directory == directory)
+            .max_by(|a, b| a.active.cmp(&b.active).then_with(|| a.id.cmp(&b.id)))
     }
 
     /// Returns the server's project with ID `id`.
@@ -568,11 +569,16 @@ impl Workspace {
         let now_ms = now
             .duration_since(UNIX_EPOCH)
             .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-        let by_directory: HashMap<&str, &ServerProject> = self
-            .projects
-            .values()
-            .map(|p| (p.directory.as_str(), p))
-            .collect();
+        // A folder's projects: the one it has now, and any it had before
+        // its repository's history began again. Their sessions are all the
+        // folder's.
+        let mut by_directory: HashMap<&str, Vec<&ServerProject>> = HashMap::new();
+        for project in self.projects.values() {
+            by_directory
+                .entry(project.directory.as_str())
+                .or_default()
+                .push(project);
+        }
 
         let mut sessions: Vec<&Session> = self
             .sessions
@@ -582,67 +588,70 @@ impl Workspace {
         sessions.sort_by(|a, b| b.updated.total_cmp(&a.updated).then(a.id.cmp(&b.id)));
 
         let other = self.other.as_deref();
-        let mut projects: Vec<Project> =
-            self.order
-                .iter()
-                .filter(|directory| Some(directory.as_str()) != other)
-                .map(|directory| {
-                    let server = by_directory.get(directory.as_str()).copied();
-                    let mut project = Project {
-                        directory: directory.clone(),
-                        name: server
-                            .and_then(|p| p.name.clone())
-                            .unwrap_or_else(|| folder_name(directory).to_owned()),
-                        color: server.and_then(|p| p.color.clone()),
-                        icon: server.and_then(|p| p.icon.clone()),
-                        sessions: Vec::new(),
-                        worktrees: Vec::new(),
-                        other: false,
-                    };
-                    let Some(server) = server else {
-                        return project;
-                    };
-                    let folders = self.worktrees.get(&server.id);
-                    for folder in folders.into_iter().flatten() {
-                        if folder != directory {
+        let mut projects: Vec<Project> = self
+            .order
+            .iter()
+            .filter(|directory| Some(directory.as_str()) != other)
+            .map(|directory| {
+                let server = self.project(directory);
+                let earlier = by_directory.get(directory.as_str());
+                let mut project = Project {
+                    directory: directory.clone(),
+                    name: server
+                        .and_then(|p| p.name.clone())
+                        .unwrap_or_else(|| folder_name(directory).to_owned()),
+                    color: server.and_then(|p| p.color.clone()),
+                    icon: server.and_then(|p| p.icon.clone()),
+                    sessions: Vec::new(),
+                    worktrees: Vec::new(),
+                    other: false,
+                };
+                let Some(server) = server else {
+                    return project;
+                };
+                let owns = |id: &str| earlier.is_some_and(|all| all.iter().any(|p| p.id == id));
+                let folders = self.worktrees.get(&server.id);
+                for folder in folders.into_iter().flatten() {
+                    if folder != directory {
+                        project.worktrees.push(Worktree {
+                            directory: folder.clone(),
+                            name: folder_name(folder).to_owned(),
+                            sessions: Vec::new(),
+                        });
+                    }
+                }
+                for session in sessions
+                    .iter()
+                    .filter(|s| owns(&s.project_id) && Some(s.directory.as_str()) != other)
+                {
+                    let row = self.summary(session, now_ms);
+                    let dir = session.directory.as_str();
+                    // Worktrees first: one may sit inside the main folder.
+                    let worktree = project
+                        .worktrees
+                        .iter()
+                        .position(|w| dir == w.directory || inside(dir, &w.directory));
+                    let index = match worktree {
+                        Some(index) => index,
+                        None if dir == directory || inside(dir, directory) => {
+                            project.sessions.push(row);
+                            continue;
+                        }
+                        None => {
+                            // A worktree the server no longer lists: still show its sessions.
                             project.worktrees.push(Worktree {
-                                directory: folder.clone(),
-                                name: folder_name(folder).to_owned(),
+                                directory: dir.to_owned(),
+                                name: folder_name(dir).to_owned(),
                                 sessions: Vec::new(),
                             });
+                            project.worktrees.len() - 1
                         }
-                    }
-                    for session in sessions.iter().filter(|s| {
-                        s.project_id == server.id && Some(s.directory.as_str()) != other
-                    }) {
-                        let row = self.summary(session, now_ms);
-                        let dir = session.directory.as_str();
-                        // Worktrees first: one may sit inside the main folder.
-                        let worktree = project
-                            .worktrees
-                            .iter()
-                            .position(|w| dir == w.directory || inside(dir, &w.directory));
-                        let index = match worktree {
-                            Some(index) => index,
-                            None if dir == directory || inside(dir, directory) => {
-                                project.sessions.push(row);
-                                continue;
-                            }
-                            None => {
-                                // A worktree the server no longer lists: still show its sessions.
-                                project.worktrees.push(Worktree {
-                                    directory: dir.to_owned(),
-                                    name: folder_name(dir).to_owned(),
-                                    sessions: Vec::new(),
-                                });
-                                project.worktrees.len() - 1
-                            }
-                        };
-                        project.worktrees[index].sessions.push(row);
-                    }
-                    project
-                })
-                .collect();
+                    };
+                    project.worktrees[index].sessions.push(row);
+                }
+                project
+            })
+            .collect();
         if let Some(folder) = other {
             let loose: Vec<SessionSummary> = sessions
                 .iter()
@@ -683,6 +692,20 @@ impl Workspace {
             asking: self.only_asks(&session.id) && children.iter().all(|c| !c.waiting || c.asking),
             children,
         }
+    }
+
+    /// Notes a choice made for a session at `time`, such as its agent.
+    ///
+    /// A copy of the session read before the choice is older from then on,
+    /// and doesn't replace it. A session not read yet is read again: its
+    /// creation's fetch may have been answered before the choice.
+    fn chose(&mut self, session_id: &str, time: f64, set: impl FnOnce(&mut Session)) -> Vec<Fetch> {
+        let Some(session) = self.sessions.get_mut(session_id) else {
+            return vec![Fetch::Session(session_id.to_owned())];
+        };
+        set(session);
+        self.touch(session_id, time);
+        Vec::new()
     }
 
     fn touch(&mut self, session_id: &str, time: f64) {

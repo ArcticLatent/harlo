@@ -13,11 +13,12 @@ import { Sidebar, Locations } from "sidebar.slint";
 import { DocumentTabs, TerminalStrip, PanelFrame, Grip } from "frame.slint";
 import { PanelBody } from "panels.slint";
 import { Home } from "home.slint";
+import { Region, Regions } from "widgets.slint";
 import { PickerMenu, Pickers } from "composer.slint";
 import { SessionView } from "session.slint";
 import { Column } from "timeline.slint";
 
-export { Theme, Size, Fonts, Motion, Icons, State, Logic, Requests, Tips }
+export { Theme, Size, Fonts, Motion, Icons, State, Logic, Requests, Tips, Keyboard }
 
 /// A line of quiet text, for a tab with nothing to show yet.
 component Quiet inherits Rectangle {
@@ -96,6 +97,18 @@ export component AppWindow inherits Window {
         easing: Curves.glide;
     }
     property <length> panel-room: State.maximized ? 0 : State.panel-width * root.panel-open;
+    /// How far the right rail is widened to name its panels, from 0 to 1,
+    /// sliding as the panel beside it does: a panel that opens takes the
+    /// names' room, and the two move as one.
+    property <float> rail-open: State.rail-named ? 1 : 0;
+    // While the window opens and finds its size, the rail takes its width
+    // at once: nothing slides before there's something to look at.
+    property <bool> settled;
+    animate rail-open {
+        duration: root.settled ? Motion.slide : 0ms;
+        easing: Curves.glide;
+    }
+    property <length> right-rail: Size.rail + (Size.rail-named - Size.rail) * root.rail-open;
     /// The panel shown: the open one, or the last one while it slides away.
     property <int> last-panel: -1;
     property <int> open-panel: State.panel;
@@ -133,18 +146,140 @@ export component AppWindow inherits Window {
         Logic.resized(self.width, self.height);
     }
 
+    Timer {
+        // Longer than the window takes to report its first size.
+        interval: 250ms;
+        running: !root.settled;
+        triggered => { root.settled = true; }
+    }
+
+    // F6 was pressed in a part of the window: the keyboard goes to the
+    // next part that is showing, or the one before it.
+    property <int> leave: Keyboard.leave;
+    changed leave => {
+        Keyboard.region = root.neighbour(Keyboard.from, Keyboard.back ? -1 : 1);
+        Keyboard.enter += 1;
+    }
+
+    /// Whether part `region` of the window is showing.
+    pure function showing(region: int) -> bool {
+        region == Regions.sidebar ? State.sidebar-shown && !State.maximized
+            : region == Regions.content ? State.content != Content.quiet
+            : region == Regions.composer || region == Regions.controls
+                ? State.content == Content.session || State.content == Content.home
+            : region == Regions.panel ? State.panel >= 0
+            : region == Regions.terminal ? State.terminals-shown && !State.maximized
+            : true
+    }
+
+    /// Part `region`, counted round the window.
+    pure function round(region: int) -> int {
+        Math.mod(region + 2 * Regions.count, Regions.count)
+    }
+
+    /// The first part showing from `from`, going `by` (1 or -1) at a time.
+    pure function neighbour(from: int, by: int) -> int {
+        root.showing(root.round(from + by)) ? root.round(from + by)
+            : root.showing(root.round(from + 2 * by)) ? root.round(from + 2 * by)
+            : root.showing(root.round(from + 3 * by)) ? root.round(from + 3 * by)
+            : root.showing(root.round(from + 4 * by)) ? root.round(from + 4 * by)
+            : root.showing(root.round(from + 5 * by)) ? root.round(from + 5 * by)
+            : root.round(from + 6 * by)
+    }
+
+    // The keyboard goes back to the part of the window it was in: when a
+    // card over the window closes, or when what had it went away.
+    function restore() {
+        Keyboard.held = false;
+        Keyboard.on = "";
+        keys.focus();
+        Keyboard.region = State.sheet > 0 || State.picking-location ? Regions.overlay
+            : root.showing(Keyboard.last) ? Keyboard.last : Regions.composer;
+        Keyboard.enter += 1;
+    }
+    property <int> sheet: State.sheet;
+    changed sheet => {
+        if State.sheet == 0 {
+            root.restore();
+        }
+    }
+    property <bool> picking-location: State.picking-location;
+    changed picking-location => {
+        if !State.picking-location {
+            root.restore();
+        }
+    }
+    // No key reaches a window whose keyboard is on nothing, and two things
+    // leave it there. What has the keyboard can go away with it, as a
+    // button does when its card closes. And a key pressed while what has
+    // the keyboard is out of view takes the keyboard off it: a terminal
+    // still sliding open, a button in a panel sliding shut.
+    //
+    // So the window asks whether anything has the keyboard: all the while
+    // it is on something that can go away (`Keyboard.held`), and a few
+    // times after something lost it (`Keyboard.lost`). What has it answers.
+    // Unanswered, the window gives the keyboard back to the part it was in.
+    //
+    // The answer comes from a change handler, which may run only after
+    // the next question is asked: one question behind is still there, two
+    // is gone.
+    property <int> asks;
+    property <int> lost: Keyboard.lost;
+    changed lost => {
+        root.asks = 4;
+        Keyboard.ping += 1;
+    }
+    Timer {
+        interval: Motion.watch;
+        running: Keyboard.held || root.asks > 0;
+        triggered => {
+            root.asks = max(0, root.asks - 1);
+            if TextInputInterface.text-input-focused || keys.has-focus {
+                // A text field has it, or the window itself: they stay.
+                Keyboard.pong = Keyboard.ping;
+            } else if Keyboard.ping - Keyboard.pong >= 2 {
+                Keyboard.pong = Keyboard.ping;
+                root.restore();
+            } else {
+                Keyboard.ping += 1;
+            }
+        }
+    }
+
     keys := FocusScope {
+        // F6 with the keyboard in no part of the window starts at the
+        // composer, or what follows it.
+        key-pressed(event) => {
+            if event.text == Key.F6 && !event.modifiers.alt && !event.modifiers.meta
+                    && State.sheet == 0 && State.picker < 0 {
+                Keyboard.from = event.modifiers.shift ? Regions.panel : Regions.content;
+                Keyboard.back = event.modifiers.shift;
+                Keyboard.leave += 1;
+                return accept;
+            }
+            reject
+        }
         // Window-wide keys go to Rust first; it takes only its shortcuts.
         capture-key-pressed(event) => {
             // A terminal with the keyboard gets Ctrl keys for its shell,
-            // except the ones that switch tabs.
+            // except the ones that switch tabs or leave the terminal.
             if Keyboard.in-terminal && State.terminals-shown && event.modifiers.control
                     && event.text != Key.Tab && event.text != Key.Backtab
-                    && event.text != Key.PageUp && event.text != Key.PageDown {
+                    && event.text != Key.PageUp && event.text != Key.PageDown
+                    && event.text != Key.F6 {
+                return reject;
+            }
+            // So does F1, which programs in a terminal use themselves.
+            if Keyboard.in-terminal && State.terminals-shown && event.text == Key.F1 {
                 return reject;
             }
             if (Logic.key(event.text, event.modifiers.control, event.modifiers.shift,
                     event.modifiers.alt)) {
+                return accept;
+            }
+            // An open menu keeps the keyboard: its keys are the arrows,
+            // Enter and Escape, and Tab goes nowhere behind it.
+            if State.picker >= 0 && (event.text == Key.Tab || event.text == Key.Backtab) {
                 return accept;
             }
             reject
@@ -173,7 +308,11 @@ export component AppWindow inherits Window {
                         if State.content == Content.quiet: Quiet {
                             text: State.quiet;
                         }
-                        if State.content == Content.editor: EditorView { }
+                        // Tab indents in the file; F6 leaves it.
+                        if State.content == Content.editor: Region {
+                            number: Regions.content;
+                            EditorView { }
+                        }
                     }
                     // The strip keeps its full height as it rises, so the
                     // shell isn't resized on every frame of the slide.
@@ -203,7 +342,10 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            RightRail { }
+            RightRail {
+                width: root.right-rail;
+                named: State.rail-named;
+            }
         }
 
         // The edges to drag, over the lines between the parts.
@@ -217,7 +359,7 @@ export component AppWindow inherits Window {
         if State.panel >= 0 && !State.maximized: Grip {
             edge: 1;
             label: "Panel width";
-            x: root.width - Size.rail - root.panel-room - self.width / 2;
+            x: root.width - root.right-rail - root.panel-room - self.width / 2;
             width: 7px;
             height: root.height;
         }
@@ -227,7 +369,7 @@ export component AppWindow inherits Window {
             label: "Terminal height";
             x: Size.rail + root.sidebar-room;
             y: root.height - root.terminal-room - self.height / 2;
-            width: root.width - 2 * Size.rail - root.sidebar-room - root.panel-room;
+            width: root.width - Size.rail - root.right-rail - root.sidebar-room - root.panel-room;
             height: 7px;
         }
 

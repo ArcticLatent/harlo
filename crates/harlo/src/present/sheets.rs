@@ -61,6 +61,34 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+Tab, Ctrl+Page Down", "Next tab"),
             ("Ctrl+Shift+Tab, Ctrl+Page Up", "Previous tab"),
             ("Esc", "Close a page or menu, or restore a maximized panel"),
+            (
+                "F1",
+                "Open the documentation, at the part about what's in view",
+            ),
+        ],
+    ),
+    (
+        "Without a mouse",
+        &[
+            (
+                "F6, Shift+F6",
+                "Next or previous part of the window: rails, sidebar, tabs, conversation, message, panel, terminals",
+            ),
+            (
+                "Tab, Shift+Tab",
+                "Next or previous control; a list, a rail or a row of tabs is one stop",
+            ),
+            (
+                "Up, Down, Left, Right",
+                "Move within a list, a rail, tabs or a group of choices",
+            ),
+            ("Home, End", "The first or last of them"),
+            ("Enter, Space", "Press what the keyboard is on"),
+            (
+                "Page Up, Page Down",
+                "Scroll the conversation or a list the keyboard is on",
+            ),
+            ("Delete", "Close the tab the keyboard is on"),
         ],
     ),
     (
@@ -97,6 +125,10 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             (
                 "Ctrl+Tab, Ctrl+Page Up/Down",
                 "Switch tabs; other keys go to the shell",
+            ),
+            (
+                "Ctrl+F6, Ctrl+Shift+F6",
+                "Leave the terminal for the next or previous part of the window",
             ),
         ],
     ),
@@ -189,8 +221,13 @@ impl Sheets {
                     Range::All => 2,
                 });
                 match &app.sheets.stats {
-                    Load::Idle | Load::Loading => ("Counting…".to_owned(), self.stats(None)),
-                    Load::Failed(error) => (format!("Couldn't count: {error}"), self.stats(None)),
+                    Load::Idle | Load::Loading => {
+                        ("Counting…".to_owned(), self.stats(None, &app.models))
+                    }
+                    Load::Failed(error) => (
+                        format!("Couldn't count: {error}"),
+                        self.stats(None, &app.models),
+                    ),
                     Load::Loaded(counted) => {
                         // The chart's scale: its busiest day, and how far back it goes.
                         state.set_stat_peak(peak(counted).to_string().into());
@@ -200,7 +237,7 @@ impl Sheets {
                         } else {
                             ""
                         };
-                        (note.to_owned(), self.stats(Some(counted)))
+                        (note.to_owned(), self.stats(Some(counted), &app.models))
                     }
                 }
             }
@@ -257,7 +294,10 @@ impl Sheets {
     }
 
     /// Fills the stats' tiles and day bars, and returns the per-model rows.
-    fn stats(&self, stats: Option<&Stats>) -> Vec<SheetRow> {
+    ///
+    /// A model the model menus list goes by its name there, with its
+    /// provider's ID beside the counts; any other by its IDs.
+    fn stats(&self, stats: Option<&Stats>, known: &[crate::model::ModelChoice]) -> Vec<SheetRow> {
         let Some(stats) = stats else {
             sync(&self.tiles, Vec::new());
             sync(&self.days, Vec::new());
@@ -271,6 +311,16 @@ impl Sheets {
             &self.tiles,
             vec![
                 tile(stats.sessions.to_string(), "sessions"),
+                // Counted apart: the sessions' own subagents aren't sessions
+                // the person started.
+                tile(
+                    stats.subagents.to_string(),
+                    if stats.subagents == 1 {
+                        "subagent session"
+                    } else {
+                        "subagent sessions"
+                    },
+                ),
                 tile(stats.prompts.to_string(), "prompts"),
                 tile(stats.steps.to_string(), "model steps"),
                 tile(tokens_text(stats.tokens.total()), "tokens"),
@@ -291,26 +341,25 @@ impl Sheets {
         if !stats.models.is_empty() {
             rows.push(heading("Models"));
             for model in &stats.models {
-                rows.push(SheetRow {
-                    mono_name: true,
-                    ..pair(
-                        &format!("{}/{}", model.provider, model.model),
-                        &format!(
-                            "{} · {} · {}",
-                            steps(model.steps),
-                            tokens_summary(model.tokens),
-                            money(model.cost)
-                        ),
-                        0,
-                    )
+                let counts = format!(
+                    "{} · {} · {}",
+                    steps(model.steps),
+                    tokens_summary(model.tokens),
+                    money(model.cost)
+                );
+                let name = known
+                    .iter()
+                    .find(|m| m.provider_id == model.provider && m.id == model.model)
+                    .map(|m| m.name.as_str());
+                let provider = crate::model::provider_name(&model.provider);
+                rows.push(match name {
+                    Some(name) => pair(name, &format!("{provider} · {counts}"), 0),
+                    None => SheetRow {
+                        mono_name: true,
+                        ..pair(&format!("{}/{}", model.provider, model.model), &counts, 0)
+                    },
                 });
             }
-        }
-        if stats.subagents > 0 {
-            rows.push(note(&format!(
-                "Sessions leave out the {} subagent sessions they started.",
-                stats.subagents
-            )));
         }
         rows
     }
@@ -424,7 +473,10 @@ fn found(app: &App, query: &str) -> (String, Vec<SheetRow>) {
         }
     }
     // The themes found show after the rows, as cards.
-    let themed = !themes_found(app, &needle).is_empty();
+    let themed = app
+        .themes
+        .iter()
+        .any(|theme| theme.mode == app.mode() && theme_found(theme, &needle));
     if themed {
         rows.push(themes_row(app.mode()));
     }
@@ -567,7 +619,8 @@ fn theme_cards(app: &App, mode: Mode) -> Vec<ThemeCard> {
     }
     let needle = app.sheets.query.trim().to_lowercase();
     let guided = app.sheets.open == Some(Sheet::Setup);
-    let themes = if needle.is_empty() || guided {
+    let searched = !needle.is_empty() && !guided;
+    if !searched {
         let shown = if guided {
             app.sheets.step == Step::Theme
         } else {
@@ -576,23 +629,26 @@ fn theme_cards(app: &App, mode: Mode) -> Vec<ThemeCard> {
         if !shown {
             return Vec::new();
         }
-        app.themes.iter().collect()
-    } else {
-        themes_found(app, &needle)
-    };
+    }
     let chosen = &app.theme_for(mode).id;
-    themes
-        .into_iter()
-        .filter(|theme| theme.mode == mode)
-        .map(|theme| {
-            let t = theme.tokens();
+    // Each card is drawn in the colours the window would take: the theme
+    // resolved with the contrast and diff colours chosen, which the app
+    // keeps from one drawing to the next.
+    app.themes
+        .iter()
+        .zip(app.previews())
+        .filter(|(theme, _)| theme.mode == mode)
+        .filter(|(theme, _)| !searched || theme_found(theme, &needle))
+        .map(|(theme, t)| {
+            let wash = t.surface_selected;
             ThemeCard {
                 id: theme.id.as_str().into(),
                 name: theme.name.as_str().into(),
                 chosen: theme.id == *chosen,
                 background: color(t.background_base),
                 sidebar: color(t.background_stronger),
-                raised: color(t.surface_raised_strong),
+                selected: color(wash.over(t.background_stronger, wash.a)),
+                raised: color(t.surface_inset_base),
                 text: color(t.text_strong),
                 weak: color(t.text_weak),
                 brand: color(t.surface_brand_base),
@@ -604,17 +660,13 @@ fn theme_cards(app: &App, mode: Mode) -> Vec<ThemeCard> {
         .collect()
 }
 
-/// The themes of the window's mode a search for `needle` (lower case)
-/// finds: by name, or all of them for a search for themes or appearance.
-fn themes_found<'a>(app: &'a App, needle: &str) -> Vec<&'a Scheme> {
+/// Whether a search for `needle` (lower case) finds `theme`: by its name,
+/// or as any theme for a search for themes or appearance.
+fn theme_found(theme: &Scheme, needle: &str) -> bool {
     let all = ["theme", "themes", "appearance", "colours", "colors"]
         .iter()
         .any(|word| word.starts_with(needle) && needle.len() >= 3);
-    app.themes
-        .iter()
-        .filter(|t| t.mode == app.mode())
-        .filter(|t| all || t.name.to_lowercase().contains(needle))
-        .collect()
+    all || theme.name.to_lowercase().contains(needle)
 }
 
 /// Harlo's own general settings.
@@ -659,7 +711,14 @@ fn general_rows(app: &App) -> Vec<SheetRow> {
     let mut guide = pair("Setup guide", "The server, models, Git, and the theme", 3);
     guide.action = "Open".into();
     guide.setting = crate::window::OPEN_SETUP;
-    rows.extend([heading("Help"), guide]);
+    let mut docs = pair(
+        "Documentation",
+        "On harlo.run. F1 opens the part about what's in view.",
+        3,
+    );
+    docs.action = "Open".into();
+    docs.setting = crate::window::OPEN_DOCS;
+    rows.extend([heading("Help"), guide, docs]);
     rows
 }
 
@@ -799,7 +858,13 @@ fn model_rows(app: &App) -> Vec<SheetRow> {
     let mut rows = vec![heading("New sessions")];
     let model = app.default_model_choice().map_or_else(
         || format!("Chosen by {HARLO_SERVER}"),
-        |m| format!("{} · {}", m.name, m.provider_id),
+        |m| {
+            format!(
+                "{} · {}",
+                m.name,
+                crate::model::provider_name(&m.provider_id)
+            )
+        },
     );
     let mut row = pair("Model", &model, 0);
     if app.global_config().is_some() {
@@ -859,6 +924,20 @@ fn claude_rows(app: &App) -> Vec<SheetRow> {
     rows
 }
 
+/// What people call the way Claude Code is signed in, from the word its
+/// status gives for it.
+fn sign_in_name(method: &str) -> String {
+    match method {
+        "console" => "an Anthropic Console account".to_owned(),
+        "oauth_token" => "a token".to_owned(),
+        "api_key" | "apiKey" | "api_key_helper" => "an API key".to_owned(),
+        "bedrock" => "Amazon Bedrock".to_owned(),
+        "vertex" => "Google Vertex AI".to_owned(),
+        "foundry" => "Microsoft Foundry".to_owned(),
+        other => other.replace('_', " "),
+    }
+}
+
 /// Who Claude Code is signed in as.
 fn account_row(login: &Login) -> SheetRow {
     match login {
@@ -866,8 +945,12 @@ fn account_row(login: &Login) -> SheetRow {
         Login::Other { method } => acting(
             pair(
                 "Account",
-                &format!("Signed in with {method}, not a subscription"),
-                2,
+                &format!(
+                    "Signed in with {}, not a subscription",
+                    sign_in_name(method)
+                ),
+                // Another way in, which works: nothing has gone wrong.
+                3,
             ),
             ClaudeAction::SignIn,
         ),
@@ -1372,7 +1455,13 @@ fn git_settings_rows(app: &App) -> Vec<SheetRow> {
         "Model",
         &chosen.as_ref().map_or_else(
             || "The server's default".to_owned(),
-            |m| format!("{} · {}", m.name, m.provider_id),
+            |m| {
+                format!(
+                    "{} · {}",
+                    m.name,
+                    crate::model::provider_name(&m.provider_id)
+                )
+            },
         ),
         0,
     );
@@ -1651,7 +1740,13 @@ fn project_rows(app: &App, marks: &Marks) -> Vec<SheetRow> {
         "Model",
         &chosen.as_ref().map_or_else(
             || "The server's default".to_owned(),
-            |m| format!("{} · {}", m.name, m.provider_id),
+            |m| {
+                format!(
+                    "{} · {}",
+                    m.name,
+                    crate::model::provider_name(&m.provider_id)
+                )
+            },
         ),
         0,
     );
@@ -1875,11 +1970,11 @@ fn notification_rows(app: &App) -> Vec<SheetRow> {
 /// that shows or hides it in the model menus.
 fn menu_model_rows(app: &App) -> Vec<SheetRow> {
     let mut rows = vec![
-        note("Choose which models the model menus offer. Recent ones show until you choose."),
+        note("Choose which models the model menus offer. Current ones show until you choose."),
         live_field(
             Field::ModelFilter,
             "Search models",
-            &app.sheets.model_filter,
+            &app.sheets.model_list.filter,
             "Search models",
         ),
     ];
@@ -1896,6 +1991,47 @@ fn menu_model_rows(app: &App) -> Vec<SheetRow> {
             .collect(),
         _ => std::collections::HashMap::new(),
     };
+    // The current models the menus offer, and any switched here since the
+    // page opened. Older ones and those switched off show on asking, or
+    // when searched for.
+    let searching = !app.sheets.model_list.filter.trim().is_empty();
+    let retired = app.retired_models();
+    let key = |model: &crate::model::ModelChoice| {
+        harlo_core::model_menu::key(&model.provider_id, &model.id)
+    };
+    let touched =
+        |model: &crate::model::ModelChoice| app.sheets.model_list.touched.contains(&key(model));
+    let off = |model: &crate::model::ModelChoice| !app.model_shown(&model.provider_id, &model.id);
+    let listed = |model: &crate::model::ModelChoice| {
+        touched(model) || !(off(model) || retired.contains(&key(model)))
+    };
+    let folded = || app.models.iter().filter(|m| !listed(m));
+    let older = folded().filter(|m| retired.contains(&key(m))).count();
+    let unoffered = folded().count() - older;
+    if older + unoffered > 0 && !searching {
+        let all = app.sheets.model_list.all;
+        let count = |n: usize| format!("{n} {}", if n == 1 { "model" } else { "models" });
+        let mut fold = if all {
+            pair(&format!("Listing all {}", count(app.models.len())), "", 3)
+        } else {
+            let mut rest = Vec::new();
+            if older > 0 {
+                rest.push(format!("{older} older"));
+            }
+            if unoffered > 0 {
+                rest.push(format!("{unoffered} not in the menus"));
+            }
+            pair(
+                &format!("Listing {}", count(app.models.len() - older - unoffered)),
+                &format!("Not listed: {}", rest.join(", ")),
+                3,
+            )
+        };
+        fold.action = if all { "Show fewer" } else { "Show all" }.into();
+        fold.setting = crate::window::ALL_MODELS;
+        rows.push(fold);
+    }
+    let every = app.sheets.model_list.all || searching;
     let mut provider = None;
     for (index, model) in app.models.iter().enumerate() {
         let name = names
@@ -1904,8 +2040,11 @@ fn menu_model_rows(app: &App) -> Vec<SheetRow> {
             .unwrap_or(&model.provider_id);
         if !crate::model::matches(
             &format!("{} {} {name}", model.name, model.id),
-            &app.sheets.model_filter,
+            &app.sheets.model_list.filter,
         ) {
+            continue;
+        }
+        if !every && !listed(model) {
             continue;
         }
         if provider != Some(model.provider_id.as_str()) {
@@ -2044,7 +2183,7 @@ fn about_rows(app: &App) -> Vec<SheetRow> {
     let mut themes = link(
         Icon::Palette,
         "Colour themes",
-        "Base16 schemes from Tinted Theming, each crediting its author.",
+        "Written for Harlo on palettes you know, each crediting its project.",
         if app.sheets.theme_licence {
             "Hide licence"
         } else {
@@ -2055,7 +2194,7 @@ fn about_rows(app: &App) -> Vec<SheetRow> {
     themes.setting = crate::window::THEME_LICENCE;
     rows.push(themes);
     if app.sheets.theme_licence {
-        rows.extend(licence_notes(harlo_core::theme::TINTED_LICENSE));
+        rows.extend(licence_notes(harlo_core::theme::semantic::CREDITS));
     }
     let mut sounds = link(
         Icon::Volume2,
@@ -2169,7 +2308,7 @@ fn search_rows(app: &App, setup: &SetUp, rows: &mut Vec<SheetRow>) {
     section(rows, "Web search", &setup.search, |s| {
         let found = services.and_then(|list| list.iter().position(|i| i.id == s.id));
         let (key, tone) = match s.id.as_str() {
-            "claude-agent" => ("Through Claude Agent", 0),
+            "claude-agent" => ("Claude Code's own search, with no key", 0),
             _ => match (services, found) {
                 (Some(list), Some(at)) if !list[at].connections.is_empty() => ("Key set", 0),
                 (Some(_), _) => ("No key", 3),
@@ -2186,7 +2325,6 @@ fn search_rows(app: &App, setup: &SetUp, rows: &mut Vec<SheetRow>) {
                 kind: LINK,
                 name: s.name.as_str().into(),
                 value: value.into(),
-                glyph: glyph(Icon::Globe),
                 action: if key == "Key set" {
                     "Change key"
                 } else {
@@ -2195,6 +2333,13 @@ fn search_rows(app: &App, setup: &SetUp, rows: &mut Vec<SheetRow>) {
                 .into(),
                 setting: crate::window::OPEN_PROVIDER,
                 choice: i32::try_from(at).unwrap_or(-1),
+                ..SheetRow::default()
+            },
+            // Laid out as the services with a key are: its name, then how.
+            None if s.id == "claude-agent" => SheetRow {
+                kind: LINK,
+                name: s.name.as_str().into(),
+                value: value.into(),
                 ..SheetRow::default()
             },
             None => pair(&s.name, &value, tone),

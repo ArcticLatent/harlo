@@ -120,6 +120,9 @@ pub enum Event {
     Refresh,
     /// A load finished: which one, and what it found.
     Loaded(u64, Box<Loaded>),
+    /// The files a session changed were counted for the Changes button:
+    /// which count, the session, and how many, or why not.
+    Counted(u64, String, Result<usize, String>),
     /// Show or hide a file's diff, by key (see [`Changes::key`]).
     Toggle(String),
     /// Show all of a file's diff, by key, in the maximized panel.
@@ -208,6 +211,8 @@ pub struct Changes {
     pub review: Option<Review>,
     /// The reviewed turn's changes, once loaded.
     pub turn: Option<Result<Vec<ChangedFile>, String>>,
+    /// How many files the open session changed, for the Changes button.
+    pub tally: Tally,
     /// The session's changes, once loaded.
     pub session: Option<Result<Vec<ChangedFile>, String>>,
     /// The uncommitted changes, once loaded.
@@ -305,11 +310,29 @@ impl App {
         match event {
             Event::Refresh => changes.stale = true,
             Event::Columns { whole, columns } => changes.columns[usize::from(whole)] = columns,
+            Event::Counted(count, session, files) => {
+                let tally = &mut changes.tally;
+                if tally.counting == Some(count) {
+                    tally.counting = None;
+                    // (A count that failed keeps the last one.)
+                    if let (Ok(files), true) = (files, tally.session.as_ref() == Some(&session)) {
+                        tally.files = files;
+                    }
+                }
+            }
             Event::Loaded(load, loaded) => {
                 if changes.loading == Some(load) {
                     changes.loading = None;
                     let reviewing = changes.turn.is_none() && changes.review.is_some();
                     changes.set(*loaded);
+                    // The panel's list is the newest count there is.
+                    if let (Some((session, _)), Some(Ok(files))) =
+                        (&changes.shown, &changes.session)
+                        && *session == changes.tally.session
+                    {
+                        changes.tally.files = files.len();
+                        changes.tally.stale = false;
+                    }
                     if reviewing {
                         changes.land_review();
                         return self.scroll_to_hunk();
@@ -453,6 +476,12 @@ impl App {
             | EventKind::RevertCommitted { .. } => true,
             _ => false,
         };
+        // The button's count follows the open session's runs and undos; a
+        // run's edits are counted once it ends, not one by one.
+        let ended = !matches!(event, EventKind::ToolEnded { .. });
+        if touches && ended && event.session_id() == self.changes.tally.session.as_deref() {
+            self.changes.tally.stale = true;
+        }
         let Some((_, folder)) = &self.changes.shown else {
             return;
         };
@@ -468,6 +497,37 @@ impl App {
     /// Marks the panel stale, as when the window regains focus.
     pub(super) fn changes_stale(&mut self) {
         self.changes.stale = true;
+    }
+
+    /// Counts the files the open session changed, when the count is out
+    /// of date and the panel, which counts them too, isn't loading.
+    pub(super) fn follow_changed(&mut self) -> Task<Message> {
+        if self.changes.tally.session != self.active {
+            self.changes.tally = Tally {
+                session: self.active.clone(),
+                stale: true,
+                counts: self.changes.tally.counts,
+                ..Tally::default()
+            };
+        }
+        let (Some(client), Some(session)) = (self.client.clone(), self.active.clone()) else {
+            return Task::none();
+        };
+        let tally = &mut self.changes.tally;
+        if !tally.stale || tally.counting.is_some() || self.changes.loading.is_some() {
+            return Task::none();
+        }
+        tally.stale = false;
+        tally.counts += 1;
+        let count = tally.counts;
+        tally.counting = Some(count);
+        Task::perform(
+            async move {
+                let files = client.diff(&session).await;
+                (session, files.map(|f| f.len()).map_err(|e| e.to_string()))
+            },
+            move |(session, files)| Message::Changes(Event::Counted(count, session, files)),
+        )
     }
 
     /// Loads the panel when it's on screen and out of date.
@@ -614,6 +674,21 @@ impl App {
             move |result| Message::Changes(Event::Ran(action, result)),
         )
     }
+}
+
+/// How many files the open session changed, for the Changes button:
+/// counted in the background, with the panel open or not.
+#[derive(Debug, Default)]
+pub struct Tally {
+    /// The session counted.
+    session: Option<String>,
+    /// The files it changed, as last counted.
+    pub files: usize,
+    /// Something changed since the last count.
+    stale: bool,
+    /// The count on its way, by number.
+    counting: Option<u64>,
+    counts: u64,
 }
 
 impl Changes {

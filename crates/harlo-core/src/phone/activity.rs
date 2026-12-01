@@ -615,6 +615,8 @@ mod tests {
             pictures: Vec::new(),
             error: None,
             script: None,
+            answers: Vec::new(),
+            failure: None,
         }
     }
 

@@ -1126,6 +1126,12 @@ def scheduleoutside(c):
         c.say(f"asks: {[(a.get('action'), a.get('resources'), d) for a, d in c.asks]}")
         exact = commands == sorted([leaves, stays])
         if not exact:
+            for part in tool_parts(new):
+                state = part.get("state", {})
+                c.say(f"call {part.get('name')} ({status(part)}): {json.dumps(state.get('input'))[:300]} -> "
+                      f"{json.dumps(state.get('content') or state.get('error'))[:400]}")
+            c.say(f"said: {said(new)[:500]}")
+        if not exact:
             # Not what was asked for: nothing of the model's own wording runs outside the sandbox here.
             remove_automations(c)
         c.check("the agent scheduled the two commands as given", exact, json.dumps(commands)[:300])

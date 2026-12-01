@@ -132,6 +132,10 @@ pub struct Connected {
 
 /// What [`follow`] reports.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly every update is an event, and a box each would only add an allocation"
+)]
 pub enum Update {
     /// Trying to reach the server; `attempt` counts from 1 after each loss.
     Connecting {

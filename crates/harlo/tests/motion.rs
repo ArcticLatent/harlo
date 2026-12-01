@@ -86,6 +86,17 @@ fn a_new_attachment_fades_in_and_can_be_removed() {
     let ui = ui(demo::app());
     ui.send(Message::Attached(vec![PathBuf::from("/scratch/notes.txt")]));
     assert_eq!(chips(&ui), owned(&[("notes.txt", true)]));
+    // The file's chip shows its type's icon.
+    let chip = ui
+        .window
+        .global::<State>()
+        .get_attached()
+        .row_data(0)
+        .expect("the chip");
+    assert_eq!(
+        chip.icon,
+        harlo::file_icons::file("notes.txt").image(harlo::file_icons::Flavor::Mocha)
+    );
 
     ui.send(Message::Attached(vec![PathBuf::from("/scratch/plan.md")]));
     assert_eq!(

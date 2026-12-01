@@ -1,47 +1,47 @@
 {
   "colors": {
     "chat": {
-      "divider": "#343a52",
-      "userMessageBackground": "#16161e"
+      "divider": "#373b51",
+      "userMessageBackground": "#292d42"
     },
     "markdown": {
-      "inlineCode": "#9ece6a",
-      "inlineCodeBackground": "#16161e",
-      "link": "#2ac3de"
+      "inlineCode": "#73daca",
+      "inlineCodeBackground": "#1f2335",
+      "link": "#7dcfff"
     },
     "primary": {
-      "base": "#2ac3de"
+      "base": "#7aa2f7"
     },
     "status": {
-      "error": "#c0caf5",
-      "info": "#b4f9f8",
+      "error": "#f8879c",
+      "info": "#7dcfff",
       "success": "#9ece6a",
-      "warning": "#0db9d7"
+      "warning": "#e0af68"
     },
     "surface": {
       "background": "#24283b",
-      "elevated": "#16161e",
-      "foreground": "#a9b1d6",
-      "muted": "#202435",
-      "mutedForeground": "#9fa6ca",
-      "subtle": "#16161e"
+      "elevated": "#292d42",
+      "foreground": "#c0caf5",
+      "muted": "#1f2335",
+      "mutedForeground": "#a9b1d6",
+      "subtle": "#1f2335"
     },
     "syntax": {
       "base": {
-        "background": "#16161e",
-        "comment": "#7b82a3",
-        "function": "#2ac3de",
+        "background": "#1f2335",
+        "comment": "#565f89",
+        "function": "#7aa2f7",
         "keyword": "#bb9af7",
-        "number": "#a9b1d6",
-        "operator": "#a9b1d6",
+        "number": "#ff9e64",
+        "operator": "#89ddff",
         "string": "#9ece6a",
-        "type": "#0db9d7",
+        "type": "#2ac3de",
         "variable": "#c0caf5"
       },
       "highlights": {
         "diffAdded": "#9ece6a",
-        "diffModified": "#0db9d7",
-        "diffRemoved": "#c0caf5"
+        "diffModified": "#e0af68",
+        "diffRemoved": "#f7768e"
       }
     }
   },

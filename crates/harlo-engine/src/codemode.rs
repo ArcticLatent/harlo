@@ -70,6 +70,49 @@ pub struct Call {
     pub tool: String,
     /// `running`, `completed` or `error`.
     pub status: String,
+    /// What it was given, cut short for showing: see [`shown`].
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub input: Value,
+}
+
+/// The longest text a call's shown arguments keep. A row names what a call
+/// was about (a path, a name, a schedule), which fits well within this; a
+/// file's contents passed to a tool don't belong in every client's history.
+const SHOWN_TEXT: usize = 160;
+
+/// How many items of a list, or fields of an object, shown arguments keep.
+/// Enough for any tool's own parameters; a long list is data, not a name.
+const SHOWN_ITEMS: usize = 12;
+
+/// How deep shown arguments go. Triggers and actions nest two levels; past
+/// four it is data again.
+const SHOWN_DEPTH: usize = 4;
+
+/// A call's arguments as clients show them: long text cut, long lists and
+/// deep nesting dropped.
+fn shown(args: &Value, depth: usize) -> Value {
+    match args {
+        Value::String(text) if text.chars().count() > SHOWN_TEXT => {
+            let cut: String = text.chars().take(SHOWN_TEXT).collect();
+            Value::String(format!("{cut}…"))
+        }
+        Value::Array(_) | Value::Object(_) if depth == SHOWN_DEPTH => Value::Null,
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .take(SHOWN_ITEMS)
+                .map(|item| shown(item, depth + 1))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .take(SHOWN_ITEMS)
+                .map(|(key, value)| (key.clone(), shown(value, depth + 1)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// A tool offered to the model on its own, outside scripts.
@@ -558,6 +601,7 @@ pub async fn run(
                 calls.push(Call {
                     tool: format!("{}.{}", request.namespace, request.tool),
                     status: "running".to_owned(),
+                    input: shown(&request.args, 0),
                 });
                 progress(&calls);
                 let answer = if stop.is_cancelled() {
@@ -705,6 +749,25 @@ mod tests {
                 .iter()
                 .all(|c| c.tool == "math.add" && c.status == "completed")
         );
+        assert_eq!(ran.calls[1].input, json!({ "a": 5, "b": 10 }));
+    }
+
+    #[test]
+    fn a_calls_shown_arguments_keep_names_and_drop_bulk() {
+        let long = "x".repeat(SHOWN_TEXT + 40);
+        let args = json!({
+            "name": "Morning tests",
+            "trigger": { "type": "cron", "cron": "0 9 * * 1-5" },
+            "content": long,
+            "deep": [[[[["past the depth"]]]]],
+        });
+        let seen = shown(&args, 0);
+        assert_eq!(seen["name"], "Morning tests");
+        assert_eq!(seen["trigger"]["cron"], "0 9 * * 1-5");
+        let kept = seen["content"].as_str().expect("text");
+        assert_eq!(kept.chars().count(), SHOWN_TEXT + 1);
+        assert!(kept.ends_with('…'));
+        assert_eq!(seen["deep"][0][0][0], Value::Null);
     }
 
     /// A catalog whose one tool answers with a number and a picture of it.

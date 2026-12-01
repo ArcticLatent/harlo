@@ -26,12 +26,13 @@ use std::rc::Rc;
 use harlo_core::approvals::Shield;
 use harlo_core::composer::Choice;
 use harlo_core::server::Location;
-use harlo_core::sessions::{SessionSummary, VISIBLE_SESSIONS, compact_age, visible};
+use harlo_core::sessions::{SessionSummary, VISIBLE_SESSIONS, compact_age, ending, visible};
 use harlo_core::theme::{Rgba, Tokens};
 use lucide_icons::Icon;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::app::{App, Document, FileBody, Listening, Panel, Status};
+use crate::file_icons::{self, Flavor};
 use crate::model::{self, Picker, READ_ONLY, Variant};
 use crate::theme::color;
 use crate::ui::{
@@ -53,7 +54,7 @@ pub struct Presenter {
     attached: Rc<VecModel<AttachedChip>>,
     /// The attachments' names and the thumbnails' fresh start they were
     /// shown in.
-    attached_names: Option<(Vec<String>, u64)>,
+    attached_names: Option<(Vec<String>, u64, Flavor)>,
     /// The thumbnails' list, shared with the timeline's rows.
     slots: Rc<std::cell::RefCell<pictures::Slots>>,
     /// The session's pictures and the viewer.
@@ -160,16 +161,23 @@ impl Presenter {
             &self.panels,
             Panel::ALL.iter().map(|&p| app.panel_shown(p)).collect(),
         );
-        // The Subagents button counts those at work, panel open or not.
-        state.set_subagents_working(app.subagent_parent().map_or(0, |parent| {
-            offset(
-                parent
-                    .children
-                    .iter()
-                    .filter(|c| c.busy || c.waiting)
-                    .count(),
-            )
+        // The Subagents button counts those at work, panel open or not,
+        // and how many there are once none is.
+        let children = app.subagent_parent().map(|parent| &parent.children);
+        state.set_subagents_working(children.map_or(0, |children| {
+            offset(children.iter().filter(|c| c.busy || c.waiting).count())
         }));
+        state.set_subagents_count(children.map_or(0, |children| offset(children.len())));
+        // Changes counts the files the open session changed.
+        state.set_changes_count(offset(app.changes.tally.files));
+        // Todos counts what's left on the open session's list.
+        state.set_todos_open(offset(
+            (app.active.as_deref())
+                .and_then(|id| app.todos(id))
+                .map_or(0, |todos| {
+                    todos.iter().filter(|t| !t.status.is_settled()).count()
+                }),
+        ));
         // So does Side questions, for those still being answered.
         state.set_asides_waiting(offset(app.asides_waiting()));
         Self::sides(app, &state);
@@ -247,7 +255,11 @@ impl Presenter {
             String::new()
         };
         state.set_sidebar_notice(notice.into());
-        sync(&self.sidebar, sidebar_rows(app, &self.marks));
+        let rows = sidebar_rows(app, &self.marks);
+        // Where the keyboard starts in the list: the open session's row.
+        let selected = rows.iter().position(|row| row.selected).unwrap_or(0);
+        state.set_sidebar_selected(i32::try_from(selected).unwrap_or(0));
+        sync(&self.sidebar, rows);
     }
 
     /// The sidebar and the right panel: whether they're shown, and how big.
@@ -260,6 +272,7 @@ impl Presenter {
         let panel = app.maximized.or_else(|| app.shown_panel());
         state.set_panel(panel.map_or(-1, panel_number));
         state.set_maximized(app.maximized.is_some());
+        state.set_rail_named(app.names_rail());
         if let Some(width) = shown.panel {
             state.set_panel_width(width);
         }
@@ -295,7 +308,6 @@ impl Presenter {
                     key: i32::try_from(shell.id).unwrap_or(i32::MAX),
                     title: shell.title.as_str().into(),
                     glyph: glyph(Icon::SquareTerminal),
-                    glyph_color: color(app.tokens.icon_base),
                     active: active == Some(shell.id),
                     closable: true,
                     tooltip: shell.folder.as_str().into(),
@@ -310,11 +322,12 @@ impl Presenter {
     fn attachments(&mut self, app: &App) {
         let names: Vec<String> = app.draft.attached.iter().map(|a| a.name.clone()).collect();
         let mut slots = self.slots.borrow_mut();
-        let shown = (names, slots.generation());
+        let flavor = Flavor::of(&app.tokens);
+        let shown = (names, slots.generation(), flavor);
         if self.attached_names.as_ref() == Some(&shown) {
             return;
         }
-        let before = self.attached_names.take().map(|(names, _)| names);
+        let before = self.attached_names.take().map(|(names, ..)| names);
         let chips: Vec<AttachedChip> = app
             .draft
             .attached
@@ -326,6 +339,7 @@ impl Presenter {
                 } else {
                     Icon::Paperclip
                 }),
+                icon: file_icons::file(&a.name).image(flavor),
                 fresh: before
                     .as_ref()
                     .is_some_and(|shown| !shown.contains(&a.name)),
@@ -404,6 +418,7 @@ impl Presenter {
             sync(&self.composer_menu, Vec::new());
             return;
         };
+        let flavor = Flavor::of(&app.tokens);
         sync(
             &self.composer_menu,
             menu.items
@@ -421,13 +436,22 @@ impl Presenter {
                     // Files say so on the right; the rest say what they do
                     // in a column after their names.
                     let (icon, file) = match &item.choice {
-                        Choice::File { directory, .. } => (
-                            Some(if *directory { Icon::Folder } else { Icon::File }),
-                            true,
-                        ),
+                        Choice::File { .. } => (None, true),
                         Choice::Agent(_) => (Some(Icon::Bot), false),
                         Choice::Resource { .. } => (Some(Icon::Globe), false),
                         _ => (None, false),
+                    };
+                    // A file or a folder shows the icon the Files panel gives it.
+                    let own = match &item.choice {
+                        Choice::File {
+                            path,
+                            directory: true,
+                        } => {
+                            let name = path.trim_end_matches('/').rsplit('/').next();
+                            file_icons::folder(name.unwrap_or_default(), false).image(flavor)
+                        }
+                        Choice::File { path, .. } => file_icons::file(path).image(flavor),
+                        _ => slint::Image::default(),
                     };
                     let (description, detail) = if file {
                         (String::new(), detail)
@@ -437,6 +461,7 @@ impl Presenter {
                     MenuItem {
                         label: item.label.as_str().into(),
                         glyph: icon.map(glyph).unwrap_or_default(),
+                        icon: own,
                         description: description.into(),
                         detail: detail.into(),
                         dot: dot.map(color).unwrap_or_default(),
@@ -468,6 +493,8 @@ impl Presenter {
             glyph_color: color(t.text_interactive_base),
             label: folder.into(),
             note: SharedString::new(),
+            rank: 0,
+            ..Chip::default()
         });
         sync(&self.chips, chips(app, t));
         let Some(picker) = app.picker else {
@@ -495,6 +522,7 @@ impl Presenter {
                     marked: !marked.is_empty(),
                     label: item.label.into(),
                     glyph: item.glyph.map(glyph).unwrap_or_default(),
+                    icon: slint::Image::default(),
                     description: SharedString::new(),
                     detail: item.detail.unwrap_or_default().into(),
                     below: item.below.unwrap_or_default().into(),
@@ -560,7 +588,7 @@ fn marked_label(label: &str, marked: &[usize], t: &Tokens) -> slint::StyledText 
     if marked.is_empty() {
         return slint::StyledText::default();
     }
-    let markup = crate::markdown::marked(t, label, marked, t.surface_interactive_base);
+    let markup = crate::markdown::marked(t, label, marked, t.text_interactive_selected);
     slint::StyledText::from_markdown(&markup)
         .unwrap_or_else(|_| slint::StyledText::from_plain_text(label))
 }
@@ -698,9 +726,12 @@ fn session_rows(
             session.id == active || session.children.iter().any(|c| c.id == active)
         });
         let (maker, tone) = maker(t, session.maker.as_deref());
+        let (head, tail) = ending(&session.title).unwrap_or_default();
         rows.push(SidebarRow {
             kind: RowKind::Session,
             id: session.id.as_str().into(),
+            head: head.into(),
+            tail: tail.into(),
             title: if session.title.is_empty() {
                 "Untitled session".into()
             } else {
@@ -767,13 +798,15 @@ fn chips(app: &App, t: &Tokens) -> Vec<Chip> {
                 agent
                     .as_ref()
                     .and_then(|a| a.color)
-                    .unwrap_or(t.accent_base),
+                    .map_or(t.text_accent, |c| t.ink(c)),
             ),
             label: agent
                 .as_ref()
                 .map_or_else(|| "Agent".to_owned(), |a| a.name.clone())
                 .into(),
             note: if read_only { READ_ONLY } else { "" }.into(),
+            rank: 1,
+            ..Chip::default()
         });
     }
     if app.variant_choices().len() > 1 {
@@ -805,22 +838,23 @@ fn plain_chip(t: &Tokens, picker: Picker, icon: Icon, label: String) -> Chip {
         glyph_color: color(t.text_interactive_base),
         label: label.into(),
         note: SharedString::new(),
+        // The model's name stays longest as the composer narrows.
+        rank: if picker == Picker::Model { 0 } else { 2 },
+        ..Chip::default()
     }
 }
 
 /// A center tab: its title, icon, and whether it can close. `index` is its
 /// place among the center's tabs.
 fn tab(app: &App, document: &Document, index: usize, active: bool) -> Tab {
-    let t = &app.tokens;
-    let (glyph, file_icon, glyph_color) = match document {
+    let (glyph, icon) = match document {
         Document::Editor => {
-            let icon = crate::file_icons::icon(app.fs.open.first().map_or("", |f| f.path.as_str()));
-            let mut text = SharedString::new();
-            text.push_str(icon.glyph.encode_utf8(&mut [0; 4]));
-            (text, true, color(t.icon_base))
+            let path = app.fs.open.first().map_or("", |f| f.path.as_str());
+            let icon = file_icons::file(path).image(Flavor::of(&app.tokens));
+            (SharedString::new(), Some(icon))
         }
-        Document::Home => (glyph(Icon::Plus), false, color(t.icon_base)),
-        Document::Session(_) => (glyph(Icon::MessageSquare), false, color(t.icon_base)),
+        Document::Home => (glyph(Icon::Plus), None),
+        Document::Session(_) => (glyph(Icon::MessageSquare), None),
     };
     let (title, tooltip) = match document {
         Document::Home => ("New session".to_owned(), None),
@@ -838,12 +872,15 @@ fn tab(app: &App, document: &Document, index: usize, active: bool) -> Tab {
             app.fs.open.first().map(|f| f.path.clone()),
         ),
     };
+    let (head, tail) = ending(&title).unwrap_or_default();
     Tab {
         key: offset(index),
-        title: title.into(),
+        head: head.into(),
+        tail: tail.into(),
+        title: title.as_str().into(),
         glyph,
-        file_icon,
-        glyph_color,
+        file_icon: icon.is_some(),
+        icon: icon.unwrap_or_default(),
         active,
         closable: *document != Document::Home,
         modified: *document == Document::Editor

@@ -18,12 +18,15 @@ export struct Tab {
     /// The tab's key, which Rust maps back to what it shows.
     key: int,
     title: string,
-    /// The glyph before the title.
+    /// The title without its last words, and those words; both empty for a
+    /// title too short to cut.
+    head: string,
+    tail: string,
+    /// The glyph before the title, or for a file its type's icon.
     glyph: string,
-    /// Whether the glyph is a file-type icon rather than a Lucide one.
+    icon: image,
+    /// Whether the icon shows rather than the glyph.
     file-icon: bool,
-    /// The glyph's colour, for file-type icons.
-    glyph-color: color,
     /// Whether it's the tab shown.
     active: bool,
     /// Whether it has a close button.
@@ -47,6 +50,10 @@ export struct SidebarRow {
     /// A session's ID, or a folder for headings and "Show more".
     id: string,
     title: string,
+    /// A session's title in two parts, for cutting it in its middle: all
+    /// but its last words, and those words. Both empty when it's short.
+    head: string,
+    tail: string,
     /// A session's age, or a heading's count.
     detail: string,
     selected: bool,
@@ -89,9 +96,14 @@ export struct Chip {
     picker: int,
     glyph: string,
     glyph-color: color,
+    /// A file's icon by its type, shown instead of the glyph; empty for none.
+    icon: image,
     label: string,
     /// A weaker note after the label.
     note: string,
+    /// When its name gives way to its icon alone as the composer narrows:
+    /// 0 keeps its name longest, higher numbers lose it sooner.
+    rank: int,
 }
 
 /// A picture's thumbnail.
@@ -110,6 +122,9 @@ export struct MenuItem {
     label: string,
     /// An icon before the label; empty for none.
     glyph: string,
+    /// A file's or a folder's own icon, shown instead of the glyph; empty
+    /// for none.
+    icon: image,
     /// What it does, in a column of its own after the label; empty for none.
     description: string,
     /// A note on the right, such as a model's provider.
@@ -171,12 +186,16 @@ export struct ListEntry {
 
 /// One cell of a table in an answer, and its colour.
 export struct TableCell {
-    text: string,
+    /// Its words, marked up as an answer's text is.
+    text: styled-text,
     tone: color,
+    /// Whether its column's cells are all short, so it keeps its width
+    /// and never wraps.
+    short: bool,
 }
 
-/// One column of a table in an answer: its heading, then its cells.
-export struct TableColumn {
+/// One line of a table in an answer: the heading's cells, or a row's.
+export struct TableLine {
     cells: [TableCell],
 }
 
@@ -216,6 +235,8 @@ export struct TimelineRow {
     /// A line's label, a group's summary, a subagent's name, a diff's file.
     /// (For `pictures` rows: the tool that returned them.)
     label: string,
+    /// A diff's file's icon by its type.
+    icon: image,
     /// What a line acts on, or a subagent's task.
     detail: string,
     /// Whether the detail is code, such as a command.
@@ -227,8 +248,8 @@ export struct TimelineRow {
     glyph-color: color,
     /// A list's items.
     items: [ListEntry],
-    /// A table's columns.
-    columns: [TableColumn],
+    /// A table's lines, the heading first.
+    table: [TableLine],
     /// The agent whose turn starts at this row, named before it; empty for
     /// none.
     turn: string,
@@ -304,6 +325,8 @@ export struct InboxRow {
 /// many more there are, and a warning under it.
 export struct CardFile {
     name: string,
+    /// Its icon by its type.
+    icon: image,
     added: int,
     removed: int,
     lines: [DiffLine],
@@ -480,8 +503,8 @@ export struct ChangeRow {
     branch: bool,
     /// Whether the title ends the review it names.
     closes: bool,
-    /// A file's icon, from the file-icon font; it's drawn in the quiet tone.
-    icon: string,
+    /// A file's icon by its type, in the flavour that suits the theme.
+    icon: image,
     added: int,
     removed: int,
     /// Whether the counts show (not for a deleted file).
@@ -552,8 +575,9 @@ export struct FileRow {
     ignored: bool,
     /// Whether it's the file in the editor.
     selected: bool,
-    /// A file's icon, from the file-icon font; it's drawn in the quiet tone.
-    icon: string,
+    /// Its icon by its type, or a folder's by its name and whether it's
+    /// open, in the flavour that suits the theme.
+    icon: image,
 }
 
 /// The file in the editor: its path, what shows, how saving stands, and
@@ -624,6 +648,8 @@ export struct TermCursor {
 export struct AttachedChip {
     label: string,
     glyph: string,
+    /// A file's icon by its type, shown instead of the glyph; empty for none.
+    icon: image,
     fresh: bool,
     /// A pasted picture's thumbnail; -1 for none.
     thumb: Thumb,
@@ -703,6 +729,7 @@ export struct ThemeCard {
     chosen: bool,
     background: color,
     sidebar: color,
+    selected: color,
     raised: color,
     text: color,
     weak: color,
@@ -865,6 +892,16 @@ export global State {
     /// How many of the open session's subagents work or wait, counted on
     /// the panel's rail button.
     in property <int> subagents-working;
+    /// Whether the right rail shows its panels' names: the window has
+    /// the room.
+    in property <bool> rail-named;
+    /// How many subagents the open session has, at work or done.
+    in property <int> subagents-count;
+    /// How many files the open session changed.
+    in property <int> changes-count;
+    /// How many items of the open session's todo list are still to do,
+    /// counted on the panel's rail button.
+    in property <int> todos-open;
     /// The Side questions panel's rows, and its words when it has none.
     in property <[AsideRow]> aside-rows;
     in property <string> asides-note;
@@ -919,6 +956,9 @@ export global State {
     in property <bool> picking-location;
     in property <[LocationRow]> locations;
     in property <[SidebarRow]> sidebar-rows;
+    /// Where the open session's row is in them; the first row when it has
+    /// none. The keyboard starts there in the list.
+    in property <int> sidebar-selected;
     /// What the list says when it has nothing to show.
     in property <string> sidebar-notice;
 
@@ -1240,6 +1280,35 @@ export global Tips {
 export global Keyboard {
     /// Whether the shown terminal has the keyboard.
     in-out property <bool> in-terminal;
+    /// The label of the button, row or switch that has the keyboard; empty
+    /// while a text field, the terminal or nothing has it.
+    in-out property <string> on;
+    /// F6 was pressed in a part of the window: which part (see `Region`),
+    /// whether Shift was held, and a count that goes up each time.
+    in-out property <int> from;
+    in-out property <bool> back;
+    in-out property <int> leave;
+    /// The part of the window the keyboard then goes to, and a count that
+    /// goes up when it does.
+    in-out property <int> region;
+    in-out property <int> enter;
+    /// The part of the window a key was last pressed in: where the
+    /// keyboard goes back to when a page over the window closes. The
+    /// composer to begin with.
+    in-out property <int> last: 4;
+    /// Whether the keyboard is on something that can go away under it: a
+    /// button, a row, a list. While it is, the window asks whether it is
+    /// still there (`ping`), and what has the keyboard answers (`pong`).
+    /// Nothing answers for something that went away with the keyboard on
+    /// it, and the window takes the keyboard back.
+    in-out property <bool> held;
+    in-out property <int> ping;
+    in-out property <int> pong;
+    /// Goes up when a button, a row, a list or a terminal loses the
+    /// keyboard while the window keeps it. The window then asks a few
+    /// times whether anything has it: a key pressed while what has the
+    /// keyboard slides out of view leaves it on nothing.
+    in-out property <int> lost;
 }
 
 export global Requests {

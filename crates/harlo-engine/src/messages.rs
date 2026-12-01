@@ -21,7 +21,7 @@ const WIRE: &str = "messages";
 const DEFAULT_OUTPUT: u64 = 8_192;
 
 /// A chat completions content part as a Messages content block.
-fn block(part: &Value) -> Option<Value> {
+pub(crate) fn block(part: &Value) -> Option<Value> {
     if let Some(picture) = chat::picture(part) {
         return Some(match picture {
             Ok((mime, data)) => json!({

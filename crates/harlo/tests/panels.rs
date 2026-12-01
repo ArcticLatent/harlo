@@ -75,6 +75,7 @@ fn deep() -> Catalog {
             family: None,
             released: None,
             free: false,
+            retired: false,
         }],
         ..Catalog::default()
     }
@@ -261,6 +262,8 @@ fn written(key: &str, todos: Vec<Todo>) -> Entry {
         pictures: Vec::new(),
         error: None,
         script: None,
+        answers: Vec::new(),
+        failure: None,
     }
 }
 
@@ -342,6 +345,39 @@ fn the_strip_leads_to_the_list_only_while_it_is_closed() {
     ui.open("Todos");
     assert!(ui.shows("1 of 2 done"));
     assert_eq!(buttons(&ui), 1, "the list is already beside the strip");
+}
+
+#[test]
+fn the_strip_goes_once_the_run_was_stopped() {
+    let ui = open(
+        vec![
+            written("a", halfway()),
+            Entry::Stopped {
+                key: "msg_s".into(),
+                outcome: "interrupted".into(),
+                error: None,
+            },
+            // A later turn that leaves the list alone doesn't bring it back.
+            Entry::Answer {
+                key: "msg_later/text/0".into(),
+                text: "Stopped and ready.".into(),
+            },
+        ],
+        todo_tool(true),
+    );
+    // Only the rail's button: the list is where the agent left off, not
+    // what it's doing.
+    let buttons = ui
+        .find("Todos")
+        .iter()
+        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .count();
+    assert_eq!(buttons, 1);
+    assert!(!ui.shows("Write the parser"));
+    // The panel keeps it.
+    ui.open("Todos");
+    assert!(ui.shows("1 of 3 done"));
+    assert!(ui.shows("Write the parser"));
 }
 
 #[test]

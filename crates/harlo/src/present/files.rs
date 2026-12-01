@@ -11,11 +11,11 @@ use std::rc::Rc;
 
 use harlo_core::files::{Listing, name_of};
 use harlo_core::theme::Tokens;
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer, SharedString, StyledText, VecModel};
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer, StyledText, VecModel};
 
 use super::{sync, timeline};
 use crate::app::{App, FileBody, OpenFile, Outside, Panel};
-use crate::file_icons;
+use crate::file_icons::{self, Flavor};
 use crate::markdown::escaped;
 use crate::ui::{EditorCard, FileRow, State};
 
@@ -80,6 +80,7 @@ impl Files {
         };
         state.set_files_note(words.into());
         let shown = app.fs.open.first().map(|f| f.key.as_str());
+        let flavor = Flavor::of(&app.tokens);
         let rows = tree
             .map(harlo_core::files::Tree::rows)
             .unwrap_or_default()
@@ -87,7 +88,11 @@ impl Files {
             .map(|line| {
                 let node = line.node;
                 let key = std::path::Path::new(&folder).join(&node.path);
-                let icon = file_icons::icon(&node.name);
+                let icon = if node.directory {
+                    file_icons::folder(&node.name, line.open)
+                } else {
+                    file_icons::file(&node.path)
+                };
                 FileRow {
                     selected: shown == key.to_str(),
                     name: node.name.as_str().into(),
@@ -96,12 +101,7 @@ impl Files {
                     open: line.open,
                     loading: line.loading,
                     ignored: node.ignored,
-                    // A plain file shows a plain page.
-                    icon: if file_icons::plain(&node.name) {
-                        SharedString::new()
-                    } else {
-                        icon.glyph.to_string().into()
-                    },
+                    icon: icon.image(flavor),
                     path: node.path.into(),
                 }
             })

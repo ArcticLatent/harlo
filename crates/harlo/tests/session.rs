@@ -18,9 +18,9 @@ use harlo_core::server::{
 use harlo_core::timeline::Entry;
 use harlo_core::workspace::ToolStatus;
 use harlo_core::workspace::{Event, EventKind, Fetched, Form, InboxItem, Permission, Revert};
-use i_slint_backend_testing::AccessibleRole;
+use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use serde_json::json;
-use slint::platform::WindowEvent;
+use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model as _};
 use support::{Ui, demo, ui, ui_at};
 
@@ -91,6 +91,8 @@ fn tool_ended(ui: &Ui, message: &str, call: &str, files: Vec<FileDiff>, time: f6
             files,
             child: None,
             pictures: Vec::new(),
+            answers: Vec::new(),
+            failure: None,
         },
         time,
     ));
@@ -332,6 +334,8 @@ fn bash_call(call: &str, status: ToolStatus, error: Option<&str>) -> Entry {
         pictures: Vec::new(),
         error: error.map(str::to_owned),
         script: None,
+        answers: Vec::new(),
+        failure: None,
     }
 }
 
@@ -377,6 +381,157 @@ fn a_call_waiting_for_approval_holds_still() {
         1.0,
     ));
     assert_eq!(line_rows(&ui), [("Bash".to_owned(), false)]);
+}
+
+#[test]
+fn a_folded_run_keeps_what_the_person_decided_and_what_went_wrong() {
+    use harlo_core::workspace::Failure;
+    let ui = chatting();
+    let with = |call: &str, change: &dyn Fn(&mut Entry)| {
+        let mut entry = bash_call(call, ToolStatus::Completed, None);
+        change(&mut entry);
+        entry
+    };
+    let failed = |how: Failure, why: &str| {
+        let why = why.to_owned();
+        move |entry: &mut Entry| {
+            if let Entry::Tool {
+                status,
+                failure,
+                error,
+                ..
+            } = entry
+            {
+                *status = ToolStatus::Failed;
+                *failure = Some(how);
+                *error = Some(why.clone());
+            }
+        }
+    };
+    ui.send(Message::History(
+        PI_UPDATE.into(),
+        Ok(vec![
+            with("call_1", &|_| {}),
+            with(
+                "call_2",
+                &failed(
+                    Failure::Declined,
+                    "The person declined this call and said: not on this branch",
+                ),
+            ),
+            with("call_3", &|entry| {
+                if let Entry::Tool {
+                    name,
+                    label,
+                    detail,
+                    answers,
+                    ..
+                } = entry
+                {
+                    *name = "question".into();
+                    *label = "Question".into();
+                    *detail = "Which unit?".into();
+                    *answers = vec!["Feet".into()];
+                }
+            }),
+            with(
+                "call_4",
+                &failed(
+                    Failure::Tool,
+                    "cargo: command not found\n    at step 2\n\n    at step 3",
+                ),
+            ),
+            // A call that never ran because of the one declined says nothing.
+            with(
+                "call_5",
+                &failed(Failure::Skipped, "Not run: an earlier call was refused."),
+            ),
+            with("call_6", &|_| {}),
+        ]),
+    ));
+    // Folded: the header, then the three rows that stand out.
+    assert!(ui.shows("Tool activity"));
+    let lines: Vec<String> = line_rows(&ui).into_iter().map(|(label, _)| label).collect();
+    assert_eq!(lines, ["You declined", "You answered", "Bash"]);
+    assert!(ui.shows("Bash cargo test"), "what was declined");
+    assert!(ui.shows("You said: not on this branch"));
+    assert!(
+        !ui.shows("The person declined this call"),
+        "the model's words"
+    );
+    assert!(
+        ui.shows("Feet · to “Which unit?”"),
+        "the answer, then what was asked"
+    );
+    assert!(
+        ui.shows("1 command run · 1 question asked · 1 declined · 1 not run · 1 failed")
+            || ui.shows("2 commands run · 1 question asked · 1 declined · 1 not run · 1 failed")
+    );
+    // A failure the agent got past is one line; the rest shows on asking.
+    let whole = "cargo: command not found\n    at step 2\n\n    at step 3";
+    assert!(ui.shows("cargo: command not found"));
+    assert!(!ui.shows(whole), "only the first line");
+    ui.press("… 2 more lines");
+    assert!(ui.shows(whole), "the whole of it once opened");
+    ui.press("Show less");
+    assert!(ui.shows("cargo: command not found") && !ui.shows(whole));
+    assert!(!ui.shows("Not run: an earlier call was refused."));
+}
+
+#[test]
+fn a_tables_cells_read_as_they_were_written() {
+    let ui = chatting();
+    let table = "| File | Planned change |\n|---|---|\n\
+                 | `ledger/__main__.py` | Add `--csv` to the usage text, or --tsv. |";
+    ui.send(Message::History(
+        PI_UPDATE.into(),
+        Ok(vec![Entry::Answer {
+            key: "msg_t/text/0".into(),
+            text: table.into(),
+        }]),
+    ));
+    let rows = ui.window.global::<State>().get_timeline();
+    let row = (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .find(|row| row.shape == Shape::Table)
+        .expect("the table");
+    // A name keeps its underscores and a flag both its hyphens.
+    assert!(row.label.contains("ledger/__main__.py"), "{}", row.label);
+    assert!(row.label.contains("Add --csv to the usage text, or --tsv."));
+    assert!(!row.label.contains('–'), "no dash made of two hyphens");
+    assert_eq!(row.table.row_count(), 2);
+}
+
+#[test]
+fn a_wide_table_wraps_inside_the_reading_column() {
+    let ui = chatting();
+    let long = "Add the flag to the usage text, then write the rows out with the standard \
+                library's writer so that quoting is right, and keep the order they had before.";
+    let table = format!(
+        "| File | Planned change |\n|---|---|\n| ledger/main.py | {long} |\n| README.md | Say so. |"
+    );
+    ui.send(Message::History(
+        PI_UPDATE.into(),
+        Ok(vec![Entry::Answer {
+            key: "msg_t/text/0".into(),
+            text: table,
+        }]),
+    ));
+    let field = ui
+        .find("Send a message to continue this session…")
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .expect("the composer");
+    let column_end = field.absolute_position().x + field.size().width;
+    let end = ElementHandle::find_by_element_id(&ui.window, "RowView::table-end")
+        .next()
+        .expect("the table's closing line");
+    let table_end = end.absolute_position().x + end.size().width;
+    assert!(
+        table_end <= column_end + 24.0,
+        "the table ends at {table_end}, past the column at {column_end}"
+    );
+    assert!(end.size().width > 300.0, "it takes the room there is");
 }
 
 fn approval(id: &str, action: &str, resources: &[&str]) -> Permission {
@@ -718,6 +873,86 @@ fn a_question_card_takes_answers_and_says_what_is_missing() {
     assert!(!marked_waiting(&ui));
 }
 
+#[test]
+fn files_named_in_a_conversation_show_their_types_icons() {
+    use harlo::file_icons::{self, Flavor};
+
+    let ui = chatting();
+    let mocha = |path: &str| file_icons::file(path).image(Flavor::Mocha);
+    let rows = |ui: &Ui| {
+        let rows = ui.window.global::<State>().get_timeline();
+        (0..rows.row_count())
+            .filter_map(|i| rows.row_data(i))
+            .collect::<Vec<_>>()
+    };
+
+    // A prompt's attached file shows its icon; a skill keeps its glyph.
+    ui.send(Message::History(
+        PI_UPDATE.into(),
+        Ok(vec![Entry::Prompt {
+            key: "msg_p".into(),
+            text: "Read these".into(),
+            attachments: vec!["notes.md".into()],
+            pictures: Vec::new(),
+            skills: vec!["review".into()],
+            agent: None,
+        }]),
+    ));
+    let prompt = rows(&ui)
+        .into_iter()
+        .find(|row| row.shape == Shape::Prompt)
+        .expect("the prompt");
+    let chips: Vec<_> = prompt.chips.iter().collect();
+    assert_eq!(chips[0].label, "notes.md");
+    assert_eq!(chips[0].icon, mocha("notes.md"));
+    assert_eq!(chips[1].label, "review");
+    assert_eq!(chips[1].icon, slint::Image::default(), "no file, no icon");
+
+    // An edit of two files heads each diff with the file's icon.
+    for (kind, at) in [
+        EventKind::ToolStarted {
+            session_id: PI_UPDATE.into(),
+            message_id: "msg_e".into(),
+            call_id: "call_e".into(),
+            name: "apply_patch".into(),
+        },
+        EventKind::ToolCalled {
+            session_id: PI_UPDATE.into(),
+            message_id: "msg_e".into(),
+            call_id: "call_e".into(),
+            input: json!({}),
+        },
+    ]
+    .into_iter()
+    .zip([1.0, 2.0])
+    {
+        ui.send(event(kind, at));
+    }
+    let files = vec![
+        patch("src/main.rs", "@@ -1 +1 @@\n-old\n+new\n"),
+        patch("Cargo.toml", "@@ -1 +1 @@\n-old\n+new\n"),
+    ];
+    tool_ended(&ui, "msg_e", "call_e", files, 3.0);
+    let heads: Vec<_> = rows(&ui)
+        .into_iter()
+        .filter(|row| row.shape == Shape::Diff && !row.label.is_empty())
+        .collect();
+    assert_eq!(heads.len(), 2, "a header for each file");
+    assert_eq!(heads[0].icon, mocha("src/main.rs"));
+    assert_eq!(heads[1].icon, mocha("Cargo.toml"));
+    assert_ne!(heads[0].icon, heads[1].icon);
+
+    // An approval's file shows it too.
+    let edit = Permission {
+        files: vec![patch("e.py", "@@ -1 +1 @@\n-two\n+three\n")],
+        ..approval("per_1", "edit", &["e.py"])
+    };
+    ui.send(event(EventKind::PermissionAsked(Box::new(edit)), 4.0));
+    let card = ui.window.global::<State>().get_approval_card();
+    let file = card.files.iter().next().expect("the file asked about");
+    assert_eq!(file.icon, mocha("e.py"));
+}
+
 /// An edit's events, ending with its patch.
 fn edit_events(ui: &Ui, call: &str, patch: &str, (added, removed): (u64, u64)) {
     let kinds = [
@@ -821,8 +1056,12 @@ fn patch(file: &str, patch: &str) -> FileDiff {
 #[test]
 fn undo_shows_what_goes_back_and_whose_edits_it_overwrites() {
     let ui = with_history();
-    assert!(!ui.shows("Undo"), "offered only under the pointer");
+    // There for the keyboard, shown only under the pointer or with the
+    // keyboard on it.
+    let shown = |ui: &Ui| ui.button("Undo").computed_opacity() > 0.0;
+    assert!(!shown(&ui), "not shown until pointed at");
     ui.hover("Change the port to 9877");
+    assert!(shown(&ui), "shown under the pointer");
     ui.press("Undo");
     assert!(
         ui.messages().iter().any(|m| matches!(
@@ -976,6 +1215,31 @@ fn a_long_session_opens_at_its_end() {
 }
 
 #[test]
+fn the_keyboard_scrolls_the_conversation() {
+    let ui = chatting();
+    ui.send(Message::History(PI_UPDATE.into(), Ok(long_history(60))));
+    settle_at_end(&ui, "Question number 59");
+    // F6 gives the conversation the keyboard; it is one Tab stop.
+    ui.f6_to(support::part::CONTENT);
+    ui.key(Key::PageUp);
+    ui.turn();
+    assert!(!in_view(&ui, "Question number 59"), "a page up");
+    assert!(ui.shows("Jump to the end"));
+    ui.key(Key::End);
+    settle_at_end(&ui, "Question number 59");
+    assert!(in_view(&ui, "Question number 59"), "back at the newest");
+    ui.key(Key::Home);
+    ui.turn();
+    assert!(in_view(&ui, "Question number 0"), "the oldest");
+    ui.key(Key::DownArrow);
+    ui.turn();
+    assert!(
+        !in_view(&ui, "Question number 59"),
+        "a few lines, not to the end"
+    );
+}
+
+#[test]
 fn scrolled_up_a_button_jumps_back_to_the_end() {
     let ui = chatting();
     ui.send(Message::History(PI_UPDATE.into(), Ok(long_history(60))));
@@ -984,6 +1248,19 @@ fn scrolled_up_a_button_jumps_back_to_the_end() {
 
     ui.wheel("Question number 59", 8);
     assert!(!in_view(&ui, "Question number 59"), "scrolled up");
+    // Beside the reading column, not over the lines being read.
+    let field = ui
+        .find("Send a message to continue this session…")
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .expect("the composer");
+    let column_end = field.absolute_position().x + field.size().width;
+    let button = ui.button("Jump to the end");
+    assert!(
+        button.absolute_position().x >= column_end,
+        "at {}, over the column, which ends at {column_end}",
+        button.absolute_position().x
+    );
     ui.press("Jump to the end");
     settle_at_end(&ui, "Question number 59");
     assert!(in_view(&ui, "Question number 59"), "back at the newest");
@@ -1081,11 +1358,45 @@ fn a_narrow_chat_keeps_room_for_the_prompt_rail() {
     ui.send(Message::History(PI_UPDATE.into(), Ok(long_history(60))));
     settle_at_end(&ui, "Question number 59");
 
-    ui.press(&mark(20));
-    settle(&ui, "Question number 20");
+    // One of the marks around the view: the earliest wait above them.
+    ui.press(&mark(30));
+    settle(&ui, "Question number 30");
     assert!(
-        in_view(&ui, "Question number 20"),
+        in_view(&ui, "Question number 30"),
         "the rail is there and works"
+    );
+}
+
+#[test]
+fn a_one_prompt_session_keeps_the_button_to_the_end_off_its_words() {
+    let mut app = demo::app();
+    let _ = app.update(Message::OpenSession(PI_UPDATE.into()));
+    let _ = app.update(Message::History(PI_UPDATE.into(), Ok(Vec::new())));
+    // A narrow window with a panel open: the least room a chat gets.
+    let ui = ui_at(app, (1000.0, 760.0));
+    ui.open("Changes");
+    // One prompt, so no rail, and an answer longer than the view.
+    let mut rows = long_history(1);
+    rows.extend((0..40).map(|i| Entry::Answer {
+        key: format!("msg_a0/text/{}", i + 1),
+        text: format!("Paragraph number {i}"),
+    }));
+    ui.send(Message::History(PI_UPDATE.into(), Ok(rows)));
+    settle_at_end(&ui, "Paragraph number 39");
+    ui.wheel("Paragraph number 39", 8);
+    assert!(!in_view(&ui, "Paragraph number 39"), "scrolled up");
+
+    let field = ui
+        .find("Send a message to continue this session…")
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .expect("the composer");
+    let column_end = field.absolute_position().x + field.size().width;
+    let button = ui.button("Jump to the end");
+    assert!(
+        button.absolute_position().x >= column_end,
+        "at {}, over the column, which ends at {column_end}",
+        button.absolute_position().x
     );
 }
 
@@ -1130,20 +1441,24 @@ fn a_tight_column_keeps_send_inside_the_composer() {
         send_end <= field_end + 1.0,
         "Send ends at {send_end}, past the composer's text at {field_end}"
     );
-    // The chips shrink to their icons, still named for screen readers.
+    // The agent's and the effort's chips shrink to their icons, still named
+    // for screen readers; the model's keeps its name, which goes last.
     let chips = ui.window.global::<harlo::ui::State>().get_chips();
-    let labels: Vec<String> = (0..chips.row_count())
+    let chips: Vec<(String, i32)> = (0..chips.row_count())
         .filter_map(|i| chips.row_data(i))
-        .map(|chip| chip.label.to_string())
+        .map(|chip| (chip.label.to_string(), chip.rank))
         .collect();
-    assert!(!labels.is_empty(), "the composer has its chips");
-    for chip in &labels {
-        let button = ui.button(chip);
-        assert!(
-            button.size().width < 40.0,
-            "{chip} is {} wide",
-            button.size().width
-        );
+    assert!(
+        chips.iter().any(|(_, rank)| *rank == 0),
+        "the model's chip: {chips:?}"
+    );
+    for (chip, rank) in &chips {
+        let width = ui.button(chip).size().width;
+        if *rank == 0 {
+            assert!(width >= 40.0, "{chip} lost its name at {width} wide");
+        } else {
+            assert!(width < 40.0, "{chip} is {width} wide");
+        }
     }
 }
 
@@ -1198,11 +1513,13 @@ fn script_call(lines: usize, calls: &[(&str, ToolStatus)]) -> Entry {
                 })
                 .collect(),
         })),
+        answers: Vec::new(),
+        failure: None,
     }
 }
 
 #[test]
-fn a_script_shows_its_code_and_each_call_under_it() {
+fn a_script_says_what_it_is_for_and_shows_its_code_and_calls_on_asking() {
     let ui = chatting();
     busy(&ui);
     ui.send(Message::History(
@@ -1216,19 +1533,32 @@ fn a_script_shows_its_code_and_each_call_under_it() {
             ],
         )]),
     ));
+    let rows = || {
+        let rows = ui.window.global::<State>().get_timeline();
+        (0..rows.row_count())
+            .filter_map(|i| rows.row_data(i))
+            .collect::<Vec<_>>()
+    };
+    // One line: what it's for, and a way to its source.
     assert!(ui.shows("Script"));
     assert!(ui.shows("Gather the logs"));
-    let rows = ui.window.global::<State>().get_timeline();
-    let all: Vec<_> = (0..rows.row_count())
-        .filter_map(|i| rows.row_data(i))
-        .collect();
+    assert!(ui.shows("Show the script"));
+    let folded = rows();
+    assert!(
+        !folded
+            .iter()
+            .any(|row| row.shape == Shape::Code || row.nested),
+        "neither its code nor its calls until asked"
+    );
+
+    ui.press("Show the script");
+    let all = rows();
     let code = all
         .iter()
         .find(|row| row.shape == Shape::Code)
         .expect("the script's code");
-    // The first lines show; the rest wait behind a link.
-    assert_eq!(code.more.as_str(), "… 4 more lines");
     assert!(code.label.contains("part13"), "the whole script reads out");
+    assert_eq!(code.more.as_str(), "", "all of it, once asked for");
     let calls: Vec<_> = all
         .iter()
         .filter(|row| row.shape == Shape::Line && row.nested)
@@ -1243,6 +1573,7 @@ fn a_script_shows_its_code_and_each_call_under_it() {
         ]
     );
 
-    ui.press("… 4 more lines");
-    assert!(ui.shows("Show less"));
+    ui.press("Hide the script");
+    assert!(ui.shows("Show the script"));
+    assert!(!rows().iter().any(|row| row.shape == Shape::Code));
 }

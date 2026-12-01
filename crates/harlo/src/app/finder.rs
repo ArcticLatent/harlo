@@ -49,6 +49,8 @@ pub enum Go {
     Terminal,
     /// Choose a folder to add as a project.
     AddProject,
+    /// Open the documentation in the browser.
+    Docs,
 }
 
 /// A row of the finder.
@@ -203,6 +205,7 @@ fn actions(app: &App) -> Vec<Entry> {
         Icon::Compass,
         Go::Sheet(Sheet::Setup),
     ));
+    found.push(Entry::does("Documentation", "F1", Icon::BookOpen, Go::Docs));
     found.push(Entry::does(
         "Settings",
         "Ctrl+,",
@@ -319,6 +322,7 @@ impl App {
                     Go::Sidebar => Message::ToggleSidebar,
                     Go::Terminal => Message::Terminal(TerminalEvent::Toggle),
                     Go::AddProject => Message::AddProject,
+                    Go::Docs => Message::OpenLink(crate::window::DOCS.to_owned()),
                     Go::Section(_) | Go::Settings(_) | Go::Sheet(_) => return Task::none(),
                 }
             }

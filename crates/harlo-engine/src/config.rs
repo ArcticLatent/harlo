@@ -146,6 +146,10 @@ pub struct ModelSpec {
     pub variants: Vec<VariantSpec>,
     /// Its prices: the base ones, and any for larger contexts.
     pub prices: Vec<Price>,
+    /// Whether its provider has retired it, or says it will.
+    pub deprecated: bool,
+    /// Whether it can't call tools, which every agent works with.
+    pub no_tools: bool,
 }
 
 impl ModelSpec {
@@ -432,16 +436,21 @@ impl Config {
     }
 
     /// The model new sessions use: the one the file names, else the first
-    /// model of the first provider.
+    /// provider's first model an agent can work on (one that calls tools
+    /// and isn't retired), else that provider's first model.
     #[must_use]
     pub fn default_model(&self) -> Option<ModelRef> {
         self.model.clone().or_else(|| {
             self.providers.iter().find_map(|p| {
-                p.models.first().map(|m| ModelRef {
-                    provider: p.id.clone(),
-                    model: m.id.clone(),
-                    variant: None,
-                })
+                p.models
+                    .iter()
+                    .find(|m| !m.deprecated && !m.no_tools)
+                    .or_else(|| p.models.first())
+                    .map(|m| ModelRef {
+                        provider: p.id.clone(),
+                        model: m.id.clone(),
+                        variant: None,
+                    })
             })
         })
     }
@@ -659,6 +668,7 @@ fn provider(id: &str, p: &Value) -> Option<ProviderSpec> {
                 || price(&m["cost"]).into_iter().collect(),
                 |list| list.iter().filter_map(price).collect(),
             ),
+            ..ModelSpec::default()
         })
         .collect();
     Some(ProviderSpec {

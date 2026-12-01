@@ -287,15 +287,15 @@ pub enum TextSize {
 impl TextSize {
     /// The scale applied to the designed sizes of the interface's text.
     ///
-    /// The designed sizes read small on most screens, so the size Harlo
-    /// starts with is a step above them, and Small is the design's own.
+    /// The size Harlo starts with is the design's own; the others are steps
+    /// below and above it.
     #[must_use]
     pub fn scale(self) -> f32 {
         match self {
-            Self::Small => 1.0,
-            Self::Normal => TEXT_STEP,
-            Self::Large => TEXT_STEP + 0.1,
-            Self::Larger => TEXT_STEP + 0.2,
+            Self::Small => 0.92,
+            Self::Normal => 1.0,
+            Self::Large => 1.1,
+            Self::Larger => 1.2,
         }
     }
 
@@ -313,9 +313,6 @@ impl TextSize {
         }
     }
 }
-
-/// How much larger than designed the interface's text starts.
-const TEXT_STEP: f32 = 1.1;
 
 /// How the window was arranged when it was last changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

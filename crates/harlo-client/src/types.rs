@@ -55,6 +55,11 @@ pub struct Project {
     pub icon: Option<String>,
     /// The command a new worktree of it runs once it's made.
     pub start: Option<String>,
+    /// When it was last worked in, in milliseconds since the Unix epoch.
+    ///
+    /// A folder has a second project once its repository's history begins
+    /// or begins again; the one worked in last is the folder's own.
+    pub active: i64,
 }
 
 /// The colours a project's mark can take, by their names.
@@ -79,6 +84,7 @@ impl From<g::Project> for Project {
             }),
             icon: filled(icon.override_),
             start: filled(v.commands.and_then(|c| c.start)),
+            active: v.time.active,
         }
     }
 }
@@ -414,6 +420,8 @@ pub enum Message {
         id: String,
         /// The agent that took the step, such as `build`.
         agent: String,
+        /// The model that took it, when the message says.
+        model: Option<ModelRef>,
         /// The parts, in order.
         parts: Vec<Part>,
         /// Files this step changed, relative to the session folder.
@@ -460,6 +468,8 @@ pub enum Message {
         id: String,
         /// What it says, for people.
         text: String,
+        /// What it's about.
+        about: About,
     },
     /// A shell command the user ran in the session, with no model.
     Shell {
@@ -494,6 +504,51 @@ impl Message {
         }
     }
 
+    /// What the server said in the person's place: a subagent's report, a
+    /// note for people, or words for the agent alone.
+    fn synthetic(id: String, kind: String, value: &Value) -> Self {
+        let described = value["description"].as_str().map(str::trim);
+        let from_shell = value["metadata"]["source"] == "shell";
+        let state = &value["metadata"]["state"];
+        match described {
+            // A command that never started says so, by the command.
+            _ if from_shell && state == "error" => Self::Note {
+                id,
+                text: format!("Couldn't start {}", described.unwrap_or("the command")),
+                about: About::Other,
+            },
+            // A background command's end says how it ended, then the
+            // command.
+            Some(command) if from_shell => Self::Note {
+                id,
+                text: if state == "cancelled" {
+                    "Background command stopped"
+                } else {
+                    "Background command finished"
+                }
+                .to_owned(),
+                about: About::Command(command.to_owned()),
+            },
+            _ => match Report::from_json(value) {
+                Some(report) => Self::Report { id, report },
+                // A described note shows as one line; the rest, such as a
+                // goal's continuations, are the agent's alone.
+                None => match described {
+                    Some(text) if !text.is_empty() => Self::Note {
+                        id,
+                        text: text.to_owned(),
+                        about: if value["metadata"]["source"] == "undo" {
+                            About::Undo
+                        } else {
+                            About::Other
+                        },
+                    },
+                    _ => Self::Other { id, kind },
+                },
+            },
+        }
+    }
+
     pub(crate) fn from_json(value: Value) -> Result<Self, serde_json::Error> {
         let id = value["id"].as_str().unwrap_or_default().to_owned();
         let kind = value["type"].as_str().unwrap_or_default().to_owned();
@@ -520,11 +575,30 @@ impl Message {
                 }
             }
             "assistant" => {
+                // The typed message keeps an error's words, not its kind.
+                let kinds: Vec<Option<String>> = value["content"]
+                    .as_array()
+                    .map(|parts| {
+                        parts
+                            .iter()
+                            .map(|part| part["state"]["error"]["type"].as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let m: g::SessionMessageAssistant = serde_json::from_value(value)?;
+                let mut parts: Vec<Part> = m.content.into_iter().map(Part::from).collect();
+                for (part, kind) in parts.iter_mut().zip(kinds) {
+                    if let Part::Tool(call) = part
+                        && call.status == ToolStatus::Failed
+                    {
+                        call.failure = Some(Failure::of(kind.as_deref()));
+                    }
+                }
                 Self::Assistant {
                     id,
                     agent: m.agent.0,
-                    parts: m.content.into_iter().map(Part::from).collect(),
+                    model: Some(ModelRef::from(m.model)),
+                    parts,
                     files: m
                         .snapshot
                         .map(|s| s.files.into_iter().map(|f| f.to_string()).collect())
@@ -556,34 +630,22 @@ impl Message {
                 id,
                 run: ShellRun::from_json(&value, &value["output"]),
             },
-            // A command that never started says so, by the command.
-            "synthetic"
-                if value["metadata"]["source"] == "shell"
-                    && value["metadata"]["state"] == "error" =>
-            {
-                Self::Note {
-                    id,
-                    text: format!(
-                        "Couldn't start {}",
-                        value["description"].as_str().unwrap_or("the command")
-                    ),
-                }
-            }
-            "synthetic" => match Report::from_json(&value) {
-                Some(report) => Self::Report { id, report },
-                // A described note shows as one line; the rest, such as a
-                // goal's continuations, are the agent's alone.
-                None => match value["description"].as_str().map(str::trim) {
-                    Some(text) if !text.is_empty() => Self::Note {
-                        id,
-                        text: text.to_owned(),
-                    },
-                    _ => Self::Other { id, kind },
-                },
-            },
+            "synthetic" => Self::synthetic(id, kind, &value),
             _ => Self::Other { id, kind },
         })
     }
+}
+
+/// What a note in a session is about, which says how to draw it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum About {
+    /// Anything else: a goal's start, a skill loaded.
+    #[default]
+    Other,
+    /// A background command, which the note names.
+    Command(String),
+    /// A turn that was undone.
+    Undo,
 }
 
 /// A shell command the user ran in a session, and how it went.
@@ -869,6 +931,10 @@ pub(crate) fn attachment_name(file: &Value) -> &str {
 }
 
 /// A piece of an assistant message.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "most of a step's parts are tool calls, and a box each would only add an allocation"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Part {
     /// Answer text (Markdown).
@@ -888,6 +954,7 @@ impl From<g::SessionMessageAssistantContentItem> for Part {
                 let mut pictures = Vec::new();
                 let mut error = None;
                 let mut calls = Vec::new();
+                let mut answers = Vec::new();
                 let (status, input, files, child) = match t.state {
                     g::SessionMessageAssistantToolState::Streaming(_) => {
                         (ToolStatus::Streaming, Value::Null, Vec::new(), None)
@@ -902,6 +969,7 @@ impl From<g::SessionMessageAssistantContentItem> for Part {
                         let files = proposed_files(&s.metadata);
                         let child = child_session(&s.metadata);
                         calls = script_calls(&s.metadata);
+                        answers = answers_given(&s.metadata);
                         pictures = Picture::from_tool(&s.content);
                         (ToolStatus::Completed, Value::Object(s.input), files, child)
                     }
@@ -924,8 +992,10 @@ impl From<g::SessionMessageAssistantContentItem> for Part {
                     files,
                     child,
                     pictures,
+                    failure: (status == ToolStatus::Failed).then_some(Failure::Tool),
                     error,
                     calls,
+                    answers,
                 })
             }
         }
@@ -953,9 +1023,65 @@ pub struct ToolCall {
     pub pictures: Vec<Picture>,
     /// Why it failed, in the tool's words, when it did.
     pub error: Option<String>,
+    /// How it failed, when it did.
+    pub failure: Option<Failure>,
     /// The tools a Code Mode script (`execute`) called, in the order they
     /// started; empty for other tools.
     pub calls: Vec<ScriptCall>,
+    /// What the person answered a `question` call, one answer per
+    /// question in the order asked; empty for other tools.
+    pub answers: Vec<String>,
+}
+
+/// How a tool call that failed came to an end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The tool itself failed.
+    Tool,
+    /// The person declined it when asked to allow it.
+    Declined,
+    /// A permission rule refused it.
+    Denied,
+    /// It never ran: an earlier call was refused, or the run was stopped.
+    Skipped,
+}
+
+impl Failure {
+    /// The failure a stored error's `type` names.
+    pub(crate) fn of(kind: Option<&str>) -> Self {
+        match kind {
+            Some("rejected") => Self::Declined,
+            Some("denied") => Self::Denied,
+            Some("skipped" | "aborted") => Self::Skipped,
+            _ => Self::Tool,
+        }
+    }
+}
+
+/// What the person answered a `question` call, from its metadata: one
+/// answer per question, several picks joined by commas.
+pub(crate) fn answers_given(metadata: &serde_json::Map<String, Value>) -> Vec<String> {
+    metadata
+        .get("answers")
+        .and_then(Value::as_array)
+        .map(|answers| {
+            answers
+                .iter()
+                .map(|picks| {
+                    picks
+                        .as_array()
+                        .map(|picks| {
+                            picks
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A tool a Code Mode script called, or a `fetch` it made.
@@ -1469,5 +1595,99 @@ impl From<g::SessionRevert> for Revert {
             message_id: v.message_id.to_string(),
             files: v.files.into_iter().map(FileDiff::from).collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tool(state: &Value) -> Value {
+        json!({
+            "type": "tool", "id": "call_1", "name": "shell",
+            "time": { "created": 1.0, "completed": 2.0 }, "state": state,
+        })
+    }
+
+    fn step(content: &[Value]) -> Vec<Part> {
+        let message = json!({
+            "id": "msg_1", "type": "assistant", "agent": "build",
+            "model": { "id": "gpt", "providerID": "openai" },
+            "time": { "created": 1.0 }, "content": content,
+        });
+        match Message::from_json(message).expect("a step") {
+            Message::Assistant { parts, model, .. } => {
+                assert_eq!(model.expect("its model").id, "gpt");
+                parts
+            }
+            other => panic!("an assistant message: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failed_call_says_how_it_failed() {
+        let failed = |kind: &str| {
+            tool(&json!({
+                "status": "error", "input": {},
+                "error": { "type": kind, "message": "no" },
+            }))
+        };
+        let parts = step(&[
+            failed("rejected"),
+            failed("denied"),
+            failed("skipped"),
+            failed("tool"),
+        ]);
+        let how: Vec<Option<Failure>> = parts
+            .iter()
+            .map(|part| match part {
+                Part::Tool(call) => call.failure,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            how,
+            [
+                Some(Failure::Declined),
+                Some(Failure::Denied),
+                Some(Failure::Skipped),
+                Some(Failure::Tool)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_answered_question_carries_its_answers() {
+        let parts = step(&[tool(&json!({
+            "status": "completed", "input": {}, "content": [],
+            "metadata": { "answers": [["Feet"], ["S", "L"]] },
+        }))]);
+        assert!(matches!(&parts[0], Part::Tool(call)
+            if call.answers == ["Feet", "S, L"] && call.failure.is_none()));
+    }
+
+    #[test]
+    fn a_background_commands_end_names_the_command() {
+        let note = |state: &str| {
+            Message::from_json(json!({
+                "id": "msg_1", "type": "synthetic", "text": "<background-result/>",
+                "description": "python3 -m http.server",
+                "metadata": { "source": "shell", "state": state },
+            }))
+            .expect("a note")
+        };
+        assert!(
+            matches!(note("cancelled"), Message::Note { text, about: About::Command(command), .. }
+            if text == "Background command stopped" && command == "python3 -m http.server")
+        );
+        assert!(
+            matches!(note("completed"), Message::Note { text, about: About::Command(_), .. }
+            if text == "Background command finished")
+        );
+        assert!(
+            matches!(note("error"), Message::Note { text, about: About::Other, .. }
+            if text == "Couldn't start python3 -m http.server")
+        );
     }
 }

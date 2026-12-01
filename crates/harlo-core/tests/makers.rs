@@ -57,7 +57,10 @@ fn every_logo_has_a_name_people_know_it_by() {
     for id in LOGOS {
         assert!(harlo_core::makers::name(id).is_some(), "{id} has no name");
     }
-    assert_eq!(harlo_core::makers::name("claude-agent"), Some("Claude"));
+    assert_eq!(
+        harlo_core::makers::name("claude-agent"),
+        Some("Claude Agent")
+    );
     assert_eq!(harlo_core::makers::name("opencode-go"), Some("OpenCode"));
     assert_eq!(harlo_core::makers::name("ollama"), None);
 }

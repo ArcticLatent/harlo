@@ -989,7 +989,9 @@ async fn set_agent(
 fn model_json(provider: &harlo_engine::ProviderSpec, m: &harlo_engine::ModelSpec) -> Value {
     json!({
         "id": m.id, "modelID": m.id, "providerID": provider.id, "name": m.name, "type": "chat",
-        "enabled": true, "status": "active",
+        "enabled": true,
+        // (What the provider says of it: clients keep retired models apart.)
+        "status": if m.deprecated { "deprecated" } else { "active" },
         "variants": m.variants.iter().map(|v| json!({ "id": v.id })).collect::<Vec<_>>(),
         "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
         "limit": { "context": m.context, "output": m.output },

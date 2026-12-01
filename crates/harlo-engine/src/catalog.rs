@@ -210,6 +210,15 @@ pub struct Catalog {
     pub entries: Vec<Entry>,
 }
 
+/// Whether catalog model `m` is one a conversation runs on.
+///
+/// The catalog also lists what a provider sells besides (image and video
+/// makers, speech, embeddings); those say so in `type`. A model without
+/// one is a conversation model.
+fn converses(m: &Value) -> bool {
+    m["type"].as_str().is_none_or(|kind| kind == "chat")
+}
+
 /// Catalog model `m` of a provider on package `package`, as a
 /// [`ModelSpec`].
 fn model(id: &str, m: &Value, package: &str) -> ModelSpec {
@@ -232,6 +241,8 @@ fn model(id: &str, m: &Value, package: &str) -> ModelSpec {
             Vec::new()
         },
         variants: crate::efforts::catalog(package, m),
+        deprecated: m["status"] == "deprecated",
+        no_tools: m["tool_call"] == false,
         ..ModelSpec::default()
     }
 }
@@ -260,6 +271,7 @@ impl Catalog {
                     .as_object()
                     .into_iter()
                     .flatten()
+                    .filter(|(_, m)| converses(m))
                     .map(|(mid, m)| model(mid, m, p["npm"].as_str().unwrap_or_default()))
                     .collect();
                 models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -337,5 +349,36 @@ mod tests {
             .provider(Some("k".into()), &answers)
             .expect("answered");
         assert_eq!(spec.base_url, "https://mine.openai.azure.com/openai/v1");
+    }
+
+    #[test]
+    fn only_conversation_models_are_listed_and_the_unusable_ones_marked() {
+        let catalog = Catalog::parse(
+            r#"{ "shop": { "name": "Shop", "api": "https://shop.test/v1", "models": {
+                "a-picture": { "name": "Picture", "type": "image", "tool_call": false },
+                "b-words": { "name": "Words", "type": "embedding" },
+                "c-old": { "name": "Old", "status": "deprecated", "tool_call": true },
+                "d-plain": { "name": "Plain", "tool_call": false },
+                "e-coder": { "name": "Coder", "type": "chat", "tool_call": true }
+            } } }"#,
+        )
+        .expect("parsed");
+        let shop = catalog.get("shop").expect("listed");
+        let ids: Vec<&str> = shop.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["c-old", "d-plain", "e-coder"]);
+        assert!(shop.models[0].deprecated && !shop.models[0].no_tools);
+        assert!(shop.models[1].no_tools && !shop.models[1].deprecated);
+        assert!(!shop.models[2].deprecated && !shop.models[2].no_tools);
+
+        // With no model named, a new session starts on one an agent can use.
+        let config = crate::Config {
+            providers: vec![
+                shop.provider(Some("k".into()), &Map::new())
+                    .expect("signed in"),
+            ],
+            ..crate::Config::default()
+        };
+        let model = config.default_model().expect("a default");
+        assert_eq!(model.model, "e-coder");
     }
 }

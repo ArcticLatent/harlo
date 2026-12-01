@@ -237,6 +237,56 @@ fn live_events_update_the_sidebar() {
 }
 
 #[test]
+fn a_long_session_name_keeps_its_ending_in_view() {
+    use harlo::ui::State;
+    use slint::{ComponentHandle as _, Model as _};
+
+    let ui = ui(demo::app());
+    let name = "Add currency symbol to format_cents";
+    ui.send(Message::Server(Update::Event(ServerEvent {
+        id: "evt".into(),
+        seq: None,
+        time: 1_795_000_000_000.0,
+        kind: EventKind::SessionRenamed {
+            session_id: "ses_demo_03".into(),
+            title: name.into(),
+        },
+    })));
+    // Too long for its row: cut in its middle, its last word still there.
+    let rows = ui.window.global::<State>().get_sidebar_rows();
+    let row = (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .find(|row| row.title == name)
+        .expect("its row");
+    assert_eq!(
+        (row.head.as_str(), row.tail.as_str()),
+        ("Add currency symbol to", "format_cents")
+    );
+    // It still reads out, and opens, by its whole name.
+    assert!(ui.shows(name));
+    ui.press(name);
+    assert_eq!(ui.app().active.as_deref(), Some("ses_demo_03"));
+
+    // Its tab is cut the same way, so two tabs that begin alike differ.
+    let tabs = ui.window.global::<State>().get_documents();
+    let tab = (0..tabs.row_count())
+        .filter_map(|i| tabs.row_data(i))
+        .find(|tab| tab.title == name)
+        .expect("its tab");
+    assert_eq!(
+        (tab.head.as_str(), tab.tail.as_str()),
+        ("Add currency symbol to", "format_cents")
+    );
+
+    // A short one isn't split.
+    let short = (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .find(|row| row.title == "hi how are you")
+        .expect("a short one");
+    assert_eq!((short.head.as_str(), short.tail.as_str()), ("", ""));
+}
+
+#[test]
 fn clicking_a_session_opens_it() {
     let ui = ui(demo::app());
     ui.press("pi update");
