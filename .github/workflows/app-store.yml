@@ -2,10 +2,11 @@
 # the key the iOS workflow signs with (tools/app-store.py). Run by hand:
 #
 #   gh workflow run app-store.yml -f action=status
+#   gh workflow run app-store.yml -f action=texts
 #   gh workflow run app-store.yml -f action=prepare -f version=1.1.0 -f build=280
 #   gh workflow run app-store.yml -f action=submit -f version=1.1.0
 #
-# `status` only reads. `prepare` makes a version ready from what
+# `status` and `texts` only read. `prepare` makes a version ready from what
 # packaging/app-store holds (texts, screenshots) and attaches the build;
 # nothing is sent. `submit` sends the prepared version for review.
 #
@@ -16,9 +17,9 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "status (reads only), prepare (texts, screenshots and the build; sends nothing) or submit (for review)"
+        description: "status or texts (read only), prepare (texts, screenshots and the build; sends nothing) or submit (for review)"
         type: choice
-        options: [status, prepare, submit]
+        options: [status, texts, prepare, submit]
         default: status
       version:
         description: "The App Store version, as the build has it (prepare, submit)"
@@ -54,7 +55,7 @@ jobs:
       - name: App Store Connect
         run: |
           case "$ACTION" in
-            status) python3 tools/app-store.py status ;;
+            status | texts) python3 tools/app-store.py "$ACTION" ;;
             prepare) python3 tools/app-store.py prepare "$VERSION" "$BUILD" ;;
             submit) python3 tools/app-store.py submit "$VERSION" ;;
           esac

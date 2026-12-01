@@ -2,12 +2,16 @@
 """The iPhone app's App Store page, through the App Store Connect API.
 
     python3 tools/app-store.py status
+    python3 tools/app-store.py texts
     python3 tools/app-store.py prepare VERSION BUILD
     python3 tools/app-store.py submit VERSION
 
 `status` only reads: the app's App Store versions and their states, the
 newest builds, and for each version that is live, in review or can still be
 edited its texts' lengths and its screenshots. It prints no contact details.
+
+`texts` prints the public texts of the newest version (its name and
+subtitle too), to write the next ones from.
 
 `prepare` makes the App Store version VERSION ready to be sent for review,
 from what packaging/app-store holds: it creates the version when there is
@@ -248,6 +252,25 @@ def status(connect):
         print(f"  unknown ({error})")
 
 
+def texts(connect):
+    app = the_app(connect)
+    versions = connect.every(f"/v1/apps/{app['id']}/appStoreVersions", limit=20)
+    if not versions:
+        raise Refused("no App Store version yet")
+    version = versions[0]
+    print(f"Version {version['attributes'].get('versionString')} ({state_of(version)})")
+    for info in connect.every(f"/v1/apps/{app['id']}/appInfos"):
+        for local in connect.every(f"/v1/appInfos/{info['id']}/appInfoLocalizations"):
+            attributes = local["attributes"]
+            print(f"\n[{attributes.get('locale')}] name: {attributes.get('name')}")
+            print(f"[{attributes.get('locale')}] subtitle: {attributes.get('subtitle')}")
+        break
+    for local in connect.every(f"/v1/appStoreVersions/{version['id']}/appStoreVersionLocalizations"):
+        attributes = local["attributes"]
+        for name in ("promotionalText", "description", "keywords", "whatsNew"):
+            print(f"\n[{attributes.get('locale')}] {name}:\n{attributes.get(name) or ''}")
+
+
 def png_size(data):
     """A PNG's width and height, from its header."""
     if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
@@ -434,10 +457,10 @@ def submit(connect, wanted):
 
 
 def main():
-    actions = {"status": (status, 0), "prepare": (prepare, 2), "submit": (submit, 1)}
+    actions = {"status": (status, 0), "texts": (texts, 0), "prepare": (prepare, 2), "submit": (submit, 1)}
     action, takes = actions.get(sys.argv[1] if len(sys.argv) > 1 else "", (None, 0))
     if action is None or len(sys.argv) != 2 + takes:
-        print("usage: app-store.py status | prepare VERSION BUILD | submit VERSION", file=sys.stderr)
+        print("usage: app-store.py status | texts | prepare VERSION BUILD | submit VERSION", file=sys.stderr)
         return 2
     for name in ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_P8"):
         if not os.environ.get(name):
