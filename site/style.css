@@ -12,10 +12,10 @@
 
 :root {
   color-scheme: dark;
-  --bg: #201c29;
-  --bg-2: #251f2f;
-  --card: #2a2534;
-  --rule: #393244;
+  --bg: #000000;
+  --bg-2: #0b0a0e;
+  --card: #141118;
+  --rule: #2c2733;
   --fg: #f5eae3;
   --text: #e2d8da;
   --muted: #b6a8bb;
@@ -26,9 +26,9 @@
   --mauve: #c9a6e6;
   --green: #9ac7a7;
   --peach: #e7b18d;
-  --code-bg: #1a1722;
+  --code-bg: #0e0c12;
   --scene-w: max(100vw, 1100px);
-  --scene-dark: url("/assets/scene-dark-1920.webp");
+  --scene-dark: url("/assets/scene-dark-1920.webp?v=2");
   --scene-light: url("/assets/scene-light-1920.webp");
   --scene: var(--scene-dark);
   --shadow: 0 30px 70px -36px rgb(0 0 0 / 0.7);
@@ -84,7 +84,7 @@
    larger picture. */
 @media (min-width: 1921px), (min-width: 1100px) and (min-resolution: 1.5dppx) {
   :root {
-    --scene-dark: url("/assets/scene-dark-3840.webp");
+    --scene-dark: url("/assets/scene-dark-3840.webp?v=2");
     --scene-light: url("/assets/scene-light-3840.webp");
   }
 }

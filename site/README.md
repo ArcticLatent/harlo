@@ -24,8 +24,8 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
   first screen's text and the section headings each on their own, a page of text as a whole. In
   a window narrower than 1700px the scene doesn't follow the page: the sky belongs to the first
   screen and the ground is the picture at the page's end; a phone has the ground alone, showing
-  its left side. In dark, the scene is blended so it only lightens the page (the painting's own
-  background is a shade under the page's colour).
+  its left side. In dark, the page is black like the painting's own background, and the scene is
+  blended so it only lightens the page.
 - Pictures keep their names when they are taken again, and browsers keep them for a week
   (`_headers`). The pages name them with a version, such as `?v=2`: raise a picture's version in
   every page when it changes, or returning visitors see the earlier one.

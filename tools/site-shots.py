@@ -7,7 +7,7 @@
 
 Each colour mode gets its own Harlo in its own sandbox (tools/gui-drive.py:
 a private server with the scripted model, a scratch HOME, an invisible
-display), drawn at twice its size: a 1440×900 window as 2880×1800 pictures,
+display), in the theme THEMES names for it, drawn at twice its size: a 1440×900 window as 2880×1800 pictures,
 and a 760×940 one with larger text for the pictures a phone shows.
 The sessions are sample work in two scratch projects, `webapp` and `api`;
 nothing outside the scratch folders is read or changed, and no request
@@ -40,6 +40,9 @@ OUT = os.environ.get("HARLO_SHOTS_OUT") or os.path.join(ROOT, "target", "site-sh
 # shown on a phone.
 SIZES = {"wide": (1440, 900), "narrow": (760, 940)}
 SCALE = 2
+
+# The colour theme each mode's pictures are taken in.
+THEMES = {"dark": "kanagawa-dragon", "light": "github"}
 
 # The model the sample sessions name. The scripted model answers for it.
 MODEL = "GPT-6.2 Sol"
@@ -397,7 +400,8 @@ def sitting(mode, size, only, keep):
     physical = (window[0] * SCALE, window[1] * SCALE)
     # Two other computers are followed, so the sidebar's menu has them. (Their
     # addresses are documentation ones; nothing is contacted until one is chosen.)
-    preferences = {"appearance": mode, "computers": ["gpu-box", "buildbox"]}
+    preferences = {"appearance": mode, "dark_theme": THEMES["dark"], "light_theme": THEMES["light"],
+                   "computers": ["gpu-box", "buildbox"]}
     # A check of another text size: HARLO_SHOTS_TEXT=larger, with HARLO_SHOTS_OUT
     # naming another folder so the site's pictures stay as they are.
     if os.environ.get("HARLO_SHOTS_TEXT"):
@@ -479,13 +483,14 @@ README_SHOTS = [
     ("models", "settings-local-models-list", 1800),
     ("memory", "settings-memory", 1800),
 ]
-# The frame's colours, as site/style.css gives `.window` in each theme: the
-# page, a rule, quiet text, and the three dots.
+# The frame's colours, from the theme THEMES names for each mode, so the
+# title bar belongs to the window under it: the sidebar's background, the
+# border, quiet text, and the three dots in its red, yellow and green.
 FRAME = {
-    "dark": {"bg": "#201c29", "rule": "#393244", "muted": "#b6a8bb",
-             "lights": ("#e7b18d", "#c9a6e6", "#9ac7a7")},
-    "light": {"bg": "#faf5ef", "rule": "#e6d9d5", "muted": "#635667",
-              "lights": ("#8b492a", "#704a92", "#296a45")},
+    "dark": {"bg": "#12120f", "rule": "#302f2d", "muted": "#a6a69c",
+             "lights": ("#c4746e", "#c4b28a", "#87a987")},
+    "light": {"bg": "#f6f8fa", "rule": "#d1d9e0", "muted": "#59636e",
+              "lights": ("#cf222e", "#9a6700", "#1a7f37")},
 }
 FRAME_DESIGN = 1102  # the width the website's frame is designed at: its sizes below are for it
 FRAME_TITLE = ("Harlo", "·", "Workspace")
@@ -633,10 +638,10 @@ def cut():
 
 def link_preview(assets):
     """The picture links to the site show (og.png): the banner, the logo
-    among its mascots, on the dark theme's background."""
+    among its mascots, on the dark site's black."""
     from PIL import Image
 
-    card = Image.new("RGBA", (1200, 630), (0x20, 0x1C, 0x29, 255))
+    card = Image.new("RGBA", (1200, 630), (0, 0, 0, 255))
     banner = Image.open(os.path.join(assets, "banner.webp")).convert("RGBA")
     banner = banner.resize((1080, round(banner.height * 1080 / banner.width)), Image.LANCZOS)
     card.alpha_composite(banner, ((card.width - banner.width) // 2, (card.height - banner.height) // 2))
