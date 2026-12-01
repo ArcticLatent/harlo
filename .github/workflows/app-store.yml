@@ -1,0 +1,38 @@
+# The iPhone app's App Store page, read through the App Store Connect API
+# with the key the iOS workflow signs with (tools/app-store.py). Run by
+# hand: `gh workflow run app-store.yml -f action=status`.
+#
+# Secrets: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (see ios.yml).
+name: App Store
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "status: the versions, builds, texts and screenshots as they are (reads only)"
+        type: choice
+        options: [status]
+        default: status
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-store
+  cancel-in-progress: false
+
+jobs:
+  app-store:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      ACTION: ${{ inputs.action }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Tools
+        run: python3 -m pip install --quiet --break-system-packages pyjwt cryptography
+      - name: App Store Connect
+        run: python3 tools/app-store.py "$ACTION"
