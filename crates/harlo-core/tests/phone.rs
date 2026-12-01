@@ -167,9 +167,19 @@ async fn a_lock_screen_activity_is_refused_off_the_relay() {
     let (_phone, mut p) = paired(&sandbox, folder.path()).await;
     assert_eq!(p.ready["activities"], false, "{}", p.ready);
 
-    let refused = p
-        .call(json!({ "op": "activity", "key": "ses_any", "token": "ab12" }))
-        .await;
+    // (A phone is answered before Harlo has reached its server, and until
+    // then every request is turned away for that reason instead.)
+    let mut refused = Value::Null;
+    for _ in 0..100 {
+        refused = p
+            .call(json!({ "op": "activity", "key": "ses_any", "token": "ab12" }))
+            .await;
+        let why = refused["error"].as_str().unwrap_or_default();
+        if !why.contains("isn't connected") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     assert!(
         refused["error"]
             .as_str()

@@ -1164,7 +1164,8 @@ public final class HarloModel {
     public func setActivityToken(_ token: String, for key: String) async -> ActivityHandOver {
         guard let c = client, state == .connected else { return .unreachable }
         guard let taken = try? await c.activity(key, token: token, sandbox: push?.sandbox ?? false) else { return .unreachable }
-        if !taken { followsActivities = false }
+        // (A refusal ends that activity only: harlo also refuses for a
+        // moment while it is still reaching its server.)
         return taken ? .taken : .refused
     }
 

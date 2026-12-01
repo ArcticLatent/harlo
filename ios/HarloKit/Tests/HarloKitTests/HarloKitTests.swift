@@ -1173,15 +1173,14 @@ final class ReplayTests: XCTestCase {
     }
 
     func testALiveActivityHarloRefusesIsNotKept() async throws {
-        // harlo off the relay refuses the activity: the app is told, starts
-        // no more, and ends the one it started.
+        // harlo off the relay refuses the activity: the app is told, and
+        // ends the one it started.
         let refusing = Self.recording + "\n" + #"{"call":"activity","args":{},"reply":{"error":"Live Activities go through the relay: turn it on first."}}"#
         let off = HarloModel.replaying(try Replay(recording: refusing, scene: "approval"))
         for _ in 0..<250 where off.state != .connected { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertNil(off.followsActivities, "a harlo that doesn't say is tried")
         let refused = await off.setActivityToken("ab12", for: "live:1")
         XCTAssertEqual(refused, .refused)
-        XCTAssertEqual(off.followsActivities, false)
         XCTAssertFalse(refused.keeps(followed: true))
 
         let taking = Self.recording + "\n" + #"{"call":"activity","args":{},"reply":{"ok":true}}"#
