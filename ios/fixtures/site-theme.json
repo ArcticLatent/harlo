@@ -1,0 +1,97 @@
+{
+  "avatar": "penguin",
+  "dark": {
+    "chat": {
+      "divider": "#282727",
+      "userMessageBackground": "#1d1c19"
+    },
+    "markdown": {
+      "inlineCode": "#8a9a7b",
+      "inlineCodeBackground": "#12120f",
+      "link": "#949fb5"
+    },
+    "primary": {
+      "base": "#8ba4b0"
+    },
+    "status": {
+      "error": "#cc8681",
+      "info": "#8ea4a2",
+      "success": "#87a987",
+      "warning": "#c4b28a"
+    },
+    "surface": {
+      "background": "#181616",
+      "elevated": "#1d1c19",
+      "foreground": "#c5c9c5",
+      "muted": "#12120f",
+      "mutedForeground": "#a6a69c",
+      "subtle": "#12120f"
+    },
+    "syntax": {
+      "base": {
+        "background": "#12120f",
+        "comment": "#737c73",
+        "function": "#8ba4b0",
+        "keyword": "#8992a7",
+        "number": "#b6927b",
+        "operator": "#c4746e",
+        "string": "#8a9a7b",
+        "type": "#8ea4a2",
+        "variable": "#c5c9c5"
+      },
+      "highlights": {
+        "diffAdded": "#87a987",
+        "diffModified": "#c4b28a",
+        "diffRemoved": "#c4746e"
+      }
+    }
+  },
+  "family": "Kanagawa Dragon",
+  "light": {
+    "chat": {
+      "divider": "#dfe4ea",
+      "userMessageBackground": "#f6f8fa"
+    },
+    "markdown": {
+      "inlineCode": "#0a3069",
+      "inlineCodeBackground": "#f6f8fa",
+      "link": "#0550ae"
+    },
+    "primary": {
+      "base": "#1a7f37"
+    },
+    "status": {
+      "error": "#cb212d",
+      "info": "#19747b",
+      "success": "#197834",
+      "warning": "#8e5f00"
+    },
+    "surface": {
+      "background": "#ffffff",
+      "elevated": "#f6f8fa",
+      "foreground": "#1f2328",
+      "muted": "#f6f8fa",
+      "mutedForeground": "#59636e",
+      "subtle": "#f6f8fa"
+    },
+    "syntax": {
+      "base": {
+        "background": "#f6f8fa",
+        "comment": "#59636e",
+        "function": "#6639ba",
+        "keyword": "#cf222e",
+        "number": "#0550ae",
+        "operator": "#1f2328",
+        "string": "#0a3069",
+        "type": "#953800",
+        "variable": "#1f2328"
+      },
+      "highlights": {
+        "diffAdded": "#1a7f37",
+        "diffModified": "#8e5f00",
+        "diffRemoved": "#cf222e"
+      }
+    }
+  },
+  "mode": "system"
+}

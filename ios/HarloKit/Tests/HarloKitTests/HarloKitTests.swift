@@ -1172,6 +1172,17 @@ final class ReplayTests: XCTestCase {
         XCTAssertFalse(m.answered.contains(request.id))
     }
 
+    func testTheWebsitesThemeIsOneThePhoneTakes() throws {
+        // ios/fixtures/site-theme.json: the tour's theme for the website's pictures.
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("fixtures/site-theme.json")
+        let theme = try XCTUnwrap(Theme(try JSON.parse(Data(contentsOf: url))))
+        XCTAssertEqual(theme.family, "Kanagawa Dragon")
+        let m = HarloModel.sample(theme: theme)
+        XCTAssertEqual(m.theme, theme)
+        XCTAssertNil(HarloModel.sample().theme)
+    }
+
     func testALiveActivityHarloRefusesIsNotKept() async throws {
         // harlo off the relay refuses the activity: the app is told, and
         // ends the one it started.

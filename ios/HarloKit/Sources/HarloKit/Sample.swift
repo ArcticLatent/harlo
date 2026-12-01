@@ -6,9 +6,10 @@ import Foundation
 extension HarloModel {
     /// A paired, connected-looking model with sessions in two projects
     /// (`busier`: another approval waiting, for the screenshots).
-    public static func sample(now: Date = Date.now, busier: Bool = false) -> HarloModel {
+    public static func sample(now: Date = Date.now, busier: Bool = false, theme: Theme? = nil) -> HarloModel {
         let m = HarloModel(store: MemoryStore(), deviceName: "iPhone")
         m.samples = .standard
+        m.theme = theme
         m.host = PairedHarlo(key: Base64.encode(Data(repeating: 7, count: 32)), name: "archlinux", endpoints: [URL(string: "ws://192.168.1.20:7676/ws")!])
         m.state = .connected
         let t = Int64(now.timeIntervalSince1970)

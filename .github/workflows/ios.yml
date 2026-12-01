@@ -35,6 +35,10 @@ on:
         description: "Screenshots on a Pro Max (the App Store's 6.9-inch size)"
         type: boolean
         default: false
+      site_theme:
+        description: "Screenshots in the website's themes (ios/fixtures/site-theme.json), not Harlo's own"
+        type: boolean
+        default: false
       uitests:
         description: "UI tests on the recording, with screenshots and accessibility audits"
         type: boolean
@@ -278,7 +282,11 @@ jobs:
         run: |
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/Harlo.app"
-          xcrun simctl launch "$UDID" com.arcticlatent.harlo -tour
+          if [ "${{ inputs.site_theme }}" = "true" ]; then
+            xcrun simctl launch "$UDID" com.arcticlatent.harlo -tour -tour-theme "$(cat ios/fixtures/site-theme.json)"
+          else
+            xcrun simctl launch "$UDID" com.arcticlatent.harlo -tour
+          fi
           data=$(xcrun simctl get_app_container "$UDID" com.arcticlatent.harlo data)
           for _ in $(seq 120); do [ -f "$data/Documents/tour/done" ] && break; sleep 1; done
           mkdir -p "$RUNNER_TEMP/shots"

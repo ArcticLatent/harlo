@@ -5,8 +5,17 @@ import UIKit
 /// Screenshots without a Mac: launched with `-tour` (CI does, in the iOS
 /// simulator), the app shows each screen with sample content, in dark and
 /// light, and saves a picture of each to Documents/tour (then `done`).
+/// `-tour-theme <JSON>` dresses it in a theme as a desktop sends it (the
+/// website's pictures: ios/fixtures/site-theme.json); else Harlo's own.
 enum Tour {
     static let enabled = ProcessInfo.processInfo.arguments.contains("-tour")
+
+    static var theme: Theme? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let at = args.firstIndex(of: "-tour-theme"), at + 1 < args.count,
+              let v = try? JSON.parse(args[at + 1]) else { return nil }
+        return Theme(v)
+    }
 
     enum Step: String, CaseIterable {
         case splash, pair, demo, widget, dashboard, session, approval, newSession, approvals, models, changes, diff, file, branches, activity, settings

@@ -337,7 +337,7 @@ public final class HarloModel {
     /// Something to tell the user once (a failed pairing or send).
     public var alert: String?
     /// The desktop's colours (kept for the next launch).
-    public private(set) var theme: Theme?
+    public internal(set) var theme: Theme?
     /// Where this phone's notifications go, and what it wants (kept; harlo
     /// gets it on each connection).
     public private(set) var push: PushRegistration?

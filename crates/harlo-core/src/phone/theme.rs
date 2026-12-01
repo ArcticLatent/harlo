@@ -168,6 +168,29 @@ mod tests {
         );
     }
 
+    /// The website's and README's phone pictures show the phone as a
+    /// desktop in the site's themes (`tools/site-shots.py`) dresses it.
+    #[test]
+    fn the_site_theme_fixture_is_what_a_desktop_sends() {
+        let all = crate::theme::bundled();
+        let find = |id: &str| all.iter().find(|s| s.id == id).expect("a bundled theme");
+        let sent = theme(
+            find("kanagawa-dragon"),
+            find("github"),
+            Look::default(),
+            "system",
+            AVATARS[0],
+        );
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../ios/fixtures/site-theme.json"
+        );
+        let file: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("the fixture"))
+                .expect("JSON");
+        assert_eq!(file, sent, "write {path} again as: {sent}");
+    }
+
     #[test]
     fn only_known_avatars_are_taken() {
         assert_eq!(with_avatar(harlo(), "fox")["avatar"], "fox");

@@ -10,7 +10,7 @@ import WidgetKit
 @MainActor
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     lazy var model: HarloModel = {
-        if Tour.enabled { return HarloModel.sample(busier: true) }
+        if Tour.enabled { return HarloModel.sample(busier: true, theme: Tour.theme) }
         if Replaying.enabled { return Replaying.model() }
         let m = HarloModel(store: KeychainStore(), deviceName: UIDevice.current.name)
         // The home screen widget follows the session list.
