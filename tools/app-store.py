@@ -2,10 +2,24 @@
 """The iPhone app's App Store page, through the App Store Connect API.
 
     python3 tools/app-store.py status
+    python3 tools/app-store.py prepare VERSION BUILD
+    python3 tools/app-store.py submit VERSION
 
 `status` only reads: the app's App Store versions and their states, the
-newest builds, and for each version that is live or can still be edited its
-texts' lengths and its screenshots. It prints no contact details.
+newest builds, and for each version that is live, in review or can still be
+edited its texts' lengths and its screenshots. It prints no contact details.
+
+`prepare` makes the App Store version VERSION ready to be sent for review,
+from what packaging/app-store holds: it creates the version when there is
+none to edit, attaches build BUILD (which must be of that version and
+processed), writes each `<locale>/*.txt` that exists (whats-new,
+description, promotional-text, keywords) and replaces the 6.9-inch
+screenshots with `<locale>/screenshots/*.png`, in the order of their names.
+Other screenshot sizes are removed, so the App Store scales these down.
+Nothing is sent for review.
+
+`submit` sends the prepared version for review. It can't be taken back
+from here; cancel a submission in App Store Connect.
 
 Run by .github/workflows/app-store.yml, which gives it the key the iOS
 workflow signs with: ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8 (the .p8's
@@ -13,6 +27,7 @@ text) in the environment. The key is never printed. Needs PyJWT and
 cryptography.
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -23,6 +38,21 @@ import urllib.request
 
 API = "https://api.appstoreconnect.apple.com"
 BUNDLE = "com.arcticlatent.harlo"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PAGE = os.path.join(ROOT, "packaging", "app-store")
+# The size the App Store asks for; it scales these down for smaller phones.
+# (The API has no name of its own for 6.9 inches: 1320 x 2868 goes here.)
+PHONE_SET = "APP_IPHONE_67"
+PHONE_SIZES = {(1320, 2868), (1290, 2796), (1260, 2736)}
+# A text file of packaging/app-store/<locale> and the field it fills.
+TEXTS = {
+    "whats-new.txt": "whatsNew",
+    "description.txt": "description",
+    "promotional-text.txt": "promotionalText",
+    "keywords.txt": "keywords",
+}
+# States a version can be read in but no longer changed.
+SHOWN = {"READY_FOR_DISTRIBUTION", "READY_FOR_SALE", "PENDING_DEVELOPER_RELEASE", "WAITING_FOR_REVIEW", "IN_REVIEW", "READY_FOR_REVIEW", "ACCEPTED"}
 # States in which a version's page can still be changed.
 EDITABLE = {
     "PREPARE_FOR_SUBMISSION",
@@ -52,9 +82,12 @@ class Connect:
     """Signed requests to App Store Connect."""
 
     def __init__(self):
-        self.bearer = token()
+        self.bearer, self.signed = token(), time.monotonic()
 
     def call(self, method, path, body=None, query=None):
+        # A token lasts fifteen minutes; uploads can take longer.
+        if time.monotonic() - self.signed > 600:
+            self.bearer, self.signed = token(), time.monotonic()
         url = path if path.startswith("https://") else API + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
@@ -78,6 +111,21 @@ class Connect:
 
     def get(self, path, **query):
         return self.call("GET", path, query=query)
+
+    def post(self, kind, attributes=None, **related):
+        """Creates a `kind` with these attributes and relationships."""
+        data = {"type": kind}
+        if attributes:
+            data["attributes"] = attributes
+        if related:
+            data["relationships"] = {
+                name: {"data": {"type": target[0], "id": target[1]}} for name, target in related.items()
+            }
+        return self.call("POST", f"/v1/{kind}", body={"data": data})["data"]
+
+    def patch(self, kind, identifier, attributes):
+        body = {"data": {"type": kind, "id": identifier, "attributes": attributes}}
+        return self.call("PATCH", f"/v1/{kind}/{identifier}", body=body)["data"]
 
     def every(self, path, **query):
         """All pages of a list."""
@@ -149,7 +197,7 @@ def status(connect):
         )
 
     for version in versions:
-        if state_of(version) not in EDITABLE | {"READY_FOR_SALE", "PENDING_DEVELOPER_RELEASE", "WAITING_FOR_REVIEW", "IN_REVIEW", "READY_FOR_REVIEW"}:
+        if state_of(version) not in EDITABLE | SHOWN:
             continue
         print(f"\nPage of {version['attributes'].get('versionString')} ({state_of(version)}):")
         for local in connect.every(f"/v1/appStoreVersions/{version['id']}/appStoreVersionLocalizations"):
@@ -200,17 +248,203 @@ def status(connect):
         print(f"  unknown ({error})")
 
 
+def png_size(data):
+    """A PNG's width and height, from its header."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        raise Refused("not a PNG")
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
+def page_of(locale):
+    """What packaging/app-store holds for a locale: its texts and screenshots."""
+    folder = os.path.join(PAGE, locale)
+    texts = {}
+    for name, field in TEXTS.items():
+        path = os.path.join(folder, name)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as file:
+                texts[field] = file.read().strip()
+    shots = []
+    pictures = os.path.join(folder, "screenshots")
+    if os.path.isdir(pictures):
+        for name in sorted(os.listdir(pictures)):
+            if not name.endswith(".png"):
+                continue
+            with open(os.path.join(pictures, name), "rb") as file:
+                data = file.read()
+            size = png_size(data)
+            if size not in PHONE_SIZES:
+                raise Refused(f"{locale}/screenshots/{name} is {size[0]} x {size[1]}, not a 6.9-inch size")
+            shots.append((name, data))
+    return texts, shots
+
+
+def editable(connect, app, wanted):
+    """The version that can be edited, made when there is none."""
+    versions = connect.every(f"/v1/apps/{app['id']}/appStoreVersions", limit=20)
+    open_ones = [v for v in versions if state_of(v) in EDITABLE]
+    for version in open_ones:
+        if version["attributes"].get("versionString") == wanted:
+            print(f"Version {wanted} is there ({state_of(version)})")
+            return version
+    if open_ones:
+        # One version at a time can be in preparation: it takes the new number.
+        version = open_ones[0]
+        print(f"Version {version['attributes'].get('versionString')} ({state_of(version)}) becomes {wanted}")
+        return connect.patch("appStoreVersions", version["id"], {"versionString": wanted})
+    live = next((v for v in versions if state_of(v) in SHOWN), None)
+    release = (live or {}).get("attributes", {}).get("releaseType") or "AFTER_APPROVAL"
+    version = connect.post(
+        "appStoreVersions",
+        {"platform": "IOS", "versionString": wanted, "releaseType": release},
+        app=("apps", app["id"]),
+    )
+    print(f"Version {wanted} created, released {release}")
+    return version
+
+
+def attach(connect, app, version, wanted, number):
+    builds = connect.get(
+        "/v1/builds",
+        **{"filter[app]": app["id"], "filter[version]": number, "include": "preReleaseVersion", "limit": 5},
+    )
+    if not builds["data"]:
+        raise Refused(f"no build {number} (it shows a few minutes after its upload)")
+    build = builds["data"][0]
+    trains = {row["id"]: row["attributes"].get("version") for row in builds.get("included", [])}
+    link = (build.get("relationships", {}).get("preReleaseVersion") or {}).get("data") or {}
+    train = trains.get(link.get("id"))
+    if train != wanted:
+        raise Refused(f"build {number} is of version {train}, not {wanted}")
+    state = build["attributes"].get("processingState")
+    if state != "VALID" or build["attributes"].get("expired"):
+        raise Refused(f"build {number} can't be used: {state}, expired {build['attributes'].get('expired')}")
+    body = {"data": {"type": "builds", "id": build["id"]}}
+    connect.call("PATCH", f"/v1/appStoreVersions/{version['id']}/relationships/build", body=body)
+    print(f"Build {number} attached")
+
+
+def upload(connect, group, name, data):
+    """Uploads one screenshot into a set and returns its id."""
+    shot = connect.post(
+        "appScreenshots", {"fileName": name, "fileSize": len(data)}, appScreenshotSet=("appScreenshotSets", group)
+    )
+    for part in shot["attributes"].get("uploadOperations") or []:
+        chunk = data[part["offset"] : part["offset"] + part["length"]]
+        request = urllib.request.Request(part["url"], data=chunk, method=part["method"])
+        for header in part.get("requestHeaders") or []:
+            request.add_header(header["name"], header["value"])
+        try:
+            urllib.request.urlopen(request, timeout=300).read()
+        except urllib.error.HTTPError as error:
+            raise Refused(f"uploading {name}: HTTP {error.code}") from None
+    connect.patch("appScreenshots", shot["id"], {"uploaded": True, "sourceFileChecksum": hashlib.md5(data).hexdigest()})
+    return shot["id"]
+
+
+def settle(connect, shots):
+    """Waits until the App Store has taken every uploaded screenshot."""
+    waiting = dict(shots)
+    give_up = time.monotonic() + 600
+    while waiting:
+        for identifier, name in list(waiting.items()):
+            got = connect.get(f"/v1/appScreenshots/{identifier}")["data"]["attributes"]
+            delivery = got.get("assetDeliveryState") or {}
+            if delivery.get("state") == "COMPLETE":
+                del waiting[identifier]
+            elif delivery.get("state") == "FAILED":
+                why = "; ".join(str(e.get("description")) for e in delivery.get("errors") or [])
+                raise Refused(f"the App Store refused {name}: {why}")
+        if waiting and time.monotonic() > give_up:
+            raise Refused(f"the App Store is still working on {', '.join(waiting.values())}")
+        if waiting:
+            time.sleep(5)
+
+
+def replace_shots(connect, local, shots):
+    sets = connect.every(f"/v1/appStoreVersionLocalizations/{local['id']}/appScreenshotSets")
+    group = None
+    for existing in sets:
+        kind = existing["attributes"].get("screenshotDisplayType")
+        if kind == PHONE_SET:
+            group = existing["id"]
+            for shot in connect.every(f"/v1/appScreenshotSets/{group}/appScreenshots"):
+                connect.call("DELETE", f"/v1/appScreenshots/{shot['id']}")
+        elif kind.startswith("APP_IPHONE_"):
+            # Older, smaller sizes would keep showing the old pictures.
+            connect.call("DELETE", f"/v1/appScreenshotSets/{existing['id']}")
+            print(f"  removed the {kind} screenshots")
+    if group is None:
+        group = connect.post(
+            "appScreenshotSets",
+            {"screenshotDisplayType": PHONE_SET},
+            appStoreVersionLocalization=("appStoreVersionLocalizations", local["id"]),
+        )["id"]
+    uploaded = [(upload(connect, group, name, data), name) for name, data in shots]
+    settle(connect, uploaded)
+    order = {"data": [{"type": "appScreenshots", "id": identifier} for identifier, _ in uploaded]}
+    connect.call("PATCH", f"/v1/appScreenshotSets/{group}/relationships/appScreenshots", body=order)
+    print(f"  {len(uploaded)} screenshots: {', '.join(name for _, name in uploaded)}")
+
+
+def prepare(connect, wanted, number):
+    app = the_app(connect)
+    version = editable(connect, app, wanted)
+    attach(connect, app, version, wanted, number)
+    for local in connect.every(f"/v1/appStoreVersions/{version['id']}/appStoreVersionLocalizations"):
+        locale = local["attributes"].get("locale")
+        texts, shots = page_of(locale)
+        print(f"{locale}:")
+        if texts:
+            connect.patch("appStoreVersionLocalizations", local["id"], texts)
+            print(f"  texts: {', '.join(f'{field} ({len(text)} characters)' for field, text in texts.items())}")
+        if shots:
+            replace_shots(connect, local, shots)
+        if not texts and not shots:
+            print(f"  nothing in packaging/app-store/{locale}: left as it is")
+    print(f"\nVersion {wanted} is prepared. Nothing was sent for review.")
+
+
+def submit(connect, wanted):
+    app = the_app(connect)
+    versions = connect.every(f"/v1/apps/{app['id']}/appStoreVersions", limit=20)
+    version = next(
+        (v for v in versions if v["attributes"].get("versionString") == wanted and state_of(v) in EDITABLE), None
+    )
+    if version is None:
+        raise Refused(f"no version {wanted} waiting to be sent (run prepare first)")
+    if not connect.get(f"/v1/appStoreVersions/{version['id']}/build").get("data"):
+        raise Refused(f"version {wanted} has no build (run prepare first)")
+    # A submission begun earlier and never sent is used again.
+    begun = connect.get(
+        "/v1/reviewSubmissions",
+        **{"filter[app]": app["id"], "filter[platform]": "IOS", "filter[state]": "READY_FOR_REVIEW", "limit": 1},
+    )["data"]
+    if begun:
+        submission = begun[0]
+    else:
+        submission = connect.post("reviewSubmissions", {"platform": "IOS"}, app=("apps", app["id"]))
+        connect.post(
+            "reviewSubmissionItems",
+            reviewSubmission=("reviewSubmissions", submission["id"]),
+            appStoreVersion=("appStoreVersions", version["id"]),
+        )
+    sent = connect.patch("reviewSubmissions", submission["id"], {"submitted": True})
+    print(f"Version {wanted} sent for review: {sent['attributes'].get('state')}")
+
+
 def main():
-    actions = {"status": status}
-    if len(sys.argv) != 2 or sys.argv[1] not in actions:
-        print(f"usage: app-store.py {'|'.join(actions)}", file=sys.stderr)
+    actions = {"status": (status, 0), "prepare": (prepare, 2), "submit": (submit, 1)}
+    action, takes = actions.get(sys.argv[1] if len(sys.argv) > 1 else "", (None, 0))
+    if action is None or len(sys.argv) != 2 + takes:
+        print("usage: app-store.py status | prepare VERSION BUILD | submit VERSION", file=sys.stderr)
         return 2
     for name in ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_P8"):
         if not os.environ.get(name):
             print(f"app-store: {name} is not set", file=sys.stderr)
             return 2
     try:
-        actions[sys.argv[1]](Connect())
+        action(Connect(), *sys.argv[2:])
     except Refused as error:
         print(f"app-store: {error}", file=sys.stderr)
         return 1

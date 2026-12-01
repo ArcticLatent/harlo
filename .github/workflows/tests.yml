@@ -9,9 +9,9 @@ name: tests
 on:
   push:
     branches: [main]
-    paths-ignore: ["ios/**", "site/**", "**.md"]
+    paths-ignore: ["ios/**", "site/**", "**.md", "packaging/app-store/**", "tools/app-store.py", ".github/workflows/app-store.yml"]
   pull_request:
-    paths-ignore: ["ios/**", "site/**", "**.md"]
+    paths-ignore: ["ios/**", "site/**", "**.md", "packaging/app-store/**", "tools/app-store.py", ".github/workflows/app-store.yml"]
   workflow_dispatch:
 
 permissions:
