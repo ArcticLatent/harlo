@@ -4,6 +4,49 @@ What's new in each Harlo release, newest first. `packaging/release.sh`
 releases the version at the top: each section starts with `## <version>`,
 and its text becomes the release's notes.
 
+## 2.1.0
+
+- Every control works from the keyboard. F6 and Shift+F6 go round the parts
+  of the window, Tab moves inside one, and the arrow keys move along a
+  list, the tabs or a row of choices. What has the keyboard shows an
+  outline, and Settings → Shortcuts lists the keys.
+- A new look: Inter and JetBrains Mono, text a size larger, sixteen avatars,
+  new Harlo Dark and Harlo Light, and file icons in the colours of the
+  theme.
+- The 40 themes are written in Harlo's own format, each colour chosen
+  rather than derived, under the names they had. A theme file of your own
+  can be in that format or the Zed editor's.
+- Claude Agent sessions use Harlo's todo list, subagents, skills, schedules,
+  MCP servers, background commands and notes, follow Harlo's rules, and
+  show their questions as a card. Steering, the queue, Undo, pictures and
+  /compact work in them.
+- Local models run on six engines that Harlo's server owns, and Settings →
+  Server installs and updates Harlo's server on another computer.
+- Ctrl+K finds a session, a page of Settings or something to do by a few
+  letters of its name.
+- A ring on the left rail shows how much of your provider's limits is used.
+- Memory: notes that fit the task are on by default, Harlo suggests notes
+  the agent didn't keep, a note can be a standing convention, and a search
+  of earlier sessions puts the best matches first.
+- A goal keeps a checkpoint each time its reviewer has looked and resumes
+  from it.
+- MCP: a failed server is tried again at your next message, agents read
+  resources, and the @ menu offers them.
+- Conversations: a failed call is one line that says why, wide tables keep
+  their columns, a change of model is marked, long session and tab names
+  are cut in the middle, and the right rail counts todos and changed
+  files.
+- Settings → Experimental turns the todo list, file outlines, session tools
+  in scripts and cached instructions on or off.
+- A web search goes to another service while the one you chose is at its
+  limit, and a turn is tried again when the model's server is overloaded.
+- The tray icon can be white or black.
+- Fixed: opening Harlo with no server running started two; a command run
+  with ! could be missing until the session was reopened; tabs past the
+  strip's width were out of reach; the default model could be one that
+  can't hold a conversation; with the relay off, the iPhone's lock screen
+  kept saying "Working" after the answer came (with the next iPhone app).
+
 ## 2.0.0
 
 Harlo is rebuilt from the ground up: a native Rust app drawn with Slint, on
