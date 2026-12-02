@@ -93,6 +93,12 @@ struct ToolCard: View {
                     .padding(.horizontal, 12)
                     .padding(.bottom, 12)
             }
+            // What plugins drew for its calls, folded or not.
+            ForEach(row.views) { view in
+                Rectangle().fill(Color(p.hairline)).frame(height: 1)
+                CallViewBox(view: view)
+                    .padding(12)
+            }
             if open && hasOutput {
                 Rectangle().fill(Color(p.hairline)).frame(height: 1)
                 ToolOutput(row: row, command: shownCommand)

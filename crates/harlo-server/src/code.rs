@@ -1,26 +1,42 @@
 //! The tools Code Mode scripts can call on this server, and the progress
-//! clients see while a script runs.
+//! clients see while a script runs: each call as it starts and ends, and
+//! what an MCP server says of the call that's running.
 
 // Rust guideline compliant 2026-10-09
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use harlo_engine::codemode::{Answer, Call, Catalog, Direct, Namespace, ToolInfo};
+use harlo_engine::codemode::{Answer, Answered, Call, Catalog, Direct, Namespace, ToolInfo};
 use harlo_engine::now;
 use serde_json::{Value, json};
 
-use crate::server::Server;
+use crate::server::{Server, lock};
 
 /// The tools a session's (or an automation's) scripts can call.
 #[derive(Debug)]
 pub(crate) struct ServerCatalog {
     /// The server.
-    pub(crate) server: Arc<Server>,
+    server: Arc<Server>,
     /// The session the script runs for, if any.
-    pub(crate) session: Option<String>,
+    session: Option<String>,
     /// The MCP servers its scripts reach.
-    pub(crate) links: Vec<Arc<crate::mcp::Link>>,
+    links: Vec<Arc<crate::mcp::Link>>,
+    /// Each script's calls as clients last saw them.
+    shown: Mutex<Vec<Shown>>,
 }
+
+/// A script's calls as clients last saw them: the script's step and call,
+/// and its calls in order.
+#[derive(Debug)]
+struct Shown {
+    message: String,
+    call: String,
+    calls: Vec<Call>,
+}
+
+/// How many scripts' calls a catalog keeps for progress. Scripts of one
+/// turn run one after another; a few cover subagents' at once.
+const SHOWN_SCRIPTS: usize = 8;
 
 /// A tool of the `automation` namespace.
 fn tool(name: &str, description: &str, signature: &str) -> ToolInfo {
@@ -32,6 +48,63 @@ fn tool(name: &str, description: &str, signature: &str) -> ToolInfo {
 }
 
 impl ServerCatalog {
+    /// The tools of session `session` (none for an automation's own
+    /// scripts), with MCP servers `links`.
+    pub(crate) fn new(
+        server: Arc<Server>,
+        session: Option<String>,
+        links: Vec<Arc<crate::mcp::Link>>,
+    ) -> Self {
+        Self {
+            server,
+            session,
+            links,
+            shown: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Notes that MCP tool `tool` (`<server>.<tool>`) said `said` of how
+    /// it's going, on the script whose running call it is, and tells
+    /// clients.
+    fn reported(&self, tool: &str, said: String) {
+        let found = {
+            let mut shown = lock(&self.shown);
+            shown
+                .iter_mut()
+                .rev()
+                .find(|s| {
+                    s.calls
+                        .last()
+                        .is_some_and(|c| c.status == "running" && c.tool == tool)
+                })
+                .map(|s| {
+                    if let Some(call) = s.calls.last_mut() {
+                        call.progress = Some(said);
+                    }
+                    (s.message.clone(), s.call.clone(), s.calls.clone())
+                })
+        };
+        if let Some((message, call, calls)) = found {
+            self.tell(&message, &call, &calls);
+        }
+    }
+
+    /// Tells clients script call `call` of step `message` has made `calls`.
+    fn tell(&self, message: &str, call: &str, calls: &[Call]) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        self.server.emit(
+            "session.tool.progress",
+            json!({
+                "sessionID": session, "assistantMessageID": message, "id": call,
+                "metadata": { "toolCalls": calls },
+            }),
+            None,
+            None,
+        );
+    }
+
     /// Runs automation tool `tool` with `args`.
     fn automation(&self, tool: &str, mut args: Value) -> Result<Value, String> {
         let server = &self.server;
@@ -96,7 +169,11 @@ impl ServerCatalog {
         let session = session
             .as_ref()
             .map(|s| (s.id.as_str(), s.location.directory.as_str()));
-        let within = crate::plugins::code::Within { session, tools };
+        let within = crate::plugins::code::Within {
+            session,
+            directory: None,
+            tools,
+        };
         program
             .call(
                 &self.server,
@@ -110,26 +187,55 @@ impl ServerCatalog {
 
     /// Runs `tool` of `namespace`, which may call the session's own tools
     /// through `tools`, and returns its answer with the pictures it came
-    /// with.
+    /// with and the view a plugin draws of it.
     async fn called(
         &self,
         namespace: &str,
         tool: &str,
         args: Value,
         tools: Option<&dyn harlo_engine::codemode::SessionTools>,
-    ) -> Result<(Value, Vec<harlo_engine::attachment::File>), String> {
-        match namespace {
-            "automation" => Ok((self.automation(tool, args)?, Vec::new())),
-            other => {
-                let session = self.session.as_deref();
-                let seen =
-                    crate::mcp::call_seen(&self.links, other, tool, args.clone(), session).await;
-                match seen {
-                    Some(answer) => answer,
-                    None => Ok((self.plugin(other, tool, args, tools).await?, Vec::new())),
-                }
-            }
+    ) -> Result<Answered, String> {
+        if namespace == "automation" {
+            return Ok(Answered::new(self.automation(tool, args)?));
         }
+        let session = self.session.as_deref();
+        let path = format!("{namespace}.{tool}");
+        let report = |said: String| self.reported(&path, said);
+        let seen = crate::mcp::call_seen(
+            &self.links,
+            namespace,
+            tool,
+            args.clone(),
+            session,
+            Some(&report),
+        )
+        .await;
+        let Some(seen) = seen else {
+            let value = self.plugin(namespace, tool, args, tools).await?;
+            let (value, view) = crate::plugins::view::split(namespace, value);
+            return Ok(Answered {
+                value,
+                pictures: Vec::new(),
+                view,
+            });
+        };
+        let (value, pictures) = seen?;
+        let session = self
+            .session
+            .as_deref()
+            .and_then(|id| self.server.session(id).ok());
+        let place = session
+            .as_ref()
+            .map(|s| (s.id.as_str(), s.location.directory.as_str()));
+        let view = self
+            .server
+            .mcp_view(namespace, tool, &args, &value, place)
+            .await;
+        Ok(Answered {
+            value,
+            pictures,
+            view,
+        })
     }
 }
 
@@ -189,7 +295,7 @@ impl Catalog for ServerCatalog {
     }
 
     fn call<'a>(&'a self, namespace: &'a str, tool: &'a str, args: Value) -> Answer<'a> {
-        Box::pin(async move { Ok(self.called(namespace, tool, args, None).await?.0) })
+        Box::pin(async move { Ok(self.called(namespace, tool, args, None).await?.value) })
     }
 
     fn reaches_session(&self) -> bool {
@@ -219,17 +325,33 @@ impl Catalog for ServerCatalog {
     }
 
     fn progress(&self, message: &str, call: &str, calls: &[Call]) {
-        let Some(session) = &self.session else {
-            return;
-        };
-        self.server.emit(
-            "session.tool.progress",
-            json!({
-                "sessionID": session, "assistantMessageID": message, "id": call,
-                "metadata": { "toolCalls": calls },
-            }),
-            None,
-            None,
-        );
+        let mut calls = calls.to_vec();
+        {
+            let mut shown = lock(&self.shown);
+            if let Some(seen) = shown
+                .iter_mut()
+                .find(|s| s.message == message && s.call == call)
+            {
+                // A call still running keeps what it last said.
+                let same = calls.len() == seen.calls.len();
+                if let (true, Some(now), Some(before)) = (same, calls.last_mut(), seen.calls.last())
+                    && now.status == "running"
+                    && now.tool == before.tool
+                {
+                    now.progress.clone_from(&before.progress);
+                }
+                seen.calls.clone_from(&calls);
+            } else {
+                if shown.len() == SHOWN_SCRIPTS {
+                    shown.remove(0);
+                }
+                shown.push(Shown {
+                    message: message.to_owned(),
+                    call: call.to_owned(),
+                    calls: calls.clone(),
+                });
+            }
+        }
+        self.tell(message, call, &calls);
     }
 }

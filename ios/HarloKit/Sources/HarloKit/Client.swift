@@ -324,6 +324,44 @@ public actor HarloClient {
         return Picture(data: data, type: r["type"].text, width: r["width"].double ?? 0, height: r["height"].double ?? 0)
     }
 
+    /// The panels of the plugins in use on the computer.
+    public func panels(_ key: String) async throws -> [PluginPanel] {
+        (try check(await call("panels", ["key": .string(key)]))["panels"].array ?? []).compactMap(PluginPanel.init)
+    }
+
+    /// A plugin's panel, drawn for the session's folder.
+    public func panel(_ panel: PluginPanel, of key: String) async throws -> [ViewPart] {
+        let r = try check(await call("panel", ["key": .string(key), "plugin": .string(panel.plugin), "panel": .string(panel.name)]))
+        return ViewPart.parts(r["view"])
+    }
+
+    /// Does a plugin's action for the session: the view it answers with
+    /// (nil: none).
+    public func viewAction(_ action: ViewAction, plugin: String, of key: String) async throws -> [ViewPart]? {
+        let r = try check(await call("viewAction", ["key": .string(key), "plugin": .string(plugin),
+                                                    "action": .string(action.name), "args": action.args]))
+        return r["view"].isNull ? nil : ViewPart.parts(r["view"])
+    }
+
+    /// A picture a plugin's view shows: a thumbnail, or fitted to a phone's
+    /// screen.
+    public func viewPicture(_ src: String, plugin: String, of key: String, thumb: Bool) async throws -> Picture {
+        let r = try check(await call("viewPicture", ["key": .string(key), "plugin": .string(plugin), "src": .string(src),
+                                                     "size": .string(thumb ? "thumb" : "screen")]))
+        guard let data = Data(base64Encoded: r["data"].text), !data.isEmpty else { throw HarloError.closed("Harlo sent no picture.") }
+        return Picture(data: data, type: r["type"].text, width: r["width"].double ?? 0, height: r["height"].double ?? 0)
+    }
+
+    /// Some of a video's bytes, from byte `from` on.
+    public func media(_ source: MediaSource, of key: String, from: Int64) async throws -> MediaPiece {
+        var args = source.request
+        args["key"] = .string(key)
+        args["from"] = .int(from)
+        let r = try check(await call("media", args))
+        guard let data = Data(base64Encoded: r["data"].text) else { throw HarloError.closed("Harlo sent no video.") }
+        return MediaPiece(data: data, from: r["from"].int ?? from, total: r["total"].int, type: r["type"].text)
+    }
+
     /// Connects harlo to one of its other machines (as picking it in harlo
     /// does): what's there.
     public func connect(_ host: String) async throws -> RemoteMachine {

@@ -499,6 +499,15 @@ func record(_ link: String, to path: String) async {
     _ = await model.actionLog()
     _ = await model.markdown()
     await model.loadUndo()
+    // A plugin's panel, drawn for the session's folder, and its button.
+    let panels = await model.panels()
+    check(panels.map(\.title) == ["Renders"], "the plugin's panel is listed (\(panels.map(\.title)))")
+    if let panel = panels.first {
+        let parts = try? await model.draw(panel)
+        check(parts.map { "\($0)".contains("Latest render") } == true, "the panel is drawn (\(String(describing: parts)))")
+        let answer = try? await model.act(ViewAction(name: "again", args: ["seed": 8]), plugin: panel.plugin)
+        check(answer.map { "\($0)".contains("Queued with seed 8.") } == true, "its button's action answers (\(String(describing: answer)))")
+    }
     let titled = await waitFor(10) { model.sessions.contains { $0.title.hasPrefix("The session list jumps to the top") } }
     check(titled, "the main session is listed by its first message (\(model.sessions.map(\.title)))")
     rec.scene("session")

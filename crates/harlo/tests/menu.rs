@@ -149,3 +149,32 @@ fn resources_that_arrive_after_the_catalog_join_the_at_menu() {
     ui.send(Message::Compose(Edit::at("/re", 3)));
     assert!(ui.shows("/review"), "the commands are still there");
 }
+
+/// A prompt an MCP server offers is a command once the server is up: the
+/// list loaded again joins the `/` menu, and the commands already there
+/// keep how they run.
+#[test]
+fn a_servers_prompts_join_the_slash_menu_once_it_connects() {
+    let ui = chatting();
+    ui.send(Message::Compose(Edit::at("/", 1)));
+    assert!(!ui.shows("/guide:review"));
+
+    ui.send(Message::Commands(
+        folder(),
+        Ok(vec![
+            command("review", "Review what changed", false),
+            command("release", "Cut a release", false),
+            command("guide:review", "Reviews a file.", false),
+        ]),
+    ));
+    assert!(ui.shows("/guide:review"), "the open menu takes it in");
+    assert!(ui.shows("Reviews a file."));
+    assert!(
+        ui.shows("Review what changed · subagent"),
+        "a known command keeps its agent"
+    );
+
+    // A list that couldn't be read changes nothing.
+    ui.send(Message::Commands(folder(), Err("down".into())));
+    assert!(ui.shows("/guide:review"));
+}

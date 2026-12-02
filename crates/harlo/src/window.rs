@@ -810,6 +810,27 @@ pub const CLEAR_PLUGIN_SETTING: i32 = 100;
 pub const BROWSE_PLUGINS: i32 = 101;
 /// Adds the published plugin at the item's place in their list.
 pub const ADD_PUBLISHED_PLUGIN: i32 = 102;
+/// Runs the shown plugin's task at the item's place.
+pub const RUN_PLUGIN_TASK: i32 = 111;
+/// Stops the shown plugin's task at the item's place.
+pub const STOP_PLUGIN_TASK: i32 = 112;
+/// Lists the plugins again, to see whether what one needs is there now.
+pub const CHECK_PLUGIN: i32 = 113;
+
+/// The switches of the shown plugin's on-or-off settings: this, plus the
+/// setting's place.
+pub const PLUGIN_SWITCHES: i32 = 20_000;
+
+/// The choices of the shown plugin's settings, this plus the setting's
+/// place, and of its tasks' inputs, [`PLUGIN_INPUTS`] plus the task's
+/// place times [`INPUTS_PER_TASK`] plus the input's.
+pub const PLUGIN_CHOICES: i32 = 20_000;
+
+/// See [`PLUGIN_CHOICES`].
+pub const PLUGIN_INPUTS: i32 = 21_000;
+
+/// See [`PLUGIN_CHOICES`].
+pub const INPUTS_PER_TASK: i32 = 16;
 
 /// Settings → Memory: correct the note numbered by its item.
 pub const EDIT_NOTE: i32 = 83;
@@ -1141,7 +1162,9 @@ fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
         ))),
         DISMISS_PROPOSAL => Some(Message::Memory(app::MemoryEvent::Dismiss)),
         OPEN_PROPOSAL_SESSION => Some(Message::Memory(app::MemoryEvent::OpenSource)),
-        OPEN_PLUGIN..=ADD_PUBLISHED_PLUGIN => plugin_action(number, item),
+        OPEN_PLUGIN..=ADD_PUBLISHED_PLUGIN | RUN_PLUGIN_TASK..=CHECK_PLUGIN => {
+            plugin_action(number, item)
+        }
         _ => claude_action_of(number).map(|action| Message::Claude(app::ClaudeEvent::Act(action))),
     }
 }
@@ -1161,6 +1184,9 @@ fn plugin_action(number: i32, item: i32) -> Option<Message> {
         CLEAR_PLUGIN_SETTING => PluginEvent::Clear(usize::try_from(item).ok()?),
         BROWSE_PLUGINS => PluginEvent::Browse,
         ADD_PUBLISHED_PLUGIN => PluginEvent::AddPublished(usize::try_from(item).ok()?),
+        RUN_PLUGIN_TASK => PluginEvent::RunTask(usize::try_from(item).ok()?),
+        STOP_PLUGIN_TASK => PluginEvent::StopTask(usize::try_from(item).ok()?),
+        CHECK_PLUGIN => PluginEvent::Check,
         _ => return None,
     };
     Some(Message::Plugins(event))
@@ -1295,6 +1321,19 @@ fn connect_terminal(logic: &Logic<'_>, controller: &Rc<Controller>) {
     });
 }
 
+/// Connects the videos' controls to their players. A video's controls
+/// change only its player, not the app.
+fn connect_videos(logic: &Logic<'_>, controller: &Rc<Controller>) {
+    let Ok(videos) = controller.shell.try_borrow().map(|s| s.presenter.videos()) else {
+        return;
+    };
+    let toggle = videos.clone();
+    logic.on_video_toggle(move |slot| toggle.toggle(slot));
+    let seek = videos.clone();
+    logic.on_video_seek(move |slot, seconds| seek.seek(slot, seconds));
+    logic.on_video_mute(move |slot| videos.mute(slot));
+}
+
 /// Turns the window's callbacks into messages.
 #[expect(clippy::too_many_lines, reason = "one short registration per callback")]
 fn connect(window: &AppWindow, controller: &Rc<Controller>) {
@@ -1367,6 +1406,11 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         .checked_sub(MODEL_SWITCHES)
         .and_then(|n| usize::try_from(n).ok())
     {
+        _ if (PLUGIN_SWITCHES..PLUGIN_SWITCHES + 64).contains(&number) => {
+            usize::try_from(number - PLUGIN_SWITCHES)
+                .ok()
+                .map(|at| Message::Plugins(app::PluginEvent::Flip(at)))
+        }
         Some(n) => app.models.get(n).map(|model| {
             Message::Sheet(SheetEvent::ToggleModel(
                 model.provider_id.clone(),
@@ -1394,6 +1438,24 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         id.to_string()
     )));
     send_with!(on_choose, |_app, choice, option| {
+        let option_at = usize::try_from(option).ok();
+        if choice >= PLUGIN_INPUTS {
+            let (task, input) = (
+                (choice - PLUGIN_INPUTS) / INPUTS_PER_TASK,
+                (choice - PLUGIN_INPUTS) % INPUTS_PER_TASK,
+            );
+            return Some(Message::Plugins(app::PluginEvent::Input(
+                usize::try_from(task).ok()?,
+                usize::try_from(input).ok()?,
+                option_at?,
+            )));
+        }
+        if choice >= PLUGIN_CHOICES {
+            return Some(Message::Plugins(app::PluginEvent::Choose(
+                usize::try_from(choice - PLUGIN_CHOICES).ok()?,
+                option_at?,
+            )));
+        }
         let choice = usize::try_from(choice)
             .ok()
             .and_then(|i| app::SettingChoice::ALL.get(i).copied());
@@ -1411,6 +1473,22 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         .map(Message::Maximize));
     send!(on_restore, || Message::Restore);
     send!(on_close_panel, || Message::ClosePanel);
+    send_with!(on_view_press, |_app, key, place, line, item| {
+        let place = crate::app::ViewPlace::of(&key, place)?;
+        let (line, item) = (usize::try_from(line).ok()?, usize::try_from(item).ok()?);
+        Some(Message::Views(crate::app::ViewEvent::Press(
+            place, line, item,
+        )))
+    });
+    send_with!(on_view_field, |_app, key, place, line, value| {
+        let place = crate::app::ViewPlace::of(&key, place)?;
+        let line = usize::try_from(line).ok()?;
+        Some(Message::Views(crate::app::ViewEvent::Field(
+            place,
+            line,
+            value.to_string(),
+        )))
+    });
     send_with!(on_refresh, |_app, number| present::panel_of(number)
         .and_then(refresh));
 
@@ -1444,6 +1522,7 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         .ok()
         .map(|id| Message::Terminal(TerminalEvent::Close(id))));
     connect_terminal(&logic, controller);
+    connect_videos(&logic, controller);
     send_with!(on_resize, |_app, edge, by| edge_of(edge)
         .map(|edge| Message::Resize { edge, by }));
     send!(on_resize_done, || Message::ResizeEnd);
@@ -1771,6 +1850,7 @@ fn refresh(panel: Panel) -> Option<Message> {
         Panel::Context => Some(Message::Context(ContextEvent::Refresh)),
         Panel::Changes => Some(Message::Changes(ChangesEvent::Refresh)),
         Panel::Files => Some(Message::Files(FilesEvent::Refresh)),
+        Panel::Plugin(_) => Some(Message::Views(crate::app::ViewEvent::Refresh)),
         Panel::Todos | Panel::Subagents | Panel::Notes | Panel::Asides => None,
     }
 }

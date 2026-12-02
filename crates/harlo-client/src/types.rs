@@ -1096,6 +1096,11 @@ pub struct ScriptCall {
     /// Its arguments as the server shows them, shortened; `Null` when it
     /// didn't say.
     pub input: Value,
+    /// How far it has come, as its tool last said while running, such as
+    /// `node 3: 8/20`; `None` once it ends or when the tool says nothing.
+    pub progress: Option<String>,
+    /// What a plugin drew of its answer, once it answered.
+    pub view: Option<crate::CallView>,
 }
 
 /// Where a tool call is.
@@ -1163,6 +1168,10 @@ pub(crate) fn script_calls(metadata: &serde_json::Map<String, Value>) -> Vec<Scr
                 tool: c["tool"].as_str()?.to_owned(),
                 status,
                 input: c.get("input").cloned().unwrap_or(Value::Null),
+                progress: (status == ToolStatus::Running)
+                    .then(|| c["progress"].as_str().map(str::to_owned))
+                    .flatten(),
+                view: c.get("view").and_then(crate::CallView::from_json),
             })
         })
         .collect()

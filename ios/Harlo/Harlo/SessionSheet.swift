@@ -16,6 +16,8 @@ enum SessionSheet: Identifiable {
     case branches
     /// Undo from one of your messages (its row key).
     case undo(String)
+    /// A plugin's panel, drawn for the session's folder.
+    case panel(PluginPanel)
 
     var id: String {
         switch self {
@@ -29,6 +31,7 @@ enum SessionSheet: Identifiable {
         case .inbox: return "inbox"
         case .retry(let row): return "retry:" + row
         case .undo(let row): return "undo:" + row
+        case .panel(let panel): return "panel:" + panel.id
         }
     }
 }

@@ -392,6 +392,21 @@ final class HarloUITests: XCTestCase {
         shot("22-action-log")
     }
 
+    func test13bPluginPanel() {
+        launch("end")
+        openMain()
+        // A plugin's panel, from the session menu, drawn for its folder.
+        app.buttons["Session menu"].tap()
+        tap("Renders")
+        see("Latest render")
+        see("text-to-image")
+        see("20 of 20 steps")
+        shot("22b-plugin-panel")
+        // Its button does the plugin's action; the answer shows above it.
+        tap("Run again")
+        see("Queued with seed 8.")
+    }
+
     func test14bBackAtTheEnd() {
         launch("end")
         // Opened, left for another session and opened again: at its end

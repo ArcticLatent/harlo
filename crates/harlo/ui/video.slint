@@ -1,0 +1,169 @@
+// A video with its controls: the frame, fitted to its shape, with a play
+// mark over it while it's stopped; and under it play or pause, how far
+// it's come, a bar to move it along, and its sound. The frames and how
+// the video is doing are `State.videos[slot]`; the window plays it.
+
+import { Theme, Size, Fonts, Space } from "theme.slint";
+import { Icons } from "icons.slint";
+import { State, Logic, VideoScreen } from "data.slint";
+import { Icon, IconButton } from "widgets.slint";
+
+/// Times as a video's controls show them.
+global Clock {
+    /// `seconds` as minutes and seconds, such as `1:05`.
+    public pure function text(seconds: float) -> string {
+        floor(max(0, seconds) / 60) + ":" + (mod(floor(max(0, seconds)), 60) < 10 ? "0" : "")
+            + mod(floor(max(0, seconds)), 60)
+    }
+}
+
+/// The bar a video is moved along: pressed or dragged, it follows the
+/// pointer, and lets go where it's released.
+component Scrub inherits Rectangle {
+    /// How far the video has come, from 0 to 1.
+    in property <float> share;
+    callback moved-to(float);
+    property <float> held;
+    property <float> shown: touch.pressed ? root.held : clamp(root.share, 0, 1);
+
+    height: Space.xl;
+    accessible-role: slider;
+    accessible-label: "Position";
+    accessible-value: round(root.shown * 100) + "%";
+
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: Space.xs;
+        border-radius: self.height / 2;
+        background: Theme.border-base;
+    }
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: parent.width * root.shown;
+        height: Space.xs;
+        border-radius: self.height / 2;
+        background: Theme.text-interactive-base;
+    }
+    Rectangle {
+        x: parent.width * root.shown - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: Space.l;
+        height: Space.l;
+        border-radius: self.height / 2;
+        background: Theme.text-interactive-base;
+        opacity: touch.has-hover || touch.pressed ? 1 : 0;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        moved => {
+            root.held = clamp(self.mouse-x / root.width, 0, 1);
+        }
+        changed pressed => {
+            if self.pressed {
+                root.held = clamp(self.mouse-x / root.width, 0, 1);
+            } else {
+                root.moved-to(root.held);
+            }
+        }
+    }
+}
+
+/// A video and its controls, for the video at `slot` in `State.videos`.
+export component VideoPlayer inherits VerticalLayout {
+    in property <int> slot;
+    /// What the video is, for those who can't see it.
+    in property <string> label;
+    /// The tallest the picture gets.
+    in property <length> tallest: 420px; // token-lint: allow (a picture's room, as a view's picture)
+    property <VideoScreen> screen: State.videos[root.slot];
+    property <bool> playing: root.screen.playback == 2;
+    property <bool> ended: root.screen.playback == 3;
+
+    spacing: Space.xs;
+
+    stage := Rectangle {
+        height: min(self.width * (root.screen.aspect > 0 ? root.screen.aspect : 9 / 16), root.tallest);
+        border-radius: Size.radius;
+        background: Theme.surface-inset-base;
+        clip: true;
+        accessible-role: image;
+        accessible-label: root.label != "" ? root.label : "Video";
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.screen.frame;
+            image-fit: contain;
+            accessible-role: none;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                Logic.video-toggle(root.slot);
+            }
+        }
+        // A play mark while it waits, or to play it again.
+        if !root.playing && root.screen.playback != 0 && root.screen.error == "": Rectangle {
+            width: Size.rail-button;
+            height: Size.rail-button;
+            border-radius: self.height / 2;
+            background: Theme.text-interactive-base;
+            // The play triangle sits a little right, to look centred.
+            Icon {
+                x: root.ended ? 0 : Space.xxs;
+                width: parent.width;
+                height: parent.height;
+                text: root.ended ? Icons.replay : Icons.play;
+                font-size: Size.label;
+                color: Theme.text-on-interactive-base;
+            }
+        }
+        if root.screen.playback == 0 && root.screen.error == "": Text {
+            text: "Opening the video…";
+            font-size: Size.small;
+            color: Theme.text-weak;
+        }
+        if root.screen.error != "": Text {
+            x: Space.l;
+            width: parent.width - 2 * Space.l;
+            text: "This video can't play: " + root.screen.error;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            font-size: Size.small;
+            color: Theme.text-weak;
+        }
+    }
+    HorizontalLayout {
+        spacing: Space.s;
+        IconButton {
+            glyph: root.playing ? Icons.pause : root.ended ? Icons.replay : Icons.play;
+            label: root.playing ? "Pause" : "Play";
+            enabled: root.screen.error == "";
+            clicked => {
+                Logic.video-toggle(root.slot);
+            }
+        }
+        Text {
+            text: Clock.text(root.screen.position) + " / " + Clock.text(root.screen.duration);
+            font-family: Fonts.mono;
+            font-size: Size.small;
+            color: Theme.text-weak;
+            vertical-alignment: center;
+        }
+        Scrub {
+            horizontal-stretch: 1;
+            share: root.screen.duration > 0 ? root.screen.position / root.screen.duration : 0;
+            moved-to(share) => {
+                Logic.video-seek(root.slot, share * root.screen.duration);
+            }
+        }
+        if root.screen.has-sound: IconButton {
+            glyph: root.screen.muted ? Icons.volume-off : Icons.volume;
+            label: root.screen.muted ? "Turn the sound on" : "Turn the sound off";
+            clicked => {
+                Logic.video-mute(root.slot);
+            }
+        }
+    }
+}

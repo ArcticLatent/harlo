@@ -1101,8 +1101,17 @@ fn tool_head(t: &Tokens, entry: &Entry, gap: f32, asking: bool) -> TimelineRow {
         return blank(Shape::Line, entry.key(), gap);
     };
     // A script's row says what it did, not its first line of code.
-    let titled =
-        (script.as_deref()).map(|script| script.title(detail, *status == ToolStatus::Failed));
+    // While it runs, what its running call last said of how it's going.
+    let titled = (script.as_deref()).map(|script| {
+        let title = script.title(detail, *status == ToolStatus::Failed);
+        match script.running_said() {
+            None => title,
+            Some((tool, said)) if title.is_empty() => format!("{tool} · {said}"),
+            // The title already names the running call.
+            Some((tool, said)) if title.contains(tool) => format!("{title} · {said}"),
+            Some((tool, said)) => format!("{title} — {tool} · {said}"),
+        }
+    });
     let detail = titled.as_ref().unwrap_or(detail);
     let (icon, tone, working) = match status {
         ToolStatus::Completed => (tool_icon(name), t.icon_weak_base, false),
@@ -1253,10 +1262,11 @@ fn tool_rows(
         .into();
     }
     let mut rows = vec![head];
-    if let Some(script) = script
-        && open
-    {
-        rows.extend(script_rows(t, key, script, highlighter));
+    if let Some(script) = script {
+        if open {
+            rows.extend(script_rows(t, key, script, highlighter));
+        }
+        rows.extend(view_rows(key, script));
     }
     let why = reason_shown(*failure, error.as_deref());
     if let Some(why) = why {
@@ -1329,6 +1339,25 @@ fn tool_rows(
     rows
 }
 
+/// What plugins drew of a script's calls' answers, a row each. They show
+/// whether the script does or not: a picture a call made is what the
+/// person wants to see.
+fn view_rows(key: &str, script: &harlo_core::timeline::Script) -> Vec<TimelineRow> {
+    let drawn = script
+        .calls
+        .iter()
+        .enumerate()
+        .filter(|(_, call)| call.view.as_ref().is_some_and(|v| !v.view.is_empty()));
+    drawn
+        .map(|(index, call)| {
+            let mut row = blank(Shape::View, key, 6.0);
+            row.file = i32::try_from(index).unwrap_or(i32::MAX);
+            row.label = call.tool.as_str().into();
+            row
+        })
+        .collect()
+}
+
 /// A Code Mode script under its row, once asked for: the JavaScript, then
 /// each tool it called with how that went.
 fn script_rows(
@@ -1353,7 +1382,14 @@ fn script_rows(
         };
         let mut row = line(t, key, if index == 0 { 4.0 } else { 0.0 }, icon, tone);
         row.label = call.tool.as_str().into();
-        row.detail = harlo_core::timeline::call_detail(&call.input).into();
+        row.detail = match call.progress.as_deref() {
+            Some(said) if working => format!(
+                "{} — {said}",
+                harlo_core::timeline::call_detail(&call.input)
+            ),
+            _ => harlo_core::timeline::call_detail(&call.input),
+        }
+        .into();
         row.mono = true;
         row.working = working;
         row.nested = true;

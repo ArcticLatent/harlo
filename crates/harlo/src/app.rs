@@ -62,6 +62,7 @@ mod todos;
 mod undo;
 mod unread;
 mod updates;
+mod views;
 mod voice;
 
 pub use agents::{ApprovalEvent, Approvals};
@@ -108,6 +109,10 @@ pub use subagents::Child;
 pub use terminal::{Event as TerminalEvent, Shell, Terminals};
 pub use undo::StagedUndo;
 pub use updates::{Phase as UpdatePhase, ServerRestart, UpdateEvent, Updates, VERSION};
+pub use views::{
+    Chip as ViewChip, Line as ViewLine, LineKind as ViewLineKind, PanelView, Place as ViewPlace,
+    RailPanel, ViewEvent, Views, lines as view_lines, picture_key as view_picture_key,
+};
 pub use voice::{DEFAULT_MICROPHONE, Listening, Voice, VoiceEvent, default_named, spoken};
 mod waiting;
 pub(crate) use claude::{epoch_seconds, resets_in};
@@ -182,6 +187,9 @@ pub enum Panel {
     Notes,
     /// Side questions asked with `/btw`, and their answers.
     Asides,
+    /// A panel a plugin draws: its place among the plugin panels the rail
+    /// lists, [`App::plugin_panels`].
+    Plugin(u8),
 }
 
 impl Panel {
@@ -207,6 +215,7 @@ impl Panel {
             Self::Files => "panel-files",
             Self::Notes => "panel-notes",
             Self::Asides => "panel-asides",
+            Self::Plugin(_) => "panel-plugin",
         }
     }
 
@@ -221,6 +230,8 @@ impl Panel {
             Self::Files => "Files",
             Self::Notes => "Notes",
             Self::Asides => "Side questions",
+            // Its own title is the plugin's: [`App::panel_title`].
+            Self::Plugin(_) => "Plugin",
         }
     }
 
@@ -348,6 +359,8 @@ pub enum Message {
     Plugins(PluginEvent),
     /// Something happened to pictures: a thumbnail, the viewer, the grid.
     Pictures(PictureEvent),
+    /// Something happened to what a plugin draws.
+    Views(ViewEvent),
     /// Something happened to a side question.
     Aside(AsideEvent),
     /// Something happened to a session's goal.
@@ -408,6 +421,9 @@ pub enum Message {
     Catalog(String, Result<Box<Catalog>, String>),
     /// The resources a folder's MCP servers offer, loaded again.
     Resources(String, Vec<McpResource>),
+    /// A folder's commands, loaded again once its MCP servers, and the
+    /// prompts they offer as commands, changed.
+    Commands(String, Result<Vec<server::Command>, String>),
     /// Choose the agent, by ID.
     PickAgent(String),
     /// Switch to the next agent a session can run, or the one before.
@@ -783,6 +799,8 @@ pub struct App {
     pub updates: updates::Updates,
     /// Pictures' thumbnails, the viewer and the grid.
     pub pictures: PicturesState,
+    /// What plugins draw: the plugin panel shown, and its fields.
+    pub views: Views,
 }
 
 impl App {
@@ -896,6 +914,7 @@ impl App {
             phone: PhoneState::default(),
             updates: updates::Updates::default(),
             pictures: PicturesState::default(),
+            views: Views::default(),
             saved: layout,
         };
         app.restore = app.other_tabs.remove(&app.location.label());
@@ -955,7 +974,10 @@ impl App {
             hidden: self.workspace.hidden().to_vec(),
             sidebar: self.sidebar,
             expanded,
-            panel: self.panel.map(|p| p.title().to_owned()),
+            // A plugin's panel isn't kept: its plugin may be gone next time.
+            panel: (self.panel)
+                .filter(|p| !matches!(p, Panel::Plugin(_)))
+                .map(|p| p.title().to_owned()),
             sidebar_width: Some(pixels(self.sidebar_width)),
             panel_width: Some(pixels(self.panel_width)),
             terminal_height: Some(pixels(self.terminal_height)),
@@ -1015,6 +1037,7 @@ impl App {
             self.follow_notes(),
             self.follow_phone(),
             self.follow_pictures(),
+            self.follow_views(),
         ]);
         // While an edge is dragged, the layout is saved once, when it's let go.
         let layout = self.layout();
@@ -1054,6 +1077,7 @@ impl App {
             Message::Memory(event) => self.memory_event(event),
             Message::Plugins(event) => self.plugin_event(event),
             Message::Pictures(event) => self.pictures_event(event),
+            Message::Views(event) => self.view_event(event),
             Message::Update(event) => self.update_event(event),
             _ => Task::none(),
         }
@@ -1093,6 +1117,7 @@ impl App {
             | Message::Memory(_)
             | Message::Plugins(_)
             | Message::Pictures(_)
+            | Message::Views(_)
             | Message::Update(_)) => return self.feature_event(message),
             Message::SystemDark(dark) => self.set_system_dark(dark),
             Message::Filter(filter) => self.filter = filter,
@@ -1113,6 +1138,7 @@ impl App {
             | Message::Acted(_)
             | Message::Catalog(..)
             | Message::Resources(..)
+            | Message::Commands(..)
             | Message::PickAgent(_)
             | Message::CycleAgent { .. }
             | Message::PickModel(_)
@@ -1332,6 +1358,7 @@ impl App {
                 }
             }
             Message::Resources(folder, resources) => return self.resources(folder, resources),
+            Message::Commands(folder, commands) => return self.commands(&folder, commands),
             Message::PickAgent(agent) => {
                 if self.active.is_none() {
                     self.new_agent = Some(agent);
@@ -1404,6 +1431,18 @@ impl App {
             .or_else(|| self.tabs.last().cloned());
     }
 
+    /// Marks every folder's MCP resources stale when the server says
+    /// they may have changed, and loads them again.
+    fn resources_event(&mut self, kind: &EventKind) -> Task<Message> {
+        if !matches!(kind, EventKind::ResourcesChanged) {
+            return Task::none();
+        }
+        self.stale_resources.extend(self.catalogs.keys().cloned());
+        self.stale_resources
+            .extend(self.loading_catalogs.iter().cloned());
+        self.load_resources()
+    }
+
     fn server(&mut self, update: Update) -> Task<Message> {
         match update {
             Update::Connecting { attempt } => self.connecting(attempt),
@@ -1445,6 +1484,8 @@ impl App {
                     reloads.push(self.load_setup());
                 }
                 reloads.push(ask_host);
+                // The rail lists the panels of the server's plugins.
+                reloads.push(self.load_plugins());
                 reloads.push(self.read_meter());
                 reloads.push(self.compare_server());
                 return Task::batch(reloads);
@@ -1465,19 +1506,15 @@ impl App {
                 self.context_event(&event.kind);
                 self.goal_changed(&event.kind);
                 self.job_changed(&event.kind);
-                let files = self.files_event(&event.kind);
+                let files = Task::batch([
+                    self.files_event(&event.kind),
+                    self.plugins_follow(&event.kind),
+                ]);
                 if matches!(event.kind, EventKind::CatalogChanged) {
                     // Reloaded for the current folder once this update ends.
                     self.catalogs.clear();
                 }
-                let resources = if matches!(event.kind, EventKind::ResourcesChanged) {
-                    self.stale_resources.extend(self.catalogs.keys().cloned());
-                    self.stale_resources
-                        .extend(self.loading_catalogs.iter().cloned());
-                    self.load_resources()
-                } else {
-                    Task::none()
-                };
+                let resources = self.resources_event(&event.kind);
                 let mut reload = Task::none();
                 if let Some(id) = event.kind.session_id() {
                     let busy = self.workspace.is_busy(id);
@@ -2290,7 +2327,17 @@ impl App {
         if !self.stale_resources.remove(&folder) {
             return Task::none();
         }
-        Task::perform(
+        let commands = {
+            let (client, folder) = (client.clone(), folder.clone());
+            Task::perform(
+                async move {
+                    let commands = client.commands(&folder).await;
+                    (folder, commands.map_err(|e| e.to_string()))
+                },
+                |(folder, commands)| Message::Commands(folder, commands),
+            )
+        };
+        let resources = Task::perform(
             async move {
                 // An MCP server that is down offers nothing, as when the
                 // catalog is loaded.
@@ -2298,7 +2345,29 @@ impl App {
                 (folder, resources)
             },
             |(folder, resources)| Message::Resources(folder, resources),
-        )
+        );
+        Task::batch([resources, commands])
+    }
+
+    /// Takes in `folder`'s commands as they are now, each keeping how
+    /// it's run (its agent) from the list it replaces. A list that
+    /// couldn't be read leaves the one there.
+    fn commands(
+        &mut self,
+        folder: &str,
+        commands: Result<Vec<server::Command>, String>,
+    ) -> Task<Message> {
+        let (Some(catalog), Ok(mut commands)) = (self.catalogs.get_mut(folder), commands) else {
+            return Task::none();
+        };
+        for command in &mut commands {
+            if let Some(known) = catalog.commands.iter().find(|c| c.name == command.name) {
+                command.agent.clone_from(&known.agent);
+                command.subagent = known.subagent;
+            }
+        }
+        catalog.commands = commands;
+        self.refresh_menu()
     }
 
     /// Takes in the resources `folder`'s MCP servers offer now.

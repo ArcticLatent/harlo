@@ -25,6 +25,8 @@ Each case has a project and a session of its own:
     title       the session gets a title from its first message
     schedule    the agent schedules a prompt for later and a repeating one, they fire, it removes them
     plugin      a plugin's tool, added and allowed, is called by the agent; its command becomes a prompt
+    comfyui     the ComfyUI plugin sets itself up, and the agent makes a picture with it (needs a ComfyUI
+                running for tests: see the case)
     background  a command runs in the background, is moved there, and is cancelled; results come back
     worktree    a session in a worktree changes and commits there, and the main checkout stays as it was
     websearch   the web is searched and the answer names its sources
@@ -657,6 +659,85 @@ def plugin(c):
         left = c.run.call("GET", "/harlo/plugins").get("data", [])
         c.check("the plugin is removed from the scratch server again",
                 not any(p.get("name") == "starter" for p in left), json.dumps(left)[:200])
+
+
+def comfyui(c):
+    """The ComfyUI plugin (HARLO_COMFYUI_PLUGIN, ~/Projects/harlo-comfyui), set up by its own tasks
+    and pointed at a ComfyUI already running for tests (HARLO_COMFYUI_URL, its folder in
+    HARLO_COMFYUI_FOLDER, with an SD 1.5 workflow in HARLO_COMFYUI_WORKFLOW)."""
+    source = Path(os.environ.get("HARLO_COMFYUI_PLUGIN", Path.home() / "Projects/harlo-comfyui"))
+    address = os.environ.get("HARLO_COMFYUI_URL", "http://127.0.0.1:8190")
+    folder = os.environ.get("HARLO_COMFYUI_FOLDER", str(Path.home() / "scratch/comfyui-test/ComfyUI"))
+    workflow = os.environ.get("HARLO_COMFYUI_WORKFLOW", str(Path.home() / "scratch/comfyui-test/probe/sd15.json"))
+    host = urllib.parse.urlsplit(address).netloc
+    repo = c.project.parent / f"{c.project.name}-comfyui"
+    shutil.copytree(source, repo, ignore=shutil.ignore_patterns(".git", "test", "__pycache__"))
+    c.run.extra.append(repo)
+    # The test ComfyUI's port, which the plugin doesn't name; a Harlo built before 2.2.0 says it's older.
+    manifest = json.loads((repo / "plugin.json").read_text())
+    manifest["permissions"]["network"].append(host)
+    manifest.pop("minHarlo", None)
+    (repo / "plugin.json").write_text(json.dumps(manifest, indent=2))
+    code = (repo / "plugin.js").read_text().replace('"localhost:8000"];', f'"localhost:8000", "{host}"];', 1)
+    (repo / "plugin.js").write_text(code)
+    git = ["git", "-c", "user.name=real", "-c", "user.email=real@example.invalid"]
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run([*git, "commit", "-qm", "the comfyui plugin"], cwd=repo, check=True)
+    shutil.copy(workflow, c.project / "workflow.json")
+
+    def task(name, inputs=None, limit=900):
+        c.run.call("POST", f"/harlo/plugins/comfyui/tasks/{name}", {"inputs": inputs or {}})
+        ended = None
+
+        def done():
+            nonlocal ended
+            mine = [p for p in c.run.call("GET", "/harlo/plugins").get("data", []) if p.get("name") == "comfyui"]
+            runs = [r for r in (mine[0].get("runs", []) if mine else []) if r.get("task") == name]
+            ended = runs[-1] if runs and runs[-1].get("status") != "running" else None
+            return ended is not None
+
+        until(done, limit=limit, every=2)
+        return ended
+
+    try:
+        c.run.call("POST", "/harlo/plugins", {"src": str(repo)})
+        c.run.call("POST", "/harlo/plugins/comfyui/approve")
+        c.run.call("PUT", "/harlo/plugins/comfyui/settings", {"url": address})
+        setup = task("setup")
+        used = task("use", {"folder": folder}, limit=120)
+        c.check("the plugin's tasks set up comfy-cli and comfy-mcp and point them at ComfyUI",
+                setup.get("status") == "done" and used.get("status") == "done",
+                f"{setup.get('status')} {setup.get('error')} / {used.get('status')} {used.get('error')}")
+        c.asks.clear()
+        new = c.turn("Use ComfyUI to make a picture of a lighthouse at sunset with the workflow in workflow.json "
+                     "(change its positive prompt to that, nothing else), save the picture in this project's "
+                     "generated/ folder, and tell me its path.", )
+        c.say(f"answer: {said(new)[:400]}")
+        for m in new:
+            if m.get("type") not in ("assistant", "user") or m.get("error"):
+                c.say(f"{m.get('type')}: {json.dumps(m)[:400]}")
+        calls = []
+        for part in tool_parts(new):
+            state = part.get("state", {})
+            if part.get("name", "").startswith("comfyui"):
+                calls.append({"tool": part["name"], "status": status(part), "view": (state.get("metadata") or {}).get("view")})
+            calls += (state.get("metadata") or {}).get("toolCalls", [])
+            c.say(f"call {part.get('name')} ({status(part)}): {json.dumps(state.get('input'))[:240]}")
+        names = [k.get("tool") for k in calls]
+        c.say(f"ComfyUI tools: {names}")
+        c.check("the agent ran the workflow through the plugin's MCP server",
+                any("run_workflow" in (n or "") or "run_template" in (n or "") for n in names), str(names))
+        made = sorted((c.project / "generated").glob("*.png")) if (c.project / "generated").is_dir() else []
+        c.check("the picture is saved in the project's generated/ folder", bool(made), str(made))
+        drawn = json.dumps([k.get("view") for k in calls if k.get("view")])
+        c.check("a call of ComfyUI's shows its picture under it", '"image"' in drawn or '"gallery"' in drawn, drawn[:300])
+        c.check("the agent says where the picture is", "generated/" in said(new), said(new)[:300])
+        panel = c.run.call("POST", "/harlo/plugins/comfyui/panels/comfyui", {"directory": str(c.project)})
+        c.check("the ComfyUI panel shows what was made", "Made lately" in json.dumps(panel) and "/view?" in json.dumps(panel),
+                json.dumps(panel)[:300])
+    finally:
+        c.run.call("DELETE", "/harlo/plugins/comfyui")
 
 
 def background(c):
@@ -1813,7 +1894,7 @@ def usage(c):
 CASES = {"approvals": approvals, "question": question, "subagent": subagent, "compaction": compaction,
          "plan": plan, "stop": stop, "steer": steer, "undo": undo, "recall": recall, "skill": skill, "mcp": mcp,
          "webfetch": webfetch, "image": image, "aside": aside, "title": title, "schedule": schedule,
-         "plugin": plugin, "background": background, "worktree": worktree, "websearch": websearch,
+         "plugin": plugin, "comfyui": comfyui, "background": background, "worktree": worktree, "websearch": websearch,
          "phone": phone, "searchform": searchform, "events": events, "cron": cron, "schedulecmd": schedulecmd,
          "schedulescript": schedulescript, "scheduleoutside": scheduleoutside, "eventtrigger": eventtrigger, "fork": fork, "always": always,
          "model": model, "custom": custom, "switches": switches, "bang": bang, "queue": queue,

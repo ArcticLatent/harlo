@@ -23,8 +23,11 @@ use harlo_engine::{Message, Rule, now};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast::error::RecvError;
+use tower::ServiceExt as _;
+use tower_http::services::ServeFile;
 
 use crate::git;
+use crate::plugins::Media;
 use crate::server::{Outgoing, Refusal, Server};
 
 type Shared = State<Arc<Server>>;
@@ -78,6 +81,17 @@ fn file_and_harlo_routes() -> Router<Arc<Server>> {
         .route("/harlo/plugins/{name}/settings", put(fill_plugin))
         .route("/harlo/plugins/{name}/update", post(update_plugin))
         .route("/harlo/plugins/{name}/install", post(install_plugin))
+        .route(
+            "/harlo/plugins/{name}/tasks/{task}",
+            post(run_plugin_task).delete(stop_plugin_task),
+        )
+        .route("/harlo/plugins/{name}/panels/{panel}", post(plugin_panel))
+        .route(
+            "/harlo/plugins/{name}/actions/{action}",
+            post(plugin_action),
+        )
+        .route("/harlo/plugins/{name}/picture", get(plugin_picture))
+        .route("/harlo/plugins/{name}/media", get(plugin_media))
         .route("/harlo/usage", get(usage))
         .route("/harlo/local", get(local_state))
         .route("/harlo/local/models", get(local_models))
@@ -1444,13 +1458,66 @@ async fn list_files(Query(q): Params) -> Answer {
     ok(json!({ "location": location(&q), "data": data }))
 }
 
-async fn read_file(Path(path): Path<String>, Query(q): Params) -> Answer {
+async fn read_file(Path(path): Path<String>, Query(q): Params, request: Request) -> Answer {
     let root = folder_of(&q)?;
     let file = crate::fs::inside(&root, &path).map_err(Refusal::Bad)?;
-    let bytes = tokio::fs::read(&file)
+    let found = tokio::fs::metadata(&file)
         .await
         .map_err(|e| Refusal::NotFound(format!("Couldn't read {path}: {e}")))?;
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+    if !found.is_file() {
+        return Err(Refusal::NotFound(format!(
+            "Couldn't read {path}: it isn't a file."
+        )));
+    }
+    // Sent as it's read, in the byte range asked for: a video plays from
+    // where it's moved to, without the whole file in memory.
+    let file = ServeFile::new_with_mime(&file, &mime::APPLICATION_OCTET_STREAM);
+    Ok(sent(file, request).await)
+}
+
+/// `file`, answering `request`: whole, or the byte range it asks for.
+async fn sent(file: ServeFile, request: Request) -> Response {
+    match file.oneshot(request).await {
+        Ok(answer) => answer.map(axum::body::Body::new),
+        Err(never) => match never {},
+    }
+}
+
+/// The video at `url`, passed on as it comes, in the byte range `range`
+/// asks for.
+async fn relayed(url: reqwest::Url, range: Option<header::HeaderValue>) -> Answer {
+    let failed = |e: reqwest::Error| Refusal::Bad(format!("The video couldn't be fetched: {e}"));
+    // Not redirected: a redirect could leave the hosts the plugin may reach.
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(failed)?;
+    let mut asked = client.get(url);
+    if let Some(range) = range {
+        asked = asked.header(header::RANGE, range);
+    }
+    let answer = asked.send().await.map_err(failed)?;
+    let status = answer.status();
+    if !status.is_success() {
+        return Err(Refusal::Bad(format!(
+            "The video's address answered {status}."
+        )));
+    }
+    let mut passed = axum::http::Response::builder().status(status.as_u16());
+    for name in [
+        header::CONTENT_TYPE,
+        header::CONTENT_LENGTH,
+        header::CONTENT_RANGE,
+        header::ACCEPT_RANGES,
+    ] {
+        if let Some(value) = answer.headers().get(&name) {
+            passed = passed.header(name, value.clone());
+        }
+    }
+    passed
+        .body(axum::body::Body::from_stream(answer.bytes_stream()))
+        .map_err(|e| Refusal::Bad(e.to_string()))
 }
 
 async fn write_file(Query(q): Params, body: axum::body::Bytes) -> Answer {
@@ -1629,6 +1696,105 @@ async fn update_plugin(State(server): Shared, Path(name): Path<String>) -> Answe
 
 async fn install_plugin(State(server): Shared, Path(name): Path<String>) -> Answer {
     ok(json!({ "data": server.install_plugin(&name).await? }))
+}
+
+async fn run_plugin_task(
+    State(server): Shared,
+    Path((name, task)): Path<(String, String)>,
+    body: Option<axum::Json<Value>>,
+) -> Answer {
+    let inputs = body
+        .and_then(|axum::Json(b)| b.get("inputs").and_then(Value::as_object).cloned())
+        .unwrap_or_default();
+    ok(json!({ "data": server.run_plugin_task(&name, &task, &inputs)? }))
+}
+
+/// Where a plugin's view is drawn, and what an action is pressed with.
+#[derive(Debug, Default, serde::Deserialize)]
+struct ViewPlace {
+    #[serde(default)]
+    directory: Option<String>,
+    #[serde(default, rename = "sessionID")]
+    session: Option<String>,
+    #[serde(default)]
+    args: Value,
+}
+
+async fn plugin_panel(
+    State(server): Shared,
+    Path((name, panel)): Path<(String, String)>,
+    body: Option<axum::Json<ViewPlace>>,
+) -> Answer {
+    let place = body.map(|axum::Json(b)| b).unwrap_or_default();
+    let view = server
+        .plugin_panel(
+            &name,
+            &panel,
+            place.directory.as_deref(),
+            place.session.as_deref(),
+        )
+        .await?;
+    ok(json!({ "data": view }))
+}
+
+async fn plugin_action(
+    State(server): Shared,
+    Path((name, action)): Path<(String, String)>,
+    body: Option<axum::Json<ViewPlace>>,
+) -> Answer {
+    let place = body.map(|axum::Json(b)| b).unwrap_or_default();
+    let view = server
+        .plugin_action(
+            &name,
+            &action,
+            place.args,
+            place.directory.as_deref(),
+            place.session.as_deref(),
+        )
+        .await?;
+    ok(json!({ "data": view }))
+}
+
+async fn plugin_media(
+    State(server): Shared,
+    Path(name): Path<String>,
+    Query(q): Params,
+    request: Request,
+) -> Answer {
+    let src = q.get("src").map(String::as_str).unwrap_or_default();
+    let directory = q.get("directory").map(String::as_str);
+    match server.plugin_media(&name, src, directory).await? {
+        Media::File(path) => Ok(sent(ServeFile::new(path), request).await),
+        Media::Address(url) => relayed(url, request.headers().get(header::RANGE).cloned()).await,
+    }
+}
+
+async fn plugin_picture(
+    State(server): Shared,
+    Path(name): Path<String>,
+    Query(q): Params,
+) -> Answer {
+    let src = q.get("src").map(String::as_str).unwrap_or_default();
+    let side = q.get("size").and_then(|s| s.parse().ok());
+    let (bytes, mime) = server
+        .plugin_picture(&name, src, q.get("directory").map(String::as_str), side)
+        .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, max-age=60".to_owned()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn stop_plugin_task(
+    State(server): Shared,
+    Path((name, task)): Path<(String, String)>,
+) -> Answer {
+    server.stop_plugin_task(&name, &task)?;
+    done()
 }
 
 async fn phone_state(State(server): Shared, Query(q): Query<After>) -> Answer {

@@ -949,6 +949,8 @@ fn script_call(tool: &str, status: ToolStatus) -> harlo_core::server::ScriptCall
         tool: tool.into(),
         status,
         input: json!({ "path": "src/main.rs" }),
+        progress: None,
+        view: None,
     }
 }
 
@@ -1332,4 +1334,24 @@ fn what_the_person_decided_and_what_failed_stand_out() {
     assert!(ended(Some(Failure::Denied), &[]));
     assert!(ended(Some(Failure::Tool), &[]));
     assert!(!ended(Some(Failure::Skipped), &[]), "it never ran");
+}
+
+#[test]
+fn a_running_calls_progress_is_said_until_it_ends() {
+    use harlo_core::timeline::Script;
+    let mut running = script_call("comfyui.job", ToolStatus::Running);
+    running.progress = Some("node 3: 8/20".to_owned());
+    let mut script = Script {
+        code: "return await tools.comfyui.job({})".to_owned(),
+        calls: vec![script_call("read", ToolStatus::Completed), running],
+    };
+    assert_eq!(
+        script.progress().as_deref(),
+        Some("comfyui.job · node 3: 8/20")
+    );
+    script.calls[1].status = ToolStatus::Completed;
+    assert_eq!(script.progress(), None);
+    script.calls[1].status = ToolStatus::Running;
+    script.calls[1].progress = None;
+    assert_eq!(script.progress(), None);
 }

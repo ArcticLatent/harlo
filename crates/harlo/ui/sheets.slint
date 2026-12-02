@@ -656,6 +656,23 @@ component RowBody inherits VerticalLayout {
         wrap: word-wrap;
         accessible-role: AccessibleRole.text;
     }
+    // Lines a program printed, such as a plugin's install, in the code font.
+    if root.entry.kind == 7: Rectangle {
+        background: Theme.surface-inset-base;
+        border-radius: Size.radius;
+        VerticalLayout {
+            padding: Space.m;
+            Text {
+                text: root.entry.value;
+                font-family: Fonts.mono;
+                font-size: Size.small;
+                color: root.entry.tone == 2 ? Theme.icon-critical-base : Theme.text-weak;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: root.entry.name;
+            }
+        }
+    }
     if root.entry.kind == 4: ChoiceRow {
         entry: root.entry;
         room: root.room;

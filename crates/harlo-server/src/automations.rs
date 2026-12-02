@@ -536,11 +536,7 @@ impl Server {
             Some(directory) => self.mcp_ready(&directory).await,
             None => Vec::new(),
         };
-        let catalog = crate::code::ServerCatalog {
-            server: Arc::clone(self),
-            session,
-            links,
-        };
+        let catalog = crate::code::ServerCatalog::new(Arc::clone(self), session, links);
         let input = json!({
             "state": automation.get("state").cloned().unwrap_or(Value::Null),
             "now": now(), "runs": runs, "args": automation["action"]["args"].clone(),

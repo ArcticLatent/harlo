@@ -55,6 +55,36 @@ id=$(api -X POST "$URL/api/session?directory=$repo" -d '{"model":{"providerID":"
   | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["data"]["id"])')
 api -X POST "$URL/api/session/$id/prompt" -d '{"text":"Why does the relay drop idle phones?"}' > /dev/null
 
+# A plugin with a panel ("Renders"), allowed: the phone draws it.
+studio=$DIR/repos/studio
+mkdir -p "$studio"
+cat > "$studio/plugin.json" <<'JSON'
+{ "name": "studio", "description": "Renders pictures and videos.",
+  "panels": [{ "name": "outputs", "title": "Renders", "icon": "images" }] }
+JSON
+cat > "$studio/plugin.js" <<'JS'
+harlo.panel("outputs", () => [
+  { type: "heading", text: "Latest render" },
+  { type: "row", children: [
+    { type: "badge", text: "Done", tone: "good" },
+    { type: "badge", text: "SD 1.5" },
+  ] },
+  { type: "keyvalue", items: [
+    { key: "Workflow", value: "text-to-image" },
+    { key: "Steps", value: 20 },
+    { key: "Seed", value: 7 },
+  ] },
+  { type: "progress", value: 1, label: "20 of 20 steps" },
+  { type: "button", label: "Run again", action: "again", args: { seed: 8 }, tone: "accent" },
+]);
+harlo.action("again", (args) => ({ type: "text", text: `Queued with seed ${args.seed}.`, tone: "good" }));
+JS
+git -C "$studio" init -q -b main
+git -C "$studio" add .
+git -C "$studio" -c user.name=Tour -c user.email=tour@example.com commit -qm "Renders"
+api -X POST "$URL/harlo/plugins" -d "{\"src\":\"$studio\"}" > /dev/null
+api -X POST "$URL/harlo/plugins/studio/approve" > /dev/null
+
 # Phone access on this machine only (no relay), and a pairing link.
 api -X PUT "$URL/harlo/phone" \
   -d '{"on":true,"relay":false,"paused":false,"port":0,"name":"Studio","hidden":[],"theme":null}' > /dev/null

@@ -331,15 +331,38 @@ fn tool_row(entry: &Entry) -> Value {
     if let Some(script) = script {
         row["text"] = Value::String(clip(&script.code));
         row["code"] = script_code(script);
-        if error.is_none() && !script.calls.is_empty() {
+        if let Some(said) = script.progress() {
+            row["result"] = Value::String(clip(&said));
+        } else if error.is_none() && !script.calls.is_empty() {
             let calls = script.calls.len();
             row["result"] = Value::String(format!(
                 "{calls} {}",
                 if calls == 1 { "call" } else { "calls" }
             ));
         }
+        let views = call_views(script);
+        if !views.is_empty() {
+            row["views"] = Value::Array(views);
+        }
     }
     row
+}
+
+/// The views plugins drew for a script's calls, in the format plugins give
+/// them, while they fit in [`ROW_BYTES`] together: a row carries little.
+fn call_views(script: &Script) -> Vec<Value> {
+    let mut room = ROW_BYTES;
+    script
+        .calls
+        .iter()
+        .filter_map(|call| call.view.as_ref())
+        .map(|shown| json!({ "plugin": shown.plugin, "view": Value::from(&shown.view) }))
+        .take_while(|view| {
+            let size = view.to_string().len();
+            room = room.saturating_sub(size);
+            room > 0
+        })
+        .collect()
 }
 
 /// How a failed call ended, in a word: refused by a person, or failed.
@@ -535,6 +558,8 @@ mod tests {
             tool: tool.to_owned(),
             status: ToolStatus::Completed,
             input: Value::Null,
+            progress: None,
+            view: None,
         };
         let entry = Entry::Tool {
             key: "msg_1/tool/call_9".to_owned(),
@@ -572,6 +597,54 @@ mod tests {
         );
         assert_eq!(row["code"]["total"], 2);
         assert_eq!(row["code"]["more"], false);
+    }
+
+    #[test]
+    fn a_script_row_carries_the_views_plugins_drew_while_they_fit() {
+        let drawn = |text: &str| ScriptCall {
+            tool: "studio.render".to_owned(),
+            status: ToolStatus::Completed,
+            input: Value::Null,
+            progress: None,
+            view: harlo_client::CallView::from_json(&json!({
+                "plugin": "studio",
+                "view": [{ "type": "video", "src": "out/clip.mp4", "caption": text, "autoplay": true }],
+            })),
+        };
+        let entry = |calls: Vec<ScriptCall>| Entry::Tool {
+            key: "msg_1/tool/call_9".to_owned(),
+            name: "execute".to_owned(),
+            label: "Script".to_owned(),
+            detail: String::new(),
+            status: ToolStatus::Completed,
+            took: None,
+            files: Vec::new(),
+            todos: None,
+            pictures: Vec::new(),
+            error: None,
+            script: Some(Box::new(Script {
+                code: String::new(),
+                calls,
+            })),
+            answers: Vec::new(),
+            failure: None,
+        };
+        let row = super::row(&entry(vec![drawn("A fox")]));
+        assert_eq!(row["views"][0]["plugin"], "studio");
+        assert_eq!(row["views"][0]["view"][0]["type"], "video");
+        assert_eq!(row["views"][0]["view"][0]["caption"], "A fox");
+        assert_eq!(row["views"][0]["view"][0]["muted"], true);
+        // Views past the row's room stay on the computer.
+        let long = "x".repeat(20 * 1024);
+        let row = super::row(&entry(vec![
+            drawn(&long),
+            drawn(&long),
+            drawn(&long),
+            drawn(&long),
+        ]));
+        assert_eq!(row["views"].as_array().map(Vec::len), Some(3));
+        let row = super::row(&entry(Vec::new()));
+        assert!(row.get("views").is_none());
     }
 
     fn tool(key: &str, name: &str, state: &str, ms: u64) -> Value {

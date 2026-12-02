@@ -31,21 +31,28 @@ impl Server {
     }
 
     /// The commands a session in `directory` has: those written as
-    /// templates, and those the plugins in use run as code, which a
-    /// template of the same name replaces.
-    pub(crate) async fn commands_for(&self, directory: &str) -> Vec<Command> {
+    /// templates, those the plugins in use run as code, and the prompts
+    /// its connected MCP servers offer, each replaced by one of the same
+    /// name before it.
+    pub(crate) async fn commands_for(self: &Arc<Self>, directory: &str) -> Vec<Command> {
         let mut found = self.templates_for(directory).await;
-        for program in self.plugin_programs() {
-            for (name, description) in &program.commands {
-                if !found.iter().any(|c| &c.name == name) {
-                    found.push(Command {
-                        name: name.clone(),
-                        description: description.clone(),
-                        template: String::new(),
-                        agent: None,
-                        model: None,
-                    });
-                }
+        let coded = self
+            .plugin_programs()
+            .into_iter()
+            .flat_map(|program| program.commands.clone());
+        let prompted = self
+            .mcp_prompts(directory)
+            .into_iter()
+            .map(|(name, description)| (name, Some(description).filter(|d| !d.is_empty())));
+        for (name, description) in coded.chain(prompted).collect::<Vec<_>>() {
+            if !found.iter().any(|c| c.name == name) {
+                found.push(Command {
+                    name,
+                    description,
+                    template: String::new(),
+                    agent: None,
+                    model: None,
+                });
             }
         }
         found
@@ -65,6 +72,7 @@ impl Server {
             .into_iter()
             .find(|program| program.commands.iter().any(|(n, _)| n == name))?;
         let within = crate::plugins::code::Within {
+            directory: None,
             session: Some((session.id.as_str(), session.location.directory.as_str())),
             tools: None,
         };
@@ -153,8 +161,12 @@ impl Server {
             .into_iter()
             .find(|c| c.name == name)
         else {
-            let Some(made) = self.coded(name, arguments, &session).await else {
-                return Err(Refusal::NotFound(format!("There's no command {name}.")));
+            let made = match self.coded(name, arguments, &session).await {
+                Some(made) => made,
+                None => match self.mcp_prompt(&directory, name, arguments).await {
+                    Some(made) => made,
+                    None => return Err(Refusal::NotFound(format!("There's no command {name}."))),
+                },
             };
             let attached = self.attach(&directory, skills).await?;
             return self.prompt(id, None, &made?, delivery, attached, Vec::new());

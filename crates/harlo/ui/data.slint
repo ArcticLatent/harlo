@@ -117,6 +117,106 @@ export struct Thumb {
     mine: bool,
 }
 
+/// A panel a plugin adds to the right rail.
+export struct RailEntry {
+    glyph: string,
+    label: string,
+    /// Whether it's the panel on screen.
+    selected: bool,
+}
+
+/// A badge, or a button, on a line of a plugin's view.
+export struct ViewChip {
+    text: string,
+    /// 0 plain, 1 muted, 2 good, 3 bad, 4 warning, 5 accent.
+    tone: int,
+    button: bool,
+}
+
+/// An option of a plugin view's select field.
+export struct ViewOption {
+    label: string,
+    picked: bool,
+}
+
+/// A picture in a plugin's view.
+export struct ViewPic {
+    /// Its place in `State.thumbs`.
+    slot: int,
+    /// What it shows, in words.
+    alt: string,
+    /// Whether pressing it does something.
+    pressable: bool,
+}
+
+/// One line of a view a plugin draws.
+export struct ViewRow {
+    /// 0 heading, 1 a section's title, 2 text, 3 markdown, 4 badges and
+    /// buttons, 5 progress, 6 pictures, 7 a name and its value, 8 a
+    /// table's line, 9 a list's item, 10 a text or number field, 11 a
+    /// select, 12 a toggle, 13 a slider, 14 a form's button, 15 a divider,
+    /// 16 an empty note, 17 a program's output, 18 a video.
+    kind: int,
+    /// How many sections it's inside.
+    depth: int,
+    /// Its words: a label, a key, a field's label, an item's text.
+    text: string,
+    /// Markdown's words, marked up.
+    styled: styled-text,
+    /// A second line or a value: an item's detail, a pair's value, a
+    /// field's value, a progress' label.
+    detail: string,
+    /// An item's badge.
+    badge: string,
+    /// 0 plain, 1 muted, 2 good, 3 bad, 4 warning, 5 accent.
+    tone: int,
+    mono: bool,
+    /// Whether pressing it does something.
+    pressable: bool,
+    /// How far a progress has come, from 0 to 1, or -1 when not known;
+    /// a slider's value and its least, most and step.
+    value: float,
+    low: float,
+    high: float,
+    step: float,
+    /// Whether a toggle is on.
+    on: bool,
+    chips: [ViewChip],
+    options: [ViewOption],
+    pictures: [ViewPic],
+    /// A table line's cells, and whether it's the heading.
+    cells: [string],
+    head: bool,
+    /// A video's place in `State.videos`.
+    video: int,
+}
+
+/// A video playing in a view or the editor tab, as `State.videos` holds
+/// it; the window's controls send `Logic.video-…` with its place there.
+export struct VideoScreen {
+    /// The frame showing.
+    frame: image,
+    /// 0 opening, 1 paused, 2 playing, 3 played to its end.
+    playback: int,
+    /// Seconds into it, and its length; 0 until that's known.
+    position: float,
+    duration: float,
+    /// Its frames' height over their width; 0 until a frame came.
+    aspect: float,
+    has-sound: bool,
+    muted: bool,
+    /// Why it can't play.
+    error: string,
+}
+
+/// The lines of a view under a call, for the timeline's row of it.
+export struct CallViewRows {
+    /// The tool entry's key, and the call's place among its calls.
+    key: string,
+    call: int,
+    rows: [ViewRow],
+}
+
 /// One row of a picker's menu.
 export struct MenuItem {
     label: string,
@@ -173,6 +273,9 @@ export enum Shape {
     pictures,
     /// Why a tool call failed, under its row.
     reason,
+    /// What a plugin drew under a call its tool answered: the row's `file`
+    /// is the call's place among the script's calls.
+    view,
 }
 
 /// One item of a list in an answer.
@@ -584,8 +687,10 @@ export struct FileRow {
 /// any question to answer.
 export struct EditorCard {
     path: string,
-    /// 0 a note, 1 the text, 2 a picture.
+    /// 0 a note, 1 the text, 2 a picture, 3 a video.
     body: int,
+    /// A video's place in `State.videos`.
+    video: int,
     /// Why the file doesn't show, or that it's opening.
     note: string,
     /// "Saving…", "Unsaved changes" or why saving failed.
@@ -664,7 +769,8 @@ export struct SheetRow {
     tone: int,
     /// The kind: 0 a heading, 1 a name and value, 2 a note, 3 a switch, 4
     /// a choice among `options`, the one chosen numbered by `setting` and
-    /// the choice by `choice`, with `value` as a line under its name (8
+    /// the choice by `choice`, with `value` as a line under its name, 7
+    /// lines a program printed as `value`, in the code font (8
     /// shows the options as colour swatches), 5
     /// theme cards, dark ones for `setting` 0 and light ones for 1, 6 a
     /// text field holding `value` as field `setting`, which its `action`
@@ -1003,6 +1109,20 @@ export global State {
     in property <int> avatar;
     /// Pictures' thumbnails; rows name theirs by place.
     in property <[image]> thumbs;
+    /// The panels plugins add to the right rail, after its own.
+    in property <[RailEntry]> plugin-panels;
+    /// The plugin panel on screen: its view's lines, the lines the last
+    /// action pressed in it drew, what shows instead while it has none,
+    /// why the last action failed, and whether it's being drawn.
+    in property <[ViewRow]> view-rows;
+    in property <[ViewRow]> view-reply;
+    /// The views under calls in the open session.
+    in property <[CallViewRows]> call-views;
+    /// The videos views and the editor tab show, each at its place.
+    in property <[VideoScreen]> videos;
+    in property <string> view-note;
+    in property <string> view-error;
+    in property <bool> view-busy;
     /// The open session's pictures, in the order they were sent.
     in property <[Thumb]> session-pictures;
     in property <int> pictures-count;
@@ -1130,6 +1250,17 @@ export global Logic {
     callback maximize(int);
     callback restore();
     callback close-panel();
+    /// In a plugin's view: something pressed, by where (a tool entry's
+    /// key, and 0 the panel, 1 what an action drew there, 2 and up the
+    /// entry's calls), its line and the item on it; a field's new value,
+    /// by where and its line.
+    callback view-press(string, int, int, int);
+    callback view-field(string, int, int, string);
+    /// The video at a place in `State.videos`: played or stopped, moved to
+    /// a number of seconds in, its sound turned off or on.
+    callback video-toggle(int);
+    callback video-seek(int, float);
+    callback video-mute(int);
     /// The Changes panel: a file's diff opened or closed, a file selected,
     /// a diff shown whole, a hunk lit, the review ended, the commit message
     /// edited, commit and push.

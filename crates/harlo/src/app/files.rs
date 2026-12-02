@@ -14,7 +14,7 @@ use std::path::Path;
 
 use harlo_core::files::{self, Kind, Tree};
 use harlo_core::git::Repo;
-use harlo_core::server::{FileChange, FileMatch};
+use harlo_core::server::{FileChange, FileMatch, Streamed};
 use harlo_core::workspace::EventKind;
 
 use super::{App, Message, Panel};
@@ -126,6 +126,8 @@ pub enum Body {
     Image(std::sync::Arc<Vec<u8>>),
     /// A vector picture, as its file's bytes.
     Svg(std::sync::Arc<Vec<u8>>),
+    /// A video, played as the server streams it rather than read whole.
+    Video,
     /// Nothing: it isn't text.
     Binary,
     /// Nothing: it's this many bytes, too large to open.
@@ -189,6 +191,18 @@ pub struct Files {
     pub stale: HashSet<String>,
     /// Whether the Files panel was on screen at the last update.
     pub visible: bool,
+}
+
+impl App {
+    /// Where the video in `file`'s tab streams from; `None` without a
+    /// server.
+    #[must_use]
+    pub fn file_video(&self, file: &OpenFile) -> Option<Streamed> {
+        self.client
+            .as_ref()?
+            .file_stream(&file.folder, &file.path)
+            .ok()
+    }
 }
 
 impl App {
@@ -432,14 +446,18 @@ impl App {
             closed = self.close_file(&current);
         }
         self.fs.shown = Some(key.clone());
+        let video = files::is_video(&path);
         self.fs.open.push(OpenFile {
             key: key.clone(),
             folder: folder.clone(),
             path: path.clone(),
-            body: Body::Loading,
+            body: if video { Body::Video } else { Body::Loading },
             closing: false,
             then_open: None,
         });
+        if video {
+            return closed;
+        }
         let Some(client) = self.client.clone() else {
             return closed;
         };

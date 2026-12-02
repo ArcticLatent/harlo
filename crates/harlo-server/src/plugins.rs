@@ -21,7 +21,9 @@
 //! plugin's of the same name, and a plugin can't change a built-in agent.
 //!
 //! A plugin may also bring code of its own, which gives agents tools and
-//! runs commands; [`code`] has how it runs and what it may reach.
+//! runs commands; [`code`] has how it runs and what it may reach. What it
+//! needs on the computer (programs, and tasks that install them) and how
+//! its settings shape its MCP servers is in [`setup`].
 
 // Rust guideline compliant 2026-10-09
 
@@ -38,6 +40,10 @@ use crate::server::{Refusal, Server, lock};
 pub(crate) mod code;
 mod fetch;
 mod gallery;
+pub(crate) mod setup;
+pub(crate) mod view;
+
+pub(crate) use view::Media;
 
 /// The file a plugin's folder must have.
 const MANIFEST: &str = "plugin.json";
@@ -118,9 +124,30 @@ struct Manifest {
     /// What its code may reach.
     #[serde(default)]
     permissions: code::Permissions,
+    /// Programs it needs on the computer.
+    #[serde(default)]
+    requires: Vec<setup::Requirement>,
+    /// Commands a person runs from its page, such as an install.
+    #[serde(default)]
+    tasks: Vec<setup::TaskSpec>,
+    /// Panels its code draws beside sessions.
+    #[serde(default)]
+    panels: Vec<view::PanelSpec>,
+    /// Its MCP servers' tools whose calls its code draws.
+    #[serde(default)]
+    renders: Vec<String>,
 }
 
 impl Manifest {
+    /// Why the plugin in `root` can't be used as written; none when it can.
+    fn fault(&self, root: &Path) -> Option<String> {
+        let keys: Vec<&str> = self.settings.iter().map(|s| s.key.as_str()).collect();
+        self.declared()
+            .fault(root)
+            .or_else(|| setup::fault(&self.requires, &self.tasks, &self.mcp, &keys))
+            .or_else(|| view::fault(&self.panels, &self.renders, &self.mcp))
+    }
+
     /// What it says of its code.
     fn declared(&self) -> code::Declared<'_> {
         code::Declared {
@@ -130,6 +157,8 @@ impl Manifest {
             events: &self.events,
             settings: &self.settings,
             permissions: &self.permissions,
+            panels: &self.panels,
+            renders: &self.renders,
         }
     }
 }
@@ -199,6 +228,10 @@ pub(crate) struct Cache {
     faults: std::collections::HashMap<String, String>,
     /// The published plugins, as GitHub last listed them.
     gallery: gallery::Kept,
+    /// The versions programs plugins require said.
+    versions: setup::Versions,
+    /// Plugins' task runs.
+    runs: setup::Runs,
 }
 
 /// Whether `name` can name a plugin: lower-case letters, digits, `-`, `_`
@@ -255,7 +288,6 @@ fn manifest(root: &Path) -> Result<Manifest, String> {
 fn usable(root: &Path) -> Result<Manifest, String> {
     let manifest = manifest(root)?;
     let fault = manifest
-        .declared()
         .fault(root)
         .or_else(|| too_old(manifest.min_harlo.as_deref()));
     match fault {
@@ -271,20 +303,6 @@ fn too_old(min: Option<&str>) -> Option<String> {
     let needed = semver::Version::parse(min.trim_start_matches('v')).ok()?;
     let have = semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
     (have < needed).then(|| format!("It needs Harlo {needed} or newer; this is {have}."))
-}
-
-/// `mcp` with each server that's a program started in `root`, unless it
-/// names a folder itself.
-fn servers_in(mcp: &Map<String, Value>, root: &Path) -> Map<String, Value> {
-    mcp.iter()
-        .map(|(name, spec)| {
-            let mut spec = spec.clone();
-            if spec["url"].is_null() && spec["cwd"].is_null() && spec.is_object() {
-                spec["cwd"] = json!(root);
-            }
-            (name.clone(), spec)
-        })
-        .collect()
 }
 
 impl Server {
@@ -388,7 +406,7 @@ impl Server {
                 return seen;
             }
         }
-        if let Some(why) = seen.manifest.declared().fault(&seen.root) {
+        if let Some(why) = seen.manifest.fault(&seen.root) {
             seen.standing = Standing::Failed(why);
             return seen;
         }
@@ -398,7 +416,8 @@ impl Server {
         let mut held = crate::trust::Held::default();
         held.take_from(&mut json!({ "mcp": { "servers": seen.manifest.mcp } }));
         held.take_folder(&seen.root);
-        for (line, exact) in seen.manifest.declared().asks() {
+        let needs = setup::asks(&seen.manifest.requires, &seen.manifest.tasks);
+        for (line, exact) in seen.manifest.declared().asks().into_iter().chain(needs) {
             held.note(line, &exact);
         }
         // (With where it comes from: another source under the name asks
@@ -461,7 +480,19 @@ impl Server {
                         seen.manifest.version.as_deref(),
                     )
                     .map(Arc::new),
-                mcp: servers_in(&seen.manifest.mcp, &seen.root),
+                mcp: {
+                    let settings = code::values(self, &seen.name, &seen.manifest.settings);
+                    let data = self.plugin_data(&seen.name);
+                    setup::servers(
+                        &seen.manifest.mcp,
+                        &setup::Places {
+                            data: &data,
+                            root: &seen.root,
+                            settings: &settings,
+                            inputs: &BTreeMap::new(),
+                        },
+                    )
+                },
                 // New agents only: a plugin neither changes nor removes
                 // one that's built in.
                 agents: harlo_engine::agents::in_folder(&seen.root)
@@ -497,7 +528,7 @@ impl Server {
     /// # Errors
     ///
     /// When `plugins.json` can't be read.
-    pub(crate) fn plugins(&self) -> Result<Vec<Value>, Refusal> {
+    pub(crate) fn plugins(self: &Arc<Self>) -> Result<Vec<Value>, Refusal> {
         Ok(self
             .plugin_list()?
             .plugins
@@ -507,7 +538,7 @@ impl Server {
     }
 
     /// Plugin `name` as clients see it.
-    fn plugin(&self, name: &str) -> Result<Value, Refusal> {
+    fn plugin(self: &Arc<Self>, name: &str) -> Result<Value, Refusal> {
         let list = self.plugin_list()?;
         let entry = list
             .plugins
@@ -517,7 +548,7 @@ impl Server {
     }
 
     /// A plugin as clients see it.
-    fn shown(&self, seen: &Seen) -> Value {
+    fn shown(self: &Arc<Self>, seen: &Seen) -> Value {
         let mut plugin = shown(seen);
         plugin["settings"] = json!(code::settings_shown(
             self,
@@ -527,7 +558,94 @@ impl Server {
         if let Some(why) = lock(&self.plugins).faults.get(&seen.name) {
             plugin["eventError"] = json!(why);
         }
+        let settings = code::values(self, &seen.name, &seen.manifest.settings);
+        let data = self.plugin_data(&seen.name);
+        let places = setup::Places {
+            data: &data,
+            root: &seen.root,
+            settings: &settings,
+            inputs: &BTreeMap::new(),
+        };
+        let active = seen.standing == Standing::Active;
+        plugin["requires"] = seen
+            .manifest
+            .requires
+            .iter()
+            .map(|r| self.requirement_shown(r, &places, active))
+            .collect();
+        plugin["tasks"] = seen
+            .manifest
+            .tasks
+            .iter()
+            .map(|task| {
+                json!({
+                    "name": task.name,
+                    "label": task.label.as_deref().unwrap_or(&task.name),
+                    "description": task.description,
+                    "inputs": task.inputs.iter().map(|i| code::spec_shown(i, None)).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        plugin["runs"] = json!(self.task_runs(&seen.name));
+        plugin["panels"] = seen
+            .manifest
+            .panels
+            .iter()
+            .map(|p| json!({ "name": p.name, "title": p.title, "icon": p.icon, "refresh": p.refresh }))
+            .collect();
         plugin
+    }
+
+    /// Starts task `task` of plugin `name` with `inputs`; the run, as
+    /// clients see it. Its output comes as `plugin.task.output` events,
+    /// and how it ended as `plugin.task`.
+    ///
+    /// # Errors
+    ///
+    /// When there's no such plugin or task, the plugin isn't in use (what
+    /// it asks waits for a yes), or the task can't start.
+    pub(crate) fn run_plugin_task(
+        self: &Arc<Self>,
+        name: &str,
+        task: &str,
+        inputs: &Map<String, Value>,
+    ) -> Result<Value, Refusal> {
+        let list = self.plugin_list()?;
+        let entry = list
+            .plugins
+            .get(name)
+            .ok_or_else(|| Refusal::NotFound(format!("There's no plugin {name}.")))?;
+        let seen = self.see(name, entry);
+        let spec = seen
+            .manifest
+            .tasks
+            .iter()
+            .find(|t| t.name == task)
+            .ok_or_else(|| Refusal::NotFound(format!("{name} has no task {task}.")))?;
+        if seen.standing != Standing::Active {
+            return Err(Refusal::Bad(format!(
+                "{name} isn't in use: allow what it asks for first."
+            )));
+        }
+        let settings = code::values(self, name, &seen.manifest.settings);
+        let data = self.plugin_data(name);
+        let places = setup::Places {
+            data: &data,
+            root: &seen.root,
+            settings: &settings,
+            inputs: &BTreeMap::new(),
+        };
+        self.start_task(name, spec, inputs, &places)
+            .map_err(Refusal::Bad)
+    }
+
+    /// Stops the run of task `task` of plugin `name`.
+    ///
+    /// # Errors
+    ///
+    /// When it isn't running.
+    pub(crate) fn stop_plugin_task(&self, name: &str, task: &str) -> Result<(), Refusal> {
+        self.stop_task(name, task).map_err(Refusal::NotFound)
     }
 
     /// Fills in settings of plugin `name`: text by key, or null to clear
@@ -538,7 +656,7 @@ impl Server {
     /// When there's no such plugin, it names no such setting, or a value
     /// isn't text it can keep.
     pub(crate) fn fill_plugin(
-        &self,
+        self: &Arc<Self>,
         name: &str,
         changes: &Map<String, Value>,
     ) -> Result<Value, Refusal> {
@@ -549,7 +667,8 @@ impl Server {
             .ok_or_else(|| Refusal::NotFound(format!("There's no plugin {name}.")))?;
         let seen = self.see(name, entry);
         code::fill(self, name, &seen.manifest.settings, changes).map_err(Refusal::Bad)?;
-        self.emit("plugin.updated", json!({}), None, None);
+        // Its MCP servers may follow its settings.
+        self.plugins_changed();
         Ok(self.shown(&seen))
     }
 
@@ -582,6 +701,7 @@ impl Server {
             let (id, directory) = (session.id.clone(), session.location.directory.clone());
             tokio::spawn(async move {
                 let within = code::Within {
+                    directory: None,
                     session: Some((&id, &directory)),
                     tools: None,
                 };
@@ -617,7 +737,7 @@ impl Server {
     /// When the address isn't one a plugin comes from, it can't be
     /// fetched, it isn't a plugin, or one of its name is there already.
     pub(crate) async fn add_plugin(
-        &self,
+        self: &Arc<Self>,
         src: &str,
         version: Option<&str>,
     ) -> Result<Value, Refusal> {
@@ -667,7 +787,7 @@ impl Server {
     /// # Errors
     ///
     /// When there's no such plugin, or it can't be fetched.
-    pub(crate) async fn install_plugin(&self, name: &str) -> Result<Value, Refusal> {
+    pub(crate) async fn install_plugin(self: &Arc<Self>, name: &str) -> Result<Value, Refusal> {
         let list = self.plugin_list()?;
         let entry = list
             .plugins
@@ -698,7 +818,7 @@ impl Server {
     ///
     /// When there's no such plugin, or the newer one can't be fetched or
     /// isn't a plugin.
-    pub(crate) async fn update_plugin(&self, name: &str) -> Result<Value, Refusal> {
+    pub(crate) async fn update_plugin(self: &Arc<Self>, name: &str) -> Result<Value, Refusal> {
         let gone = || Refusal::NotFound(format!("There's no plugin {name}."));
         let entry = self
             .plugin_list()?
@@ -740,7 +860,7 @@ impl Server {
     /// # Errors
     ///
     /// When there's no such plugin, or the store fails.
-    pub(crate) fn approve_plugin(&self, name: &str) -> Result<Value, Refusal> {
+    pub(crate) fn approve_plugin(self: &Arc<Self>, name: &str) -> Result<Value, Refusal> {
         let list = self.plugin_list()?;
         let entry = list
             .plugins
@@ -758,7 +878,11 @@ impl Server {
     /// # Errors
     ///
     /// When there's no such plugin, or the list can't be written.
-    pub(crate) fn enable_plugin(&self, name: &str, enabled: bool) -> Result<Value, Refusal> {
+    pub(crate) fn enable_plugin(
+        self: &Arc<Self>,
+        name: &str,
+        enabled: bool,
+    ) -> Result<Value, Refusal> {
         self.change_plugins(|list| {
             let entry = list
                 .plugins
@@ -863,7 +987,16 @@ mod tests {
             "placed": { "type": "local", "command": ["x"], "cwd": "/elsewhere" },
             "remote": { "type": "remote", "url": "https://example.com/mcp" },
         });
-        let servers = servers_in(mcp.as_object().expect("object"), Path::new("/plugins/p/c"));
+        let none = BTreeMap::new();
+        let servers = setup::servers(
+            mcp.as_object().expect("object"),
+            &setup::Places {
+                data: Path::new("/plugins/p/data"),
+                root: Path::new("/plugins/p/c"),
+                settings: &none,
+                inputs: &none,
+            },
+        );
         assert_eq!(servers["local"]["cwd"], "/plugins/p/c");
         assert_eq!(servers["placed"]["cwd"], "/elsewhere");
         assert!(servers["remote"]["cwd"].is_null());

@@ -1222,16 +1222,20 @@ async fn run_external(
     input: Value,
     stop: &CancellationToken,
 ) -> Result<tools::Output, String> {
-    let (value, pictures) = tokio::select! {
+    let answered = tokio::select! {
         v = catalog.call_seen(namespace, tool, input) => v?,
         () = stop.cancelled() => return Err("Stopped.".to_owned()),
     };
-    let text = tools::outside_result(&value, &crate::web::saved_pages());
+    let text = tools::outside_result(&answered.value, &crate::web::saved_pages());
+    let mut metadata = Map::new();
+    if let Some(view) = answered.view {
+        metadata.insert("view".to_owned(), view);
+    }
     Ok(tools::Output {
         text,
-        metadata: Map::new(),
+        metadata,
         changed: Vec::new(),
-        pictures,
+        pictures: answered.pictures,
     })
 }
 

@@ -1,0 +1,470 @@
+// Views plugins draw, line by line: the Rust side flattens a view's parts
+// into `ViewRow`s, with sections as indents, and these draw each kind.
+
+import { Slider } from "std-widgets.slint";
+import { Theme, Size, Fonts, Space, Motion } from "theme.slint";
+import { State, Logic, ViewRow, ViewChip, ViewPic } from "data.slint";
+import { Press, Field, Switch, HLine } from "widgets.slint";
+import { VideoPlayer } from "video.slint";
+
+/// The colours of a view's tones.
+global Tones {
+    /// The ink of `tone`: 0 plain, 1 muted, 2 good, 3 bad, 4 warning,
+    /// 5 accent.
+    public pure function ink(tone: int) -> color {
+        tone == 1 ? Theme.text-weak
+            : tone == 2 ? Theme.icon-success-base
+            : tone == 3 ? Theme.icon-critical-base
+            : tone == 4 ? Theme.icon-warning-base
+            : tone == 5 ? Theme.accent-ink
+            : Theme.text-base
+    }
+}
+
+/// A short label in a pill, tinted by its tone.
+component Badge inherits Rectangle {
+    in property <string> text;
+    in property <int> tone;
+    height: words.preferred-height + Space.xs;
+    width: words.preferred-width + 2 * Space.m;
+    border-radius: self.height / 2;
+    background: Tones.ink(root.tone == 0 ? 1 : root.tone).with-alpha(0.14);
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    words := Text {
+        text: root.text;
+        font-size: Size.small;
+        font-weight: 500;
+        color: root.tone == 0 ? Theme.text-base : Tones.ink(root.tone);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+/// A view's button: outlined, its words tinted by its tone.
+component ViewButton inherits Press {
+    in property <string> text;
+    in property <int> tone;
+    height: words.preferred-height + Space.m;
+    width: words.preferred-width + 2 * Space.l;
+    label: root.text;
+    rest: root.tone == 5 ? Theme.surface-interactive-base : Theme.control-fill;
+    hover: root.tone == 5 ? Theme.surface-interactive-hover : Theme.surface-base-hover;
+    outlined: root.tone != 5;
+    border-color: root.tone == 3 ? Theme.risky-edge
+        : root.hovered ? Theme.control-edge-hover : Theme.control-edge;
+
+    words := Text {
+        text: root.text;
+        font-size: Size.label;
+        font-weight: 500;
+        color: root.tone == 5 ? Theme.text-on-interactive-base
+            : root.tone == 3 ? Theme.risky-ink
+            : root.tone == 0 ? Theme.text-strong : Tones.ink(root.tone);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+/// One of a select's options; the picked one stands out.
+component Option inherits Press {
+    in property <string> text;
+    height: words.preferred-height + Space.m;
+    width: words.preferred-width + 2 * Space.l;
+    label: root.text;
+    lit: Theme.selected-tint;
+    border-width: root.selected ? 1px : 0px; // token-lint: allow (a hairline, as the settings' options)
+    border-color: Theme.border-interactive-base;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+
+    words := Text {
+        text: root.text;
+        font-size: Size.label;
+        font-weight: 500;
+        color: root.selected ? Theme.text-strong : Theme.text-weak;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+/// A picture of a view, filling its box; pressed when it does something.
+component Picture inherits Rectangle {
+    in property <ViewPic> pic;
+    /// How it fits its box: whole, or cut to fill it.
+    in property <ImageFit> fit: cover;
+    callback pressed();
+    border-radius: Size.radius;
+    background: Theme.surface-inset-base;
+    clip: true;
+    accessible-role: image;
+    accessible-label: root.pic.alt;
+
+    if root.pic.slot >= 0: Image {
+        width: 100%;
+        height: 100%;
+        source: State.thumbs[root.pic.slot];
+        image-fit: root.fit;
+        accessible-role: none;
+    }
+    if root.pic.pressable: Press {
+        width: 100%;
+        height: 100%;
+        label: root.pic.alt != "" ? root.pic.alt : "Picture";
+        hover: Theme.surface-base-hover.with-alpha(0.25);
+        clicked => { root.pressed(); }
+    }
+    Rectangle {
+        border-radius: root.border-radius;
+        border-width: 1px; // token-lint: allow (a hairline, as thumbnails have)
+        border-color: Theme.border-weak-base;
+    }
+}
+
+/// A field's label above it.
+component FieldLabel inherits Text {
+    font-size: Size.small;
+    color: Theme.text-weak;
+    overflow: elide;
+}
+
+/// One line of a view, by its kind.
+export component ViewLine inherits VerticalLayout {
+    in property <ViewRow> entry;
+    /// Where the view is drawn, and the line's place in it, which presses
+    /// name: a tool entry's key for a view under one of its calls, and
+    /// the place's number.
+    in property <string> key;
+    in property <int> place;
+    in property <int> line;
+    /// A gallery's cells and the room between them.
+    property <length> cell: 96px; // token-lint: allow (three fit the narrowest panel)
+    property <length> gap: Space.s;
+
+    padding-left: root.entry.depth * Space.l;
+    spacing: Space.xs;
+
+    // A heading, and a section's title.
+    if root.entry.kind == 0: Text {
+        text: root.entry.text;
+        wrap: word-wrap;
+        font-size: Size.heading;
+        font-weight: 600;
+        color: Theme.text-strong;
+    }
+    if root.entry.kind == 1: Text {
+        text: root.entry.text;
+        wrap: word-wrap;
+        font-size: Size.label;
+        font-weight: 600;
+        color: Theme.text-strong;
+    }
+    // Words, and markdown.
+    if root.entry.kind == 2: Text {
+        text: root.entry.text;
+        wrap: word-wrap;
+        font-size: root.entry.mono ? Size.code : Size.label;
+        font-family: root.entry.mono ? Fonts.mono : Fonts.sans;
+        color: Tones.ink(root.entry.tone);
+    }
+    if root.entry.kind == 3: StyledText {
+        text: root.entry.styled;
+        default-font-size: Size.label;
+        default-font-family: Fonts.reading;
+        default-color: Theme.text-base;
+        link-color: Theme.link-ink;
+        selectable: true;
+        selection-background-color: Theme.selection;
+        link-clicked(url) => { Logic.link(url); }
+    }
+    // Badges and buttons side by side.
+    if root.entry.kind == 4: HorizontalLayout {
+        alignment: start;
+        spacing: Space.s;
+        for chip[index] in root.entry.chips: HorizontalLayout {
+            if chip.button: ViewButton {
+                text: chip.text;
+                tone: chip.tone;
+                clicked => { Logic.view-press(root.key, root.place, root.line, index); }
+            }
+            if !chip.button: VerticalLayout {
+                alignment: center;
+                Badge {
+                    text: chip.text;
+                    tone: chip.tone;
+                }
+            }
+        }
+    }
+    // How far something has come; a bar that sweeps when it isn't known.
+    if root.entry.kind == 5: VerticalLayout {
+        spacing: Space.xs;
+        if root.entry.detail != "": Text {
+            text: root.entry.detail;
+            wrap: word-wrap;
+            font-size: Size.small;
+            color: Theme.text-weak;
+        }
+        Rectangle {
+            height: Space.xs;
+            border-radius: self.height / 2;
+            background: Theme.border-weak-base;
+            clip: true;
+            accessible-role: progress-indicator;
+            accessible-value: root.entry.value >= 0 ? round(root.entry.value * 100) + "%" : "";
+            if root.entry.value >= 0: Rectangle {
+                x: 0;
+                width: max(parent.height, parent.width * root.entry.value);
+                border-radius: parent.border-radius;
+                background: Theme.text-interactive-base;
+            }
+            if root.entry.value < 0: Rectangle {
+                width: parent.width * 0.3;
+                x: parent.width * 1.3 * mod(animation-tick() / Motion.breath, 1) - self.width;
+                border-radius: parent.border-radius;
+                background: Theme.text-interactive-base;
+            }
+        }
+    }
+    // One picture drawn wide, or several in a grid.
+    if root.entry.kind == 6 && root.entry.pictures.length == 1: Picture {
+        property <image> source: root.entry.pictures[0].slot >= 0
+            ? State.thumbs[root.entry.pictures[0].slot] : @image-url("");
+        pic: root.entry.pictures[0];
+        fit: contain;
+        height: self.source.width > 0
+            // As tall as its shape asks, short of filling the panel.
+            ? min(self.width * self.source.height / self.source.width, 420px) : 160px; // token-lint: allow (a picture's room)
+        pressed => { Logic.view-press(root.key, root.place, root.line, 0); }
+    }
+    if root.entry.kind == 6 && root.entry.pictures.length > 1: Rectangle {
+        property <int> columns: max(1, floor((self.width + root.gap) / (root.cell + root.gap)));
+        height: ceil(root.entry.pictures.length / self.columns) * (root.cell + root.gap) - root.gap;
+        for pic[index] in root.entry.pictures: Picture {
+            x: mod(index, parent.columns) * (root.cell + root.gap);
+            y: floor(index / parent.columns) * (root.cell + root.gap);
+            width: root.cell;
+            height: root.cell;
+            pic: pic;
+            pressed => { Logic.view-press(root.key, root.place, root.line, index); }
+        }
+    }
+    // A name and its value.
+    if root.entry.kind == 7: HorizontalLayout {
+        spacing: Space.m;
+        Text {
+            width: 40%;
+            text: root.entry.text;
+            overflow: elide;
+            font-size: Size.label;
+            color: Theme.text-weak;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.entry.detail;
+            wrap: word-wrap;
+            font-size: Size.label;
+            color: root.entry.tone == 0 ? Theme.text-strong : Tones.ink(root.entry.tone);
+        }
+    }
+    // A table's line, its columns sharing the width.
+    if root.entry.kind == 8: VerticalLayout {
+        spacing: Space.xs;
+        HorizontalLayout {
+            spacing: Space.m;
+            for cell in root.entry.cells: Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                text: cell;
+                overflow: elide;
+                font-size: Size.label;
+                font-weight: root.entry.head ? 600 : 400;
+                color: root.entry.head ? Theme.text-weak : Theme.text-base;
+            }
+        }
+        if root.entry.head: HLine { }
+    }
+    // An item of a list, pressed when it does something.
+    if root.entry.kind == 9: Press {
+        enabled: root.entry.pressable;
+        tab-stop: root.entry.pressable;
+        label: root.entry.text;
+        about: root.entry.detail;
+        hover: root.entry.pressable ? Theme.surface-base-hover : transparent;
+        height: item.preferred-height;
+        clicked => { Logic.view-press(root.key, root.place, root.line, 0); }
+        item := HorizontalLayout {
+            padding: Space.s;
+            spacing: Space.m;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text {
+                    text: root.entry.text;
+                    wrap: word-wrap;
+                    font-size: Size.label;
+                    color: Theme.text-strong;
+                    accessible-role: none;
+                }
+                if root.entry.detail != "": Text {
+                    text: root.entry.detail;
+                    wrap: word-wrap;
+                    font-size: Size.small;
+                    color: Theme.text-weak;
+                    accessible-role: none;
+                }
+            }
+            if root.entry.badge != "": VerticalLayout {
+                alignment: center;
+                Badge {
+                    text: root.entry.badge;
+                    tone: root.entry.tone;
+                }
+            }
+        }
+    }
+    // A text or number field.
+    if root.entry.kind == 10: VerticalLayout {
+        spacing: Space.xs;
+        FieldLabel { text: root.entry.text; }
+        Field {
+            text-size: Size.small;
+            label: root.entry.text;
+            placeholder: root.entry.badge;
+            text: root.entry.detail;
+            edited(text) => { Logic.view-field(root.key, root.place, root.line, text); }
+        }
+    }
+    // A select: its options side by side.
+    if root.entry.kind == 11: VerticalLayout {
+        spacing: Space.xs;
+        FieldLabel { text: root.entry.text; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: Space.xs;
+            for option[index] in root.entry.options: Option {
+                text: option.label;
+                selected: option.picked;
+                clicked => { Logic.view-press(root.key, root.place, root.line, index); }
+            }
+        }
+    }
+    // A toggle.
+    if root.entry.kind == 12: HorizontalLayout {
+        spacing: Space.m;
+        Text {
+            horizontal-stretch: 1;
+            text: root.entry.text;
+            wrap: word-wrap;
+            font-size: Size.label;
+            color: Theme.text-base;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Switch {
+                on: root.entry.on;
+                label: root.entry.text;
+                toggled => { Logic.view-press(root.key, root.place, root.line, 0); }
+            }
+        }
+    }
+    // A slider, with its value.
+    if root.entry.kind == 13: VerticalLayout {
+        spacing: Space.xs;
+        HorizontalLayout {
+            FieldLabel {
+                horizontal-stretch: 1;
+                text: root.entry.text;
+            }
+            FieldLabel { text: root.entry.detail; }
+        }
+        Slider {
+            minimum: root.entry.low;
+            maximum: root.entry.high;
+            step: root.entry.step;
+            value: root.entry.value;
+            accessible-label: root.entry.text;
+            changed(value) => {
+                Logic.view-field(root.key, root.place, root.line, round(value / max(root.entry.step, 0.0001)) * max(root.entry.step, 0.0001));
+            }
+        }
+    }
+    // A form's button.
+    if root.entry.kind == 14: HorizontalLayout {
+        alignment: start;
+        padding-top: Space.xs;
+        ViewButton {
+            text: root.entry.text;
+            tone: 5;
+            clicked => { Logic.view-press(root.key, root.place, root.line, 0); }
+        }
+    }
+    if root.entry.kind == 15: VerticalLayout {
+        padding-top: Space.xs;
+        padding-bottom: Space.xs;
+        HLine { }
+    }
+    // What shows where there's nothing yet.
+    if root.entry.kind == 16: Text {
+        text: root.entry.text;
+        wrap: word-wrap;
+        font-size: Size.label;
+        color: Theme.text-weak;
+        horizontal-alignment: center;
+    }
+    // A video, with its caption under it.
+    if root.entry.kind == 18: VerticalLayout {
+        spacing: Space.xs;
+        VideoPlayer {
+            slot: root.entry.video;
+            label: root.entry.text;
+        }
+        if root.entry.text != "": Text {
+            text: root.entry.text;
+            wrap: word-wrap;
+            font-size: Size.small;
+            color: Theme.text-weak;
+        }
+    }
+    // A program's output.
+    if root.entry.kind == 17: Rectangle {
+        border-radius: Size.radius;
+        background: Theme.surface-inset-base;
+        height: log.preferred-height;
+        log := VerticalLayout {
+            padding: Space.m;
+            Text {
+                text: root.entry.text;
+                wrap: word-wrap;
+                font-family: Fonts.mono;
+                font-size: Size.small;
+                color: Theme.text-base;
+            }
+        }
+    }
+}
+
+/// A view's lines, one under another.
+export component ViewLines inherits VerticalLayout {
+    in property <[ViewRow]> rows;
+    /// Where the view is drawn: a tool entry's key for a view under one of
+    /// its calls, and 0 a plugin's panel, 1 what an action drew there, 2
+    /// and up the entry's calls.
+    in property <string> key;
+    in property <int> place;
+    // A maximized panel keeps its lines to a width that reads as one.
+    max-width: 720px; // token-lint: allow (a readable measure)
+    spacing: Space.m;
+    for row[index] in root.rows: ViewLine {
+        entry: row;
+        key: root.key;
+        place: root.place;
+        line: index;
+    }
+}

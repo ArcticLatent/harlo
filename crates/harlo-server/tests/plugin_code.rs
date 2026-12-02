@@ -638,8 +638,8 @@ async fn code_reads_what_a_person_filled_in_for_it() {
     assert_eq!(
         plugin["settings"],
         json!([
-            { "key": "token", "label": "API token", "secret": true, "set": false },
-            { "key": "base", "label": "base", "secret": false, "set": false },
+            { "key": "token", "label": "API token", "type": "text", "secret": true, "set": false },
+            { "key": "base", "label": "base", "type": "text", "secret": false, "set": false },
         ])
     );
     post(&sandbox, "/harlo/plugins/helper/approve", None).await;

@@ -11,11 +11,15 @@ arch=('x86_64' 'aarch64')
 url="https://harlo.run"
 license=('MIT' 'OFL-1.1')
 depends=('glibc' 'gcc-libs' 'fontconfig' 'freetype2' 'alsa-lib' 'libxkbcommon' 'libxkbcommon-x11'
-         'libx11' 'libxcursor' 'libxrandr' 'libxi' 'wayland' 'libglvnd' 'git')
+         'libx11' 'libxcursor' 'libxrandr' 'libxi' 'wayland' 'libglvnd' 'git'
+         'gstreamer' 'gst-plugins-base-libs' 'gst-plugins-base' 'gst-plugins-good')
 # cmake and clang build the bundled whisper.cpp (dictation); python the
 # window's renderer (Skia) where no prebuilt copy fits.
 makedepends=('cargo' 'cmake' 'clang' 'python' 'curl')
-optdepends=('openssh: Harlo servers on other computers')
+optdepends=('openssh: Harlo servers on other computers'
+            'gst-libav: H.264 and other videos without a GPU decoder'
+            'gst-plugin-va: AMD and Intel GPUs decode videos'
+            'gst-plugins-bad: NVIDIA GPUs decode videos')
 provides=('harlo')
 conflicts=('harlo' 'harlo-bin')
 source=("harlo::git+https://github.com/ArcticLatent/harlo.git")

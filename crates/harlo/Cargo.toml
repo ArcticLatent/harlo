@@ -13,6 +13,9 @@ name = "harlo"
 path = "src/main.rs"
 
 [dependencies]
+# Videos in views and the editor tab: decoded by GStreamer, on the GPU
+# when it can.
+harlo-video = { workspace = true }
 # Harlo's state and runtime folders, for the single-instance socket.
 dirs = { workspace = true }
 ksni = { workspace = true, features = ["async-io", "blocking"] }
@@ -49,6 +52,9 @@ pulldown-cmark = { workspace = true }
 syntect = { workspace = true, features = ["default-fancy"] }
 # Code points of the icons the window shows by kind, such as a tab's.
 lucide-icons = { workspace = true }
+# What a plugin's view sends its actions: a form's values, a button's
+# arguments.
+serde_json = { workspace = true, features = ["std"] }
 
 [build-dependencies]
 slint-build = { workspace = true, features = ["compat-1-18", "renderer-software"] }
@@ -56,6 +62,8 @@ slint-build = { workspace = true, features = ["compat-1-18", "renderer-software"
 lucide-icons = { workspace = true }
 
 [dev-dependencies]
+# Clips for the video tests, made with GStreamer's test source.
+gstreamer = { workspace = true }
 shell-words = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

@@ -5,8 +5,9 @@
 
 // Rust guideline compliant 2026-10-09
 
-use harlo_core::server::{Plugin, PluginState, PublishedPlugin};
+use harlo_core::server::{Plugin, PluginSetting, PluginSettingKind, PluginState, PublishedPlugin};
 use lucide_icons::Icon;
+use slint::{ModelRc, SharedString, VecModel};
 
 use super::{PROJECT, code_pair, field, glyph, heading, int, note, pair};
 use crate::app::{App, Field, Load};
@@ -21,6 +22,12 @@ const LINED: i32 = 13;
 
 /// How many characters of a commit show: enough to tell two apart.
 const COMMIT_SHOWN: usize = 10;
+
+/// The row of lines a program printed.
+const OUTPUT: i32 = 7;
+
+/// How many of a task's last lines show.
+const OUTPUT_SHOWN: usize = 12;
 
 /// The shown plugin's page; `None` when the list shows, as part of the
 /// section.
@@ -46,7 +53,9 @@ pub(super) fn page_rows(app: &App) -> Option<Vec<SheetRow>> {
         });
     }
     asks_rows(plugin, &mut rows);
+    needs_rows(plugin, &mut rows);
     settings_rows(plugin, &mut rows);
+    task_rows(app, plugin, &mut rows);
 
     brings_rows(plugin, &mut rows);
 
@@ -290,7 +299,8 @@ fn asks_rows(plugin: &Plugin, rows: &mut Vec<SheetRow>) {
     }
 }
 
-/// What a person fills in for the shown plugin: a field each, and for a
+/// What a person fills in for the shown plugin: a field each, a choice
+/// for one with options, a switch for one that's on or off, and for a
 /// secret that's filled in, only that it is.
 fn settings_rows(plugin: &Plugin, rows: &mut Vec<SheetRow>) {
     if plugin.settings.is_empty() {
@@ -298,6 +308,25 @@ fn settings_rows(plugin: &Plugin, rows: &mut Vec<SheetRow>) {
     }
     rows.push(heading("What you fill in"));
     for (at, setting) in plugin.settings.iter().enumerate() {
+        let about = setting.description.as_deref().unwrap_or_default();
+        match setting.kind {
+            PluginSettingKind::Select => {
+                rows.push(choice_row(setting, window::PLUGIN_CHOICES + int(at)));
+                continue;
+            }
+            PluginSettingKind::Toggle => {
+                rows.push(SheetRow {
+                    kind: 3,
+                    name: setting.label.as_str().into(),
+                    value: about.into(),
+                    on: setting.current() == Some("true"),
+                    setting: window::PLUGIN_SWITCHES + int(at),
+                    ..SheetRow::default()
+                });
+                continue;
+            }
+            _ => {}
+        }
         if setting.secret && setting.set {
             let mut filled = pair(&setting.label, "Filled in", 1);
             filled.action = "Clear".into();
@@ -308,17 +337,161 @@ fn settings_rows(plugin: &Plugin, rows: &mut Vec<SheetRow>) {
         }
         let place = u8::try_from(at).unwrap_or(u8::MAX);
         let value = setting.value.as_deref().unwrap_or_default();
-        let mut row = field(Field::PluginSetting(place), &setting.label, value, "");
+        let hint = setting.default.as_deref().unwrap_or(about);
+        let mut row = field(Field::PluginSetting(place), &setting.label, value, hint);
         if setting.secret {
             row.action = "Save".into();
             row.saves = false;
             row.on = true;
         }
         rows.push(row);
+        // A field has no line of its own for what it's for.
+        if !about.is_empty() && setting.default.is_some() {
+            rows.push(note(about));
+        }
     }
     rows.push(note(
-        "Kept on Harlo's server for this plugin's code alone. A secret isn't shown again.",
+        "Kept on Harlo's server for this plugin's code and the MCP servers it starts. A secret \
+         isn't shown again.",
     ));
+}
+
+/// A row choosing among `setting`'s options, numbered `choice` for the
+/// window.
+fn choice_row(setting: &PluginSetting, choice: i32) -> SheetRow {
+    let options: Vec<SharedString> = setting
+        .options
+        .iter()
+        .map(|o| o.label.as_str().into())
+        .collect();
+    let chosen = setting
+        .current()
+        .and_then(|value| setting.options.iter().position(|o| o.value == value))
+        .map_or(-1, int);
+    SheetRow {
+        kind: 4,
+        name: setting.label.as_str().into(),
+        value: setting.description.as_deref().unwrap_or_default().into(),
+        setting: chosen,
+        options: ModelRc::new(VecModel::from(options)),
+        choice,
+        ..SheetRow::default()
+    }
+}
+
+/// The programs the shown plugin needs on the server's computer: whether
+/// each is there, and the task that installs one that isn't.
+fn needs_rows(plugin: &Plugin, rows: &mut Vec<SheetRow>) {
+    if plugin.requires.is_empty() {
+        return;
+    }
+    rows.push(heading("What it needs on the server's computer"));
+    for need in &plugin.requires {
+        let said = if need.ok {
+            let mut said = "Installed".to_owned();
+            if let Some(version) = &need.version {
+                said = format!("{said} · {version}");
+            }
+            if let Some(path) = &need.path {
+                said = format!("{said} · {path}");
+            }
+            said
+        } else if need.checking {
+            "Checking its version…".to_owned()
+        } else {
+            let why = need.why.as_deref().unwrap_or("It isn't there.");
+            match &need.hint {
+                Some(hint) => format!("{why} {hint}"),
+                None => why.to_owned(),
+            }
+        };
+        let mut row = SheetRow {
+            kind: LINED,
+            name: need.name.as_str().into(),
+            value: said.into(),
+            hint: if need.ok { "" } else { "Missing" }.into(),
+            glyph: glyph(if need.ok {
+                Icon::CircleCheck
+            } else {
+                Icon::CircleAlert
+            }),
+            ..SheetRow::default()
+        };
+        let installs = need
+            .task
+            .as_ref()
+            .and_then(|task| plugin.tasks.iter().position(|t| t.name == *task));
+        match installs {
+            Some(at) if !need.ok && plugin.state == PluginState::Active => {
+                row.action = plugin.tasks[at].label.as_str().into();
+                row.setting = window::RUN_PLUGIN_TASK;
+                row.choice = int(at);
+            }
+            _ => {
+                row.action = "Check again".into();
+                row.setting = window::CHECK_PLUGIN;
+            }
+        }
+        rows.push(row);
+    }
+}
+
+/// The shown plugin's tasks: what each picks, its button, and how its
+/// last run went with its last lines.
+fn task_rows(app: &App, plugin: &Plugin, rows: &mut Vec<SheetRow>) {
+    if plugin.tasks.is_empty() {
+        return;
+    }
+    let page = &app.sheets.plugins;
+    let usable = plugin.state == PluginState::Active;
+    rows.push(heading("Tasks"));
+    rows.push(note(
+        "Each runs its programs on the server's computer, in the plugin's own folder.",
+    ));
+    for (at, task) in plugin.tasks.iter().enumerate() {
+        for (place, input) in task.inputs.iter().enumerate() {
+            if input.kind != PluginSettingKind::Select {
+                continue;
+            }
+            let mut picked = input.clone();
+            picked.value = page
+                .inputs
+                .get(&(task.name.clone(), input.key.clone()))
+                .cloned();
+            let number = window::PLUGIN_INPUTS + int(at) * window::INPUTS_PER_TASK + int(place);
+            rows.push(choice_row(&picked, number));
+        }
+        let run = plugin.runs.iter().find(|r| r.task == task.name);
+        let (said, tone) = match run.map(|r| (r.status.as_str(), r.error.as_deref())) {
+            Some(("running", _)) => ("Running…".to_owned(), 5),
+            Some(("done", _)) => ("Done".to_owned(), 1),
+            Some(("stopped", _)) => ("Stopped".to_owned(), 3),
+            Some((_, Some(why))) => (format!("Failed: {why}"), 2),
+            Some(_) => ("Failed".to_owned(), 2),
+            None => (task.description.clone().unwrap_or_default(), 3),
+        };
+        let mut row = pair(&task.label, &said, tone);
+        if run.is_some_and(harlo_core::server::PluginTaskRun::running) {
+            row.action = "Stop".into();
+            row.setting = window::STOP_PLUGIN_TASK;
+            row.risky = true;
+        } else if usable {
+            row.action = if run.is_some() { "Run again" } else { "Run" }.into();
+            row.setting = window::RUN_PLUGIN_TASK;
+        }
+        row.choice = int(at);
+        rows.push(row);
+        if let Some(run) = run.filter(|r| !r.output.is_empty()) {
+            let from = run.output.len().saturating_sub(OUTPUT_SHOWN);
+            rows.push(SheetRow {
+                kind: OUTPUT,
+                name: format!("What {} printed", task.label).into(),
+                value: run.output[from..].join("\n").into(),
+                tone: if run.status == "failed" { 2 } else { 0 },
+                ..SheetRow::default()
+            });
+        }
+    }
 }
 
 /// How `plugin` stands, as its row in the list says it.

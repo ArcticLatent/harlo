@@ -922,3 +922,150 @@ async fn a_phone_opens_a_subagents_own_session_from_its_card() {
     })
     .await;
 }
+
+/// Runs git in `dir` with no one's own git settings.
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args([
+            "-c",
+            "init.defaultBranch=main",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .expect("git")
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+/// The plugin "studio"'s repository: a panel showing a picture and a video
+/// from the folder it's drawn for, and an action that answers with a view.
+fn studio(sandbox: &Sandbox) -> std::path::PathBuf {
+    let repo = sandbox.root().join("repos/studio");
+    std::fs::create_dir_all(&repo).expect("folders");
+    std::fs::write(
+        repo.join("plugin.json"),
+        r#"{ "name": "studio",
+             "panels": [{ "name": "outputs", "title": "Outputs", "icon": "images" }] }"#,
+    )
+    .expect("the manifest");
+    std::fs::write(
+        repo.join("plugin.js"),
+        r#"
+harlo.panel("outputs", (ctx) => [
+  { type: "heading", text: "Latest" },
+  { type: "image", src: `${ctx.directory}/red.png`, alt: "Red" },
+  { type: "video", src: `${ctx.directory}/clip.mp4`, caption: "A clip", autoplay: true },
+  { type: "button", label: "Again", action: "again", args: { seed: 7 } },
+]);
+harlo.action("again", (args) => ({ type: "text", text: `Queued seed ${args.seed}.`, tone: "good" }));
+"#,
+    )
+    .expect("its code");
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    repo
+}
+
+/// The bytes of a `media` reply.
+fn media_bytes(reply: &Value) -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(reply["data"].as_str().unwrap_or_default())
+        .expect("base64")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_draws_a_plugins_panel_with_its_pictures_and_videos() {
+    use base64::Engine as _;
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let repo = studio(&sandbox);
+    client
+        .add_plugin(&repo.to_string_lossy(), None)
+        .await
+        .expect("added");
+    client.approve_plugin("studio").await.expect("allowed");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(photo())
+        .expect("a PNG");
+    std::fs::write(sandbox.project().join("red.png"), png).expect("red.png");
+    // More than two of the pieces a phone gets at once.
+    let clip: Vec<u8> = (0..1_200_000_u32)
+        .map(|i| u8::try_from(i % 251).unwrap_or(0))
+        .collect();
+    std::fs::write(sandbox.project().join("clip.mp4"), &clip).expect("clip.mp4");
+    let session = client
+        .create_session(&sandbox.project_str())
+        .await
+        .expect("session");
+    let folder = tempfile::tempdir().expect("scratch folder");
+    let (_phone, mut p) = paired(&sandbox, folder.path()).await;
+    listed(&mut p, &session.id).await;
+    let key = session.id.as_str();
+
+    let panels = p.call(json!({ "op": "panels", "key": key })).await;
+    assert_eq!(
+        panels["panels"],
+        json!([{ "plugin": "studio", "name": "outputs", "title": "Outputs",
+                 "icon": "images", "refresh": null }]),
+        "{panels}"
+    );
+
+    let drawn = p
+        .call(json!({ "op": "panel", "key": key, "plugin": "studio", "panel": "outputs" }))
+        .await;
+    // (The server gives a list of parts as one stack.)
+    let view = &drawn["view"][0]["children"];
+    assert_eq!(
+        view[0],
+        json!({ "type": "heading", "text": "Latest" }),
+        "{drawn}"
+    );
+    assert_eq!(view[1]["type"], "image");
+    assert_eq!(view[2]["type"], "video");
+    assert_eq!(view[2]["muted"], true);
+    assert_eq!(view[3]["action"], "again");
+
+    // Its picture, fitted to a phone.
+    let src = view[1]["src"].as_str().expect("a picture's source");
+    let picture = p
+        .call(json!({ "op": "viewPicture", "key": key, "plugin": "studio", "src": src, "size": "thumb" }))
+        .await;
+    assert_eq!(picture["width"], 1, "{picture}");
+    assert!(!picture["data"].as_str().unwrap_or_default().is_empty());
+
+    // Its video, a piece at a time, as the plugin's or as a folder's file.
+    let src = view[2]["src"].as_str().expect("a video's source");
+    let first = p
+        .call(json!({ "op": "media", "key": key, "plugin": "studio", "src": src, "from": 0 }))
+        .await;
+    assert_eq!(first["total"], 1_200_000, "{}", first["error"]);
+    assert_eq!(first["type"], "video/mp4");
+    assert_eq!(media_bytes(&first), clip[..512 * 1024]);
+    let last = p
+        .call(json!({ "op": "media", "key": key, "path": "clip.mp4", "from": 1_199_990 }))
+        .await;
+    assert_eq!(media_bytes(&last), clip[1_199_990..], "{}", last["error"]);
+    let outside = p
+        .call(json!({ "op": "media", "key": key, "plugin": "studio", "src": "/etc/hostname", "from": 0 }))
+        .await;
+    assert!(outside["error"].is_string(), "{outside}");
+
+    // Its button's action answers with a view.
+    let done = p
+        .call(json!({ "op": "viewAction", "key": key, "plugin": "studio",
+                      "action": "again", "args": { "seed": 7 } }))
+        .await;
+    assert_eq!(
+        done["view"],
+        json!([{ "type": "text", "text": "Queued seed 7.", "tone": "good", "mono": false }]),
+        "{done}"
+    );
+}

@@ -73,6 +73,14 @@ pub struct Call {
     /// What it was given, cut short for showing: see [`shown`].
     #[serde(skip_serializing_if = "Value::is_null")]
     pub input: Value,
+    /// How far it has come, as its tool last said while running, such as
+    /// `node 3: 8/20`; `None` once it ends or when the tool says nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
+    /// What a person is shown of its answer: a view a plugin drew, in the
+    /// plugin view format; `None` for most calls.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<Value>,
 }
 
 /// The longest text a call's shown arguments keep. A row names what a call
@@ -143,10 +151,30 @@ impl Direct {
 /// A tool call's answer, on its way.
 pub type Answer<'a> = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
 
-/// A tool call's answer with the pictures it came with, on its way.
-pub type Seen<'a> = Pin<
-    Box<dyn Future<Output = Result<(Value, Vec<crate::attachment::File>), String>> + Send + 'a>,
->;
+/// A tool call's answer as the script, the model and a person get it.
+#[derive(Debug, Clone, Default)]
+pub struct Answered {
+    /// What the script gets, or the model for a call it made on its own.
+    pub value: Value,
+    /// The pictures it came with, for the model to look at.
+    pub pictures: Vec<crate::attachment::File>,
+    /// What a person is shown of it: a view a plugin drew.
+    pub view: Option<Value>,
+}
+
+impl Answered {
+    /// An answer of `value` alone.
+    #[must_use]
+    pub fn new(value: Value) -> Self {
+        Self {
+            value,
+            ..Self::default()
+        }
+    }
+}
+
+/// A tool call's answer with the pictures and view it came with, on its way.
+pub type Seen<'a> = Pin<Box<dyn Future<Output = Result<Answered, String>> + Send + 'a>>;
 
 /// A session's own tools, as code a [`Catalog`] runs for one of its
 /// scripts reaches them.
@@ -192,14 +220,14 @@ pub trait Catalog: Send + Sync + std::fmt::Debug {
     /// Runs `tool` of `namespace` with `args` for a call the model made on
     /// its own, and returns the pictures it answered with too.
     fn call_seen<'a>(&'a self, namespace: &'a str, tool: &'a str, args: Value) -> Seen<'a> {
-        Box::pin(async move { Ok((self.call(namespace, tool, args).await?, Vec::new())) })
+        Box::pin(async move { Ok(Answered::new(self.call(namespace, tool, args).await?)) })
     }
 
     /// Runs `tool` of `namespace` with `args` for a script, and returns the
     /// pictures it answered with too: the script gets the value, the model
     /// the pictures.
     fn call_shown<'a>(&'a self, namespace: &'a str, tool: &'a str, args: Value) -> Seen<'a> {
-        Box::pin(async move { Ok((self.call(namespace, tool, args).await?, Vec::new())) })
+        Box::pin(async move { Ok(Answered::new(self.call(namespace, tool, args).await?)) })
     }
 
     /// Tells whoever follows tool call `call` of step `message` the
@@ -602,6 +630,8 @@ pub async fn run(
                     tool: format!("{}.{}", request.namespace, request.tool),
                     status: "running".to_owned(),
                     input: shown(&request.args, 0),
+                    progress: None,
+                    view: None,
                 });
                 progress(&calls);
                 let answer = if stop.is_cancelled() {
@@ -610,11 +640,14 @@ pub async fn run(
                     catalog
                         .call_shown(&request.namespace, &request.tool, request.args)
                         .await
-                        .map(|(value, seen)| {
-                            pictures.extend(seen);
-                            value
-                        })
                 };
+                let answer = answer.map(|answered| {
+                    pictures.extend(answered.pictures);
+                    if let Some(last) = calls.last_mut() {
+                        last.view = answered.view;
+                    }
+                    answered.value
+                });
                 if let Some(last) = calls.last_mut() {
                     let status = if answer.is_ok() { "completed" } else { "error" };
                     status.clone_into(&mut last.status);
@@ -800,7 +833,11 @@ mod tests {
                     name: None,
                     mention: None,
                 };
-                Ok((args["n"].clone(), vec![picture]))
+                Ok(Answered {
+                    value: args["n"].clone(),
+                    pictures: vec![picture],
+                    view: None,
+                })
             })
         }
     }

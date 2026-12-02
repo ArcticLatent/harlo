@@ -1,2 +1,2 @@
 # Product and format names that docs use as words, not code.
-doc-valid-idents = ["OpenCode", "OpenAPI", "OpenTunnel", "AppImage", "AppImages", "TestFlight", ".."]
+doc-valid-idents = ["OpenCode", "OpenAPI", "OpenTunnel", "AppImage", "AppImages", "TestFlight", "GStreamer", "OpenGL", ".."]

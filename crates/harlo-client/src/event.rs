@@ -285,6 +285,19 @@ pub enum Kind {
     /// An MCP server connected, stopped or changed what it offers, so the
     /// resources on offer may have changed.
     ResourcesChanged,
+    /// The server's plugins changed: one was added, allowed, filled in or
+    /// updated, a program it requires was found, or a task of one started
+    /// or ended.
+    PluginsChanged,
+    /// A plugin's task printed a line.
+    PluginTaskOutput {
+        /// The plugin.
+        plugin: String,
+        /// The task.
+        task: String,
+        /// The line.
+        line: String,
+    },
     /// Something about the models run on the server's computer changed:
     /// an engine, a download or a model server.
     LocalChanged,
@@ -386,6 +399,8 @@ impl Kind {
             | Self::BranchChanged { .. }
             | Self::CatalogChanged
             | Self::ResourcesChanged
+            | Self::PluginsChanged
+            | Self::PluginTaskOutput { .. }
             | Self::LocalChanged
             | Self::FileChanged { .. }
             | Self::Other { .. } => None,
@@ -625,6 +640,12 @@ fn decode(kind: &str, data: Value) -> Result<Kind, serde_json::Error> {
         "model.updated" | "provider.updated" | "agent.updated" | "command.updated"
         | "skill.updated" => Kind::CatalogChanged,
         "mcp.status.changed" | "mcp.resources.changed" => Kind::ResourcesChanged,
+        "plugin.updated" | "plugin.task" => Kind::PluginsChanged,
+        "plugin.task.output" => Kind::PluginTaskOutput {
+            plugin: text_of(&data, "plugin"),
+            task: text_of(&data, "task"),
+            line: text_of(&data, "line"),
+        },
         "local.updated" => Kind::LocalChanged,
         "session.text.delta" => {
             let d: g::SessionTextDeltaData = from(data)?;

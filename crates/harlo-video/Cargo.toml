@@ -1,0 +1,22 @@
+[package]
+name = "harlo-video"
+description = "Plays videos for Harlo's window: GStreamer decodes them, on the GPU when it can, and the window draws their frames"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gstreamer = { workspace = true }
+gstreamer-app = { workspace = true }
+gstreamer-video = { workspace = true }
+# Frames are handed over as the window's pixel buffers, copied once.
+slint = { workspace = true, features = ["std", "compat-1-18"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

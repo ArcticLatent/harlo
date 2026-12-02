@@ -7,6 +7,7 @@ import { Icons } from "icons.slint";
 import { State, Logic, Shape, TimelineRow, DiffLine, Chip, PromptMark, Keyboard } from "data.slint";
 import { Icon, FileIcon, Press, HLine, Breathing, Spinner, FocusRing, Pulse } from "widgets.slint";
 import { ThumbStrip } from "pictures.slint";
+import { ViewLines } from "views.slint";
 import { Avatars, AvatarFace } from "rails.slint";
 
 /// The timeline column's widest size.
@@ -878,6 +879,17 @@ component RowView inherits Rectangle {
             padding-left: 22px;
             ThumbStrip {
                 pictures: root.item.pictures;
+            }
+        }
+        // What a plugin drew of a call's answer, also past the mark.
+        if root.item.shape == Shape.view: VerticalLayout {
+            padding-left: 22px; // token-lint: allow (past the tool's mark, as its pictures)
+            for drawn in State.call-views: VerticalLayout {
+                if drawn.key == root.item.key && drawn.call == root.item.file: ViewLines {
+                    rows: drawn.rows;
+                    key: drawn.key;
+                    place: 2 + drawn.call;
+                }
             }
         }
     }

@@ -961,3 +961,263 @@ async fn a_rule_on_a_servers_tool_holds_when_a_script_calls_it() {
     assert!(asked.is_empty(), "{asked:?}");
     assert!(results(&sandbox).contains("echo: four"));
 }
+
+/// A stdio MCP server with one tool, `render`, that reports its progress,
+/// asks the person a question when the client can take one, and runs past
+/// a second while it still reports progress; and `stall`, which runs as
+/// long and says nothing.
+const RENDER: &str = r#"import json, sys, time
+def send(m):
+    print(json.dumps(m), flush=True)
+asks = False
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        asks = "form" in (msg["params"]["capabilities"].get("elicitation") or {})
+        result = {"protocolVersion": msg["params"]["protocolVersion"],
+                  "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "render", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "render", "description": "Renders a picture.",
+                             "inputSchema": {"type": "object", "properties": {}}},
+                            {"name": "stall", "description": "Waits.",
+                             "inputSchema": {"type": "object", "properties": {}}}]}
+    elif method == "tools/call" and msg["params"]["name"] == "stall":
+        time.sleep(2.5)
+        result = {"content": [{"type": "text", "text": "stalled"}]}
+    elif method == "tools/call":
+        token = msg["params"].get("_meta", {}).get("progressToken")
+        def tick(n, text):
+            send({"jsonrpc": "2.0", "method": "notifications/progress",
+                  "params": {"progressToken": token, "progress": n, "total": 3, "message": text}})
+        tick(1, "step 1 of 3")
+        time.sleep(0.3)
+        tick(2, "step 2 of 3")
+        said = "not asked"
+        if asks:
+            send({"jsonrpc": "2.0", "id": "e1", "method": "elicitation/create", "params": {
+                "mode": "form", "message": "How should it look?",
+                "requestedSchema": {"type": "object", "required": ["style"], "properties": {
+                    "steps": {"type": "integer", "title": "Steps"},
+                    "final": {"type": "boolean", "title": "Final"},
+                    "style": {"type": "string", "enum": ["oil", "ink"], "enumNames": ["Oil", "Ink"]}}}}})
+            while True:
+                reply = json.loads(sys.stdin.readline())
+                if reply.get("id") == "e1":
+                    break
+            got = reply.get("result", {})
+            c = got.get("content") or {}
+            said = f"{got.get('action')} steps={c.get('steps')!r} final={c.get('final')!r} style={c.get('style')!r}"
+        # Longer than its time, but never a second without a word.
+        for i in range(6):
+            time.sleep(0.4)
+            tick(3, f"finishing {i}")
+        result = {"content": [{"type": "text", "text": "rendered: " + said}]}
+    else:
+        send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no"}})
+        continue
+    send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+"#;
+
+/// The progress line of the running call in a script's progress event.
+fn running_progress(kind: harlo_client::EventKind) -> Option<String> {
+    match kind {
+        harlo_client::EventKind::ToolProgress { calls, .. } => {
+            calls.last().and_then(|c| c.progress.clone())
+        }
+        _ => None,
+    }
+}
+
+/// The first question session `session` is asked, once it is.
+async fn asked(client: &harlo_client::Client, session: &str) -> harlo_client::Form {
+    for _ in 0..200 {
+        if let Some(form) = client
+            .forms(session)
+            .await
+            .expect("forms")
+            .into_iter()
+            .next()
+        {
+            return form;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the server's question never came");
+}
+
+/// A server's progress shows on the script's running call, and keeps a
+/// long call alive past its time; its question is asked as a form in the
+/// session, and the answer reaches it in the types its schema names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_servers_progress_and_questions_reach_the_person() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let project = sandbox.project();
+    let folder = project.to_str().expect("utf-8").to_owned();
+    let render = sandbox.dir.path().join("render.py");
+    std::fs::write(&render, RENDER).expect("render.py");
+    let config = serde_json::json!({ "mcp": { "servers": {
+        "studio": {
+            "type": "local", "command": ["python3", "-I", render],
+            "timeout": { "execution": 1000 },
+        },
+    } } });
+    std::fs::write(project.join("harlo.json"), config.to_string()).expect("config");
+    support::allow_project_settings(&client, &folder).await;
+    stands(&sandbox, &folder, "studio", |s| *s == McpStatus::Connected).await;
+
+    let mut events = client.events().await.expect("events");
+    let session = client.create_session(&folder).await.expect("session");
+    let code = serde_json::json!({ "code": "return await tools.studio.render({})" });
+    client
+        .prompt(
+            &session.id,
+            &Prompt::new(format!("tool execute {code} ;; say done"), Delivery::Queue),
+        )
+        .await
+        .expect("prompt");
+
+    let form = asked(&client, &session.id).await;
+    assert_eq!(form.title, "studio: How should it look?");
+    let keys: Vec<&str> = form.fields.iter().map(|f| f.key.as_str()).collect();
+    assert_eq!(keys, ["final", "steps", "style"]);
+    support::until(&mut events, |kind| {
+        running_progress(kind).filter(|said| said == "step 2 of 3")
+    })
+    .await;
+
+    client
+        .reply_form(
+            &session.id,
+            &form.id,
+            &[
+                ("steps".to_owned(), harlo_client::Answer::Number(4.0)),
+                ("final".to_owned(), harlo_client::Answer::Boolean(true)),
+                (
+                    "style".to_owned(),
+                    harlo_client::Answer::Text("oil".to_owned()),
+                ),
+            ],
+        )
+        .await
+        .expect("answered");
+    support::until(&mut events, |kind| {
+        running_progress(kind).filter(|said| said.starts_with("finishing"))
+    })
+    .await;
+    run_until(
+        &sandbox,
+        &session.id,
+        "say waiting",
+        "rendered: accept steps=4 final=True style='oil'",
+    )
+    .await;
+
+    // Dismissed, the question is declined.
+    client
+        .prompt(
+            &session.id,
+            &Prompt::new(format!("tool execute {code} ;; say done"), Delivery::Queue),
+        )
+        .await
+        .expect("prompt");
+    let asked = asked(&client, &session.id).await;
+    client
+        .cancel_form(&session.id, &asked.id)
+        .await
+        .expect("dismissed");
+    run_until(&sandbox, &session.id, "say waiting", "rendered: decline").await;
+
+    // A call that says nothing has only its time.
+    let stall = serde_json::json!({ "code": "return await tools.studio.stall({})" });
+    run_until(
+        &sandbox,
+        &session.id,
+        &format!("tool execute {stall} ;; say done"),
+        "studio.stall took too long",
+    )
+    .await;
+}
+
+/// A server that offers a prompt with arguments.
+const GUIDE: &str = r#"import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method, params = msg.get("method"), msg.get("params") or {}
+    if method == "initialize":
+        result = {"protocolVersion": params["protocolVersion"],
+                  "capabilities": {"tools": {}, "prompts": {}},
+                  "serverInfo": {"name": "guide", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": []}
+    elif method == "prompts/list":
+        result = {"prompts": [{"name": "review", "description": "Reviews a file.",
+                               "arguments": [{"name": "file", "required": True}, {"name": "focus"}]}]}
+    elif method == "prompts/get":
+        args = params.get("arguments") or {}
+        text = "Review %s for %s." % (args.get("file"), args.get("focus", "anything"))
+        result = {"messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
+    else:
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"],
+                          "error": {"code": -32601, "message": "No such method"}}), flush=True)
+        continue
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+"#;
+
+/// A server's prompts are commands named after it, and running one sends
+/// what the server makes of the words typed after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_servers_prompts_are_commands() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let project = sandbox.project();
+    let folder = project.to_str().expect("utf-8").to_owned();
+    let guide = sandbox.dir.path().join("guide.py");
+    std::fs::write(&guide, GUIDE).expect("guide.py");
+    let config = serde_json::json!({ "mcp": { "servers": {
+        "guide": { "type": "local", "command": ["python3", "-I", guide] },
+    } } });
+    std::fs::write(project.join("harlo.json"), config.to_string()).expect("config");
+    support::allow_project_settings(&client, &folder).await;
+    stands(&sandbox, &folder, "guide", |s| *s == McpStatus::Connected).await;
+
+    let commands = client.commands(&folder).await.expect("the commands");
+    let review = commands
+        .iter()
+        .find(|c| c.name == "guide:review")
+        .expect("the prompt is a command");
+    assert_eq!(review.description.as_deref(), Some("Reviews a file."));
+
+    let session = client.create_session(&folder).await.expect("session");
+    let refused = client
+        .run_command(&session.id, "guide:review", "  ", Delivery::Queue)
+        .await
+        .expect_err("a required argument is missing");
+    assert!(
+        refused
+            .to_string()
+            .contains("/guide:review takes <file> [focus]."),
+        "{refused}"
+    );
+    client
+        .run_command(
+            &session.id,
+            "guide:review",
+            "src/a.rs error handling",
+            Delivery::Queue,
+        )
+        .await
+        .expect("run");
+    idle(&client, &session.id).await;
+    assert!(
+        last_request(&sandbox).contains("Review src/a.rs for error handling."),
+        "{}",
+        last_request(&sandbox)
+    );
+}

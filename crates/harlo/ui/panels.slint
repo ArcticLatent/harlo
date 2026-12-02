@@ -2,7 +2,7 @@
 // session used and cost, its instructions) and Todos (the agent's list).
 
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Size, Fonts } from "theme.slint";
+import { Theme, Size, Space, Fonts } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, SubagentRow, AsideRow } from "data.slint";
 import { LinkButton } from "timeline.slint";
@@ -10,6 +10,7 @@ import { Icon, QuietBar, Press, Spinner } from "widgets.slint";
 import { ChangesPanel } from "changes.slint";
 import { FilesPanel } from "files.slint";
 import { NotesPanel } from "notes.slint";
+import { ViewLines } from "views.slint";
 
 /// The height of the panels' bars.
 global Bar {
@@ -469,6 +470,36 @@ component AsidesPanel inherits Rectangle {
     }
 }
 
+/// A plugin's panel: the view its code drew, under what the last action
+/// pressed in it drew and why one failed.
+component PluginPanel inherits Rectangle {
+    if State.view-note != "": Note { text: State.view-note; }
+    if State.view-note == "": Body {
+        if State.view-error != "": Text {
+            text: State.view-error;
+            wrap: word-wrap;
+            font-size: Size.label;
+            color: Theme.icon-critical-base;
+        }
+        if State.view-reply.length > 0: Rectangle {
+            border-radius: Size.radius;
+            background: Theme.surface-raised-base;
+            height: reply.preferred-height;
+            reply := VerticalLayout {
+                padding: Space.l;
+                ViewLines {
+                    rows: State.view-reply;
+                    place: 1;
+                }
+            }
+        }
+        ViewLines {
+            rows: State.view-rows;
+            place: 0;
+        }
+    }
+}
+
 /// The shown tool panel's body, by its number in the rail's order.
 ///
 /// `panel` is the one shown, the open one unless a closing panel is still
@@ -485,4 +516,6 @@ export component PanelBody inherits Rectangle {
     if root.panel == 4: FilesPanel { }
     if root.panel == 5: NotesPanel { }
     if root.panel == 6: AsidesPanel { }
+    // Plugins' panels come after the seven of Harlo's own.
+    if root.panel >= 7: PluginPanel { }
 }

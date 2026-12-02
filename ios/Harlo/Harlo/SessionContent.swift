@@ -15,6 +15,8 @@ struct SessionContent: View {
     @State private var newName = ""
     /// The repository's branch (nil: not one, or not known yet).
     @State private var branch: String?
+    /// The panels of the plugins in use on the computer.
+    @State private var panels: [PluginPanel] = []
     /// Undo a turn (Settings → Undo a turn).
     @AppStorage("undoTurns") private var undoOn = true
     /// The transcript is scrolled to its end (new rows follow then; read
@@ -305,6 +307,17 @@ struct SessionContent: View {
                             Label("Todos", systemImage: "checklist")
                         }
                     }
+                    // The plugins' panels, as the computer's right rail has them.
+                    if !panels.isEmpty {
+                        Divider()
+                        ForEach(panels) { panel in
+                            Button {
+                                sheet = .panel(panel)
+                            } label: {
+                                Label(panel.title, systemImage: PanelIcons.symbol(panel.icon))
+                            }
+                        }
+                    }
                     Divider()
                     Button {
                         newName = session.title
@@ -365,6 +378,11 @@ struct SessionContent: View {
         .onChange(of: session.busy) { _, busy in
             if !busy { Task { branch = await model.branches()?.current } }
         }
+        // The plugins' panels, as it opens.
+        .task(id: session.liveKey) {
+            guard !session.liveKey.isEmpty else { return }
+            panels = await model.panels()
+        }
         // Which of your messages a turn can be undone to: as it opens, and
         // after each turn.
         .task(id: "\(session.liveKey)-\(session.busy)") {
@@ -382,6 +400,7 @@ struct SessionContent: View {
                 case .models: ModelPicker(session: session)
                 case .inbox: InboxView(except: [session.key, session.liveKey])
                 case .undo(let row): UndoSheet(row: row)
+                case .panel(let panel): PanelView(panel: panel)
                 case .retry(let row):
                     ModelPicker(session: session, title: "Retry with") { m in
                         Task { await model.retry(row, with: m) }

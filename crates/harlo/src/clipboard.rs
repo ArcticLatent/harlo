@@ -1,4 +1,5 @@
-//! Images pasted from the system clipboard, as PNG bytes.
+//! Images pasted from the system clipboard, as PNG bytes, and text copied
+//! to it.
 //!
 //! The window's clipboard carries text only, so images come through
 //! `arboard`. On Wayland it uses the data-control protocol, falling back to X11.
@@ -22,6 +23,30 @@ pub async fn image() -> Option<Vec<u8>> {
         })
         .ok()?;
     receiver.map(|read| read.ok().flatten()).await
+}
+
+/// Puts `text` on the clipboard.
+///
+/// On Linux the clipboard holds only what a program keeps offering, so a
+/// thread offers it until something else is copied.
+pub fn copy(text: String) {
+    // A clipboard that can't be reached leaves it as it was.
+    let _ = std::thread::Builder::new()
+        .name("clipboard copy".to_owned())
+        .spawn(move || {
+            let Ok(mut clipboard) = arboard::Clipboard::new() else {
+                return;
+            };
+            #[cfg(target_os = "linux")]
+            {
+                use arboard::SetExtLinux as _;
+                let _ = clipboard.set().wait().text(text);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = clipboard.set_text(text);
+            }
+        });
 }
 
 fn read() -> Option<Vec<u8>> {

@@ -35,6 +35,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
+use super::view::PanelSpec;
 use crate::server::{Server, lock};
 
 /// The file a plugin's code is in, unless its `plugin.json` names another.
@@ -135,9 +136,118 @@ pub(super) struct SettingSpec {
     /// What a person is asked for.
     #[serde(default)]
     pub label: Option<String>,
+    /// More about it, under the field.
+    #[serde(default)]
+    pub description: Option<String>,
     /// Whether it's a secret, such as a token: never shown again.
     #[serde(default)]
     pub secret: bool,
+    /// The kind of answer it takes; text unless named.
+    #[serde(default, rename = "type")]
+    pub kind: SettingKind,
+    /// The choices of a `select`.
+    #[serde(default)]
+    pub options: Vec<SettingOption>,
+    /// What it is until a person fills it in.
+    #[serde(default)]
+    pub default: Option<Value>,
+}
+
+/// The kind of answer a plugin's setting takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum SettingKind {
+    /// Any text, such as an address or a token.
+    #[default]
+    Text,
+    /// One of its options.
+    Select,
+    /// On or off.
+    Toggle,
+    /// A number.
+    Number,
+    /// A folder or file on the server's computer.
+    Path,
+}
+
+impl SettingKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Select => "select",
+            Self::Toggle => "toggle",
+            Self::Number => "number",
+            Self::Path => "path",
+        }
+    }
+}
+
+/// One choice of a `select` setting.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(super) struct SettingOption {
+    /// What is kept and read.
+    pub value: String,
+    /// What a person sees; the value unless named.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+impl SettingSpec {
+    /// `value` as this setting keeps it, in text: a choice it offers, `true`
+    /// or `false`, a number. `None` for none.
+    ///
+    /// # Errors
+    ///
+    /// When it isn't an answer of its kind.
+    pub(super) fn text_of(&self, value: &Value) -> Result<Option<String>, String> {
+        let key = &self.key;
+        let text = match value {
+            Value::Null => return Ok(None),
+            Value::String(text) if text.is_empty() => return Ok(None),
+            Value::String(text) => text.clone(),
+            Value::Bool(yes) if self.kind == SettingKind::Toggle => yes.to_string(),
+            Value::Number(n) if self.kind == SettingKind::Number => n.to_string(),
+            _ => return Err(format!("{key} must be text.")),
+        };
+        if text.chars().count() > SETTING_SIZE {
+            return Err(format!("{key} is longer than {SETTING_SIZE} characters."));
+        }
+        match self.kind {
+            SettingKind::Select if !self.options.iter().any(|o| o.value == text) => {
+                let offered: Vec<&str> = self.options.iter().map(|o| o.value.as_str()).collect();
+                Err(format!("{key} is one of: {}.", offered.join(", ")))
+            }
+            SettingKind::Toggle if text != "true" && text != "false" => {
+                Err(format!("{key} is true or false."))
+            }
+            SettingKind::Number if text.trim().parse::<f64>().is_err() => {
+                Err(format!("{key} is a number."))
+            }
+            _ => Ok(Some(text)),
+        }
+    }
+
+    /// Kept text `text` as the code reads it: a toggle as a boolean, a
+    /// number as a number, the rest as text.
+    fn typed(&self, text: &str) -> Value {
+        match self.kind {
+            SettingKind::Toggle => Value::Bool(text == "true"),
+            SettingKind::Number => text
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map_or_else(|| json!(text), Value::Number),
+            _ => json!(text),
+        }
+    }
+
+    /// What it is until a person fills it in, as kept text.
+    fn default_text(&self) -> Option<String> {
+        self.default
+            .as_ref()
+            .and_then(|value| self.text_of(value).ok().flatten())
+    }
 }
 
 /// What a plugin's code may reach, as `plugin.json` asks.
@@ -166,6 +276,12 @@ pub(crate) enum Kind {
     Command,
     /// Something that happened, with no one calling.
     Event,
+    /// A panel to draw, opened beside a session.
+    Panel,
+    /// A button or form pressed in one of its views.
+    Action,
+    /// A call of one of its MCP servers' tools, to draw.
+    Render,
 }
 
 impl Kind {
@@ -174,6 +290,9 @@ impl Kind {
             Self::Tool => "tool",
             Self::Command => "command",
             Self::Event => "event",
+            Self::Panel => "panel",
+            Self::Action => "action",
+            Self::Render => "render",
         }
     }
 }
@@ -199,15 +318,19 @@ pub(crate) struct Program {
     pub events: Vec<String>,
     /// The session's tools its tools may call.
     project: Vec<String>,
-    /// The settings it may read, by key.
-    settings: Vec<String>,
+    /// The settings it may read.
+    settings: Vec<SettingSpec>,
     /// The hosts its requests may go to.
     network: Vec<String>,
+    /// The panels it adds beside sessions.
+    pub panels: Vec<PanelSpec>,
+    /// The MCP tools whose calls it draws, as `<server>.<tool>`.
+    renders: Vec<String>,
 }
 
 /// Whether `name` can name a tool: a JavaScript identifier, so a script
 /// writes `tools.plugin.name`.
-fn tool_name(name: &str) -> bool {
+pub(super) fn tool_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
@@ -306,12 +429,20 @@ pub(super) struct Declared<'a> {
     pub settings: &'a [SettingSpec],
     /// What it may reach.
     pub permissions: &'a Permissions,
+    /// The panels it adds.
+    pub panels: &'a [PanelSpec],
+    /// The MCP tools whose calls it draws.
+    pub renders: &'a [String],
 }
 
 impl Declared<'_> {
     /// Whether the plugin has code that runs.
     pub(super) fn runs(&self) -> bool {
-        !self.tools.is_empty() || !self.commands.is_empty() || !self.events.is_empty()
+        !self.tools.is_empty()
+            || !self.commands.is_empty()
+            || !self.events.is_empty()
+            || !self.panels.is_empty()
+            || !self.renders.is_empty()
     }
 
     /// Why what the plugin asks for isn't something Harlo gives; none
@@ -342,11 +473,24 @@ impl Declared<'_> {
         if self.settings.len() > SETTINGS {
             return Some(format!("It asks for more than {SETTINGS} settings."));
         }
-        self.settings.iter().find(|s| !tool_name(&s.key)).map(|s| {
-            format!(
+        if let Some(bad) = self.settings.iter().find(|s| !tool_name(&s.key)) {
+            return Some(format!(
                 "\"{}\" can't name a setting: letters, digits and _ only.",
-                s.key
-            )
+                bad.key
+            ));
+        }
+        if let Some(bad) = self
+            .settings
+            .iter()
+            .find(|s| s.kind == SettingKind::Select && s.options.is_empty())
+        {
+            return Some(format!("The setting \"{}\" offers no options.", bad.key));
+        }
+        self.settings.iter().find_map(|s| {
+            let default = s.default.as_ref()?;
+            s.text_of(default)
+                .err()
+                .map(|why| format!("The setting's default doesn't fit: {why}"))
         })
     }
 
@@ -418,6 +562,19 @@ impl Declared<'_> {
                 b"code".to_vec(),
             ));
         }
+        if !self.panels.is_empty() || !self.renders.is_empty() {
+            let mut drawn: Vec<String> = self
+                .panels
+                .iter()
+                .map(|p| format!("the panel “{}”", p.title))
+                .collect();
+            drawn.extend(self.renders.iter().map(|t| format!("calls of {t}")));
+            let listed = drawn.join(", ");
+            asks.push((
+                format!("Draw views with its code: {listed}"),
+                format!("views {listed}").into_bytes(),
+            ));
+        }
         for event in self.events {
             // (The one there is; another gets words of its own.)
             asks.push((
@@ -480,14 +637,16 @@ impl Declared<'_> {
             network: self.permissions.network.clone(),
             events: self.events.to_vec(),
             project: self.permissions.project.clone(),
-            settings: self.settings.iter().map(|s| s.key.clone()).collect(),
+            settings: self.settings.to_vec(),
+            panels: self.panels.to_vec(),
+            renders: self.renders.to_vec(),
         })
     }
 }
 
 /// What `plugin.js` starts with: `harlo`, on one line so the file's own
 /// lines keep their numbers but for one.
-const BEFORE: &str = r#"const __run = { tool: {}, command: {}, event: {} }; globalThis.harlo = { tool: (name, run) => { __run.tool[name] = run; }, command: (name, run) => { __run.command[name] = run; }, on: (name, run) => { __run.event[name] = run; }, settings: { get: (key) => tools.host.setting({ key }) }, project: Object.fromEntries(["read", "grep", "glob", "edit", "write", "shell"].map((tool) => [tool, (args) => tools.host.project({ tool, args: args || {} })])), fetch: async (url, init) => { const r = await tools.host.fetch({ ...(init || {}), url: String(url) }); return { ...r, text: () => r.body, json: () => JSON.parse(r.body) }; }, storage: { get: (key) => tools.host.get({ key }), set: (key, value) => tools.host.set({ key, value }), delete: (key) => tools.host.delete({ key }) }, plugin: input.context.plugin, session: input.context.session };"#;
+const BEFORE: &str = r#"const __run = { tool: {}, command: {}, event: {}, panel: {}, action: {}, render: {} }; globalThis.harlo = { tool: (name, run) => { __run.tool[name] = run; }, command: (name, run) => { __run.command[name] = run; }, on: (name, run) => { __run.event[name] = run; }, panel: (name, run) => { __run.panel[name] = run; }, action: (name, run) => { __run.action[name] = run; }, render: (name, run) => { __run.render[name] = run; }, settings: { get: (key) => tools.host.setting({ key }) }, project: Object.fromEntries(["read", "grep", "glob", "edit", "write", "shell"].map((tool) => [tool, (args) => tools.host.project({ tool, args: args || {} })])), fetch: async (url, init) => { const r = await tools.host.fetch({ ...(init || {}), url: String(url) }); return { ...r, text: () => r.body, json: () => JSON.parse(r.body) }; }, storage: { get: (key) => tools.host.get({ key }), set: (key, value) => tools.host.set({ key, value }), delete: (key) => tools.host.delete({ key }) }, plugin: input.context.plugin, session: input.context.session };"#;
 
 /// What follows `plugin.js`: the call itself.
 const AFTER: &str = r#"
@@ -497,6 +656,8 @@ const AFTER: &str = r#"
     const how = input.kind === "event" ? "on" : input.kind;
     throw new Error(`It registers no ${input.kind} named "${input.name}" with harlo.${how}().`);
   }
+  // (A panel is drawn with nothing but where it's drawn.)
+  if (input.kind === "panel") return await run(input.context);
   return await run(input.args, input.context);
 }"#;
 
@@ -505,6 +666,8 @@ const AFTER: &str = r#"
 pub(crate) struct Within<'a> {
     /// The session's ID and folder.
     pub session: Option<(&'a str, &'a str)>,
+    /// The folder it's made for, when there's no session: a panel's.
+    pub directory: Option<&'a str>,
     /// The session's own tools, for a tool an agent's script called.
     pub tools: Option<&'a dyn SessionTools>,
 }
@@ -521,13 +684,13 @@ impl Host<'_> {
     /// Reads what a person filled in, as `harlo.settings.get` does.
     fn setting(&self, args: &Value) -> Result<Value, String> {
         let key = args["key"].as_str().unwrap_or_default();
-        if !self.program.settings.iter().any(|k| k == key) {
+        let Some(spec) = self.program.settings.iter().find(|s| s.key == key) else {
             return Err(format!(
                 "Its plugin.json names no setting \"{key}\"; a person fills in only those it names."
             ));
-        }
-        let mut filled = filled(self.server, &self.program.plugin);
-        Ok(filled.remove(key).unwrap_or(Value::Null))
+        };
+        let values = values(self.server, &self.program.plugin, &self.program.settings);
+        Ok(values.get(key).map_or(Value::Null, |text| spec.typed(text)))
     }
 
     /// Calls one of the session's own tools, as `harlo.project` does.
@@ -685,6 +848,16 @@ impl Catalog for Host<'_> {
 }
 
 impl Program {
+    /// Whether it draws the calls of MCP tool `tool`, as `<server>.<tool>`.
+    pub(crate) fn renders(&self, tool: &str) -> bool {
+        self.renders.iter().any(|t| t == tool)
+    }
+
+    /// Why its views may not show what's at `url`; none when they may.
+    pub(crate) fn refuses(&self, url: &reqwest::Url) -> Option<String> {
+        refused(url, &self.network)
+    }
+
     /// Its tools, as scripts are told of them.
     pub(crate) fn listed(&self) -> Namespace {
         Namespace {
@@ -729,6 +902,9 @@ impl Program {
             Kind::Tool => self.tools.iter().any(|t| t.name == name),
             Kind::Command => self.commands.iter().any(|(n, _)| n == name),
             Kind::Event => self.events.iter().any(|e| e == name),
+            Kind::Panel => self.panels.iter().any(|p| p.name == name),
+            Kind::Action => tool_name(name),
+            Kind::Render => self.renders.iter().any(|t| t == name),
         };
         if !known {
             return Err(format!(
@@ -748,6 +924,7 @@ impl Program {
             "context": {
                 "plugin": { "name": self.plugin, "version": self.release },
                 "session": within.session.map(|(id, directory)| json!({ "id": id, "directory": directory })),
+                "directory": within.session.map(|(_, d)| d).or(within.directory),
             },
         });
         let host = Host {
@@ -814,35 +991,73 @@ fn filled(server: &Server, plugin: &str) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+/// What plugin `plugin`'s settings `specs` are, by key: what a person
+/// filled in, else the default. One with neither is left out.
+pub(super) fn values(
+    server: &Server,
+    plugin: &str,
+    specs: &[SettingSpec],
+) -> std::collections::BTreeMap<String, String> {
+    let filled = filled(server, plugin);
+    specs
+        .iter()
+        .filter_map(|spec| {
+            let value = filled
+                .get(&spec.key)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| spec.default_text())?;
+            Some((spec.key.clone(), value))
+        })
+        .collect()
+}
+
 /// The settings `specs` of plugin `plugin` as clients see them: a secret
 /// is said to be filled in, never shown.
 pub(super) fn settings_shown(server: &Server, plugin: &str, specs: &[SettingSpec]) -> Vec<Value> {
     let filled = filled(server, plugin);
     specs
         .iter()
-        .map(|spec| {
-            let value = filled.get(&spec.key).and_then(Value::as_str);
-            let mut shown = json!({
-                "key": spec.key,
-                "label": spec.label.as_deref().unwrap_or(&spec.key),
-                "secret": spec.secret,
-                "set": value.is_some(),
-            });
-            if let Some(value) = value.filter(|_| !spec.secret) {
-                shown["value"] = json!(value);
-            }
-            shown
-        })
+        .map(|spec| spec_shown(spec, filled.get(&spec.key).and_then(Value::as_str)))
         .collect()
 }
 
-/// Fills in `changes` for plugin `plugin`, of the settings `specs`: text
-/// by key, or null or nothing to clear one.
+/// Setting (or task input) `spec` as clients see it, with `value` what a
+/// person filled in: a secret is said to be filled in, never shown.
+pub(super) fn spec_shown(spec: &SettingSpec, value: Option<&str>) -> Value {
+    let mut shown = json!({
+        "key": spec.key,
+        "label": spec.label.as_deref().unwrap_or(&spec.key),
+        "secret": spec.secret,
+        "set": value.is_some(),
+        "type": spec.kind.as_str(),
+    });
+    if let Some(about) = &spec.description {
+        shown["description"] = json!(about);
+    }
+    if !spec.options.is_empty() {
+        shown["options"] = spec
+            .options
+            .iter()
+            .map(|o| json!({ "value": o.value, "label": o.label.as_deref().unwrap_or(&o.value) }))
+            .collect();
+    }
+    if let Some(default) = spec.default_text().filter(|_| !spec.secret) {
+        shown["default"] = json!(default);
+    }
+    if let Some(value) = value.filter(|_| !spec.secret) {
+        shown["value"] = json!(value);
+    }
+    shown
+}
+
+/// Fills in `changes` for plugin `plugin`, of the settings `specs`: an
+/// answer of each one's kind by key, or null or nothing to clear one.
 ///
 /// # Errors
 ///
-/// When a key isn't one the plugin names, a value isn't text or is too
-/// long, or the store fails.
+/// When a key isn't one the plugin names, a value isn't an answer of its
+/// kind or is too long, or the store fails.
 pub(super) fn fill(
     server: &Server,
     plugin: &str,
@@ -853,23 +1068,16 @@ pub(super) fn fill(
     let _one = lock(&server.plugins);
     let mut kept = filled(server, plugin);
     for (key, value) in changes {
-        if !specs.iter().any(|s| s.key == *key) {
+        let Some(spec) = specs.iter().find(|s| s.key == *key) else {
             return Err(format!("The plugin {plugin} has no setting {key}."));
-        }
-        match value {
-            Value::Null => {
+        };
+        match spec.text_of(value)? {
+            None => {
                 kept.remove(key);
             }
-            Value::String(text) if text.is_empty() => {
-                kept.remove(key);
-            }
-            Value::String(text) if text.chars().count() > SETTING_SIZE => {
-                return Err(format!("{key} is longer than {SETTING_SIZE} characters."));
-            }
-            Value::String(text) => {
+            Some(text) => {
                 kept.insert(key.clone(), json!(text));
             }
-            _ => return Err(format!("{key} must be text.")),
         }
     }
     server
@@ -962,6 +1170,8 @@ mod tests {
             events: &[],
             settings: &[],
             permissions: &permissions,
+            panels: &[],
+            renders: &[],
         };
         assert!(declared(None).fault(dir.path()).is_some(), "no plugin.js");
         std::fs::write(dir.path().join(MAIN), "").expect("written");
@@ -988,6 +1198,8 @@ mod tests {
                 events: &events,
                 settings: &[],
                 permissions: &permissions,
+                panels: &[],
+                renders: &[],
             }
             .fault(dir.path())
         };

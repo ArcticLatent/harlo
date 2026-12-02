@@ -573,3 +573,179 @@ async fn published_plugins_are_listed_when_asked_for() {
         "{why}"
     );
 }
+
+/// A plugin that needs a program of its own: typed settings, an MCP server
+/// for each setting of `mode`, the program it requires, and the tasks that
+/// install it and that wait.
+const STUDIO: &str = r#"{
+  "name": "studio",
+  "settings": [
+    { "key": "mode", "label": "Where", "type": "select", "default": "local",
+      "options": [{ "value": "local", "label": "This computer" }, { "value": "cloud" }] },
+    { "key": "key", "label": "API key", "secret": true },
+    { "key": "steps", "type": "number", "default": 20 },
+    { "key": "fast", "type": "toggle" }
+  ],
+  "mcp": {
+    "studio-local": { "type": "local", "command": ["${data}/bin/studio-mcp"],
+                      "environment": { "STUDIO_KEY": "${settings.key}" }, "when": { "mode": "local" } },
+    "studio-cloud": { "type": "remote", "url": "http://127.0.0.1:9/mcp",
+                      "headers": { "X-API-Key": "${settings.key}" }, "when": { "mode": "cloud" } }
+  },
+  "requires": [{ "name": "studio-mcp", "program": "${data}/bin/studio-mcp", "version": ["--version"],
+                 "min": "1.2", "task": "setup", "hint": "Press Set up." }],
+  "tasks": [
+    { "name": "setup", "label": "Set up",
+      "inputs": [{ "key": "gpu", "type": "select", "default": "cpu",
+                   "options": [{ "value": "nvidia" }, { "value": "cpu" }] }],
+      "steps": [["mkdir", "-p", "bin"],
+                ["sh", "-c", "printf '#!/bin/sh\\necho studio-mcp 1.4.2\\n' > bin/studio-mcp && chmod +x bin/studio-mcp && echo installed for ${input.gpu}"]] },
+    { "name": "wait", "steps": [["sleep", "30"]] }
+  ]
+}"#;
+
+/// Plugin `name` as the server lists it.
+async fn listed(sandbox: &Sandbox, name: &str) -> Value {
+    let (status, list) = call(sandbox, reqwest::Method::GET, "/harlo/plugins", None).await;
+    assert_eq!(status, 200, "{list}");
+    list["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["name"] == name)
+        .cloned()
+        .expect("listed")
+}
+
+/// Waits until plugin `name`, as listed, passes `wanted`; it then.
+async fn until_listed(sandbox: &Sandbox, name: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        last = listed(sandbox, name).await;
+        if wanted(&last) {
+            return last;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("{name} never stood as wanted: {last}");
+}
+
+/// The run of task `task` in plugin `plugin` as listed.
+fn run_of<'a>(plugin: &'a Value, task: &str) -> &'a Value {
+    plugin["runs"]
+        .as_array()
+        .and_then(|runs| runs.iter().find(|r| r["task"] == task))
+        .unwrap_or(&Value::Null)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_installs_what_it_needs_and_its_settings_pick_its_servers() {
+    let sandbox = Sandbox::start().await;
+    let (repo, _) = repository(&sandbox, "studio");
+    write(&repo.join("plugin.json"), STUDIO);
+    commit(&repo, "studio");
+    let plugin = add(&sandbox, &repo).await;
+    assert_eq!(plugin["state"], "waiting", "{plugin}");
+    let asks = plugin["asks"].to_string();
+    assert!(
+        asks.contains("Run its task “Set up” when you press it: mkdir -p bin ; sh -c"),
+        "{asks}"
+    );
+    assert!(
+        asks.contains("Run ${data}/bin/studio-mcp --version to see its version"),
+        "{asks}"
+    );
+    let (status, _) = call(
+        &sandbox,
+        reqwest::Method::POST,
+        "/harlo/plugins/studio/tasks/setup",
+        None,
+    )
+    .await;
+    assert_eq!(status, 400, "no task runs before the yes");
+
+    let allowed = act(&sandbox, "studio", "approve").await;
+    assert_eq!(allowed["state"], "active", "{allowed}");
+    let required = &allowed["requires"][0];
+    assert_eq!(
+        (&required["ok"], &required["task"], &required["why"]),
+        (
+            &json!(false),
+            &json!("setup"),
+            &json!("studio-mcp isn't installed.")
+        )
+    );
+    let settings = &allowed["settings"];
+    assert_eq!(settings[0]["type"], "select");
+    assert_eq!(settings[0]["default"], "local");
+    assert_eq!(settings[0]["options"][0]["label"], "This computer");
+    assert_eq!(settings[2]["default"], "20");
+    let mcp = names(&sandbox, "/api/mcp").await;
+    assert!(mcp.contains(&"studio-local".to_owned()), "{mcp:?}");
+    assert!(!mcp.contains(&"studio-cloud".to_owned()), "{mcp:?}");
+
+    // Each setting takes answers of its kind.
+    let fill = |body: Value| {
+        call(
+            &sandbox,
+            reqwest::Method::PUT,
+            "/harlo/plugins/studio/settings",
+            Some(body),
+        )
+    };
+    assert_eq!(fill(json!({ "mode": "moon" })).await.0, 400);
+    assert_eq!(fill(json!({ "steps": "many" })).await.0, 400);
+    let (status, filled) = fill(json!({ "fast": true, "steps": 12 })).await;
+    assert_eq!(status, 200, "{filled}");
+    assert_eq!(filled["data"]["settings"][3]["value"], "true");
+    assert_eq!(filled["data"]["settings"][2]["value"], "12");
+
+    // The install runs with its output shown, and the program is found.
+    let (status, started) = call(
+        &sandbox,
+        reqwest::Method::POST,
+        "/harlo/plugins/studio/tasks/setup",
+        Some(json!({ "inputs": { "gpu": "nvidia" } })),
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    let ran = until_listed(&sandbox, "studio", |p| {
+        run_of(p, "setup")["status"] != "running"
+    })
+    .await;
+    let run = run_of(&ran, "setup");
+    assert_eq!(run["status"], "done", "{run}");
+    let output = run["output"].to_string();
+    assert!(output.contains("$ mkdir -p bin"), "{output}");
+    assert!(output.contains("installed for nvidia"), "{output}");
+    let found = until_listed(&sandbox, "studio", |p| p["requires"][0]["ok"] == true).await;
+    assert_eq!(found["requires"][0]["version"], "1.4.2");
+
+    // A task can be stopped.
+    let (status, _) = call(
+        &sandbox,
+        reqwest::Method::POST,
+        "/harlo/plugins/studio/tasks/wait",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (status, _) = call(
+        &sandbox,
+        reqwest::Method::DELETE,
+        "/harlo/plugins/studio/tasks/wait",
+        None,
+    )
+    .await;
+    assert_eq!(status, 204);
+    until_listed(&sandbox, "studio", |p| {
+        run_of(p, "wait")["status"] == "stopped"
+    })
+    .await;
+
+    // Another mode, another server.
+    assert_eq!(fill(json!({ "mode": "cloud", "key": "k-1" })).await.0, 200);
+    let mcp = names(&sandbox, "/api/mcp").await;
+    assert!(mcp.contains(&"studio-cloud".to_owned()), "{mcp:?}");
+    assert!(!mcp.contains(&"studio-local".to_owned()), "{mcp:?}");
+}

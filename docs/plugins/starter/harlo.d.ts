@@ -11,7 +11,59 @@ interface HarloContext {
   plugin: { name: string; version: string | null };
   /** The session the call is for, with its folder. */
   session: { id: string; directory: string } | null;
+  /** The folder the call is for: the session's, or the one a panel is drawn for. */
+  directory: string | null;
 }
+
+/** How a part's words are coloured. */
+type HarloTone = "muted" | "good" | "bad" | "warning" | "accent";
+
+/** What pressing something does: an action of the plugin's, or one of Harlo's own. */
+interface HarloPress {
+  action?: string | "harlo.copy" | "harlo.open" | "harlo.insert";
+  args?: Json;
+}
+
+/** A picture: an address on a host the plugin may reach, a file in its folders or the view's folder, or `data:` text. */
+interface HarloPicture extends HarloPress {
+  src: string;
+  alt?: string;
+}
+
+/** A form's field. */
+interface HarloField {
+  key: string;
+  label?: string;
+  type?: "text" | "number" | "select" | "toggle" | "slider";
+  value?: string | number | boolean;
+  placeholder?: string;
+  options?: (string | { value: string | number; label?: string })[];
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+/** A part of a view a plugin draws. */
+type HarloPart =
+  | { type: "stack" | "row"; children: HarloPart[] }
+  | { type: "section"; title?: string; children: HarloPart[] }
+  | { type: "heading" | "markdown" | "empty"; text: string }
+  | { type: "text"; text: string; tone?: HarloTone; mono?: boolean }
+  | { type: "badge"; text: string; tone?: HarloTone }
+  | { type: "progress"; value?: number; label?: string }
+  | ({ type: "image" } & HarloPicture)
+  | { type: "gallery"; images: HarloPicture[] }
+  | { type: "video"; src: string; caption?: string; autoplay?: boolean; loop?: boolean; muted?: boolean }
+  | { type: "keyvalue"; items: { key: string; value: string | number | boolean; tone?: HarloTone }[] }
+  | { type: "table"; columns: string[]; rows: (string | number | boolean)[][] }
+  | { type: "list"; items: ({ text: string; detail?: string; badge?: string; tone?: HarloTone } & HarloPress)[] }
+  | ({ type: "button"; label: string; tone?: HarloTone } & HarloPress)
+  | { type: "form"; action: string; submit?: string; fields: HarloField[] }
+  | { type: "divider" }
+  | { type: "log"; lines: string[] };
+
+/** A view: a part, or parts one under another. */
+type HarloView = HarloPart | HarloPart[];
 
 /** What a turn ended as, given to `harlo.on("turn.ended", …)`. */
 interface HarloTurnEnded {
@@ -45,6 +97,15 @@ interface Harlo {
   command(name: string, run: (text: string, context: HarloContext) => string | Promise<string>): void;
   /** Registers code for something plugin.json names under `events`. */
   on(event: "turn.ended", run: (event: HarloTurnEnded, context: HarloContext) => void | Promise<void>): void;
+  /** Registers the code that draws a panel plugin.json names under `panels`. */
+  panel(name: string, draw: (context: HarloContext) => HarloView | Promise<HarloView>): void;
+  /** Registers what pressing something in its views does; it may return a view to show. */
+  action(name: string, run: (args: any, context: HarloContext) => HarloView | void | Promise<HarloView | void>): void;
+  /** Registers the code that draws calls of its own MCP server's tool, named under `renders` as `server.tool`. */
+  render(
+    tool: string,
+    draw: (call: { tool: string; args: any; result: any }, context: HarloContext) => HarloView | Promise<HarloView>,
+  ): void;
 
   /** Asks a host that `permissions.network` names. `https` only, or `http` to this computer. */
   fetch(
@@ -56,8 +117,11 @@ interface Harlo {
     },
   ): Promise<HarloResponse>;
 
-  /** What a person filled in for the settings plugin.json names. */
-  settings: { get(key: string): Promise<string | null> };
+  /**
+   * What a person filled in for the settings plugin.json names, or the
+   * setting's default: a toggle as a boolean, a number as a number.
+   */
+  settings: { get(key: string): Promise<string | number | boolean | null> };
 
   /** 256 KiB of the plugin's own, kept on the server between calls. */
   storage: {

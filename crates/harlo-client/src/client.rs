@@ -42,6 +42,37 @@ const CATALOG_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
 /// The pause between reads while the server loads a folder's models.
 const CATALOG_POLL: std::time::Duration = std::time::Duration::from_millis(150);
 
+/// Something the server streams, such as a video: its address, and the
+/// `Authorization` header to fetch it with.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Streamed {
+    /// Its address.
+    pub url: String,
+    /// The `Authorization` header's value, when the server has a password.
+    pub authorization: Option<String>,
+}
+
+impl std::fmt::Debug for Streamed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Streamed")
+            .field("url", &self.url)
+            .field("signed_in", &self.authorization.is_some())
+            .finish()
+    }
+}
+
+/// A piece of something the server streams: some of its bytes, how many
+/// it has in all, and what kind of file it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    /// The bytes read.
+    pub bytes: Vec<u8>,
+    /// How many bytes it has in all, when the server says.
+    pub total: Option<u64>,
+    /// Its media type, when the server says.
+    pub mime: Option<String>,
+}
+
 /// A client for one server.
 ///
 /// Cheap to clone: clones share one connection pool. It never starts, stops or
@@ -73,6 +104,80 @@ impl Client {
             .http
             .request(method, format!("{}{path}", self.endpoint.url()));
         self.authorized(builder)
+    }
+
+    /// The server's address with `parts` as its path.
+    pub(crate) fn address(&self, parts: &[&str]) -> Result<reqwest::Url, Error> {
+        let mut url = reqwest::Url::parse(self.endpoint.url())
+            .map_err(|e| Error::other(format!("server address: {e}")))?;
+        url.path_segments_mut()
+            .map_err(|()| Error::other("the server address can't take a path"))?
+            .pop_if_empty()
+            .extend(parts);
+        Ok(url)
+    }
+
+    /// `url` on the server, with what to sign in to it with.
+    pub(crate) fn streamed(&self, url: reqwest::Url) -> crate::Streamed {
+        crate::Streamed {
+            url: url.into(),
+            authorization: self.basic_auth(),
+        }
+    }
+
+    /// Reads at most `most` bytes of `streamed` from byte `from` on, for
+    /// one that can't fetch it itself, such as a phone.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `streamed` isn't on this server (its sign-in never leaves
+    /// for another), when `most` is 0, or when the server can't be reached
+    /// or refuses.
+    pub async fn piece(&self, streamed: &Streamed, from: u64, most: u64) -> Result<Piece, Error> {
+        let url = reqwest::Url::parse(&streamed.url)
+            .map_err(|e| Error::other(format!("address: {e}")))?;
+        if url.origin() != self.address(&[])?.origin() {
+            return Err(Error::other("That isn't on this server."));
+        }
+        let last = from
+            .checked_add(
+                most.checked_sub(1)
+                    .ok_or_else(|| Error::other("No bytes asked for."))?,
+            )
+            .ok_or_else(|| Error::other("That's past any file's end."))?;
+        let request = self
+            .authorized(self.http.get(url))
+            .header(reqwest::header::RANGE, format!("bytes={from}-{last}"));
+        let response = Self::send(request).await?;
+        let header = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let mime = header(reqwest::header::CONTENT_TYPE);
+        // "bytes 0-99/1234": the whole is after the slash.
+        let ranged = header(reqwest::header::CONTENT_RANGE);
+        let partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let length = response.content_length();
+        let mut bytes = response.bytes().await?.to_vec();
+        let total = if partial {
+            ranged.and_then(|r| r.rsplit_once('/').and_then(|(_, t)| t.parse().ok()))
+        } else {
+            // A server that sent it all: the piece asked for is cut from it.
+            let all = length.or_else(|| u64::try_from(bytes.len()).ok());
+            let start = usize::try_from(from).unwrap_or(usize::MAX).min(bytes.len());
+            let end = usize::try_from(last.saturating_add(1))
+                .unwrap_or(usize::MAX)
+                .min(bytes.len());
+            bytes = bytes
+                .get(start..end)
+                .map(<[u8]>::to_vec)
+                .unwrap_or_default();
+            all
+        };
+        Ok(Piece { bytes, total, mime })
     }
 
     /// The `Authorization` header's value, when the server has a password.

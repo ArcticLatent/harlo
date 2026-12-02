@@ -5,7 +5,9 @@
 #   (and -p rpm, -p archlinux)
 #
 # Installs to /opt/harlo, with /usr/bin/harlo, the menu entry and icons.
-# Depends only on what every desktop has, and git.
+# Depends only on what every desktop has, and git. GStreamer, which plays
+# videos in the window, is a desktop's too; the decoders for a GPU and for
+# more formats are recommended.
 name: harlo
 arch: amd64
 platform: linux
@@ -79,9 +81,16 @@ overrides:
       - libwayland-egl1
       - libegl1
       - libgl1
+      - libgstreamer1.0-0
+      - libgstreamer-plugins-base1.0-0
+      - gstreamer1.0-plugins-base
+      - gstreamer1.0-plugins-good
       - git
     recommends:
       - openssh-client
+      - gstreamer1.0-gl
+      - gstreamer1.0-libav
+      - gstreamer1.0-plugins-bad
   # (By library, not package name: Fedora's and openSUSE's names differ.)
   rpm:
     depends:
@@ -103,9 +112,16 @@ overrides:
       - libwayland-egl.so.1()(64bit)
       - libEGL.so.1()(64bit)
       - libGL.so.1()(64bit)
+      - libgstreamer-1.0.so.0()(64bit)
+      - libgstapp-1.0.so.0()(64bit)
+      - libgstvideo-1.0.so.0()(64bit)
       - git
     recommends:
       - /usr/bin/ssh
+      # playbin and the GL elements, by file: Fedora's and openSUSE's
+      # package names differ.
+      - /usr/lib64/gstreamer-1.0/libgstplayback.so
+      - /usr/lib64/gstreamer-1.0/libgstopengl.so
   archlinux:
     depends:
       - glibc
@@ -121,6 +137,10 @@ overrides:
       - libxi
       - wayland
       - libglvnd
+      - gstreamer
+      - gst-plugins-base-libs
+      - gst-plugins-base
+      - gst-plugins-good
       - git
 
 rpm:

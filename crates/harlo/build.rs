@@ -94,6 +94,11 @@ const ICONS: &[(&str, Icon)] = &[
     ("question", Icon::MessageCircleQuestionMark),
     ("archive", Icon::Archive),
     ("mic", Icon::Mic),
+    ("play", Icon::Play),
+    ("pause", Icon::Pause),
+    ("volume", Icon::Volume2),
+    ("volume-off", Icon::VolumeX),
+    ("replay", Icon::RotateCcw),
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

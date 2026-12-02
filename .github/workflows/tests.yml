@@ -33,9 +33,12 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          # whisper.cpp (cmake, clang), and the window's fonts, sound and keyboard.
+          # whisper.cpp (cmake, clang), and the window's fonts, sound and keyboard;
+          # GStreamer, and what the video tests make and play clips with.
           sudo apt-get install -y --no-install-recommends build-essential cmake clang libclang-dev pkg-config \
-            libasound2-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev
+            libasound2-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good gstreamer1.0-gl
       # Pinned so a new clippy's lints arrive with a deliberate update, not
       # with an unrelated push.
       - uses: dtolnay/rust-toolchain@master

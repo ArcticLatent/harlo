@@ -109,6 +109,9 @@ public struct Row: Equatable, Sendable, Identifiable {
     /// A subagent's card: the session it works in ("" none, or an older
     /// harlo that doesn't say).
     public var child = ""
+    /// Tool rows: the views plugins drew for what a script called (none
+    /// from a Harlo that doesn't send them).
+    public var views: [CallView] = []
 
     public var id: String { key }
 
@@ -138,6 +141,7 @@ public struct Row: Equatable, Sendable, Identifiable {
         callId = v["callId"].text
         error = v["error"].text
         child = v["child"].text
+        views = CallView.all(v["views"])
     }
 
     public init(key: String, kind: String, html: String = "", text: String = "", title: String = "", subtitle: String = "",

@@ -433,8 +433,10 @@ fn shown(ran: &Ran, timeout_ms: u64) -> Output {
     }
 }
 
-/// Ends a process group: asks first, then kills.
-async fn end_group(group: Option<i32>) {
+/// Ends process group `group` (the pid of a process started with
+/// `process_group(0)`): asks it to stop, then kills what's left after a
+/// moment. Nothing for none.
+pub async fn end_group(group: Option<i32>) {
     let Some(pid) = group else { return };
     // SAFETY: `kill` takes plain integers; a negative pid names the process
     // group the command was started in, which only holds its processes.

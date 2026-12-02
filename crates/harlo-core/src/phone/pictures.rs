@@ -25,7 +25,7 @@ const NAME_DIGITS: usize = 16;
 
 /// The longest side of a picture in a row, in pixels: a 72-point tile on
 /// a phone's densest screen is 216 pixels.
-const THUMB_SIDE: u32 = 320;
+pub(super) const THUMB_SIDE: u32 = 320;
 
 /// The longest sides tried for a picture opened on the phone, largest
 /// first: the first whose encoding fits [`MOST_BYTES`] is sent.
@@ -58,16 +58,16 @@ pub(super) fn key(name: &str) -> Option<u64> {
         .flatten()
 }
 
-/// Returns `picture` as the phone's reply: small for a row when `thumb`,
-/// otherwise fitted to a phone's screen.
+/// Returns the picture in `data` as the phone's reply: small for a row
+/// when `thumb`, otherwise fitted to a phone's screen.
 ///
 /// # Errors
 ///
 /// Fails when the picture can't be read, or can't be made small enough
 /// to send.
-pub(super) fn fitted(picture: &Picture, thumb: bool) -> Result<Value, String> {
+pub(super) fn fitted(data: &[u8], thumb: bool) -> Result<Value, String> {
     let unreadable = |_| "Harlo couldn't read that picture.".to_owned();
-    let decoded = image::load_from_memory(&picture.data).map_err(unreadable)?;
+    let decoded = image::load_from_memory(data).map_err(unreadable)?;
     let sides: &[u32] = if thumb { &[THUMB_SIDE] } else { &SCREEN_SIDES };
     for &side in sides {
         // Never drawn larger than it is.
@@ -135,19 +135,19 @@ mod tests {
             Rgb([shade, 120, 200])
         });
         let wide = picture(&DynamicImage::ImageRgb8(wide));
-        let thumb = fitted(&wide, true).expect("a thumbnail");
+        let thumb = fitted(&wide.data, true).expect("a thumbnail");
         assert_eq!(
             (thumb["width"].as_u64(), thumb["height"].as_u64()),
             (Some(320), Some(160))
         );
         assert_eq!(thumb["type"], "image/jpeg");
-        let screen = fitted(&wide, false).expect("a picture");
+        let screen = fitted(&wide.data, false).expect("a picture");
         assert_eq!(screen["width"], 1600);
         let sent = screen["data"].as_str().unwrap_or_default().len();
         assert!(sent < 900 * 1024, "under what a phone takes: {sent}");
 
         let small = picture(&DynamicImage::ImageRgb8(RgbImage::new(40, 30)));
-        let same = fitted(&small, false).expect("a picture");
+        let same = fitted(&small.data, false).expect("a picture");
         assert_eq!(
             (same["width"].as_u64(), same["height"].as_u64()),
             (Some(40), Some(30))
@@ -157,7 +157,8 @@ mod tests {
     #[test]
     fn transparency_is_kept_and_what_isnt_a_picture_is_refused() {
         let clear = RgbaImage::from_pixel(20, 20, Rgba([10, 20, 30, 0]));
-        let sent = fitted(&picture(&DynamicImage::ImageRgba8(clear)), true).expect("a picture");
+        let sent =
+            fitted(&picture(&DynamicImage::ImageRgba8(clear)).data, true).expect("a picture");
         assert_eq!(sent["type"], "image/png");
 
         let broken = Picture {
@@ -167,7 +168,7 @@ mod tests {
             key: 1,
         };
         assert_eq!(
-            fitted(&broken, true).expect_err("refused"),
+            fitted(&broken.data, true).expect_err("refused"),
             "Harlo couldn't read that picture."
         );
     }

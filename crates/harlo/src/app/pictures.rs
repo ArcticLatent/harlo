@@ -166,7 +166,9 @@ impl App {
         }
         let thumbs = &mut self.pictures.thumbs;
         if thumbs.len() > KEPT_THUMBS {
-            thumbs.retain(|key, _| shown.iter().any(|p| p.key == *key));
+            // Plugins' views keep theirs while they show them.
+            let views = &self.views;
+            thumbs.retain(|key, _| shown.iter().any(|p| p.key == *key) || views.shows(*key));
         }
         let mut seen = std::collections::HashSet::new();
         shown.retain(|picture| !thumbs.contains_key(&picture.key) && seen.insert(picture.key));
@@ -281,7 +283,7 @@ impl App {
 
 /// Decodes `data`, fitted within `side` pixels when given, off the window's
 /// thread; `None` when it isn't a picture this build reads.
-async fn decode(data: Arc<[u8]>, side: Option<u32>) -> Option<Arc<Pixels>> {
+pub(super) async fn decode(data: Arc<[u8]>, side: Option<u32>) -> Option<Arc<Pixels>> {
     tokio::task::spawn_blocking(move || {
         let picture = image::load_from_memory(&data).ok()?;
         let picture = match side {

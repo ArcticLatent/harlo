@@ -179,6 +179,26 @@ pub enum Compaction {
 }
 
 impl Script {
+    /// What the call it is running says of how it's going, such as
+    /// `comfyui.job · node 3: 8/20`; `None` when nothing is running or
+    /// the tool says nothing.
+    #[must_use]
+    pub fn progress(&self) -> Option<String> {
+        self.running_said()
+            .map(|(tool, said)| format!("{tool} · {said}"))
+    }
+
+    /// The running call's tool and what it last said of how it's going,
+    /// such as `("comfyui.job", "node 3: 8/20")`; `None` when nothing is
+    /// running or the tool says nothing.
+    #[must_use]
+    pub fn running_said(&self) -> Option<(&str, &str)> {
+        let call = self.calls.last()?;
+        let said = call.progress.as_deref()?;
+        matches!(call.status, ToolStatus::Running | ToolStatus::Streaming)
+            .then_some((call.tool.as_str(), said))
+    }
+
     /// What the script's row says about it, given `detail`, the row's own words.
     ///
     /// A script that says what it's for in a comment keeps those words.

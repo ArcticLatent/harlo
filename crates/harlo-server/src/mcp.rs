@@ -14,6 +14,11 @@
 //! which reads one by its uri or lists them; a resource mentioned in a
 //! prompt is read the same way and sent with it.
 //!
+//! A call reports the server's progress notices as it runs, and has its
+//! full time again after each one. A server that asks a person something
+//! while a call runs (an elicitation) asks in the session that made the
+//! call, as a form; nobody answering declines.
+//!
 //! A connection that failed is tried again when a turn starts in a folder
 //! that names the server, half a minute after it failed and twice as long
 //! after each further failure, up to ten minutes. Nothing is tried while
@@ -24,14 +29,22 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use harlo_engine::codemode::{Direct, Namespace, ToolInfo};
-use rmcp::model::{CallToolRequestParams, ReadResourceRequestParams};
+use rmcp::handler::client::progress::ProgressDispatcher;
+use rmcp::model::{
+    CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientConfig,
+    ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationCapability,
+    ErrorData, FormElicitationCapability, ProgressNotificationParam, ReadResourceRequestParams,
+    RequestId, ServerResult, UrlElicitationCapability,
+};
 use rmcp::service::{
-    NotificationContext, Peer, RoleClient, RunningService, RxJsonRpcMessage, TxJsonRpcMessage,
+    NotificationContext, Peer, PeerRequestOptions, RoleClient, RunningService, RxJsonRpcMessage,
+    ServiceError, TxJsonRpcMessage,
 };
 use rmcp::transport::auth::{AuthClient, AuthorizationManager};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -41,6 +54,8 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::server::{Refusal, Server, lock};
+
+mod prompts;
 
 /// How long a server has to start, unless its entry says.
 const STARTUP: Duration = Duration::from_secs(30);
@@ -83,6 +98,12 @@ const PICTURES: usize = 4;
 /// (about 3.7 MB of picture): what providers take in one image.
 const PICTURE_BYTES: usize = 5 * 1024 * 1024;
 
+/// The longest side a picture goes to the model with as it is.
+const PICTURE_SIDE: u32 = 2048;
+
+/// The longest side of a picture shrunk for the model.
+const SHRUNK_SIDE: u32 = 1568;
+
 /// The `_meta` key a client-hosted server reads the calling session from.
 const SESSION_KEY: &str = "harlo/sessionID";
 
@@ -102,6 +123,8 @@ struct State {
     tools: Vec<Value>,
     resources: Vec<Value>,
     templates: Vec<Value>,
+    /// The prompts it offers, as commands.
+    prompts: Vec<Value>,
     peer: Option<Peer<RoleClient>>,
     /// When it failed, while it stands failed.
     failed_at: Option<Instant>,
@@ -122,6 +145,12 @@ pub(crate) struct Link {
     /// When it was started.
     started: Instant,
     state: Mutex<State>,
+    /// Hands the server's progress notices to the calls they're for.
+    progress: ProgressDispatcher,
+    /// The calls in flight, by number, with the session that made each.
+    callers: Mutex<Vec<(u64, String)>>,
+    /// Numbers calls, for their progress tokens.
+    numbered: AtomicU64,
     /// Ends the connection.
     cancel: CancellationToken,
 }
@@ -153,8 +182,19 @@ impl Link {
                 status: Some(Status::Pending),
                 ..State::default()
             }),
+            progress: ProgressDispatcher::new(),
+            callers: Mutex::new(Vec::new()),
+            numbered: AtomicU64::new(0),
             cancel: CancellationToken::new(),
         }
+    }
+
+    /// The session of the call that started last among those in flight:
+    /// the one a server's question during a call is for.
+    fn caller(&self) -> Option<String> {
+        lock(&self.callers)
+            .last()
+            .map(|(_, session)| session.clone())
     }
 
     fn status(&self) -> Status {
@@ -222,19 +262,33 @@ impl Link {
             .await
             .map(|l| values(&l))
             .unwrap_or_default();
+        let offers_prompts = peer
+            .peer_info()
+            .is_some_and(|info| info.capabilities.prompts.is_some());
+        let prompts = if offers_prompts {
+            peer.list_all_prompts()
+                .await
+                .map(|l| values(&l))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut state = lock(&self.state);
         state.tools = tools;
         state.resources = resources;
         state.templates = templates;
+        state.prompts = prompts;
     }
 
     /// Calls tool `tool` with `args`, for session `session`; returns the
-    /// server's result as it sent it.
+    /// server's result as it sent it. Each progress notice it sends on the
+    /// way goes to `report`, as words.
     async fn result(
         &self,
         tool: &str,
         args: Value,
         session: Option<&str>,
+        report: Option<&Report<'_>>,
     ) -> Result<Value, String> {
         let peer = lock(&self.state)
             .peer
@@ -251,11 +305,52 @@ impl Link {
         }
         let params: CallToolRequestParams = serde_json::from_value(params)
             .map_err(|e| format!("The arguments don't fit {tool}: {e}"))?;
-        let result = tokio::time::timeout(self.execution, peer.call_tool(params))
+        let number = self.numbered.fetch_add(1, Ordering::Relaxed);
+        let _caller = session.map(|session| Caller::new(self, number, session));
+        // A call that says how it's going has its full time again after
+        // each notice: a long render or download isn't cut off while it
+        // still makes progress.
+        let mut options = PeerRequestOptions::with_timeout(self.execution);
+        options.reset_timeout_on_progress = true;
+        let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
+        let handle = peer
+            .send_request_with_option(request, options)
             .await
-            .map_err(|_late| format!("{}.{tool} took too long.", self.name))?
             .map_err(|e| format!("{}.{tool} failed: {e}", self.name))?;
-        Ok(serde_json::to_value(result).unwrap_or_default())
+        // The client picks the call's progress token as it sends it; a
+        // server answers the request only once it has read it, by which
+        // time this listens.
+        let mut notices = self.progress.subscribe(handle.progress_token.clone()).await;
+        let mut abandoned = Abandoned {
+            peer: Some(peer.clone()),
+            id: handle.id.clone(),
+        };
+        let response = handle.await_response();
+        tokio::pin!(response);
+        let response = loop {
+            tokio::select! {
+                done = &mut response => break done,
+                Some(notice) = notices.next() => {
+                    if let Some(report) = report {
+                        report(progress_said(&notice));
+                    }
+                }
+            }
+        };
+        abandoned.peer = None;
+        match response {
+            Ok(ServerResult::CallToolResult(result)) => {
+                Ok(serde_json::to_value(result).unwrap_or_default())
+            }
+            Ok(_) => Err(format!(
+                "{}.{tool} answered with something else.",
+                self.name
+            )),
+            Err(ServiceError::Timeout { .. }) => {
+                Err(format!("{}.{tool} took too long.", self.name))
+            }
+            Err(e) => Err(format!("{}.{tool} failed: {e}", self.name)),
+        }
     }
 
     /// Reads the resource `args` names by `uri`, or lists what the server
@@ -300,6 +395,222 @@ impl Link {
 
 /// How long a server whose last `attempt` tries in a row failed is left
 /// before the next.
+/// Where a call's progress goes, as words such as `node 3: 8/20`.
+pub(crate) type Report<'a> = dyn Fn(String) + Send + Sync + 'a;
+
+/// A call in flight on a link, for the session that made it; forgotten
+/// when dropped.
+struct Caller<'a> {
+    link: &'a Link,
+    number: u64,
+}
+
+impl<'a> Caller<'a> {
+    /// Notes call `number` of `session` on `link`.
+    fn new(link: &'a Link, number: u64, session: &str) -> Self {
+        lock(&link.callers).push((number, session.to_owned()));
+        Self { link, number }
+    }
+}
+
+impl Drop for Caller<'_> {
+    fn drop(&mut self) {
+        lock(&self.link.callers).retain(|(number, _)| *number != self.number);
+    }
+}
+
+/// A call whose caller stopped waiting: the server is told to stop it.
+struct Abandoned {
+    /// The server's peer; `None` once the call has ended.
+    peer: Option<Peer<RoleClient>>,
+    id: RequestId,
+}
+
+impl Drop for Abandoned {
+    fn drop(&mut self) {
+        let Some(peer) = self.peer.take() else {
+            return;
+        };
+        let cancelled = CancelledNotificationParam::new(
+            Some(self.id.clone()),
+            Some("The call was stopped.".to_owned()),
+        );
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = peer.notify_cancelled(cancelled).await;
+            });
+        }
+    }
+}
+
+/// A progress notice in words: its message, or how far of how much when
+/// it has none.
+fn progress_said(notice: &ProgressNotificationParam) -> String {
+    let number = |n: f64| {
+        if n.fract() == 0.0 && n.abs() < 1e15 {
+            format!("{n:.0}")
+        } else {
+            format!("{n:.1}")
+        }
+    };
+    match notice.message.as_deref().map(str::trim) {
+        Some(message) if !message.is_empty() => message.to_owned(),
+        _ => match notice.total {
+            Some(total) => format!("{}/{}", number(notice.progress), number(total)),
+            None => number(notice.progress),
+        },
+    }
+}
+
+/// The form that asks a person what server `server`'s elicitation
+/// `request` (as JSON) asks, with ID `id`, in session `session`: a field
+/// per property of its schema, or a link to open for a URL request.
+fn elicitation_form(server: &str, id: &str, session: &str, request: &Value) -> Value {
+    let message = request["message"].as_str().unwrap_or_default().trim();
+    let title = if message.is_empty() {
+        format!("{server} asks")
+    } else {
+        format!("{server}: {message}")
+    };
+    let fields: Vec<Value> = if let Some(url) = request["url"].as_str() {
+        vec![json!({ "key": "url", "type": "external", "url": url, "title": "Open" })]
+    } else {
+        let schema = &request["requestedSchema"];
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        schema["properties"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, property)| {
+                elicitation_field(key, property, required.contains(&key.as_str()))
+            })
+            .collect()
+    };
+    json!({
+        "id": id,
+        "sessionID": session,
+        "title": title,
+        "metadata": { "kind": "elicitation", "server": server },
+        "fields": fields,
+    })
+}
+
+/// A form field for property `key` of an elicitation's schema.
+fn elicitation_field(key: &str, property: &Value, required: bool) -> Value {
+    // Choices: `enum` (with `enumNames`), or `oneOf`/`anyOf` of
+    // `{const, title}`; a multiple choice keeps them under `items`.
+    let choices = |schema: &Value| -> Vec<Value> {
+        if let Some(values) = schema["enum"].as_array() {
+            let names = schema["enumNames"].as_array();
+            return values
+                .iter()
+                .enumerate()
+                .filter_map(|(at, value)| {
+                    let value = value.as_str()?;
+                    let label = names
+                        .and_then(|n| n.get(at))
+                        .and_then(Value::as_str)
+                        .unwrap_or(value);
+                    Some(json!({ "value": value, "label": label }))
+                })
+                .collect();
+        }
+        schema["oneOf"]
+            .as_array()
+            .or_else(|| schema["anyOf"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|option| {
+                let value = option["const"].as_str()?;
+                let label = option["title"].as_str().unwrap_or(value);
+                Some(json!({ "value": value, "label": label }))
+            })
+            .collect()
+    };
+    let kind = property["type"].as_str().unwrap_or("string");
+    let mut field = json!({ "key": key, "required": required });
+    match kind {
+        "number" | "integer" | "boolean" => {
+            field["type"] = json!(kind);
+            for limit in ["minimum", "maximum", "default"] {
+                if !property[limit].is_null() {
+                    field[limit] = property[limit].clone();
+                }
+            }
+        }
+        "array" => {
+            field["type"] = json!("multiselect");
+            field["options"] = json!(choices(&property["items"]));
+            for limit in ["minItems", "maxItems", "default"] {
+                if !property[limit].is_null() {
+                    field[limit] = property[limit].clone();
+                }
+            }
+        }
+        _ => {
+            field["type"] = json!("string");
+            field["options"] = json!(choices(property));
+            if let Some(default) = property["default"].as_str() {
+                field["default"] = json!(default);
+            }
+        }
+    }
+    // A property without a title is asked by its name.
+    field["title"] = json!(property["title"].as_str().unwrap_or(key));
+    if let Some(description) = property["description"].as_str() {
+        field["description"] = json!(description);
+    }
+    field
+}
+
+/// What a person answered elicitation `request` (as JSON), in the types
+/// its schema asks for: numbers as numbers, yes or no as booleans, a
+/// multiple choice as a list. `answers` has a list per property, in the
+/// schema's order; an empty one wasn't answered and is left out.
+fn elicited_content(request: &Value, answers: &[Vec<String>]) -> Value {
+    let mut content = Map::new();
+    let properties = request["requestedSchema"]["properties"].as_object();
+    for ((key, property), given) in properties.into_iter().flatten().zip(answers) {
+        let Some(first) = given.first() else {
+            continue;
+        };
+        let value = match property["type"].as_str().unwrap_or("string") {
+            // A form may send a whole number as `4.0`.
+            "integer" => {
+                let said = first.trim();
+                said.parse::<i64>()
+                    .ok()
+                    .or_else(|| {
+                        let (whole, fraction) = said.split_once('.')?;
+                        fraction
+                            .bytes()
+                            .all(|b| b == b'0')
+                            .then(|| whole.parse::<i64>().ok())
+                            .flatten()
+                    })
+                    .map(Value::from)
+            }
+            "number" => first.trim().parse::<f64>().ok().map(Value::from),
+            "boolean" => match first.trim() {
+                "true" | "yes" | "Yes" => Some(Value::Bool(true)),
+                "false" | "no" | "No" => Some(Value::Bool(false)),
+                _ => None,
+            },
+            "array" => Some(json!(given)),
+            _ => Some(Value::String(first.clone())),
+        };
+        if let Some(value) = value {
+            content.insert(key.clone(), value);
+        }
+    }
+    Value::Object(content)
+}
+
 fn retry_after(attempt: u32) -> Duration {
     let first = std::env::var(RETRY_VAR)
         .ok()
@@ -359,10 +670,26 @@ fn answer(result: &Value) -> Result<Value, String> {
         .flatten()
         .map(|block| match block["type"].as_str() {
             Some("text") => block["text"].as_str().unwrap_or_default().to_owned(),
-            Some("resource") => block["resource"]["text"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
+            Some("resource") => match block["resource"]["text"].as_str() {
+                Some(text) => text.to_owned(),
+                // A file sent whole: what it is, for the model to ask for.
+                None => format!(
+                    "(file {} {})",
+                    block["resource"]["uri"].as_str().unwrap_or_default(),
+                    block["resource"]["mimeType"].as_str().unwrap_or_default()
+                )
+                .replace(" )", ")"),
+            },
+            // A link to a resource the server offers, which the model
+            // can read through the server's resource tool.
+            Some("resource_link") => {
+                let uri = block["uri"].as_str().unwrap_or_default();
+                let name = block["name"].as_str().unwrap_or(uri);
+                match block["description"].as_str() {
+                    Some(about) if !about.is_empty() => format!("{name} <{uri}>: {about}"),
+                    _ => format!("{name} <{uri}>"),
+                }
+            }
             Some(other) => format!(
                 "({other} {})",
                 block["mimeType"].as_str().unwrap_or_default()
@@ -380,29 +707,76 @@ fn answer(result: &Value) -> Result<Value, String> {
     Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
 }
 
-/// The pictures in a tool result, for the model to look at: the first few,
-/// those of a size a provider takes.
+/// The pictures in a tool result, for the model to look at: the first
+/// few, pictures sent whole as resources too. One too large for a
+/// provider is sent shrunk; one that can't be read then is left out.
 fn pictures(result: &Value) -> Vec<harlo_engine::attachment::File> {
     result["content"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|block| block["type"] == "image")
-        .filter_map(|block| {
-            let data = block["data"].as_str()?;
-            let mime = block["mimeType"].as_str()?;
-            (mime.starts_with("image/") && data.len() <= PICTURE_BYTES).then(|| {
-                harlo_engine::attachment::File {
-                    data: data.to_owned(),
-                    mime: mime.to_owned(),
-                    source: json!({ "type": "inline" }),
-                    name: None,
-                    mention: None,
-                }
-            })
+        .filter_map(|block| match block["type"].as_str() {
+            Some("image") => Some((block["data"].as_str()?, block["mimeType"].as_str()?)),
+            Some("resource") => Some((
+                block["resource"]["blob"].as_str()?,
+                block["resource"]["mimeType"].as_str()?,
+            )),
+            _ => None,
         })
+        .filter(|(_, mime)| mime.starts_with("image/"))
+        .filter_map(|(data, mime)| fitted(data, mime))
         .take(PICTURES)
+        .map(|(data, mime)| harlo_engine::attachment::File {
+            data,
+            mime,
+            source: json!({ "type": "inline" }),
+            name: None,
+            mention: None,
+        })
         .collect()
+}
+
+/// Picture `data` (base64) of type `mime` as a provider takes it: as it
+/// is when it is small enough, else shrunk to [`SHRUNK_SIDE`] as JPEG (PNG
+/// when it has see-through parts). `None` when it is too large and can't
+/// be read. A small one that can't be read goes as it is: the provider
+/// says what it makes of it.
+fn fitted(data: &str, mime: &str) -> Option<(String, String)> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    let small = data.len() <= PICTURE_BYTES;
+    let as_it_is = || Some((data.to_owned(), mime.to_owned()));
+    let Ok(bytes) = STANDARD.decode(data.trim()) else {
+        return if small { as_it_is() } else { None };
+    };
+    let side = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .map(|(width, height)| width.max(height));
+    match side {
+        Some(side) if small && side <= PICTURE_SIDE => return as_it_is(),
+        None if small => return as_it_is(),
+        _ => {}
+    }
+    let picture = image::load_from_memory(&bytes).ok()?;
+    let shrunk = picture.resize(
+        SHRUNK_SIDE,
+        SHRUNK_SIDE,
+        image::imageops::FilterType::Triangle,
+    );
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mime = if shrunk.color().has_alpha() {
+        shrunk.write_to(&mut out, image::ImageFormat::Png).ok()?;
+        "image/png"
+    } else {
+        image::DynamicImage::ImageRgb8(shrunk.to_rgb8())
+            .write_to(&mut out, image::ImageFormat::Jpeg)
+            .ok()?;
+        "image/jpeg"
+    };
+    let data = STANDARD.encode(out.into_inner());
+    (data.len() <= PICTURE_BYTES).then(|| (data, mime.to_owned()))
 }
 
 /// A JSON Schema type as TypeScript writes it.
@@ -528,13 +902,22 @@ pub(crate) async fn call_seen(
     tool: &str,
     args: Value,
     session: Option<&str>,
+    report: Option<&Report<'_>>,
 ) -> Option<Result<(Value, Vec<harlo_engine::attachment::File>), String>> {
     let link = links.iter().find(|l| l.name == namespace)?;
-    let result = match link.result(tool, args, session).await {
+    let result = match link.result(tool, args, session, report).await {
         Ok(result) => result,
         Err(e) => return Some(Err(e)),
     };
-    Some(answer(&result).map(|value| (value, pictures(&result))))
+    let answered = match answer(&result) {
+        Ok(value) => value,
+        Err(e) => return Some(Err(e)),
+    };
+    // Reading and shrinking a large picture takes a moment.
+    let seen = tokio::task::spawn_blocking(move || pictures(&result))
+        .await
+        .unwrap_or_default();
+    Some(Ok((answered, seen)))
 }
 
 /// Follows a server's notices that its lists changed.
@@ -544,6 +927,37 @@ struct Watch {
 }
 
 impl Watch {
+    /// Asks a person what `request` asks, in the session whose call is in
+    /// flight; declines when there's none or nobody answers.
+    async fn elicit(&self, request: ElicitRequestParams) -> ElicitResult {
+        let declined = ElicitResult::new(ElicitationAction::Decline);
+        let (Some(link), Some(server)) = (self.link.upgrade(), self.server.upgrade()) else {
+            return declined;
+        };
+        let Some(session) = link.caller() else {
+            return declined;
+        };
+        let Ok(directory) = server
+            .session(&session)
+            .map(|found| found.location.directory.clone())
+        else {
+            return declined;
+        };
+        let request = serde_json::to_value(&request).unwrap_or_default();
+        let id = harlo_engine::ascending_id("frm");
+        let form = elicitation_form(&link.name, &id, &session, &request);
+        let Some(answered) = server.ask_form(&session, &directory, &id, form) else {
+            return declined;
+        };
+        match answered.await {
+            Ok(Some(answers)) => ElicitResult::new(ElicitationAction::Accept)
+                .with_content(elicited_content(&request, &answers)),
+            Ok(None) => declined,
+            // The run ended before anyone answered.
+            Err(_) => ElicitResult::new(ElicitationAction::Cancel),
+        }
+    }
+
     /// Reads the lists again and tells clients.
     async fn changed(&self, peer: &Peer<RoleClient>, kind: &str) {
         let (Some(link), Some(server)) = (self.link.upgrade(), self.server.upgrade()) else {
@@ -555,12 +969,45 @@ impl Watch {
 }
 
 impl ClientHandler for Watch {
+    fn get_info(&self) -> ClientConfig {
+        let mut config = ClientConfig::default();
+        "harlo".clone_into(&mut config.client_info.name);
+        env!("CARGO_PKG_VERSION").clone_into(&mut config.client_info.version);
+        let mut elicitation = ElicitationCapability::new();
+        elicitation.form = Some(FormElicitationCapability::new());
+        elicitation.url = Some(UrlElicitationCapability::new());
+        config.capabilities.elicitation = Some(elicitation);
+        config
+    }
+
+    async fn on_progress(
+        &self,
+        params: ProgressNotificationParam,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        if let Some(link) = self.link.upgrade() {
+            link.progress.handle_notification(params).await;
+        }
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: ElicitRequestParams,
+        _context: rmcp::service::RequestContext<RoleClient>,
+    ) -> Result<ElicitResult, ErrorData> {
+        Ok(self.elicit(request).await)
+    }
+
     async fn on_tool_list_changed(&self, context: NotificationContext<RoleClient>) {
         self.changed(&context.peer, "mcp.status.changed").await;
     }
 
     async fn on_resource_list_changed(&self, context: NotificationContext<RoleClient>) {
         self.changed(&context.peer, "mcp.resources.changed").await;
+    }
+
+    async fn on_prompt_list_changed(&self, context: NotificationContext<RoleClient>) {
+        self.changed(&context.peer, "mcp.status.changed").await;
     }
 }
 
@@ -1286,6 +1733,48 @@ mod tests {
     }
 
     #[test]
+    fn a_large_picture_is_shrunk_for_the_model() {
+        use base64::Engine as _;
+        let wide = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            3000,
+            1000,
+            image::Rgb([40, 90, 160]),
+        ));
+        let mut png = std::io::Cursor::new(Vec::new());
+        wide.write_to(&mut png, image::ImageFormat::Png)
+            .expect("encoded");
+        let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        let result = json!({ "content": [
+            { "type": "resource", "resource": { "uri": "file:///out/a.png", "mimeType": "image/png", "blob": data } },
+        ] });
+        let found = pictures(&result);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].mime, "image/jpeg");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&found[0].data)
+            .expect("base64");
+        let shrunk = image::load_from_memory(&bytes).expect("a picture");
+        assert_eq!((shrunk.width(), shrunk.height()), (SHRUNK_SIDE, 523));
+    }
+
+    #[test]
+    fn links_and_files_are_named_for_the_model() {
+        let result = json!({ "content": [
+            { "type": "resource_link", "uri": "comfy://outputs/1.png", "name": "1.png",
+              "description": "The first render" },
+            { "type": "resource_link", "uri": "comfy://outputs/2.png" },
+            { "type": "resource", "resource": { "uri": "file:///out/a.wav", "mimeType": "audio/wav", "blob": "aGVsbG8=" } },
+        ] });
+        assert_eq!(
+            answer(&result),
+            Ok(json!(
+                "1.png <comfy://outputs/1.png>: The first render\ncomfy://outputs/2.png <comfy://outputs/2.png>\n(file file:///out/a.wav audio/wav)"
+            ))
+        );
+        assert!(pictures(&result).is_empty());
+    }
+
+    #[test]
     fn results_read_as_values() {
         let text = json!({ "content": [{ "type": "text", "text": "{\"a\":1}" }] });
         assert_eq!(answer(&text), Ok(json!({ "a": 1 })));
@@ -1295,5 +1784,92 @@ mod tests {
         assert_eq!(answer(&error), Err("no".to_owned()));
         let structured = json!({ "content": [], "structuredContent": { "b": 2 } });
         assert_eq!(answer(&structured), Ok(json!({ "b": 2 })));
+    }
+
+    #[test]
+    fn progress_is_said_in_its_own_words_or_as_a_count() {
+        let notice = |progress: f64, total: Option<f64>, message: Option<&str>| {
+            let mut n = serde_json::from_value::<ProgressNotificationParam>(
+                json!({ "progressToken": 1, "progress": progress }),
+            )
+            .expect("notice");
+            n.total = total;
+            n.message = message.map(str::to_owned);
+            n
+        };
+        assert_eq!(
+            progress_said(&notice(1.0, Some(7.0), Some("node 3: 8/20"))),
+            "node 3: 8/20"
+        );
+        assert_eq!(progress_said(&notice(2.0, Some(7.0), Some("  "))), "2/7");
+        assert_eq!(progress_said(&notice(0.5, None, None)), "0.5");
+    }
+
+    #[test]
+    fn a_servers_question_becomes_a_form() {
+        let request = json!({
+            "mode": "form", "message": "Spend 4 credits?",
+            "requestedSchema": { "type": "object", "required": ["confirm"], "properties": {
+                "confirm": { "type": "boolean", "title": "Go ahead" },
+                "size": { "type": "string", "oneOf": [
+                    { "const": "s", "title": "Small" }, { "const": "l", "title": "Large" },
+                ] },
+                "tags": { "type": "array", "items": { "enum": ["a", "b"] }, "maxItems": 2 },
+                "seed": { "type": "integer", "minimum": 0, "default": 7 },
+            } },
+        });
+        let form = elicitation_form("comfy", "frm_1", "ses_1", &request);
+        assert_eq!(form["title"], "comfy: Spend 4 credits?");
+        assert_eq!(form["metadata"]["kind"], "elicitation");
+        let fields = form["fields"].as_array().expect("fields");
+        let field = |key: &str| fields.iter().find(|f| f["key"] == key).cloned().expect(key);
+        assert_eq!(field("confirm")["type"], "boolean");
+        assert_eq!(field("confirm")["required"], true);
+        assert_eq!(
+            field("size")["options"][1],
+            json!({ "value": "l", "label": "Large" })
+        );
+        assert_eq!(field("tags")["type"], "multiselect");
+        assert_eq!(field("tags")["maxItems"], 2);
+        assert_eq!(field("seed")["default"], 7);
+
+        let opened = elicitation_form(
+            "cloud",
+            "frm_2",
+            "ses_1",
+            &json!({ "mode": "url", "message": "", "url": "https://example.com/sign-in" }),
+        );
+        assert_eq!(opened["title"], "cloud asks");
+        assert_eq!(opened["fields"][0]["type"], "external");
+    }
+
+    #[test]
+    fn answers_go_back_in_the_schemas_types() {
+        let request = json!({ "requestedSchema": { "type": "object", "properties": {
+            "confirm": { "type": "boolean" },
+            "seed": { "type": "integer" },
+            "scale": { "type": "number" },
+            "tags": { "type": "array" },
+            "name": { "type": "string" },
+            "skipped": { "type": "string" },
+        } } });
+        // In the schema's order: confirm, name, scale, seed, skipped, tags.
+        let answers = [
+            vec!["true".to_owned()],
+            vec!["lighthouse".to_owned()],
+            vec!["1.5".to_owned()],
+            vec!["4.0".to_owned()],
+            Vec::new(),
+            vec!["a".to_owned(), "b".to_owned()],
+        ];
+        assert_eq!(
+            elicited_content(&request, &answers),
+            json!({
+                "confirm": true, "name": "lighthouse", "scale": 1.5, "seed": 4,
+                "tags": ["a", "b"],
+            })
+        );
+        let wrong = [Vec::new(), Vec::new(), Vec::new(), vec!["4.5".to_owned()]];
+        assert_eq!(elicited_content(&request, &wrong), json!({}));
     }
 }

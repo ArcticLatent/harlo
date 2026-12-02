@@ -49,6 +49,7 @@ tree-sitter-java = "0.23.5"
 harlo-client = { path = "crates/harlo-client" }
 harlo-core = { path = "crates/harlo-core" }
 harlo-engine = { path = "crates/harlo-engine" }
+harlo-video = { path = "crates/harlo-video" }
 
 # The UI toolkit for crates/harlo: Slint, under its Royalty-free 2.0
 # licence (GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR
@@ -58,6 +59,13 @@ harlo-engine = { path = "crates/harlo-engine" }
 slint = { version = "=1.19.1", default-features = false }
 slint-build = { version = "=1.19.1", default-features = false }
 i-slint-backend-testing = { version = "=1.19.1", default-features = false }
+# Videos in the window (crates/harlo-video): GStreamer, through the bindings
+# its maintainers publish (MIT OR Apache-2.0). GStreamer itself (LGPL) is the
+# system's, linked at run time; it picks the GPU's decoder (NVDEC, VA-API)
+# when there is one, and its OpenGL elements convert the frames there.
+gstreamer = { version = "0.25.4", default-features = false }
+gstreamer-app = { version = "0.25.2", default-features = false }
+gstreamer-video = { version = "0.25.4", default-features = false }
 
 # The server's client.
 reqwest = { version = "0.13.5", default-features = false }
@@ -101,6 +109,11 @@ syntect = { version = "5.3.0", default-features = false }
 # The phone: its WebSocket and page (MIT), and NaCl's box, as the phone app
 # seals its frames (MIT/Apache).
 axum = { version = "0.8.9", default-features = false }
+# Files sent in byte ranges, so a video plays from where it's moved to
+# (MIT): the server's file reads and plugins' videos.
+tower-http = { version = "0.6.11", default-features = false }
+tower = { version = "0.5.3", default-features = false }
+mime = "0.3.18"
 crypto_box = { version = "0.9.1", default-features = false }
 # This computer's network addresses, for phones on the same network (MIT).
 if-addrs = { version = "0.15.0", default-features = false }

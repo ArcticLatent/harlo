@@ -21,8 +21,9 @@ declare -A INSTALL=(
     ["fedora:42"]="registry.fedoraproject.org/fedora:42|dnf install -y -q xorg-x11-server-Xvfb ./harlo-*.x86_64.rpm"
     ["opensuse"]="registry.opensuse.org/opensuse/tumbleweed|zypper --non-interactive --quiet install --allow-unsigned-rpm xorg-x11-server-Xvfb ./harlo-*.x86_64.rpm"
     ["arch"]="docker.io/library/archlinux:latest|pacman -Syu --noconfirm --quiet > /dev/null && pacman -S --noconfirm xorg-server-xvfb && pacman -U --noconfirm ./harlo-*-x86_64.pkg.tar.zst"
-    # The AppImage needs only what a desktop has (here: the window's libraries).
-    ["appimage"]="docker.io/library/ubuntu:24.04|$APT xvfb libfontconfig1 libasound2t64 libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libwayland-client0 libwayland-cursor0 libwayland-egl1 libegl1 libgl1|packaging/linux/check-start.sh ./harlo-*-x86_64.AppImage"
+    # The AppImage needs only what a desktop has (here: the window's libraries
+    # and GStreamer).
+    ["appimage"]="docker.io/library/ubuntu:24.04|$APT xvfb libfontconfig1 libasound2t64 libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libwayland-client0 libwayland-cursor0 libwayland-egl1 libegl1 libgl1 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0|packaging/linux/check-start.sh ./harlo-*-x86_64.AppImage"
 )
 
 names=("${!INSTALL[@]}")

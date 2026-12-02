@@ -38,10 +38,11 @@ jobs:
         run: |
           sudo apt-get update
           # Building (whisper.cpp: cmake, clang; the window: fonts, sound,
-          # the keyboard) and the bundle's tools.
+          # the keyboard, GStreamer) and the bundle's tools.
           sudo apt-get install -y --no-install-recommends build-essential cmake clang libclang-dev pkg-config \
             librsvg2-bin file desktop-file-utils libfuse2 \
-            libasound2-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev
+            libasound2-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
           curl -fsSL -o nfpm.deb "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_amd64.deb"
           sudo dpkg -i nfpm.deb
 
@@ -104,6 +105,7 @@ jobs:
             install: >-
               apt-get update && apt-get install -y xvfb libfontconfig1 libasound2t64 libxkbcommon-x11-0
               libx11-xcb1 libxcursor1 libxrandr2 libxi6 libwayland-client0 libwayland-cursor0 libwayland-egl1 libegl1 libgl1
+              libgstreamer1.0-0 libgstreamer-plugins-base1.0-0
             appimage: true
     container: ${{ matrix.image }}
     env:

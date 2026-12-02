@@ -13,8 +13,12 @@ arch=('x86_64')
 url="https://harlo.run"
 license=('MIT' 'OFL-1.1')
 depends=('glibc' 'gcc-libs' 'fontconfig' 'freetype2' 'alsa-lib' 'libxkbcommon' 'libxkbcommon-x11'
-         'libx11' 'libxcursor' 'libxrandr' 'libxi' 'wayland' 'libglvnd' 'git')
-optdepends=('openssh: Harlo servers on other computers')
+         'libx11' 'libxcursor' 'libxrandr' 'libxi' 'wayland' 'libglvnd' 'git'
+         'gstreamer' 'gst-plugins-base-libs' 'gst-plugins-base' 'gst-plugins-good')
+optdepends=('openssh: Harlo servers on other computers'
+            'gst-libav: H.264 and other videos without a GPU decoder'
+            'gst-plugin-va: AMD and Intel GPUs decode videos'
+            'gst-plugins-bad: NVIDIA GPUs decode videos')
 provides=('harlo')
 conflicts=('harlo' 'harlo-git')
 options=('!strip' '!debug')

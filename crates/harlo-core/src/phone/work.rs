@@ -61,7 +61,7 @@ fn error(text: impl Into<String>) -> Value {
 }
 
 /// The folder session `key` works in.
-fn folder(server: &Server, key: &str) -> Result<String, Value> {
+pub(super) fn folder(server: &Server, key: &str) -> Result<String, Value> {
     super::lock(&server.workspace)
         .session(key)
         .map(|s| s.directory.clone())

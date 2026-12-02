@@ -138,6 +138,16 @@ public struct Samples: Sendable {
         ["name": "phone-photos", "upstream": "", "ahead": 0, "date": 1_759_900_000]],
         "remote": [["name": "origin/relay-limits", "date": 1_759_800_000]]])
 
+    /// A plugin's panel, as the demo shows it.
+    public var panels = [PluginPanel(plugin: "studio", name: "outputs", title: "Renders", icon: "images")]
+    public var panelParts = ViewPart.parts([
+        ["type": "heading", "text": "Latest render"],
+        ["type": "row", "children": [["type": "badge", "text": "Done", "tone": "good"], ["type": "badge", "text": "SD 1.5"]]],
+        ["type": "keyvalue", "items": [["key": "Workflow", "value": "text-to-image"], ["key": "Steps", "value": 20], ["key": "Seed", "value": 7]]],
+        ["type": "progress", "value": 1, "label": "20 of 20 steps"],
+        ["type": "button", "label": "Run again", "action": "again", "tone": "accent"],
+    ])
+
     public static let standard = Samples(
         choices: NewSessionChoices(["projects": [["id": 1, "name": "harlo", "where": "~/Projects/harlo", "agent": "harlo"],
                                                  ["id": 2, "name": "website", "where": "~/Projects/website", "agent": "harlo"]],

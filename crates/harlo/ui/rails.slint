@@ -1,6 +1,6 @@
 // The narrow icon rails on the window's left and right edges.
 
-import { Theme, Size, Motion, Elevation } from "theme.slint";
+import { Theme, Size, Space, Motion, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Tips, MeterRow } from "data.slint";
 import { Icon, Press, VLine, HLine, Ring, Makers, Region, Regions } from "widgets.slint";
@@ -713,16 +713,17 @@ export component RightRail inherits Rectangle {
     /// slides to fit them, so the buttons follow it.
     in property <bool> named;
     property <length> button: root.named ? max(Size.rail-button, root.width - 17px) : Size.rail-button;
-    // One Tab stop: Up and Down move along the buttons, the seven panels'
-    // and then the terminals'.
+    // One Tab stop: Up and Down move along the buttons, the seven panels',
+    // the plugins' and then the terminal's.
     property <int> at;
     property <int> grab;
+    property <int> last: 7 + State.plugin-panels.length;
     width: root.named ? Size.rail-named : Size.rail;
     background: Theme.background-stronger;
     clip: true;
 
     function go(to: int) -> bool {
-        root.at = clamp(to, 0, 7);
+        root.at = clamp(to, 0, root.last);
         root.grab += 1;
         true
     }
@@ -758,7 +759,7 @@ export component RightRail inherits Rectangle {
                         tab-stop: root.at == index;
                         grab: root.grab;
                         step(dx, dy) => { dy != 0 && root.go(index + dy) }
-                        edge(last) => { root.go(last ? 7 : 0) }
+                        edge(last) => { root.go(last ? root.last : 0) }
                         // Todos counts what's still to do; Subagents those at
                         // work, or how many there are once none is; Changes the
                         // files the session changed; Side questions those
@@ -775,6 +776,28 @@ export component RightRail inherits Rectangle {
                     }
                 }
 
+                // The panels plugins add, after a line.
+                if State.plugin-panels.length > 0: HorizontalLayout {
+                    alignment: center;
+                    HLine { width: root.button - Space.l; }
+                }
+                for panel[index] in State.plugin-panels: HorizontalLayout {
+                    alignment: center;
+                    RailButton {
+                        glyph: panel.glyph;
+                        label: panel.label;
+                        leftward: true;
+                        named: root.named;
+                        width: root.button;
+                        selected: panel.selected;
+                        tab-stop: root.at == 7 + index;
+                        grab: root.grab;
+                        step(dx, dy) => { dy != 0 && root.go(7 + index + dy) }
+                        edge(last) => { root.go(last ? root.last : 0) }
+                        clicked => { Logic.toggle-panel(7 + index); }
+                    }
+                }
+
                 Rectangle { vertical-stretch: 1; }
 
                 HorizontalLayout {
@@ -786,10 +809,10 @@ export component RightRail inherits Rectangle {
                         named: root.named;
                         width: root.button;
                         selected: State.terminals-shown;
-                        tab-stop: root.at == 7;
+                        tab-stop: root.at == root.last;
                         grab: root.grab;
-                        step(dx, dy) => { dy != 0 && root.go(7 + dy) }
-                        edge(last) => { root.go(last ? 7 : 0) }
+                        step(dx, dy) => { dy != 0 && root.go(root.last + dy) }
+                        edge(last) => { root.go(last ? root.last : 0) }
                         clicked => { Logic.toggle-terminal(); }
                     }
                 }

@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use harlo_core::files::{Kind, Listing, MAX_OPEN, Tree, classify, parent_of, syntax_of};
+use harlo_core::files::{Kind, Listing, MAX_OPEN, Tree, classify, is_video, parent_of, syntax_of};
 use harlo_core::server::FileMatch;
 
 fn entry(path: &str, directory: bool) -> FileMatch {
@@ -129,4 +129,12 @@ fn files_open_as_text_images_or_not_at_all() {
         "a dot file has no extension"
     );
     assert_eq!(syntax_of("LICENSE"), "txt");
+}
+
+#[test]
+fn videos_are_told_by_their_extension() {
+    assert!(is_video("out/clip.MP4"));
+    assert!(is_video("render.webm"));
+    assert!(!is_video("notes.md"));
+    assert!(!is_video(".mp4"), "a dot file has no extension");
 }

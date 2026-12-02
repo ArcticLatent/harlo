@@ -1243,11 +1243,11 @@ impl Server {
             script_tools: folder.config.script_tools,
             outline: folder.config.outline,
             search: self.searcher(&session.id, &session.location.directory),
-            code: Some(Arc::new(crate::code::ServerCatalog {
-                server: Arc::clone(self),
-                session: Some(session.id.clone()),
+            code: Some(Arc::new(crate::code::ServerCatalog::new(
+                Arc::clone(self),
+                Some(session.id.clone()),
                 links,
-            })),
+            ))),
             // With room left for the reply and a step's results, and never
             // past the size the configuration names, the next step starts
             // from a summary.

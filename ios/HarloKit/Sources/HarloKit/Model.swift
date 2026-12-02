@@ -638,7 +638,7 @@ public final class HarloModel {
         state = .unpaired
     }
 
-    static func describe(_ error: Error) -> String {
+    public static func describe(_ error: Error) -> String {
         if let e = error as? HarloError { return e.description }
         return (error as NSError).localizedDescription
     }
@@ -940,6 +940,110 @@ public final class HarloModel {
             }
         }
         return got
+    }
+
+    // ---- plugins' views ----------------------------------------------------------
+
+    /// Whether the harlo it's connected to draws plugins' panels and views.
+    public var showsViews: Bool { features.contains("views") }
+
+    /// The panels of the plugins in use on the computer (none from a harlo
+    /// that doesn't draw them).
+    public func panels() async -> [PluginPanel] {
+        if let s = samples { return s.panels }
+        guard showsViews, let c = client, let k = session?.liveKey, !k.isEmpty else { return [] }
+        return (try? await c.panels(k)) ?? []
+    }
+
+    /// A plugin's panel, drawn for the open session's folder; throws why it
+    /// can't be.
+    public func draw(_ panel: PluginPanel) async throws -> [ViewPart] {
+        if let s = samples { return s.panelParts }
+        guard let c = client, let k = session?.liveKey, !k.isEmpty else { throw HarloError.closed("Not connected to Harlo.") }
+        return try await c.panel(panel, of: k)
+    }
+
+    /// Does a plugin's action for the open session: the view it answers
+    /// with (nil: none); throws why it failed.
+    public func act(_ action: ViewAction, plugin: String) async throws -> [ViewPart]? {
+        if samples != nil || demo { return nil }
+        guard let c = client, let k = session?.liveKey, !k.isEmpty else { throw HarloError.closed("Not connected to Harlo.") }
+        return try await c.viewAction(action, plugin: plugin, of: k)
+    }
+
+    /// A picture a plugin's view shows: a thumbnail or fitted to the screen
+    /// (nil: it can't be had, `why` says why). Kept as the session's
+    /// pictures are.
+    public func viewPicture(_ src: String, plugin: String, thumb: Bool) async -> (picture: Picture?, why: String) {
+        let id = (thumb ? "thumb|" : "screen|") + "view|" + plugin + "|" + src
+        if let p = pictures[id] { return (p, "") }
+        if demo || samples != nil { return (nil, "Harlo shows pictures from your computer.") }
+        guard let c = client, let key = session?.liveKey, !key.isEmpty else { return (nil, "Not connected to Harlo.") }
+        if let t = pictureLoads[id] { return await t.value }
+        let t = Task { () -> (Picture?, String) in
+            do { return (try await c.viewPicture(src, plugin: plugin, of: key, thumb: thumb), "") } catch { return (nil, Self.describe(error)) }
+        }
+        pictureLoads[id] = t
+        let got = await t.value
+        pictureLoads[id] = nil
+        if let p = got.0 {
+            pictures[id] = p
+            pictureOrder.removeAll { $0 == id }
+            pictureOrder.append(id)
+        }
+        return got
+    }
+
+    /// The most of a video the phone fetches: Harlo sends it half a
+    /// megabyte at a time, so a longer one would take minutes.
+    public static let mostVideoBytes: Int64 = 200 * 1024 * 1024
+
+    /// A video from the computer, fetched a piece at a time into the
+    /// phone's caches (kept there, so it opens again at once): the file to
+    /// play. `fetched` hears how far it's come, from 0 to 1.
+    public func video(_ source: MediaSource, fetched: @escaping @MainActor (Double) -> Void) async throws -> URL {
+        guard !demo, samples == nil else { throw HarloError.closed("Harlo plays videos from your computer.") }
+        guard let c = client, let key = session?.liveKey, !key.isEmpty else { throw HarloError.closed("Not connected to Harlo.") }
+        let file = Self.videoFile(source, session: key)
+        if FileManager.default.fileExists(atPath: file.path) { return file }
+        let partial = file.appendingPathExtension("part")
+        try? FileManager.default.removeItem(at: partial)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard FileManager.default.createFile(atPath: partial.path, contents: nil) else {
+            throw HarloError.closed("The phone has no room for the video.")
+        }
+        let out = try FileHandle(forWritingTo: partial)
+        defer { try? out.close() }
+        var from: Int64 = 0
+        while true {
+            try Task.checkCancellation()
+            let piece = try await c.media(source, of: key, from: from)
+            if let total = piece.total, total > Self.mostVideoBytes {
+                try? FileManager.default.removeItem(at: partial)
+                throw HarloError.closed("This video is too large to play on the phone. Open it in Harlo on your computer.")
+            }
+            try out.write(contentsOf: piece.data)
+            from += Int64(piece.data.count)
+            let total = piece.total ?? from
+            fetched(total > 0 ? Double(from) / Double(total) : 1)
+            if piece.data.isEmpty || from >= total { break }
+        }
+        try out.close()
+        try? FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: partial, to: file)
+        return file
+    }
+
+    /// Where a session's video is kept: in the caches, by its source, with
+    /// its own extension (the player tells its kind by it).
+    nonisolated static func videoFile(_ source: MediaSource, session: String) -> URL {
+        let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("videos", isDirectory: true)
+        var hash: UInt64 = 1_469_598_103_934_665_603
+        for byte in "\(session)|\(source)".utf8 {
+            hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211
+        }
+        let ext = (source.name as NSString).pathExtension
+        return folder.appendingPathComponent(String(hash, radix: 16) + (ext.isEmpty ? ".mp4" : "." + ext.lowercased()))
     }
 
     // ---- plan limits ------------------------------------------------------------

@@ -31,6 +31,7 @@ mod setup;
 mod tool_host;
 mod transfer;
 mod types;
+mod view;
 mod wire;
 
 #[doc(inline)]
@@ -43,11 +44,12 @@ pub use automation::{
 #[doc(inline)]
 pub use catalog::{Agent, Command, FileMatch, McpResource, Model, Skill};
 #[doc(inline)]
-pub use client::{Client, Events};
+pub use client::{Client, Events, Piece, Streamed};
 #[doc(inline)]
 pub use daemon::{
     AvatarPick, Note, NoteScope, NoteSource, PhoneDevice, PhoneRelay, PhoneState, PhoneWanted,
-    Plugin, PluginSetting, PluginState, Proposal, ProposalKind, ProviderUsage, PublishedPlugin,
+    Plugin, PluginOption, PluginPanel, PluginRequirement, PluginSetting, PluginSettingKind,
+    PluginState, PluginTask, PluginTaskRun, Proposal, ProposalKind, ProviderUsage, PublishedPlugin,
     UsageAmount, UsageLimit,
 };
 #[doc(inline)]
@@ -85,4 +87,9 @@ pub use types::{
     Goal, GoalStatus, History, InboxItem, Message, ModelRef, PROJECT_COLORS, Part, Permission,
     PermissionReply, Picture, Project, ProjectChange, Report, Revert, Rule, ScriptCall, ServerInfo,
     Session, SessionContext, ShellRun, ShellStatus, Tokens, ToolCall, ToolStatus,
+};
+#[doc(inline)]
+pub use view::{
+    CallView, Tone, View, ViewAction, ViewField, ViewFieldKind, ViewItem, ViewPart, ViewPicture,
+    ViewVideo,
 };

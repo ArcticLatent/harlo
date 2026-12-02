@@ -1510,6 +1510,8 @@ fn script_call(lines: usize, calls: &[(&str, ToolStatus)]) -> Entry {
                     tool: (*tool).into(),
                     status: *status,
                     input: json!({ "path": format!("{tool}.log") }),
+                    progress: None,
+                    view: None,
                 })
                 .collect(),
         })),

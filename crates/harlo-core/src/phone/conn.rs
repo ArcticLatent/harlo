@@ -20,8 +20,8 @@ use super::aside::{self, Aside};
 use super::pictures;
 use super::requests;
 use super::rows::{self, Rows};
-use super::work;
 use super::{Hub, Sealed, Server, key_bytes, lock, now_secs, random_id};
+use super::{views, work};
 use crate::composer::{self, Draft, Outgoing};
 use crate::server::{Catalog, Client};
 use crate::workspace::{Event, EventKind, Message};
@@ -164,8 +164,9 @@ async fn greet(link: &mut Link, hub: &Hub) -> Option<(super::Device, [u8; 32])> 
 
 /// What this Harlo does for a phone that an older one didn't, by the names
 /// the app looks for: a session's pictures, a refusal's reason passed on
-/// to the agent, and the plan's limits.
-const FEATURES: [&str; 3] = ["pictures", "reasons", "limits"];
+/// to the agent, the plan's limits, and plugins' views (panels, actions,
+/// their pictures and videos).
+const FEATURES: [&str; 4] = ["pictures", "reasons", "limits", "views"];
 
 /// One phone's connection, from its hello to its last frame.
 pub(crate) async fn connection(mut link: Link, hub: Arc<Hub>) {
@@ -239,6 +240,17 @@ struct Conn {
     sessions_dirty: bool,
     open: Option<Open>,
     later_tx: mpsc::UnboundedSender<Later>,
+}
+
+/// Answers a request about session `key` that isn't about following it:
+/// its folder's work, or plugins' views.
+async fn elsewhere(op: &str, server: &Server, key: &str, m: &Value) -> Value {
+    if let Some(reply) = work::answer(op, server, key, m).await {
+        return reply;
+    }
+    views::answer(op, server, key, m)
+        .await
+        .unwrap_or_else(|| error(format!("Harlo doesn't do `{op}` from a phone.")))
 }
 
 /// A reply that says what went wrong.
@@ -815,9 +827,7 @@ impl Conn {
                     error("That isn't a push token.")
                 }
             }
-            other => work::answer(other, server, key, m)
-                .await
-                .unwrap_or_else(|| error(format!("Harlo doesn't do `{other}` from a phone."))),
+            other => elsewhere(other, server, key, m).await,
         };
         (reply, Vec::new())
     }
@@ -894,7 +904,7 @@ impl Conn {
             return error("That picture isn't in the session any more.");
         };
         let thumb = m["size"] == "thumb";
-        tokio::task::spawn_blocking(move || pictures::fitted(&picture, thumb))
+        tokio::task::spawn_blocking(move || pictures::fitted(&picture.data, thumb))
             .await
             .unwrap_or_else(|_| Err("Harlo couldn't read that picture.".to_owned()))
             .unwrap_or_else(error)

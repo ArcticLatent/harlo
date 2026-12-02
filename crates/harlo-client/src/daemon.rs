@@ -267,13 +267,17 @@ pub struct PublishedPlugin {
     pub updated: Option<String>,
 }
 
-/// Something a person fills in for a plugin, such as a token.
+/// Something a person fills in for a plugin, such as a token, or picks
+/// before one of its tasks runs.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PluginSetting {
     /// The name the plugin's code reads it by.
     pub key: String,
     /// What a person is asked for.
     pub label: String,
+    /// More about it, under the field.
+    #[serde(default)]
+    pub description: Option<String>,
     /// Whether it's a secret, which the server never gives back.
     #[serde(default)]
     pub secret: bool,
@@ -283,6 +287,124 @@ pub struct PluginSetting {
     /// What it's filled in with, unless it's a secret.
     #[serde(default)]
     pub value: Option<String>,
+    /// The kind of answer it takes.
+    #[serde(default, rename = "type")]
+    pub kind: PluginSettingKind,
+    /// The choices of a [`PluginSettingKind::Select`].
+    #[serde(default)]
+    pub options: Vec<PluginOption>,
+    /// What it is until a person fills it in, unless it's a secret.
+    #[serde(default)]
+    pub default: Option<String>,
+}
+
+impl PluginSetting {
+    /// What it is now: what was filled in, else its default.
+    #[must_use]
+    pub fn current(&self) -> Option<&str> {
+        self.value.as_deref().or(self.default.as_deref())
+    }
+}
+
+/// The kind of answer a [`PluginSetting`] takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginSettingKind {
+    /// Any text.
+    #[default]
+    Text,
+    /// One of its options.
+    Select,
+    /// On (`true`) or off (`false`).
+    Toggle,
+    /// A number.
+    Number,
+    /// A folder or file on the server's computer.
+    Path,
+    /// A kind this client doesn't know: filled in as text.
+    #[serde(other)]
+    Other,
+}
+
+/// One choice of a select [`PluginSetting`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PluginOption {
+    /// What is kept.
+    pub value: String,
+    /// What a person sees.
+    pub label: String,
+}
+
+/// A program a plugin needs on the server's computer, and whether it's
+/// there.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PluginRequirement {
+    /// What people call it.
+    pub name: String,
+    /// Whether it's there, new enough.
+    #[serde(default)]
+    pub ok: bool,
+    /// Why not, when it isn't.
+    #[serde(default)]
+    pub why: Option<String>,
+    /// Where it was found.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The version it said.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Whether its version is being asked.
+    #[serde(default)]
+    pub checking: bool,
+    /// How to get it, in a line.
+    #[serde(default)]
+    pub hint: Option<String>,
+    /// The plugin's task that installs it.
+    #[serde(default)]
+    pub task: Option<String>,
+    /// A page about it.
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// A command a person runs from a plugin's page, such as an install.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PluginTask {
+    /// The name it's run by.
+    pub name: String,
+    /// What its button says.
+    pub label: String,
+    /// What it does, in a line.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// What a person picks before it runs.
+    #[serde(default)]
+    pub inputs: Vec<PluginSetting>,
+}
+
+/// A run of a plugin's task: how it stands and what it printed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PluginTaskRun {
+    /// The run's ID.
+    pub id: String,
+    /// The task's name.
+    pub task: String,
+    /// `running`, `done`, `failed` or `stopped`.
+    pub status: String,
+    /// Why it failed.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Its last lines of output.
+    #[serde(default)]
+    pub output: Vec<String>,
+}
+
+impl PluginTaskRun {
+    /// Whether it's still running.
+    #[must_use]
+    pub fn running(&self) -> bool {
+        self.status == "running"
+    }
 }
 
 /// A plugin added to the server: a package that brings skills, commands,
@@ -339,6 +461,33 @@ pub struct Plugin {
     /// Why its code last failed when it ran with no one calling.
     #[serde(default)]
     pub event_error: Option<String>,
+    /// Programs it needs on the server's computer.
+    #[serde(default)]
+    pub requires: Vec<PluginRequirement>,
+    /// Commands a person runs from its page.
+    #[serde(default)]
+    pub tasks: Vec<PluginTask>,
+    /// The last run of each of its tasks.
+    #[serde(default)]
+    pub runs: Vec<PluginTaskRun>,
+    /// The panels its code draws beside sessions.
+    #[serde(default)]
+    pub panels: Vec<PluginPanel>,
+}
+
+/// A panel a plugin adds beside sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PluginPanel {
+    /// Its name, as the plugin's code knows it.
+    pub name: String,
+    /// What it's called.
+    pub title: String,
+    /// The icon it's shown with, by name.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// How often it's drawn again while open, in seconds.
+    #[serde(default)]
+    pub refresh: Option<u64>,
 }
 
 impl Client {
@@ -421,6 +570,7 @@ impl Client {
     }
 
     /// Fills in setting `key` of plugin `name` with `value`, or clears it.
+    /// A toggle takes `true` or `false`, a number its digits.
     ///
     /// # Errors
     ///
@@ -435,6 +585,155 @@ impl Client {
             .request(Method::PUT, &format!("/harlo/plugins/{name}/settings"))
             .json(&serde_json::json!({ key: value }));
         Self::plugin(request).await
+    }
+
+    /// Runs task `task` of plugin `name` with `inputs`, by key. Its output
+    /// comes in the plugin's `runs` as it's listed again; the server says
+    /// `plugin.task` and `plugin.task.output` as it goes.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there's no such plugin or task, the plugin waits for a
+    /// yes, the task is running already, or an input doesn't fit.
+    pub async fn run_plugin_task(
+        &self,
+        name: &str,
+        task: &str,
+        inputs: &[(String, String)],
+    ) -> Result<PluginTaskRun, Error> {
+        let inputs: serde_json::Map<String, serde_json::Value> = inputs
+            .iter()
+            .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+            .collect();
+        let request = self
+            .request(Method::POST, &format!("/harlo/plugins/{name}/tasks/{task}"))
+            .json(&serde_json::json!({ "inputs": inputs }));
+        let v = Self::json(request).await?;
+        Ok(serde_json::from_value(v["data"].clone())?)
+    }
+
+    /// Panel `panel` of plugin `name` as its code draws it now, for the
+    /// folder `directory` and the session `session` beside it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the plugin isn't in use, or its code fails.
+    pub async fn plugin_panel(
+        &self,
+        name: &str,
+        panel: &str,
+        directory: &str,
+        session: Option<&str>,
+    ) -> Result<crate::View, Error> {
+        let request = self
+            .request(
+                Method::POST,
+                &format!("/harlo/plugins/{name}/panels/{panel}"),
+            )
+            .json(&serde_json::json!({ "directory": directory, "sessionID": session }));
+        let v = Self::json(request).await?;
+        Ok(crate::View::from_json(&v["data"]))
+    }
+
+    /// Runs action `action` of plugin `name` with `args`, pressed in one of
+    /// its views for `directory` and `session`; the view to draw in that
+    /// one's place, if it gives one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the plugin isn't in use, or its code fails.
+    pub async fn plugin_action(
+        &self,
+        name: &str,
+        action: &str,
+        args: &serde_json::Value,
+        directory: &str,
+        session: Option<&str>,
+    ) -> Result<Option<crate::View>, Error> {
+        let request = self
+            .request(
+                Method::POST,
+                &format!("/harlo/plugins/{name}/actions/{action}"),
+            )
+            .json(
+                &serde_json::json!({ "args": args, "directory": directory, "sessionID": session }),
+            );
+        let v = Self::json(request).await?;
+        Ok((!v["data"].is_null()).then(|| crate::View::from_json(&v["data"])))
+    }
+
+    /// The picture at `src` a view of plugin `name` drawn for `directory`
+    /// shows, at most `side` pixels a side when given: its bytes.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the plugin may not show what's there, or it can't be read.
+    pub async fn plugin_picture(
+        &self,
+        name: &str,
+        src: &str,
+        directory: &str,
+        side: Option<u32>,
+    ) -> Result<Vec<u8>, Error> {
+        let mut query = vec![("src", src.to_owned()), ("directory", directory.to_owned())];
+        if let Some(side) = side {
+            query.push(("size", side.to_string()));
+        }
+        let request = self
+            .request(Method::GET, &format!("/harlo/plugins/{name}/picture"))
+            .query(&query);
+        Ok(Self::send(request).await?.bytes().await?.to_vec())
+    }
+
+    /// Where the video at `src` a view of plugin `name` drawn for
+    /// `directory` shows is streamed from, in the byte ranges a player asks
+    /// for.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server's address can't take a path.
+    pub fn plugin_media(
+        &self,
+        name: &str,
+        src: &str,
+        directory: &str,
+    ) -> Result<crate::Streamed, Error> {
+        let mut url = self.address(&["harlo", "plugins", name, "media"])?;
+        url.query_pairs_mut()
+            .append_pair("src", src)
+            .append_pair("directory", directory);
+        Ok(self.streamed(url))
+    }
+
+    /// Where the file `path` in `directory` is streamed from, in the byte
+    /// ranges a player asks for.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server's address can't take a path.
+    pub fn file_stream(&self, directory: &str, path: &str) -> Result<crate::Streamed, Error> {
+        let parts: Vec<&str> = ["api", "fs", "read"]
+            .into_iter()
+            .chain(path.split('/').filter(|part| !part.is_empty()))
+            .collect();
+        let mut url = self.address(&parts)?;
+        url.query_pairs_mut()
+            .append_pair("location[directory]", directory);
+        Ok(self.streamed(url))
+    }
+
+    /// Stops the run of task `task` of plugin `name`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when it isn't running.
+    pub async fn stop_plugin_task(&self, name: &str, task: &str) -> Result<(), Error> {
+        Self::send(self.request(
+            Method::DELETE,
+            &format!("/harlo/plugins/{name}/tasks/{task}"),
+        ))
+        .await
+        .map(drop)
     }
 
     /// Removes plugin `name` from the server.

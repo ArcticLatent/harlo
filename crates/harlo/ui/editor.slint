@@ -1,12 +1,13 @@
 // The editor tab: the open file's path, how saving stands and Save; any
 // question to answer; then the text with line numbers, coloured by
-// language, or the picture, or why it doesn't show.
+// language; or the picture, or the video, or why it doesn't show.
 
-import { Theme, Size, Fonts } from "theme.slint";
+import { Theme, Size, Fonts, Space } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Requests, Keyboard } from "data.slint";
 import { Icon, HLine, VLine, Dot, Regions } from "widgets.slint";
 import { CardButton } from "waiting.slint";
+import { VideoPlayer } from "video.slint";
 
 /// The editor's text size.
 global Code {
@@ -279,6 +280,17 @@ export component EditorView inherits Rectangle {
                 image-fit: contain;
                 accessible-role: image;
                 accessible-label: State.editor-card.path;
+            }
+        }
+        if State.editor-card.body == 3: Rectangle {
+            vertical-stretch: 1;
+            VideoPlayer {
+                x: Space.xxl;
+                y: Space.xxl;
+                width: parent.width - 2 * Space.xxl;
+                slot: State.editor-card.video;
+                label: State.editor-card.path;
+                tallest: parent.height - 2 * Space.xxl - Size.rail-button;
             }
         }
         if State.editor-card.body == 0: Rectangle {

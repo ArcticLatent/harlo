@@ -11,8 +11,10 @@ use std::rc::Rc;
 
 use harlo_core::files::{Listing, name_of};
 use harlo_core::theme::Tokens;
+use harlo_video::Options;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer, StyledText, VecModel};
 
+use super::videos::Videos;
 use super::{sync, timeline};
 use crate::app::{App, FileBody, OpenFile, Outside, Panel};
 use crate::file_icons::{self, Flavor};
@@ -111,14 +113,25 @@ impl Files {
 
     /// Fills the editor tab, when it shows a file.
     ///
-    /// `timeline` lends its code colourer.
-    pub fn editor(&mut self, app: &App, state: &State<'_>, timeline: &mut timeline::Rows) {
+    /// `timeline` lends its code colourer; a video plays in `videos`.
+    pub fn editor(
+        &mut self,
+        app: &App,
+        state: &State<'_>,
+        timeline: &mut timeline::Rows,
+        videos: &Videos,
+    ) {
         let Some(file) = app.fs.open.first() else {
             self.loaded = None;
             self.picture = None;
             return;
         };
-        state.set_editor_card(card(file));
+        let mut card = card(file);
+        if matches!(file.body, FileBody::Video) {
+            let key = format!("file\0{}", file.key);
+            card.video = videos.place(&key, app.file_video(file), Options::default());
+        }
+        state.set_editor_card(card);
         match &file.body {
             FileBody::Text(text) => {
                 let now = (file.key.clone(), text.editor.revision());
@@ -199,6 +212,7 @@ fn card(file: &OpenFile) -> EditorCard {
             }
         }
         FileBody::Image(_) | FileBody::Svg(_) => card.body = 2,
+        FileBody::Video => card.body = 3,
         FileBody::Binary => card.note = "This file isn't text, so it can't be edited here.".into(),
         FileBody::TooLarge(bytes) => {
             card.note = format!(

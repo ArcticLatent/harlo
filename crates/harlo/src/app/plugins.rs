@@ -7,14 +7,24 @@
 //!
 //! The plugins people have published are listed only once Browse is
 //! pressed: the server asks GitHub then, and not before.
+//!
+//! A plugin's page also says whether the programs it needs are on the
+//! server's computer, and runs its tasks, such as an install, with their
+//! output shown as it comes.
 
 // Rust guideline compliant 2026-10-09
 
-use harlo_core::server::{Client, Error, Plugin, PluginState, PublishedPlugin};
+use std::collections::HashMap;
+
+use harlo_core::server::{Client, Error, Plugin, PluginSettingKind, PluginState, PublishedPlugin};
 
 use super::sheets::Load;
 use super::{App, Message};
 use crate::task::Task;
+
+/// The lines of a task's output the page keeps as they come: as many as
+/// the server keeps.
+const OUTPUT_KEPT: usize = 400;
 
 /// Settings → Extensions → Plugins' state.
 #[derive(Debug, Default)]
@@ -33,6 +43,9 @@ pub struct Plugins {
     pub done: Option<String>,
     /// Why the last step failed.
     pub error: Option<String>,
+    /// What was picked for the shown plugin's tasks' inputs, by task and
+    /// input key; an input not picked takes its default.
+    pub inputs: HashMap<(String, String), String>,
 }
 
 impl Plugins {
@@ -78,6 +91,24 @@ pub enum PluginEvent {
     Published(Result<Vec<PublishedPlugin>, String>),
     /// Add the published plugin at this place in their list.
     AddPublished(usize),
+    /// Pick the option at this place for the shown plugin's setting at
+    /// this place.
+    Choose(usize, usize),
+    /// Turn the shown plugin's on-or-off setting at this place over.
+    Flip(usize),
+    /// Pick, for the shown plugin's task at the first place, the option
+    /// at the third place of its input at the second.
+    Input(usize, usize, usize),
+    /// Run the shown plugin's task at this place.
+    RunTask(usize),
+    /// Stop the shown plugin's task at this place.
+    StopTask(usize),
+    /// List the plugins again, to see what's there now.
+    Check,
+    /// The server says the plugins changed.
+    Changed,
+    /// A plugin's task printed a line: the plugin, the task, the line.
+    Output(String, String, String),
     /// A step ended: what to say, or why it failed.
     Done(Result<String, String>),
 }
@@ -145,6 +176,14 @@ impl App {
             }),
             PluginEvent::Remove => self.remove_shown_plugin(),
             PluginEvent::Fill(at, text) => self.fill_shown_plugin(at, Some(text)),
+            event @ (PluginEvent::Choose(..)
+            | PluginEvent::Flip(_)
+            | PluginEvent::Input(..)
+            | PluginEvent::RunTask(_)
+            | PluginEvent::StopTask(_)
+            | PluginEvent::Check
+            | PluginEvent::Changed
+            | PluginEvent::Output(..)) => self.plugin_setup_event(event),
             PluginEvent::Clear(at) => self.fill_shown_plugin(at, None),
             PluginEvent::Done(result) => {
                 page.busy = false;
@@ -253,6 +292,115 @@ impl App {
             } else {
                 format!("Cleared {}.", setting.label)
             })
+        })
+    }
+
+    /// Takes an event of a plugin's typed settings, its tasks, or the
+    /// server saying plugins changed.
+    fn plugin_setup_event(&mut self, event: PluginEvent) -> Task<Message> {
+        let page = &mut self.sheets.plugins;
+        match event {
+            PluginEvent::Choose(at, option) => {
+                let value = page
+                    .plugin()
+                    .and_then(|p| p.settings.get(at))
+                    .and_then(|s| s.options.get(option))
+                    .map(|o| o.value.clone());
+                value.map_or_else(Task::none, |v| self.fill_shown_plugin(at, Some(v)))
+            }
+            PluginEvent::Flip(at) => {
+                let value = page
+                    .plugin()
+                    .and_then(|p| p.settings.get(at))
+                    .filter(|s| s.kind == PluginSettingKind::Toggle)
+                    .map(|s| (s.current() != Some("true")).to_string());
+                value.map_or_else(Task::none, |v| self.fill_shown_plugin(at, Some(v)))
+            }
+            PluginEvent::Input(task, input, option) => {
+                let picked = page.plugin().and_then(|p| {
+                    let task = p.tasks.get(task)?;
+                    let input = task.inputs.get(input)?;
+                    let value = input.options.get(option)?.value.clone();
+                    Some(((task.name.clone(), input.key.clone()), value))
+                });
+                if let Some((key, value)) = picked {
+                    page.inputs.insert(key, value);
+                }
+                Task::none()
+            }
+            PluginEvent::RunTask(at) => self.run_shown_task(at),
+            PluginEvent::StopTask(at) => {
+                let Some(task) = page
+                    .plugin()
+                    .and_then(|p| p.tasks.get(at))
+                    .map(|t| t.name.clone())
+                else {
+                    return Task::none();
+                };
+                self.shown_plugin_step(move |client, name| async move {
+                    client.stop_plugin_task(&name, &task).await?;
+                    Ok(format!("Stopping {task}…"))
+                })
+            }
+            PluginEvent::Check | PluginEvent::Changed => {
+                if matches!(page.list, Load::Idle) {
+                    return Task::none();
+                }
+                self.load_plugins()
+            }
+            PluginEvent::Output(plugin, task, line) => {
+                if let Load::Loaded(list) = &mut page.list
+                    && let Some(run) = list
+                        .iter_mut()
+                        .find(|p| p.name == plugin)
+                        .and_then(|p| p.runs.iter_mut().find(|r| r.task == task))
+                {
+                    if run.output.len() >= OUTPUT_KEPT {
+                        run.output.remove(0);
+                    }
+                    run.output.push(line);
+                }
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// What a server event means for the plugins page: a reload when the
+    /// plugins changed, a line more when a task printed one.
+    pub(super) fn plugins_follow(
+        &mut self,
+        kind: &harlo_core::workspace::EventKind,
+    ) -> Task<Message> {
+        use harlo_core::workspace::EventKind;
+        match kind {
+            EventKind::PluginsChanged => self.plugin_setup_event(PluginEvent::Changed),
+            EventKind::PluginTaskOutput { plugin, task, line } => self.plugin_setup_event(
+                PluginEvent::Output(plugin.clone(), task.clone(), line.clone()),
+            ),
+            _ => Task::none(),
+        }
+    }
+
+    /// Runs the shown plugin's task at place `at`, with the inputs picked
+    /// for it.
+    fn run_shown_task(&mut self, at: usize) -> Task<Message> {
+        let page = &self.sheets.plugins;
+        let Some(task) = page.plugin().and_then(|p| p.tasks.get(at)).cloned() else {
+            return Task::none();
+        };
+        let inputs: Vec<(String, String)> = task
+            .inputs
+            .iter()
+            .filter_map(|input| {
+                let key = (task.name.clone(), input.key.clone());
+                let value = page.inputs.get(&key).cloned()?;
+                Some((input.key.clone(), value))
+            })
+            .collect();
+        self.shown_plugin_step(move |client, name| async move {
+            client.run_plugin_task(&name, &task.name, &inputs).await?;
+            Ok(format!("Started {}.", task.label))
         })
     }
 

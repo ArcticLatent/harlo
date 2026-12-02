@@ -30,6 +30,7 @@ mod relay;
 mod requests;
 mod rows;
 pub mod theme;
+mod views;
 mod work;
 
 use std::collections::HashMap;

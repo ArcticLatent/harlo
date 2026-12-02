@@ -24,6 +24,9 @@ const IMAGES: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "t
 /// Extension of vector images, which the viewer draws separately.
 const SVG: &str = "svg";
 
+/// Extensions of videos, which a tab plays instead of reading.
+const VIDEOS: [&str; 8] = ["mp4", "webm", "mkv", "mov", "m4v", "avi", "ogv", "mpg"];
+
 /// What a folder holds, as far as it's been listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Listing {
@@ -235,6 +238,13 @@ pub fn classify(path: &str, bytes: Vec<u8>) -> Kind {
         return Kind::Binary;
     }
     String::from_utf8(bytes).map_or(Kind::Binary, Kind::Text)
+}
+
+/// Whether the file at `path` is a video, by its extension: a tab plays it
+/// as it streams instead of reading it whole.
+#[must_use]
+pub fn is_video(path: &str) -> bool {
+    VIDEOS.contains(&extension_of(path).as_str())
 }
 
 /// A file's extension, lowercased; empty when it has none.

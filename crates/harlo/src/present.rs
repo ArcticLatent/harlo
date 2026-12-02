@@ -19,7 +19,11 @@ mod session;
 mod sheets;
 mod terminal;
 mod timeline;
+mod videos;
+mod views;
 mod waiting;
+
+pub use videos::Videos;
 
 use std::rc::Rc;
 
@@ -75,6 +79,9 @@ pub struct Presenter {
     meter: meter::Meter,
     terminal: terminal::Terminal,
     sheets: sheets::Sheets,
+    views: views::Views,
+    /// The videos views and the editor tab play.
+    videos: Videos,
     /// Project icons, decoded once.
     marks: Rc<marks::Marks>,
     /// The theme's tokens the window was last coloured with.
@@ -123,6 +130,8 @@ impl Presenter {
             meter: meter::Meter::new(&state),
             terminal: terminal::Terminal::new(&state),
             sheets: sheets::Sheets::new(&state, Rc::clone(&marks)),
+            views: views::Views::new(&state),
+            videos: Videos::new(&state),
             marks,
             applied: None,
             looked: None,
@@ -143,6 +152,12 @@ impl Presenter {
         state.set_thumbs(presenter.slots.borrow().model());
         presenter.pictures.bind(&state);
         presenter
+    }
+
+    /// The videos on screen, for the window's controls.
+    #[must_use]
+    pub fn videos(&self) -> Videos {
+        self.videos.clone()
     }
 
     /// Shows `app` in `window`.
@@ -192,12 +207,17 @@ impl Presenter {
         self.attachments(app);
         let mut slots = self.slots.borrow_mut();
         self.pictures.show(app, &state, &mut slots);
+        self.videos.begin();
+        self.views.show(app, &state, &mut slots, &self.videos);
         slots.fill(&app.pictures.thumbs);
         drop(slots);
         self.bodies.show(app, &state);
         self.changes.show(app, &state);
         self.files.tree(app, &state);
-        self.files.editor(app, &state, &mut self.timeline);
+        self.files
+            .editor(app, &state, &mut self.timeline, &self.videos);
+        // Videos no longer drawn stop.
+        self.videos.finish();
         self.notes.show(app, &state);
         self.terminal.show(app, &state);
         self.sheets.show(app, &state);
@@ -277,7 +297,7 @@ impl Presenter {
             state.set_panel_width(width);
         }
         if let Some(panel) = panel {
-            state.set_panel_title(panel.title().into());
+            state.set_panel_title(app.panel_title(panel).into());
             state.set_panel_refresh(can_refresh(app, panel));
         }
     }
@@ -908,26 +928,32 @@ fn content(app: &App, document: &Document) -> (Content, &'static str) {
 fn can_refresh(app: &App, panel: Panel) -> bool {
     match panel {
         Panel::Context => app.active.is_some(),
-        Panel::Changes | Panel::Files => true,
+        Panel::Changes | Panel::Files | Panel::Plugin(_) => true,
         Panel::Todos | Panel::Subagents | Panel::Notes | Panel::Asides => false,
     }
 }
 
-/// A panel's number in the UI: its place in [`Panel::ALL`].
+/// A panel's number in the UI: its place in [`Panel::ALL`], and a
+/// plugin's panel's after them.
 #[must_use]
 pub fn panel_number(panel: Panel) -> i32 {
-    Panel::ALL
-        .iter()
-        .position(|&p| p == panel)
-        .map_or(-1, offset)
+    match panel {
+        Panel::Plugin(at) => offset(Panel::ALL.len() + usize::from(at)),
+        panel => Panel::ALL
+            .iter()
+            .position(|&p| p == panel)
+            .map_or(-1, offset),
+    }
 }
 
 /// The panel the UI numbers `number`.
 #[must_use]
 pub fn panel_of(number: i32) -> Option<Panel> {
-    usize::try_from(number)
-        .ok()
-        .and_then(|i| Panel::ALL.get(i).copied())
+    let at = usize::try_from(number).ok()?;
+    Panel::ALL.get(at).copied().or_else(|| {
+        let plugin = at.checked_sub(Panel::ALL.len())?;
+        u8::try_from(plugin).ok().map(Panel::Plugin)
+    })
 }
 
 /// Dictation for the composer: off, ready, recording or transcribing, and
