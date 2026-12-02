@@ -344,7 +344,7 @@ public enum MediaSource: Equatable, Sendable, Hashable {
 
 extension JSON {
     /// A string, number or boolean as words ("" for anything else).
-    var words: String {
+    public var words: String {
         switch self {
         case .string(let s): return s
         case .int(let i): return String(i)

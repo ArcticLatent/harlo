@@ -1,9 +1,12 @@
 //! Plays small clips made for each test: their first frame, playing to
-//! the end, starting again, moving, and a file that isn't there.
+//! the end, starting again, moving, without OpenGL, and a file that isn't
+//! there.
 
 // Rust guideline compliant 2026-10-09
 
+use std::env;
 use std::path::Path;
+use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -162,6 +165,29 @@ fn the_processor_converts_when_asked() {
     let (mut player, wakes) = open(folder.path(), options);
     let status = wait(&mut player, &wakes, |s| s.size.is_some());
     assert_eq!(status.conversion, Conversion::Cpu);
+    assert!(player.take_frame().is_some());
+}
+
+#[test]
+fn without_opengl_the_processor_converts() {
+    // GStreamer reads this once per process, so the test runs again in a
+    // process of its own where OpenGL can't start.
+    if env::var("GST_GL_PLATFORM").as_deref() != Ok("none") {
+        let ran = Command::new(env::current_exe().expect("the test's own program"))
+            .args(["--exact", "without_opengl_the_processor_converts"])
+            .env("GST_GL_PLATFORM", "none")
+            .status()
+            .expect("the test runs again");
+        assert!(ran.success(), "without OpenGL: {ran}");
+        return;
+    }
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let (mut player, wakes) = open(folder.path(), quiet());
+    let status = wait(&mut player, &wakes, |s| {
+        s.playback == Playback::Paused && s.size.is_some()
+    });
+    assert_eq!(status.conversion, Conversion::Cpu);
+    assert!(status.error.is_none(), "{:?}", status.error);
     assert!(player.take_frame().is_some());
 }
 

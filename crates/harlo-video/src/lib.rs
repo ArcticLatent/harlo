@@ -28,8 +28,7 @@ use slint::{Rgba8Pixel, SharedPixelBuffer};
 /// A frame of a video, as RGBA pixels.
 pub type Frame = SharedPixelBuffer<Rgba8Pixel>;
 
-/// The name of the video sink that converts frames with OpenGL, so its
-/// errors are told from the rest.
+/// The name of the video sink that converts frames with OpenGL.
 const GL_SINK: &str = "harlo-gl-sink";
 
 /// The name of the video sink that converts frames on the processor.
@@ -268,11 +267,13 @@ impl Player {
             }
         }
         if let Some(failure) = news.failure {
-            if failure.in_gl && self.status.conversion == Conversion::Gpu && !self.framed {
-                // OpenGL couldn't start here: the processor converts.
+            if self.status.conversion == Conversion::Gpu && !self.framed {
+                // OpenGL may not start here, and GStreamer then says so
+                // from outside the OpenGL sink, in no way that names it:
+                // the processor converts, and says why if it fails too.
                 self.restart(Conversion::Cpu);
             } else {
-                self.status.error = Some(failure.text);
+                self.status.error = Some(failure);
             }
         }
         if let Some(at) = self.pipeline.query_position::<gst::ClockTime>() {
@@ -360,6 +361,8 @@ impl Player {
     /// and starts it from where the user left it.
     fn restart(&mut self, conversion: Conversion) {
         stop(&self.pipeline);
+        // What the stopped pipeline said is no news about the new one.
+        *lock(&self.shared.news) = News::default();
         let made = pipeline(&self.source, self.options, conversion, &self.shared);
         match made {
             Ok(pipeline) => {
@@ -450,13 +453,8 @@ impl Shared {
             }
             gst::MessageView::Eos(_) => news.ended = true,
             gst::MessageView::Error(error) => {
-                let in_gl = message
-                    .src()
-                    .is_some_and(|s| s.path_string().contains(GL_SINK));
-                news.failure.get_or_insert(Failure {
-                    text: error.error().to_string(),
-                    in_gl,
-                });
+                news.failure
+                    .get_or_insert_with(|| error.error().to_string());
             }
             gst::MessageView::StreamCollection(streams) => {
                 news.has_sound = Some(
@@ -478,17 +476,11 @@ impl Shared {
 struct News {
     state: Option<gst::State>,
     ended: bool,
-    failure: Option<Failure>,
+    /// Why the video stopped, as the first error said.
+    failure: Option<String>,
     has_sound: Option<bool>,
     size: Option<(u32, u32)>,
     framed: bool,
-}
-
-/// Why the video stopped.
-struct Failure {
-    text: String,
-    /// Whether it was the OpenGL conversion that failed.
-    in_gl: bool,
 }
 
 /// Starts GStreamer, once.
