@@ -119,7 +119,7 @@ The parts of the work you would otherwise leave the app for.
 
 **Take Harlo with you.** Follow your sessions live and answer questions and approvals, even from a notification. Watch a run in a Live Activity. Look through changes, diffs, files and branches, undo turns, edit and resend messages, and manage the queue, approval modes and pins. The app takes your desktop's theme and avatar.
 
-Between the phone and your computer everything is end-to-end encrypted: on your Wi-Fi, or through Harlo's relay, which can't read what it passes on. To pair, open Settings → Phone on your computer and scan the code. [The iPhone app](https://harlo.run/docs#iphone)
+Between the phone and your computer everything is end-to-end encrypted: on your Wi-Fi, or through Harlo's relay, which can't read what it passes on. Get it from the [App Store](https://apps.apple.com/app/harlo-coding-agents/id6822811546), then open Settings → Phone on your computer and scan the code. [The iPhone app](https://harlo.run/docs#iphone)
 
 <br clear="right">
 
