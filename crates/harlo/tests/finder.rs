@@ -124,11 +124,11 @@ fn letters_apart_find_a_page_of_settings_and_so_do_the_words_for_it() {
     assert_eq!(marked.len(), 5, "{marked:?}");
 
     ui.fill(FIELD, "mcp");
-    assert_eq!(listed(&ui)[0], "Settings: Extensions");
-    ui.press("Settings: Extensions");
+    assert_eq!(listed(&ui)[0], "Settings: MCP");
+    ui.press("Settings: MCP");
     assert_eq!(ui.app().picker, None);
     assert_eq!(ui.app().sheets.open, Some(Sheet::Settings));
-    assert_eq!(ui.app().sheets.section, Section::Extensions);
+    assert_eq!(ui.app().sheets.section, Section::Mcp);
 
     // From Settings, another page of it is one more search away.
     key(&ui, "k", true);

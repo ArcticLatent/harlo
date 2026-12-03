@@ -109,9 +109,16 @@ pub fn describe(asked: &Permission) -> Described {
         "search_all_sessions" => "read other projects' conversations".to_owned(),
         other => format!("use {}", other.replace('_', " ")),
     };
+    // A tool's own call acts on anything (`*`): what it would do is in its
+    // facts, and its plugin may have said it in words.
+    let anything = asked.resources.iter().all(|r| r == "*");
     Described {
-        wants,
-        detail: asked.resources.join("\n"),
+        wants: asked.wants.clone().unwrap_or(wants),
+        detail: if anything {
+            String::new()
+        } else {
+            asked.resources.join("\n")
+        },
     }
 }
 

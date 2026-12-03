@@ -33,6 +33,35 @@ impl View {
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()
     }
+
+    /// Whether it shows a picture or a video, anywhere in its parts.
+    #[must_use]
+    pub fn shows_media(&self) -> bool {
+        self.parts.iter().any(ViewPart::shows_media)
+    }
+
+    /// Where the pictures and videos it shows are, in order.
+    #[must_use]
+    pub fn media(&self) -> Vec<&str> {
+        let mut found = Vec::new();
+        for part in &self.parts {
+            part.media(&mut found);
+        }
+        found
+    }
+
+    /// It without the pictures and videos at the places `drop` picks.
+    ///
+    /// A gallery keeps the pictures left; a stack, row or section left with
+    /// nothing goes too.
+    #[must_use]
+    pub fn without_media(&self, drop: impl Fn(&str) -> bool) -> Self {
+        Self {
+            parts: (self.parts.iter())
+                .filter_map(|part| part.without_media(&drop))
+                .collect(),
+        }
+    }
 }
 
 /// A view under a tool call, with the plugin that drew it, whose actions
@@ -340,6 +369,103 @@ pub enum ViewPart {
 }
 
 impl ViewPart {
+    /// Whether it is, or holds, a picture or a video.
+    #[must_use]
+    pub fn shows_media(&self) -> bool {
+        match self {
+            Self::Image(_) | Self::Gallery(_) | Self::Video(_) => true,
+            Self::Stack(parts)
+            | Self::Row(parts)
+            | Self::Section {
+                children: parts, ..
+            } => parts.iter().any(Self::shows_media),
+            Self::Heading(_)
+            | Self::Text { .. }
+            | Self::Markdown(_)
+            | Self::Badge { .. }
+            | Self::Progress { .. }
+            | Self::KeyValue(_)
+            | Self::Table { .. }
+            | Self::List(_)
+            | Self::Button { .. }
+            | Self::Form { .. }
+            | Self::Divider
+            | Self::Empty(_)
+            | Self::Log(_) => false,
+        }
+    }
+
+    /// Adds where the pictures and videos it shows are to `found`.
+    fn media<'a>(&'a self, found: &mut Vec<&'a str>) {
+        match self {
+            Self::Image(picture) => found.push(&picture.src),
+            Self::Gallery(pictures) => found.extend(pictures.iter().map(|p| p.src.as_str())),
+            Self::Video(video) => found.push(&video.src),
+            Self::Stack(parts)
+            | Self::Row(parts)
+            | Self::Section {
+                children: parts, ..
+            } => {
+                for part in parts {
+                    part.media(found);
+                }
+            }
+            Self::Heading(_)
+            | Self::Text { .. }
+            | Self::Markdown(_)
+            | Self::Badge { .. }
+            | Self::Progress { .. }
+            | Self::KeyValue(_)
+            | Self::Table { .. }
+            | Self::List(_)
+            | Self::Button { .. }
+            | Self::Form { .. }
+            | Self::Divider
+            | Self::Empty(_)
+            | Self::Log(_) => {}
+        }
+    }
+
+    /// It without the pictures and videos at the places `drop` picks;
+    /// `None` when nothing of it is left.
+    fn without_media(&self, drop: &impl Fn(&str) -> bool) -> Option<Self> {
+        let kept = |parts: &[Self]| -> Vec<Self> {
+            parts.iter().filter_map(|p| p.without_media(drop)).collect()
+        };
+        match self {
+            Self::Image(picture) => (!drop(&picture.src)).then(|| self.clone()),
+            Self::Video(video) => (!drop(&video.src)).then(|| self.clone()),
+            Self::Gallery(pictures) => {
+                let left: Vec<ViewPicture> = (pictures.iter())
+                    .filter(|p| !drop(&p.src))
+                    .cloned()
+                    .collect();
+                (!left.is_empty()).then_some(Self::Gallery(left))
+            }
+            Self::Stack(parts) => Some(kept(parts)).filter(|p| !p.is_empty()).map(Self::Stack),
+            Self::Row(parts) => Some(kept(parts)).filter(|p| !p.is_empty()).map(Self::Row),
+            Self::Section { title, children } => Some(kept(children))
+                .filter(|p| !p.is_empty())
+                .map(|children| Self::Section {
+                    title: title.clone(),
+                    children,
+                }),
+            Self::Heading(_)
+            | Self::Text { .. }
+            | Self::Markdown(_)
+            | Self::Badge { .. }
+            | Self::Progress { .. }
+            | Self::KeyValue(_)
+            | Self::Table { .. }
+            | Self::List(_)
+            | Self::Button { .. }
+            | Self::Form { .. }
+            | Self::Divider
+            | Self::Empty(_)
+            | Self::Log(_) => Some(self.clone()),
+        }
+    }
+
     /// Reads a part; `None` for one this client doesn't know.
     #[must_use]
     pub fn from_json(value: &Value) -> Option<Self> {

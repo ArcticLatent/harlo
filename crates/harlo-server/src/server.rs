@@ -2073,7 +2073,35 @@ impl Sink for Hooks {
 }
 
 impl Gate for Hooks {
-    fn ask(&self, ask: Ask) -> impl Future<Output = Answer> + Send {
+    async fn ask(&self, mut ask: Ask) -> Answer {
+        // A call of a plugin's MCP tool is put into words by the plugin,
+        // when it draws that tool's calls.
+        if let (Some(Value::String(namespace)), Some(Value::String(tool)), Some(input)) = (
+            ask.metadata.get("namespace"),
+            ask.metadata.get("tool"),
+            ask.metadata.get("input"),
+        ) {
+            let place = Some((self.session.as_str(), self.directory.as_str()));
+            let said = self.server.mcp_ask(namespace, tool, input, place).await;
+            if let Some(said) = said {
+                ask.metadata.insert("described".to_owned(), said);
+            }
+        }
+        self.register_ask(ask).await
+    }
+
+    fn question(&self, asked: Asked) -> impl Future<Output = Option<Vec<Vec<String>>>> + Send {
+        let rx = self
+            .server
+            .ask_questions(&self.session, &self.directory, &asked);
+        // (A run that ended, or a server going down, dismisses them.)
+        async move { rx?.await.ok().flatten() }
+    }
+}
+
+impl Hooks {
+    /// Tells clients of `ask` and waits for the person's answer.
+    fn register_ask(&self, ask: Ask) -> impl Future<Output = Answer> + Send + use<> {
         let (tx, rx) = oneshot::channel();
         let metadata = ask.metadata;
         let mut data = json!({
@@ -2104,14 +2132,6 @@ impl Gate for Hooks {
             );
         }
         async move { rx.await.unwrap_or(Answer::Reject(None)) }
-    }
-
-    fn question(&self, asked: Asked) -> impl Future<Output = Option<Vec<Vec<String>>>> + Send {
-        let rx = self
-            .server
-            .ask_questions(&self.session, &self.directory, &asked);
-        // (A run that ended, or a server going down, dismisses them.)
-        async move { rx?.await.ok().flatten() }
     }
 }
 

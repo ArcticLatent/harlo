@@ -25,7 +25,7 @@ pub(super) fn page_rows(app: &App, setup: Option<&SetUp>) -> Option<Vec<SheetRow
 
 /// The servers, each opening its page, and Add.
 pub(super) fn list_rows(app: &App, setup: &SetUp, rows: &mut Vec<SheetRow>) {
-    rows.push(heading("MCP servers"));
+    rows.push(heading("Your MCP servers"));
     rows.push(note(
         "Tools from programs and services, for every session on this server.",
     ));

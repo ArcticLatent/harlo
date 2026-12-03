@@ -287,3 +287,201 @@ fn show_in_folder_saves_the_picture_and_opens_its_folder() {
         picture("plot.png", &png(60, 20)).data
     );
 }
+
+#[test]
+fn a_picture_a_plugin_drew_under_a_call_opens_in_the_viewer() {
+    use base64::Engine as _;
+    use harlo_core::server::{CallView, ScriptCall, View, ViewPart, ViewPicture};
+    use harlo_core::timeline::Script;
+    let data = base64::engine::general_purpose::STANDARD.encode(png(48, 32));
+    let made = ScriptCall {
+        tool: "comfyui.fetch_outputs".into(),
+        status: ToolStatus::Completed,
+        input: serde_json::Value::Null,
+        progress: None,
+        view: Some(CallView {
+            plugin: "comfyui".into(),
+            view: View {
+                parts: vec![ViewPart::Image(ViewPicture {
+                    src: format!("data:image/png;base64,{data}"),
+                    alt: Some("cabin.png".into()),
+                    action: None,
+                })],
+            },
+        }),
+    };
+    let ui = ui(pictures_app());
+    ui.send(Message::History(
+        PI_UPDATE.into(),
+        Ok(vec![Entry::Tool {
+            key: "msg_2/tool/0".into(),
+            name: "execute".into(),
+            label: "Script".into(),
+            detail: "comfyui.fetch_outputs".into(),
+            status: ToolStatus::Completed,
+            took: None,
+            files: Vec::new(),
+            todos: None,
+            pictures: Vec::new(),
+            error: None,
+            script: Some(Box::new(Script {
+                code: "return await tools.comfyui.fetch_outputs({});".into(),
+                calls: vec![made],
+            })),
+            answers: Vec::new(),
+            failure: None,
+        }]),
+    ));
+    let mut tasks = Tasks::new();
+    assert!(
+        tasks.until(&ui, WAIT, |ui| !ui.find("cabin.png").is_empty()),
+        "the call's view shows the picture"
+    );
+    // It does nothing of its own: pressing it opens it whole in the viewer.
+    ui.press("cabin.png");
+    assert!(
+        tasks.until(&ui, WAIT, |ui| ui.shows("48 × 32")),
+        "the whole picture decodes and its size shows"
+    );
+    assert!(ui.shows("The agent sent"));
+    ui.press("Close the picture");
+    assert!(ui.app().pictures.viewing.is_none());
+    assert!(ui.find("Picture viewer").is_empty());
+}
+
+/// A tool entry `key` whose script called `tool`, under which the
+/// `comfyui` plugin drew `parts`.
+fn drew(key: &str, tool: &str, parts: Vec<harlo_core::server::ViewPart>) -> Entry {
+    use harlo_core::server::{CallView, ScriptCall, View};
+    use harlo_core::timeline::Script;
+    Entry::Tool {
+        key: key.into(),
+        name: "execute".into(),
+        label: "Script".into(),
+        detail: tool.into(),
+        status: ToolStatus::Completed,
+        took: None,
+        files: Vec::new(),
+        todos: None,
+        pictures: Vec::new(),
+        error: None,
+        script: Some(Box::new(Script {
+            code: format!("return await tools.{tool}({{}});"),
+            calls: vec![ScriptCall {
+                tool: tool.into(),
+                status: ToolStatus::Completed,
+                input: serde_json::Value::Null,
+                progress: None,
+                view: Some(CallView {
+                    plugin: "comfyui".into(),
+                    view: View { parts },
+                }),
+            }],
+        })),
+        answers: Vec::new(),
+        failure: None,
+    }
+}
+
+/// How many pictures labelled `name` the window shows.
+fn pictures_named(ui: &Ui, name: &str) -> usize {
+    ui.find(name)
+        .into_iter()
+        .filter(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Image))
+        .count()
+}
+
+#[test]
+fn a_result_two_calls_drew_shows_once_in_a_turn() {
+    use base64::Engine as _;
+    use harlo_core::server::{ViewPart, ViewPicture};
+    let src = |w: u32| {
+        let data = base64::engine::general_purpose::STANDARD.encode(png(w, 20));
+        format!("data:image/png;base64,{data}")
+    };
+    let picture = |w: u32, name: &str| ViewPicture {
+        src: src(w),
+        alt: Some(name.into()),
+        action: None,
+    };
+    let badge = |text: &str| ViewPart::Badge {
+        text: text.into(),
+        tone: harlo_core::server::Tone::Muted,
+    };
+    let prompt = |key: &str, text: &str| Entry::Prompt {
+        key: key.into(),
+        text: text.into(),
+        attachments: Vec::new(),
+        pictures: Vec::new(),
+        skills: Vec::new(),
+        agent: None,
+    };
+    let ui = ui(pictures_app());
+    // Tall enough that every row of the history is built.
+    ui.window
+        .window()
+        .set_size(slint::LogicalSize::new(1400.0, 4000.0));
+    ui.send(Message::History(
+        PI_UPDATE.into(),
+        Ok(vec![
+            prompt("msg_1", "Make a lake."),
+            // Waiting for the job draws what it made; saving it draws it again.
+            drew(
+                "msg_2/tool/0",
+                "comfyui.job",
+                vec![badge("Job 1"), ViewPart::Image(picture(40, "lake.png"))],
+            ),
+            drew(
+                "msg_2/tool/1",
+                "comfyui.fetch_outputs",
+                vec![
+                    badge("Saved job 1"),
+                    ViewPart::Image(picture(40, "lake.png")),
+                ],
+            ),
+            // A job that made two: the one already shown goes, the new one stays.
+            drew(
+                "msg_2/tool/2",
+                "comfyui.fetch_outputs",
+                vec![ViewPart::Gallery(vec![
+                    picture(40, "lake.png"),
+                    picture(44, "lake-2.png"),
+                ])],
+            ),
+            prompt("msg_3", "Show it again."),
+            drew(
+                "msg_4/tool/0",
+                "comfyui.fetch_outputs",
+                vec![ViewPart::Image(picture(40, "lake.png"))],
+            ),
+        ]),
+    ));
+    let mut tasks = Tasks::new();
+    assert!(
+        tasks.until(&ui, WAIT, |ui| pictures_named(ui, "lake-2.png") == 1),
+        "the job's second picture shows"
+    );
+    assert_eq!(pictures_named(&ui, "lake.png"), 2, "once in each turn");
+    // The calls that drew it again are kept, folded with the rest.
+    assert!(!ui.shows("Saved job 1"), "folded away");
+    let group = i_slint_backend_testing::ElementQuery::from_root(&ui.window)
+        .match_descendants()
+        .match_accessible_role(i_slint_backend_testing::AccessibleRole::Button)
+        .match_predicate(|e| {
+            e.accessible_label()
+                .is_some_and(|label| label.starts_with("Tool activity: "))
+        })
+        .find_first()
+        .expect("the first turn's calls, folded");
+    group.invoke_accessible_default_action();
+    assert!(
+        tasks.until(&ui, WAIT, |ui| ui.shows("Saved job 1")),
+        "the saving call's record, opened"
+    );
+    assert_eq!(
+        pictures_named(&ui, "lake.png"),
+        2,
+        "still once in each turn"
+    );
+    assert_eq!(pictures_named(&ui, "lake-2.png"), 1);
+}

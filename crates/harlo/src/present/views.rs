@@ -207,7 +207,8 @@ fn rows(
                     row.pictures = list(pictures.iter().map(|p| ViewPic {
                         slot: slots.place(view_picture_key(plugin, &p.src)),
                         alt: p.alt.as_deref().unwrap_or_default().into(),
-                        pressable: p.action.is_some(),
+                        // Its own action, or else the picture viewer.
+                        pressable: true,
                     }));
                 }
                 ViewLineKind::Video(video) => video_row(&mut row, app, drawn, video, videos),

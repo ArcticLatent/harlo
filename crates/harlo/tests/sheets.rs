@@ -376,8 +376,8 @@ fn settings_show_the_servers_set_up_and_about() {
     // Its button opens its sign-in page, where the key is changed.
     ui.press("Change key: Exa");
     assert_eq!(ui.app().sheets.providers.shown.as_deref(), Some("exa"));
-    // Extensions: a server's row opens its page, and says how it stands.
-    ui.press("Extensions");
+    // MCP: a server's row opens its page, and says how it stands.
+    ui.press("MCP");
     let docs = ui
         .find("docs")
         .into_iter()
@@ -388,7 +388,11 @@ fn settings_show_the_servers_set_up_and_about() {
         Some("Failed: no such command"),
         "an MCP server's failure"
     );
-    assert!(ui.shows("Plugins"), "the plugins tab");
+    // Plugins and skills have pages of their own.
+    ui.press("Plugins");
+    assert!(ui.shows("Your plugins"));
+    ui.press("Skills");
+    assert!(ui.shows("Your skills"));
     // The last section, at the end of the list.
     ui.wheel("Providers", -10);
     ui.press("About");

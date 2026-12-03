@@ -908,6 +908,17 @@ export component Field inherits Rectangle {
 
     forward-focus: input;
 
+    // A field can go away with the keyboard in it, as one shown only for a
+    // setting's value does when the value changes. The window then asks,
+    // and with nothing answering gives the keyboard back. Another text
+    // field taking the keyboard keeps it asking.
+    changed has-focus => {
+        if !self.has-focus && !TextInputInterface.text-input-focused {
+            Keyboard.held = false;
+        }
+    }
+    if input.has-focus: Pulse { }
+
     border-radius: Size.radius;
     background: root.fill;
     border-width: 1px;

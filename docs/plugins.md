@@ -1,6 +1,6 @@
 # Plugins
 
-A plugin is a git repository that adds to what Harlo's agents have: skills, commands, agents, MCP servers, and code of its own. You add one in Settings → Extensions → Plugins by its address. It is added to Harlo's server, so every session, window and phone on that server gets it.
+A plugin is a git repository that adds to what Harlo's agents have: skills, commands, agents, MCP servers, and code of its own. You add one in Settings → Plugins by its address. It is added to Harlo's server, so every session, window and phone on that server gets it.
 
 - [Using plugins](#using-plugins)
 - [Writing one](#writing-one)
@@ -53,6 +53,7 @@ Harlo fetches commits, so commit before you press Update.
 ```json
 {
   "name": "release-helper",
+  "title": "Release helper",
   "description": "Writes release notes.",
   "version": "0.4.0",
   "minHarlo": "2.0.0",
@@ -74,6 +75,7 @@ Harlo fetches commits, so commit before you press Update.
 | Key | What it is |
 |---|---|
 | `name` | Lower-case letters, digits, `-`, `_`, `.`; 64 at most. Without one, the last part of the address. |
+| `title` | The name people see in Settings, such as `ComfyUI`; without one, `name`. |
 | `description`, `version` | Shown on the plugin's page. |
 | `minHarlo` | The oldest Harlo it works with. An older Harlo refuses it and says so. |
 | `mcp` | MCP servers by name, written as `mcp.servers` in `harlo.jsonc`, with [placeholders and `when`](#mcp-servers). |
@@ -112,7 +114,7 @@ Each setting has a `key`, a `label`, and may have a `description` and a `default
 ]
 ```
 
-A setting nobody filled in has its `default`. Its code reads a toggle as a boolean and a number as a number. Settings are kept on Harlo's server, for its code and the MCP servers it starts; a change reaches every window and phone on that server.
+A setting nobody filled in has its `default`. A setting with `when`, such as `{ "mode": "local" }`, is asked for only while that holds (see [`when`](#mcp-servers)). Its code reads a toggle as a boolean and a number as a number. Settings are kept on Harlo's server, for its code and the MCP servers it starts; a change reaches every window and phone on that server.
 
 ## MCP servers
 
@@ -142,17 +144,19 @@ While a call runs, what an MCP server says of its progress shows on the call's r
 
 ## What it needs, and setting it up
 
-`requires` lists programs the plugin needs on the server's computer. Its page says whether each is there, and offers to set up one that isn't.
+`requires` lists programs the plugin needs on the server's computer. Its page says whether each is there, and offers to set up one that isn't. A requirement or task with `when` is listed, and a task runs, only while its settings hold.
 
 | Key | What it is |
 |---|---|
 | `name` | What the page calls it. |
 | `program` | Its name, looked for on the `PATH`, or a path, which may hold `${data}`, `${home}` and `${settings.<key>}`. |
 | `version`, `min` | Arguments that make it say its version, such as `["--version"]`, and the oldest that will do. Harlo runs it once for each change of the file. |
+| `file` | `true` for a file that must be there rather than a program, such as an app's `main.py`. `program` is then its path. |
 | `task` | The task that installs it. |
 | `hint`, `url` | What to do when it's missing, and a page that says more. |
+| `when` | The settings it's needed with. |
 
-`tasks` are steps a person runs by pressing their button, once they allowed the plugin. Each has a `name`, a `label`, a `description`, `steps` (one to sixteen, each a program and its arguments, not a shell line) and `inputs`, which are asked for beside it like settings. Steps run one after another in `${data}`, and a step that fails ends the task. What they print shows under the task, and Stop ends it. A step may use `${input.<key>}` as well as the placeholders above.
+`tasks` are steps a person runs by pressing their button, once they allowed the plugin. Each has a `name`, a `label`, a `description`, `steps` (one to sixteen, each a program and its arguments, not a shell line) and `inputs`, which are asked for beside it like settings; an input with no `default` must be filled in. `needs` names requirements that must be there first: until they are, the task says which it waits for and doesn't run, so a plugin's tasks follow one another. Steps run one after another in `${data}`, and a step that fails ends the task. What they print shows under the task, and Stop ends it. A step may use `${input.<key>}` as well as the placeholders above.
 
 ```json
 "requires": [{ "name": "studio-cli", "program": "${data}/venv/bin/studio", "version": ["--version"],
@@ -164,10 +168,14 @@ While a call runs, what an MCP server says of its progress shows on the call's r
   "steps": [["python3", "-m", "venv", "venv"],
             ["venv/bin/pip", "install", "studio-cli"],
             ["venv/bin/studio", "install", "--${input.gpu}"]]
+}, {
+  "name": "start", "label": "Start", "description": "Starts studio in the background.",
+  "needs": ["studio-cli"], "when": { "mode": "local" },
+  "steps": [["venv/bin/studio", "start"]]
 }]
 ```
 
-Harlo refuses a plugin whose placeholders name a setting or input it doesn't have. `requires`, `tasks`, setting types and `when` need Harlo 2.2.0: give such a plugin `"minHarlo": "2.2.0"`.
+Harlo refuses a plugin whose placeholders name a setting or input it doesn't have. `requires`, `tasks`, `needs`, setting types and `when` need Harlo 2.2.0: give such a plugin `"minHarlo": "2.2.0"`.
 
 ## plugin.js
 
@@ -225,7 +233,9 @@ harlo.render("comfyui.run_workflow", async ({ tool, args, result }, context) => 
 
 **Actions.** A button, a list item, a picture or a form names an action, and its `args`. The plugin's action is called with them, and the panel is drawn again. A view the action returns shows above the panel until the next action. Under a call, it takes the place of the call's view. Three are Harlo's own, run in the window: `harlo.copy` puts text on the clipboard; `harlo.open` opens a web address in the browser, or a file in the folder in Harlo's editor; `harlo.insert` adds text to the message being written. Their `args` are the text, or `{text}`, `{path}` or `{url}`.
 
-**Views under calls.** A tool that returns exactly `{ result, view }` gives the script (and the model) `result`, and shows `view` under the call in the session, without the script open. A renderer draws a call of its plugin's own MCP server's tool the same way, given `{tool, args, result}`. Only a plugin whose server it is draws it: a server of the same name in your own config isn't the plugin's.
+**Views under calls.** A tool that returns exactly `{ result, view }` gives the script (and the model) `result`, and shows `view` under the call in the session, without the script open. A renderer draws a call of its plugin's own MCP server's tool the same way, given `{tool, args, result}`. Only a plugin whose server it is draws it: a server of the same name in your own config isn't the plugin's. A picture or video one call already showed in a turn doesn't show again under a later one, such as a call that saves what a job made: that call's record stays, with the rest of its view.
+
+**Saying what a call would do.** When a call of a tool in `renders` waits for permission, its plugin can put it into words for the card that asks: `harlo.describe("comfyui.download_model", async ({ tool, args }, context) => ({ wants: "download a model into ComfyUI", details: [{ key: "File", value: args.filename }, { key: "Size", value: "6.9 GB" }] }))`. `wants` completes "Allow the agent to …"; up to eight `details` show as names and values. The card shows the rule that asks apart from them. Without a description, the card lists the call's input.
 
 **Parts.** A view is a part, or a list of them, drawn one under another.
 

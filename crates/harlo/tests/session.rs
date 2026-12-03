@@ -544,6 +544,8 @@ fn approval(id: &str, action: &str, resources: &[&str]) -> Permission {
         message: None,
         files: Vec::new(),
         call: None,
+        wants: None,
+        facts: Vec::new(),
     }
 }
 
@@ -1578,4 +1580,48 @@ fn a_script_says_what_it_is_for_and_shows_its_code_and_calls_on_asking() {
     ui.press("Hide the script");
     assert!(ui.shows("Show the script"));
     assert!(!rows().iter().any(|row| row.shape == Shape::Code));
+}
+
+#[test]
+fn a_plugin_tool_approval_says_what_it_would_do_apart_from_the_rule() {
+    let ui = chatting();
+    ui.send(event(
+        EventKind::PermissionAsked(Box::new(Permission {
+            message: Some("Asks because the config rule \"* *\" says ask.".into()),
+            save: vec!["*".into()],
+            wants: Some("download a model into ComfyUI".into()),
+            facts: vec![
+                (
+                    "File".into(),
+                    "DreamShaperXL_Turbo_half_pruned_6.safetensors".into(),
+                ),
+                ("Into".into(), "ComfyUI models/checkpoints".into()),
+                ("Size".into(), "6.94 GB".into()),
+            ],
+            ..approval("per_1", "comfyui_download_model", &["*"])
+        })),
+        1.0,
+    ));
+    // What it would do: the plugin's words, then the file, where, how big.
+    assert!(ui.shows("Allow Build to download a model into ComfyUI?"));
+    assert!(ui.shows("DreamShaperXL_Turbo_half_pruned_6.safetensors"));
+    assert!(ui.shows("ComfyUI models/checkpoints"));
+    assert!(ui.shows("6.94 GB"));
+    assert!(
+        !ui.shows("*"),
+        "the rule's resource isn't shown as what it acts on"
+    );
+    assert!(ui.shows("Allow once lets only this call run; the next one asks again."));
+    // Why it asks, on its own line.
+    assert!(ui.shows("Rule"));
+    assert!(ui.shows("the config rule \"* *\" says ask"));
+    // Answering is as before.
+    ui.press("Allow once");
+    assert!(
+        ui.messages().iter().any(|m| matches!(
+            m,
+            Message::Approve { request, reply: PermissionReply::Once } if request == "per_1"
+        )),
+        "allowed once"
+    );
 }

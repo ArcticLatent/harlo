@@ -905,8 +905,11 @@ impl Picture {
         Self::new(name.rsplit('/').next().unwrap_or(name), mime, data)
     }
 
-    /// A picture, when `mime` is a picture's media type.
-    fn new(name: &str, mime: &str, data: Vec<u8>) -> Option<Self> {
+    /// A picture named `name` from its encoded bytes.
+    ///
+    /// `None` unless `mime` is a picture's media type, such as `image/png`.
+    #[must_use]
+    pub fn new(name: &str, mime: &str, data: Vec<u8>) -> Option<Self> {
         use std::hash::{Hash as _, Hasher as _};
         if !mime.starts_with("image/") {
             return None;
@@ -1135,6 +1138,62 @@ pub struct Permission {
     pub files: Vec<FileDiff>,
     /// The tool call that asks, as its message ID and call ID, when the server says.
     pub call: Option<(String, String)>,
+    /// What the call would do, in the words of the plugin its tool is of,
+    /// completing "Allow the agent to …", such as "download a model".
+    pub wants: Option<String>,
+    /// What the call would act on, as names and values: what its plugin
+    /// said, or else the call's input.
+    pub facts: Vec<(String, String)>,
+}
+
+/// The most facts a request shows of a call's input.
+const INPUT_FACTS: usize = 8;
+
+/// The longest a fact read from a call's input shows, in characters.
+const FACT_LENGTH: usize = 300;
+
+/// What a call would do, as its plugin said, from a request's metadata.
+fn asked_wants(metadata: &serde_json::Map<String, Value>) -> Option<String> {
+    let wants = metadata.get("described")?["wants"].as_str()?.trim();
+    (!wants.is_empty()).then(|| wants.to_owned())
+}
+
+/// What a call would act on, from a request's metadata: the details its
+/// plugin gave, or else the call's input, a fact for each of its fields.
+fn asked_facts(metadata: &serde_json::Map<String, Value>) -> Vec<(String, String)> {
+    let said: Vec<(String, String)> = (metadata.get("described"))
+        .and_then(|d| d["details"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|d| {
+            Some((
+                d["key"].as_str()?.to_owned(),
+                d["value"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    if !said.is_empty() {
+        return said;
+    }
+    let Some(Value::Object(input)) = metadata.get("input") else {
+        return Vec::new();
+    };
+    input
+        .iter()
+        .filter(|(_, v)| !v.is_null())
+        .take(INPUT_FACTS)
+        .map(|(key, value)| {
+            let text = match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            let text = match text.char_indices().nth(FACT_LENGTH) {
+                Some((at, _)) => format!("{}…", &text[..at]),
+                None => text,
+            };
+            (key.replace('_', " "), text)
+        })
+        .collect()
 }
 
 /// The tool call a permission request came from, as message ID and call ID.
@@ -1205,8 +1264,10 @@ impl From<g::PermissionRequest> for Permission {
             action: v.action,
             resources: v.resources,
             save: v.save,
-            message: v.message,
             call: asking_call(v.source),
+            wants: asked_wants(&v.metadata),
+            facts: asked_facts(&v.metadata),
+            message: v.message,
         }
     }
 }
@@ -1220,8 +1281,10 @@ impl From<g::PermissionAskedData> for Permission {
             action: v.action,
             resources: v.resources,
             save: v.save,
-            message: v.message,
             call: asking_call(v.source),
+            wants: asked_wants(&v.metadata),
+            facts: asked_facts(&v.metadata),
+            message: v.message,
         }
     }
 }

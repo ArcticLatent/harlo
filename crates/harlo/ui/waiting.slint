@@ -2,7 +2,7 @@
 // undo to keep or cancel, an approval to allow or refuse, and questions to
 // answer. The oldest of each shows; "1 of 3" says more are waiting.
 
-import { Theme, Size, Fonts, Elevation } from "theme.slint";
+import { Theme, Size, Space, Fonts, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, CardFile, Question, Answer } from "data.slint";
 import { Icon, FileIcon, Press, Field, QuietScroll } from "widgets.slint";
@@ -280,11 +280,66 @@ component ApprovalView inherits Card {
     for file in State.approval-card.files: PatchView {
         file: file;
     }
+    // What the call would act on: the file, where it goes, how big it is.
+    if State.approval-card.facts.length > 0: Rectangle {
+        background: Theme.field-fill;
+        border-radius: Size.radius;
+        border-width: Size.hairline;
+        border-color: Theme.control-edge;
+        VerticalLayout {
+            padding-top: Space.m;
+            padding-bottom: Space.m;
+            padding-left: Space.l;
+            padding-right: Space.l;
+            spacing: Space.xs;
+            for fact in State.approval-card.facts: HorizontalLayout {
+                spacing: Space.l;
+                Text {
+                    width: Size.fact-label;
+                    text: fact.label;
+                    font-size: Size.small;
+                    color: Theme.text-weak;
+                    overflow: elide;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: fact.value;
+                    wrap: word-wrap;
+                    font-family: fact.kind == 1 ? Fonts.mono : Fonts.sans;
+                    font-size: fact.kind == 1 ? Size.code : Size.small;
+                    color: Theme.text-strong;
+                }
+            }
+        }
+    }
+    if State.approval-card.once-note != "": Text {
+        text: State.approval-card.once-note;
+        wrap: word-wrap;
+        font-size: Size.small;
+        color: Theme.text-base;
+    }
     if State.approval-card.message != "": Text {
         text: State.approval-card.message;
         wrap: word-wrap;
         font-size: Size.small;
         color: Theme.text-base;
+    }
+    // Why it asks, set apart from what it asks to do.
+    if State.approval-card.rule != "": HorizontalLayout {
+        spacing: Space.s;
+        Text {
+            text: "Rule";
+            font-size: Size.small;
+            font-weight: 600;
+            color: Theme.text-weak;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: State.approval-card.rule;
+            wrap: word-wrap;
+            font-size: Size.small;
+            color: Theme.text-weak;
+        }
     }
     if !State.approval-card.refusing: HorizontalLayout {
         alignment: start;

@@ -260,12 +260,11 @@ impl Sheets {
                     state.set_sheet_title(section.title().into());
                     state.set_sheet_page(
                         format!(
-                            "{section:?} {:?} {:?} {:?} {:?} {}",
+                            "{section:?} {:?} {:?} {:?} {:?}",
                             app.sheets.providers.shown,
                             app.sheets.projects.shown,
                             app.sheets.mcp.view,
                             app.sheets.plugins.shown,
-                            app.sheets.extensions_tab
                         )
                         .into(),
                     );
@@ -274,7 +273,15 @@ impl Sheets {
                     } else {
                         section_rows(app, section)
                     };
-                    (setup_note(app, section), carded(rows))
+                    let rows = carded(rows);
+                    // A button that takes the person to a row scrolls there.
+                    if section == Section::Plugins
+                        && let Some((at, reveals)) = plugins::revealed(app, &rows)
+                    {
+                        state.set_sheet_reveal(at);
+                        state.set_sheet_reveals(reveals);
+                    }
+                    (setup_note(app, section), rows)
                 } else {
                     state.set_sheet_title("Search results".into());
                     let (note, rows) = found(app, &app.sheets.query);
@@ -379,7 +386,9 @@ fn section_icon(section: Section) -> Icon {
         Section::Models => Icon::Bot,
         Section::LocalModels => Icon::Cpu,
         Section::Agents => Icon::UsersRound,
-        Section::Extensions => Icon::Blocks,
+        Section::Mcp => Icon::Blocks,
+        Section::Skills => Icon::BookOpen,
+        Section::Plugins => Icon::Puzzle,
         Section::Tools => Icon::Wrench,
         Section::Memory => Icon::Brain,
         Section::Experimental => Icon::FlaskConical,
@@ -412,15 +421,29 @@ fn section_rows(app: &App, section: Section) -> Vec<SheetRow> {
             providers::provider_rows(app, after)
         }
         Section::Models => menu_model_rows(app),
-        Section::Extensions => {
+        Section::Mcp => {
             let setup = match &app.sheets.setup {
                 Load::Loaded(setup) => Some(setup.as_ref()),
                 Load::Idle | Load::Loading | Load::Failed(_) => None,
             };
-            mcp::page_rows(app, setup)
-                .or_else(|| plugins::page_rows(app))
-                .unwrap_or_else(|| extension_rows(app, setup))
+            mcp::page_rows(app, setup).unwrap_or_else(|| {
+                let mut rows = Vec::new();
+                if let Some(setup) = setup {
+                    mcp::list_rows(app, setup, &mut rows);
+                }
+                rows
+            })
         }
+        Section::Skills => {
+            let mut rows = Vec::new();
+            skill_rows(app, &mut rows);
+            rows
+        }
+        Section::Plugins => plugins::page_rows(app).unwrap_or_else(|| {
+            let mut rows = Vec::new();
+            plugins::list_rows(app, &mut rows);
+            rows
+        }),
         Section::Tools => match &app.sheets.setup {
             Load::Loaded(setup) => tool_rows(app, setup),
             Load::Idle | Load::Loading | Load::Failed(_) => Vec::new(),
@@ -437,10 +460,7 @@ fn section_rows(app: &App, section: Section) -> Vec<SheetRow> {
 
 /// How loading the server's set-up stands, for the sections that show it.
 fn setup_note(app: &App, section: Section) -> String {
-    if !matches!(
-        section,
-        Section::Providers | Section::Extensions | Section::Tools
-    ) {
+    if !matches!(section, Section::Providers | Section::Mcp | Section::Tools) {
         return String::new();
     }
     match &app.sheets.setup {
@@ -2253,22 +2273,9 @@ fn tool_rows(app: &App, setup: &SetUp) -> Vec<SheetRow> {
     rows
 }
 
-/// Extensions: a tab each for MCP servers, skills and plugins, and the
-/// chosen one's rows.
-fn extension_rows(app: &App, setup: Option<&SetUp>) -> Vec<SheetRow> {
-    let mut rows = vec![choice(app, SettingChoice::ExtensionsTab, "", "")];
-    match (app.sheets.extensions_tab, setup) {
-        (1, _) => skill_rows(app, &mut rows),
-        (2, _) => plugins::list_rows(app, &mut rows),
-        (_, Some(setup)) => mcp::list_rows(app, setup, &mut rows),
-        (_, None) => {}
-    }
-    rows
-}
-
 /// The skills agents can load in the current folder, and how to add more.
 fn skill_rows(app: &App, rows: &mut Vec<SheetRow>) {
-    rows.push(heading("Skills"));
+    rows.push(heading("Your skills"));
     rows.push(note(
         "Instructions an agent loads when a task calls for them, from SKILL.md files.",
     ));

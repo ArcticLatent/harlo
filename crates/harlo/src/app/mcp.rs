@@ -18,7 +18,7 @@ use super::{App, Message};
 /// server, before its status is asked again.
 const SETTLE: Duration = Duration::from_millis(1500);
 
-/// What Extensions' MCP servers tab shows.
+/// What Settings → MCP shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum McpView {
     /// The servers, with the rest of the section.
@@ -167,7 +167,7 @@ impl App {
             McpEvent::Refresh => {
                 // Only while someone is looking.
                 if self.sheets.open == Some(super::Sheet::Settings)
-                    && self.sheets.section == super::Section::Extensions
+                    && self.sheets.section == super::Section::Mcp
                 {
                     return self.load_setup();
                 }

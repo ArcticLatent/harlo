@@ -508,6 +508,8 @@ fn asked(id: &str) -> Permission {
         message: None,
         files: Vec::new(),
         call: None,
+        wants: None,
+        facts: Vec::new(),
     }
 }
 

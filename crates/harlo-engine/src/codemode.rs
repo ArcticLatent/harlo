@@ -350,10 +350,15 @@ const __call = (ns, tool, args) => {
   if ("error" in r) throw new Error(r.error);
   return r.ok;
 };
-globalThis.tools = new Proxy({}, { get: (_, ns) => new Proxy({}, { get: (_, tool) => (args) => {
-  try { return Promise.resolve(__call(String(ns), String(tool), args)); }
-  catch (e) { return Promise.reject(e); }
-} }) });
+globalThis.tools = new Proxy({}, { get: (_, ns) => new Proxy(function () {}, {
+  get: (_, tool) => (args) => {
+    try { return Promise.resolve(__call(String(ns), String(tool), args)); }
+    catch (e) { return Promise.reject(e); }
+  },
+  apply: () => { throw new TypeError(`tools.${String(ns)} is a namespace, not a tool: call \
+tools.<namespace>.<tool>({...}), as search() lists them. A tool the session offers outside \
+execute, such as webfetch, is called directly, not from a script.`); },
+}) });
 globalThis.search = (q) => JSON.parse(__harlo_search(JSON.stringify(q === undefined ? "" : q)));
 "#;
 
@@ -783,6 +788,26 @@ mod tests {
                 .all(|c| c.tool == "math.add" && c.status == "completed")
         );
         assert_eq!(ran.calls[1].input, json!({ "a": 5, "b": 10 }));
+    }
+
+    #[tokio::test]
+    async fn calling_a_namespace_as_a_tool_says_how_to_call_one() {
+        let ran = run(
+            &Sums,
+            "return await tools.webfetch({url: 'https://example.com'})",
+            &json!({}),
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            &|_| {},
+        )
+        .await;
+        let why = ran.value.expect_err("the script fails");
+        assert!(
+            why.contains("tools.webfetch is a namespace, not a tool")
+                && why.contains("tools.<namespace>.<tool>"),
+            "{why}"
+        );
+        assert!(ran.calls.is_empty());
     }
 
     #[test]

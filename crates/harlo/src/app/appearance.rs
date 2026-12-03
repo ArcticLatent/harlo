@@ -114,7 +114,10 @@ impl App {
             | SettingChoice::LocalEngine
             | SettingChoice::LocalContext => 0,
             SettingChoice::McpKind => usize::from(!self.sheets.mcp.local),
-            SettingChoice::ExtensionsTab => self.sheets.extensions_tab,
+            SettingChoice::PluginTab => super::PluginTab::ALL
+                .iter()
+                .position(|tab| *tab == self.sheets.plugins.tab())
+                .unwrap_or_default(),
             SettingChoice::VoiceModel => Model::ALL
                 .iter()
                 .position(|m| *m == self.voice_model())
@@ -169,7 +172,7 @@ impl App {
             | SettingChoice::SignInAnswer(_)
             | SettingChoice::McpKind
             | SettingChoice::LocalContext
-            | SettingChoice::ExtensionsTab => false,
+            | SettingChoice::PluginTab => false,
         }
     }
 

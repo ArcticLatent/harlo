@@ -94,7 +94,7 @@ fn ones_own_server_is_added_connected_turned_off_and_removed() {
     app.new_folder = Some(sandbox.project_str());
     let ui = ui(app);
     ui.press("Settings");
-    ui.press("Extensions");
+    ui.press("MCP");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("Add an MCP server")),
         "the section"
@@ -193,7 +193,7 @@ fn a_catalog_server_is_added_to_the_config() {
     app.config_folder = Some(folder.clone());
     let ui = ui(app);
     ui.press("Settings");
-    ui.press("Extensions");
+    ui.press("MCP");
     // Without a server the list can't load; the catalog still adds to the
     // config, which a server reads when it starts.
     ui.send(Message::Sheet(harlo::app::SheetEvent::Mcp(

@@ -26,7 +26,8 @@ component ActionButton inherits Press {
         text: root.text;
         font-size: Size.label;
         font-weight: 500;
-        color: root.risky ? Theme.risky-ink : Theme.text-strong;
+        color: !root.enabled ? Theme.text-weaker
+            : root.risky ? Theme.risky-ink : Theme.text-strong;
         horizontal-alignment: center;
         vertical-alignment: center;
         accessible-role: none;
@@ -499,16 +500,21 @@ component RowBody inherits VerticalLayout {
                     vertical-alignment: center;
                     accessible-role: AccessibleRole.text;
                 }
-                // A short tag after the name, such as "Recommended".
+                // A short tag after the name, such as "Recommended", in
+                // the colour of how it went when it says so.
                 if root.entry.hint != "": Rectangle {
                     border-radius: Size.radius-small;
                     border-width: 1px;
-                    border-color: Theme.control-edge;
+                    border-color: root.entry.tone == 1 ? Theme.icon-success-base
+                        : root.entry.tone == 2 ? Theme.icon-critical-base
+                        : Theme.control-edge;
                     width: tag.preferred-width + 10px;
                     tag := Text {
                         text: root.entry.hint;
                         font-size: Size.small - 1px;
-                        color: Theme.text-weak;
+                        color: root.entry.tone == 1 ? Theme.icon-success-base
+                            : root.entry.tone == 2 ? Theme.icon-critical-base
+                            : Theme.text-weak;
                         vertical-alignment: center;
                         accessible-role: AccessibleRole.text;
                     }
@@ -522,12 +528,24 @@ component RowBody inherits VerticalLayout {
                 wrap: word-wrap;
                 accessible-role: AccessibleRole.text;
             }
+            if root.entry.code != "": Text {
+                text: root.entry.code;
+                // (Its marks may be kept apart for the font: `label` is it
+                // as written.)
+                accessible-label: root.entry.label != "" ? root.entry.label : self.text;
+                font-family: Fonts.mono;
+                font-size: Size.code;
+                color: Theme.text-weak;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+            }
         }
         if root.entry.action != "": VerticalLayout {
             alignment: center;
             ActionButton {
                 text: root.entry.action;
                 label: root.entry.action + ": " + root.entry.name;
+                enabled: !root.entry.idle;
                 clicked => { Logic.settings-action(root.entry.setting, root.entry.choice); }
             }
         }
@@ -651,8 +669,11 @@ component RowBody inherits VerticalLayout {
     if root.entry.kind == 2: Text {
         text: root.entry.name;
         font-size: Size.small;
-        // A note that says why something failed is in the failure's colour.
-        color: root.entry.tone == 2 ? Theme.icon-critical-base : Theme.text-weak;
+        // A note that says why something failed is in the failure's colour,
+        // one that says it went well in success's.
+        color: root.entry.tone == 2 ? Theme.icon-critical-base
+            : root.entry.tone == 1 ? Theme.icon-success-base
+            : Theme.text-weak;
         wrap: word-wrap;
         accessible-role: AccessibleRole.text;
     }
@@ -1037,6 +1058,14 @@ component SheetRows inherits VerticalLayout {
             entry: entry;
             first: index == 0;
             room: root.room;
+            // Asked for, it says where it stands, for the page to scroll there.
+            property <int> reveals: State.sheet-reveals;
+            changed reveals => {
+                if index == State.sheet-reveal {
+                    State.sheet-reveal-y = self.absolute-position.y;
+                    State.sheet-revealed += 1;
+                }
+            }
         }
     }
 }
@@ -1501,6 +1530,14 @@ export component SheetLayer inherits Rectangle {
                         // at its top.
                         property <string> page: State.sheet-page;
                         changed page => { self.content-y = 0; }
+                        // A row asked for comes to the top, a little below it.
+                        property <int> revealed: State.sheet-revealed;
+                        changed revealed => {
+                            self.content-y = clamp(
+                                self.content-y - (State.sheet-reveal-y - self.absolute-position.y) + Space.l,
+                                min(0px, self.visible-height - self.content-height),
+                                0px);
+                        }
                         VerticalLayout {
                             alignment: start;
                             padding: 20px;

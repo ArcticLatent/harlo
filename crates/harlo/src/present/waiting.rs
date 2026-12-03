@@ -20,7 +20,9 @@ use super::{
 };
 use crate::app::{App, StagedUndo};
 use crate::file_icons::{self, Flavor};
-use crate::ui::{Answer, ApprovalCard, CardFile, Choice, Question, QuestionCard, State, UndoCard};
+use crate::ui::{
+    Answer, ApprovalCard, CardFile, Choice, Fact, Question, QuestionCard, State, UndoCard,
+};
 
 /// The most patch lines a file shows on an approval card.
 const PATCH_LINES: usize = 12;
@@ -161,6 +163,12 @@ fn undo_card(app: &App, staged: StagedUndo<'_>) -> UndoCard {
 fn approval_card(app: &App, asked: &Permission, count: usize) -> ApprovalCard {
     let said = approvals::describe(asked);
     let agent = app.agent_name();
+    // The rule that decided is shown apart from what's asked.
+    let said_why = asked.message.as_deref().unwrap_or_default();
+    let (message, rule) = match said_why.strip_prefix("Asks because ") {
+        Some(rule) => ("", rule.trim_end_matches('.')),
+        None => (said_why, ""),
+    };
     let refusing = app.refusing.as_ref().filter(|(id, _)| *id == asked.id);
     let files: Vec<CardFile> = asked
         .files
@@ -178,7 +186,14 @@ fn approval_card(app: &App, asked: &Permission, count: usize) -> ApprovalCard {
             SharedString::new()
         },
         files: model(files),
-        message: asked.message.clone().unwrap_or_default().into(),
+        facts: model(asked.facts.iter().map(|(k, v)| fact(k, v)).collect()),
+        once_note: if asked.facts.is_empty() {
+            SharedString::new()
+        } else {
+            "Allow once lets only this call run; the next one asks again.".into()
+        },
+        message: message.into(),
+        rule: rule.into(),
         always: "Always allow".into(),
         command: asked.action == "shell" && asked.files.is_empty(),
         // The scope in words, on a line of its own so it's never cut short.
@@ -195,6 +210,17 @@ fn approval_card(app: &App, asked: &Permission, count: usize) -> ApprovalCard {
             .unwrap_or_default()
             .into(),
         reason_hint: format!("Tell {agent} what to do instead").into(),
+    }
+}
+
+/// A name and value a call would act on; a file, path or address is set
+/// in the code font.
+fn fact(label: &str, value: &str) -> Fact {
+    let code = !value.contains(char::is_whitespace) && value.contains(['/', '.', '_']);
+    Fact {
+        label: label.into(),
+        value: value.into(),
+        kind: i32::from(code),
     }
 }
 

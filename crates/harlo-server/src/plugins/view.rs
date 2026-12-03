@@ -224,6 +224,49 @@ fn drawn_by(plugin: &str, view: Value) -> Value {
     Value::Object(drawn)
 }
 
+/// The most details a call's description gives.
+const DETAILS: usize = 8;
+
+/// The longest a description's phrase, a detail's name or its value may
+/// be, in characters; longer ones are cut.
+const WANTS_LENGTH: usize = 100;
+const KEY_LENGTH: usize = 40;
+const VALUE_LENGTH: usize = 300;
+
+/// How long a card waits for its plugin's words; it shows the call's
+/// input instead after that, so a slow host never holds the question.
+const DESCRIBE_WAIT: core::time::Duration = core::time::Duration::from_secs(5);
+
+/// A call's description as a plugin gave it, checked: `{wants, details}`
+/// with the phrase completing "Allow the agent to …" and at most
+/// [`DETAILS`] names and values, each cut to length; none when it gives
+/// neither.
+fn described(said: &Value) -> Option<Value> {
+    let cut = |text: &str, most: usize| -> String {
+        let text = text.trim();
+        match text.char_indices().nth(most) {
+            Some((at, _)) => format!("{}…", &text[..at]),
+            None => text.to_owned(),
+        }
+    };
+    let wants = (said["wants"].as_str())
+        .map(|w| cut(w, WANTS_LENGTH))
+        .filter(|w| !w.is_empty());
+    let details: Vec<Value> = (said["details"].as_array().into_iter().flatten())
+        .filter_map(|d| {
+            let key = cut(d["key"].as_str()?, KEY_LENGTH);
+            let value = match &d["value"] {
+                Value::String(text) => cut(text, VALUE_LENGTH),
+                Value::Number(n) => n.to_string(),
+                _ => return None,
+            };
+            (!key.is_empty() && !value.is_empty()).then(|| json!({ "key": key, "value": value }))
+        })
+        .take(DETAILS)
+        .collect();
+    (wants.is_some() || !details.is_empty()).then(|| json!({ "wants": wants, "details": details }))
+}
+
 /// What a plugin's tool returned, split into what the script (and the
 /// model) gets and the view a person is shown, with the plugin's name: a
 /// tool that returns `{ result, view }` and nothing else gives both.
@@ -394,6 +437,41 @@ impl Server {
             .await
             .unwrap_or_else(|why| failed(&program.plugin, &why));
         Some(drawn_by(&program.plugin, view))
+    }
+
+    /// What the plugin that draws calls of MCP tool `tool` of server
+    /// `server` says a call with `args` would do, for the person asked to
+    /// allow it: `{wants, details: [{key, value}]}`, checked; none when no
+    /// plugin draws the tool, or it doesn't describe it.
+    pub(crate) async fn mcp_ask(
+        &self,
+        server: &str,
+        tool: &str,
+        args: &Value,
+        session: Option<(&str, &str)>,
+    ) -> Option<Value> {
+        let path = format!("{server}.{tool}");
+        let directory = session.map(|(_, d)| d);
+        let configured = directory.map(|d| self.folder(d).config.mcp[server].clone());
+        let plugins = self.plugins_in_use();
+        let plugin = plugins.iter().find(|plugin| {
+            plugin.code.as_ref().is_some_and(|p| p.renders(&path))
+                && plugin
+                    .mcp
+                    .get(server)
+                    .is_some_and(|own| configured.as_ref().is_none_or(|c| c == own))
+        })?;
+        let program = plugin.code.as_ref()?;
+        let within = Within {
+            session,
+            directory,
+            tools: None,
+        };
+        let input = json!({ "tool": path, "args": args });
+        // (A plugin that registers no description for the tool throws.)
+        let call = program.call(self, Kind::Describe, &path, input, within);
+        let said = tokio::time::timeout(DESCRIBE_WAIT, call).await.ok()?.ok()?;
+        described(&said)
     }
 
     /// The picture at `src` that a view of plugin `name` shows, shrunk to

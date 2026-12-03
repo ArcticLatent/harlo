@@ -380,6 +380,9 @@ pub struct PluginTask {
     /// What a person picks before it runs.
     #[serde(default)]
     pub inputs: Vec<PluginSetting>,
+    /// What it waits for: the first requirement it needs that's missing.
+    #[serde(default)]
+    pub waits: Option<String>,
 }
 
 /// A run of a plugin's task: how it stands and what it printed.
@@ -397,6 +400,14 @@ pub struct PluginTaskRun {
     /// Its last lines of output.
     #[serde(default)]
     pub output: Vec<String>,
+}
+
+impl Plugin {
+    /// What people call it: its title, else its name.
+    #[must_use]
+    pub fn called(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.name)
+    }
 }
 
 impl PluginTaskRun {
@@ -428,6 +439,9 @@ pub struct Plugin {
     /// Why it can't be used, when it can't.
     #[serde(default)]
     pub error: Option<String>,
+    /// The name people see, such as `ComfyUI`; none goes by `name`.
+    #[serde(default)]
+    pub title: Option<String>,
     /// What it's for, in a line.
     #[serde(default)]
     pub description: Option<String>,
@@ -440,6 +454,10 @@ pub struct Plugin {
     /// How many skills it brings.
     #[serde(default)]
     pub skills: usize,
+    /// The skills it brings, by name; empty from a server that only counts
+    /// them.
+    #[serde(default)]
+    pub skill_names: Vec<String>,
     /// How many commands it brings.
     #[serde(default)]
     pub commands: usize,

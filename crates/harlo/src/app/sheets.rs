@@ -122,8 +122,12 @@ pub enum Section {
     LocalModels,
     /// The server's agents and the approvals it saved.
     Agents,
-    /// MCP servers and skills, each on a tab.
-    Extensions,
+    /// The MCP servers agents can use.
+    Mcp,
+    /// The skills agents can load.
+    Skills,
+    /// The plugins added to the server.
+    Plugins,
     /// Web search.
     Tools,
     /// Notes the agent keeps between sessions.
@@ -142,7 +146,7 @@ pub enum Section {
 
 impl Section {
     /// Every section, in the order Settings lists them.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::General,
         Self::Appearance,
         Self::Notifications,
@@ -154,7 +158,9 @@ impl Section {
         Self::Models,
         Self::LocalModels,
         Self::Agents,
-        Self::Extensions,
+        Self::Mcp,
+        Self::Skills,
+        Self::Plugins,
         Self::Tools,
         Self::Memory,
         Self::Experimental,
@@ -179,7 +185,9 @@ impl Section {
             Self::Models => "Models",
             Self::LocalModels => "Local models",
             Self::Agents => "Agents",
-            Self::Extensions => "Extensions",
+            Self::Mcp => "MCP",
+            Self::Skills => "Skills",
+            Self::Plugins => "Plugins",
             Self::Tools => "Tools for agents",
             Self::Memory => "Memory",
             Self::Experimental => "Experimental",
@@ -205,7 +213,9 @@ impl Section {
             | Self::Models
             | Self::LocalModels
             | Self::Agents
-            | Self::Extensions
+            | Self::Mcp
+            | Self::Skills
+            | Self::Plugins
             | Self::Tools
             | Self::Memory
             | Self::Experimental => Some("Agents and models"),
@@ -352,13 +362,16 @@ pub enum Field {
     PluginSource,
     /// What the shown plugin asks a person to fill in, by its place.
     PluginSetting(u8),
+    /// What's typed for one of the shown plugin's tasks, by its place among
+    /// [`super::typed_inputs`].
+    TaskInput(u8),
     /// What the chosen engine's models are searched for.
     LocalSearch,
 }
 
 impl Field {
     /// Every field, in the order the UI numbers them.
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 55] = [
         Self::Identity(Identity::Name),
         Self::Identity(Identity::Email),
         Self::QuietFrom,
@@ -405,6 +418,14 @@ impl Field {
         Self::PluginSetting(5),
         Self::PluginSetting(6),
         Self::PluginSetting(7),
+        Self::TaskInput(0),
+        Self::TaskInput(1),
+        Self::TaskInput(2),
+        Self::TaskInput(3),
+        Self::TaskInput(4),
+        Self::TaskInput(5),
+        Self::TaskInput(6),
+        Self::TaskInput(7),
         Self::LocalSearch,
     ];
 }
@@ -455,14 +476,14 @@ pub enum SettingChoice {
     /// [`Preferences::local_engine`], among the engines the server's
     /// computer can run.
     LocalEngine,
-    /// Which of Extensions' tabs shows: MCP servers or skills.
-    ExtensionsTab,
     /// What a new schedule does: a prompt, a shell command or code.
     ScheduleDoes,
     /// The context the chosen engine's server gets.
     LocalContext,
     /// [`Preferences::tray_icon`].
     TrayIcon,
+    /// Which tab of a plugin's page shows (see [`super::PluginTab`]).
+    PluginTab,
 }
 
 impl SettingChoice {
@@ -490,10 +511,10 @@ impl SettingChoice {
         Self::VoiceModel,
         Self::VoiceLanguage,
         Self::LocalEngine,
-        Self::ExtensionsTab,
         Self::ScheduleDoes,
         Self::LocalContext,
         Self::TrayIcon,
+        Self::PluginTab,
     ];
 
     /// The options, as Settings names them, in order.
@@ -520,7 +541,7 @@ impl SettingChoice {
             Self::McpKind => &["A program", "An address"],
             Self::VoiceModel => &["Base", "Small"],
             Self::VoiceLanguage => &harlo_core::voice::LANGUAGE_NAMES,
-            Self::ExtensionsTab => &["MCP servers", "Skills", "Plugins"],
+            Self::PluginTab => &["Setup", "Permissions", "About"],
             Self::ScheduleDoes => &["A prompt", "A shell command", "Code"],
         }
     }
@@ -741,14 +762,11 @@ pub struct Sheets {
     pub sound_licence: bool,
     /// What Settings → Models lists.
     pub model_list: ModelList,
-    /// Which of Extensions' tabs shows, by its place in
-    /// [`SettingChoice::ExtensionsTab`]'s options.
-    pub extensions_tab: usize,
     /// Settings → Memory.
     pub memory: super::Memory,
     /// Settings → Experimental.
     pub experiments: super::Experiments,
-    /// Settings → Extensions → Plugins.
+    /// Settings → Plugins.
     pub plugins: super::Plugins,
     /// Counts loads, so a late answer to an older one is dropped.
     serial: u64,
@@ -818,6 +836,8 @@ impl App {
             }
             Event::Close => {
                 self.sheets.open = None;
+                // A Remove pressed once doesn't wait for the next time.
+                self.sheets.plugins.removing = false;
                 // A menu opened from the sheet goes with it.
                 self.picker = None;
             }
@@ -906,13 +926,16 @@ impl App {
             Section::Server => self.load_ssh_hosts(),
             Section::LocalModels => self.look(),
             Section::Phone => self.phone_event(super::PhoneEvent::Changed),
-            Section::Extensions => {
+            Section::Mcp => {
                 self.sheets.mcp.view = super::McpView::List;
+                Task::batch([self.load_mcp(), self.load_setup()])
+            }
+            Section::Plugins => {
                 self.sheets.plugins.shown = None;
                 self.sheets.plugins.removing = false;
                 self.sheets.plugins.done = None;
                 self.sheets.plugins.error = None;
-                Task::batch([self.load_mcp(), self.load_setup(), self.load_plugins()])
+                self.load_plugins()
             }
             Section::Tools => Task::batch([self.load_mcp(), self.load_setup()]),
             Section::Memory => {
@@ -1045,6 +1068,9 @@ impl App {
             Field::PluginSetting(at) => {
                 self.plugin_event(super::PluginEvent::Fill(usize::from(at), value.to_owned()))
             }
+            Field::TaskInput(at) => {
+                self.plugin_event(super::PluginEvent::Type(usize::from(at), value.to_owned()))
+            }
             Field::ModelFilter => {
                 value.clone_into(&mut self.sheets.model_list.filter);
                 Task::none()
@@ -1165,6 +1191,7 @@ impl App {
             | Field::NoteText
             | Field::PluginSource
             | Field::PluginSetting(_)
+            | Field::TaskInput(_)
             | Field::LocalSearch => {
                 return Task::none();
             }
@@ -1247,11 +1274,13 @@ impl App {
                 self.sheets.mcp.local = option == 0;
                 Task::none()
             }
-            SettingChoice::ExtensionsTab => {
-                self.sheets.extensions_tab = option.min(2);
-                // A server's or a plugin's page closes with its tab.
-                self.sheets.mcp.view = super::McpView::List;
-                self.sheets.plugins.shown = None;
+            SettingChoice::PluginTab => {
+                let page = &mut self.sheets.plugins;
+                page.picked_tab = super::PluginTab::ALL.get(option).copied();
+                // What the last step did belongs to the tab it was taken on.
+                page.done = None;
+                page.error = None;
+                page.said_at = None;
                 Task::none()
             }
             SettingChoice::ScheduleWhen => {

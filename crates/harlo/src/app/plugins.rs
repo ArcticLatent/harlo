@@ -1,4 +1,4 @@
-//! Settings → Extensions → Plugins: the packages added to Harlo's server,
+//! Settings → Plugins: the packages added to Harlo's server,
 //! each bringing skills, commands, agents and MCP servers.
 //!
 //! Every step is the server's: adding one fetches it there, and what it
@@ -14,9 +14,11 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use harlo_core::server::{Client, Error, Plugin, PluginSettingKind, PluginState, PublishedPlugin};
+use harlo_core::server::{
+    Client, Error, Plugin, PluginSetting, PluginSettingKind, PluginState, PublishedPlugin,
+};
 
 use super::sheets::Load;
 use super::{App, Message};
@@ -26,7 +28,7 @@ use crate::task::Task;
 /// the server keeps.
 const OUTPUT_KEPT: usize = 400;
 
-/// Settings → Extensions → Plugins' state.
+/// Settings → Plugins' state.
 #[derive(Debug, Default)]
 pub struct Plugins {
     /// The plugins the server listed.
@@ -46,9 +48,108 @@ pub struct Plugins {
     /// What was picked for the shown plugin's tasks' inputs, by task and
     /// input key; an input not picked takes its default.
     pub inputs: HashMap<(String, String), String>,
+    /// The tab of the shown plugin's page picked; none shows the one that
+    /// fits how it stands (see [`Plugins::tab`]).
+    pub picked_tab: Option<PluginTab>,
+    /// The row of the shown plugin's page that took the last step: what
+    /// it did or why it failed shows there, so nothing under it moves.
+    /// None says it in the State row under the plugin's name.
+    pub said_at: Option<SaidAt>,
+    /// The shown plugin's tasks, by name, whose finished run's output
+    /// shows; it's folded away otherwise.
+    pub unfolded: HashSet<String>,
+    /// What shows that's folded away until asked for.
+    pub opened: Opened,
+    /// The task, by place, the page last took the person to, and how many
+    /// times it has: each time, the window scrolls to it.
+    pub reveal: Option<usize>,
+    pub reveals: i32,
+}
+
+/// The row of a plugin's page a step was taken from, where its outcome
+/// shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaidAt {
+    /// The State row under its name.
+    State,
+    /// About's In use row.
+    InUse,
+    /// About's Version row, which fetches or updates it.
+    Version,
+    /// Its setting at this place.
+    Setting(usize),
+    /// Its task of this name; the outcome shows under it.
+    Task(String),
+}
+
+/// What Settings → Plugins shows that's folded away until asked for.
+#[derive(Debug, Default)]
+pub struct Opened {
+    /// The commands the shown plugin's tasks run, on its permissions, and
+    /// not only what they do.
+    pub commands: bool,
+    /// What went wrong asking GitHub for the published plugins, as it was
+    /// said.
+    pub browse_detail: bool,
+}
+
+/// The places of `plugin`'s task inputs that are typed in, by task and input.
+///
+/// Those picked from options are left out. The page shows them in this
+/// order, and [`crate::app::Field::TaskInput`] numbers them by it.
+pub fn typed_inputs(plugin: &Plugin) -> impl Iterator<Item = (usize, usize)> + '_ {
+    plugin.tasks.iter().enumerate().flat_map(|(task, t)| {
+        t.inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, input)| input.kind != PluginSettingKind::Select)
+            .map(move |(input, _)| (task, input))
+    })
+}
+
+/// A tab of a plugin's page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginTab {
+    /// What it needs, its tasks and its settings.
+    Setup,
+    /// What it asks to do, and the button that allows it.
+    Permissions,
+    /// What it adds, where it's from, and turning it off or removing it.
+    About,
+}
+
+impl PluginTab {
+    /// Every tab, in the order the page shows them.
+    pub const ALL: [Self; 3] = [Self::Setup, Self::Permissions, Self::About];
 }
 
 impl Plugins {
+    /// Takes an event that changes only what the page shows.
+    fn view_event(&mut self, event: &PluginEvent) {
+        match event {
+            PluginEvent::Fold(at) => {
+                if let Some(name) = self
+                    .plugin()
+                    .and_then(|p| p.tasks.get(*at))
+                    .map(|t| t.name.clone())
+                    && !self.unfolded.remove(&name)
+                {
+                    self.unfolded.insert(name);
+                }
+            }
+            PluginEvent::Keep => self.removing = false,
+            PluginEvent::Commands => self.opened.commands = !self.opened.commands,
+            PluginEvent::Reveal(at) => {
+                self.reveal = Some(*at);
+                self.reveals = self.reveals.wrapping_add(1);
+            }
+            PluginEvent::BrowseDetail => {
+                self.opened.browse_detail = !self.opened.browse_detail;
+            }
+            _ => {}
+        }
+    }
+
     /// The plugin whose page shows.
     #[must_use]
     pub fn plugin(&self) -> Option<&Plugin> {
@@ -58,9 +159,25 @@ impl Plugins {
         let shown = self.shown.as_deref()?;
         list.iter().find(|plugin| plugin.name == shown)
     }
+
+    /// The tab of the shown plugin's page that shows: the one picked, else
+    /// Permissions while it waits to be allowed, else Setup.
+    #[must_use]
+    pub fn tab(&self) -> PluginTab {
+        self.picked_tab.unwrap_or_else(|| {
+            if self
+                .plugin()
+                .is_some_and(|p| p.state == PluginState::Waiting)
+            {
+                PluginTab::Permissions
+            } else {
+                PluginTab::Setup
+            }
+        })
+    }
 }
 
-/// Something that happened in Settings → Extensions → Plugins.
+/// Something that happened in Settings → Plugins.
 #[derive(Debug, Clone)]
 pub enum PluginEvent {
     /// The server's plugins came, or couldn't.
@@ -77,8 +194,9 @@ pub enum PluginEvent {
     Update,
     /// Fetch the shown plugin, listed but missing on the server's computer.
     Install,
-    /// Turn the shown plugin on (`true`) or off.
-    Switch(bool),
+    /// Turn the shown plugin on (`true`) or off, from the row that says
+    /// so.
+    Switch(bool, SaidAt),
     /// Remove the shown plugin, asking once.
     Remove,
     /// Fill in the shown plugin's setting at this place with this text.
@@ -99,6 +217,20 @@ pub enum PluginEvent {
     /// Pick, for the shown plugin's task at the first place, the option
     /// at the third place of its input at the second.
     Input(usize, usize, usize),
+    /// Take the text typed for the typed input at this place among
+    /// [`typed_inputs`].
+    Type(usize, String),
+    /// Show or fold away what the shown plugin's task at this place printed.
+    Fold(usize),
+    /// Keep the shown plugin after all: Remove was pressed once.
+    Keep,
+    /// Show or fold away the commands the shown plugin's tasks run.
+    Commands,
+    /// Take the person to the shown plugin's task at this place.
+    Reveal(usize),
+    /// Show or fold away what went wrong asking GitHub for the published
+    /// plugins.
+    BrowseDetail,
     /// Run the shown plugin's task at this place.
     RunTask(usize),
     /// Stop the shown plugin's task at this place.
@@ -114,7 +246,7 @@ pub enum PluginEvent {
 }
 
 impl App {
-    /// Takes an event of Settings → Extensions → Plugins.
+    /// Takes an event of Settings → Plugins.
     pub(super) fn plugin_event(&mut self, event: PluginEvent) -> Task<Message> {
         let page = &mut self.sheets.plugins;
         match event {
@@ -149,36 +281,49 @@ impl App {
                 if let Load::Loaded(list) = &page.list {
                     page.shown = list.get(index).map(|plugin| plugin.name.clone());
                 }
+                page.picked_tab = None;
                 page.removing = false;
+                page.said_at = None;
+                page.unfolded.clear();
+                page.opened.commands = false;
                 page.done = None;
                 page.error = None;
                 Task::none()
             }
             PluginEvent::Back => {
                 page.shown = None;
+                page.picked_tab = None;
                 page.removing = false;
+                page.said_at = None;
+                page.unfolded.clear();
+                page.opened.commands = false;
                 page.done = None;
                 page.error = None;
                 Task::none()
             }
-            PluginEvent::Approve => self.shown_plugin_step(|client, name| async move {
-                client.approve_plugin(&name).await?;
-                Ok(format!("{name} is in use."))
-            }),
+            PluginEvent::Approve => {
+                // Once it's allowed, its setup is what's next.
+                page.picked_tab = None;
+                // (Its outcome is in the State row: the tab changes.)
+                self.shown_plugin_step(|client, name, called| async move {
+                    client.approve_plugin(&name).await?;
+                    Ok(format!("{called} is in use."))
+                })
+            }
             PluginEvent::Update => self.update_shown_plugin(),
-            PluginEvent::Install => self.shown_plugin_step(|client, name| async move {
-                client.install_plugin(&name).await?;
-                Ok(format!("Fetched {name}."))
-            }),
-            PluginEvent::Switch(on) => self.shown_plugin_step(move |client, name| async move {
-                client.set_plugin_enabled(&name, on).await?;
-                Ok(format!("Turned {name} {}.", if on { "on" } else { "off" }))
-            }),
+            PluginEvent::Install => self.install_shown_plugin(),
+            PluginEvent::Switch(on, from) => self.switch_shown_plugin(on, from),
             PluginEvent::Remove => self.remove_shown_plugin(),
             PluginEvent::Fill(at, text) => self.fill_shown_plugin(at, Some(text)),
             event @ (PluginEvent::Choose(..)
             | PluginEvent::Flip(_)
             | PluginEvent::Input(..)
+            | PluginEvent::Type(..)
+            | PluginEvent::Fold(_)
+            | PluginEvent::Keep
+            | PluginEvent::Commands
+            | PluginEvent::Reveal(_)
+            | PluginEvent::BrowseDetail
             | PluginEvent::RunTask(_)
             | PluginEvent::StopTask(_)
             | PluginEvent::Check
@@ -188,8 +333,10 @@ impl App {
             PluginEvent::Done(result) => {
                 page.busy = false;
                 match result {
-                    Ok(said) => {
-                        page.done = Some(said);
+                    Ok(words) => {
+                        // A task's own tag says it started or stopped.
+                        let task = matches!(page.said_at, Some(SaidAt::Task(_)));
+                        page.done = (!task).then_some(words);
                         page.error = None;
                     }
                     Err(why) => {
@@ -213,14 +360,8 @@ impl App {
         }
         self.plugin_step(move |client| async move {
             let plugin = client.add_plugin(&src, None).await?;
-            Ok(if plugin.asks.is_empty() {
-                format!("Added {}.", plugin.name)
-            } else {
-                format!(
-                    "Added {}. It waits for you to allow what it asks.",
-                    plugin.name
-                )
-            })
+            // (Its row says whether it waits for you.)
+            Ok(format!("Added {}.", plugin.called()))
         })
     }
 
@@ -236,14 +377,38 @@ impl App {
         }
         page.published = Load::Loading;
         Task::perform(
-            async move { client.published_plugins().await.map_err(|e| e.to_string()) },
+            async move { client.published_plugins().await.map_err(|e| said(&e)) },
             |result| Message::Plugins(PluginEvent::Published(result)),
         )
     }
 
+    /// Turns the shown plugin on (`on`) or off, saying so in the row `from`.
+    fn switch_shown_plugin(&mut self, on: bool, from: SaidAt) -> Task<Message> {
+        let step = self.shown_plugin_step(move |client, name, called| async move {
+            client.set_plugin_enabled(&name, on).await?;
+            Ok(format!(
+                "Turned {called} {}.",
+                if on { "on" } else { "off" }
+            ))
+        });
+        self.sheets.plugins.said_at = Some(from);
+        step
+    }
+
+    /// Fetches the shown plugin, listed but missing on the server's
+    /// computer.
+    fn install_shown_plugin(&mut self) -> Task<Message> {
+        let step = self.shown_plugin_step(|client, name, called| async move {
+            client.install_plugin(&name).await?;
+            Ok(format!("Fetched {called}."))
+        });
+        self.sheets.plugins.said_at = Some(SaidAt::Version);
+        step
+    }
+
     /// Moves the shown plugin to the newest commit of what it follows.
     fn update_shown_plugin(&mut self) -> Task<Message> {
-        self.shown_plugin_step(|client, name| async move {
+        let step = self.shown_plugin_step(|client, name, called| async move {
             let before = client.plugins().await?;
             let was = before
                 .iter()
@@ -251,13 +416,15 @@ impl App {
                 .map(|plugin| plugin.commit.clone());
             let now = client.update_plugin(&name).await?;
             Ok(if was.as_deref() == Some(now.commit.as_str()) {
-                format!("{name} is up to date.")
+                format!("{called} is up to date.")
             } else if now.state == PluginState::Waiting {
-                format!("Updated {name}. It asks for something new, so it waits for you.")
+                format!("Updated {called}. It asks for something new, so it waits for you.")
             } else {
-                format!("Updated {name}.")
+                format!("Updated {called}.")
             })
-        })
+        });
+        self.sheets.plugins.said_at = Some(SaidAt::Version);
+        step
     }
 
     /// Fills in the shown plugin's setting at place `at` with `text`, or
@@ -283,16 +450,23 @@ impl App {
         if !setting.secret && text == setting.value {
             return Task::none();
         }
-        self.shown_plugin_step(move |client, name| async move {
+        let step = self.shown_plugin_step(move |client, name, _| async move {
             client
                 .fill_plugin(&name, &setting.key, text.as_deref())
                 .await?;
-            Ok(if text.is_some() {
-                format!("Saved {}.", setting.label)
-            } else {
-                format!("Cleared {}.", setting.label)
+            // A choice says what's chosen now.
+            let picked = setting
+                .options
+                .iter()
+                .find(|o| Some(o.value.as_str()) == text.as_deref());
+            Ok(match (picked, &text) {
+                (Some(option), _) => format!("{}: {}.", setting.label, option.label),
+                (None, Some(_)) => format!("{} saved.", setting.label),
+                (None, None) => format!("{} cleared.", setting.label),
             })
-        })
+        });
+        self.sheets.plugins.said_at = Some(SaidAt::Setting(at));
+        step
     }
 
     /// Takes an event of a plugin's typed settings, its tasks, or the
@@ -328,6 +502,25 @@ impl App {
                 }
                 Task::none()
             }
+            PluginEvent::Type(at, text) => {
+                let typed = page.plugin().and_then(|p| {
+                    let (task, input) = typed_inputs(p).nth(at)?;
+                    let task = p.tasks.get(task)?;
+                    Some((task.name.clone(), task.inputs.get(input)?.key.clone()))
+                });
+                if let Some(key) = typed {
+                    page.inputs.insert(key, text);
+                }
+                Task::none()
+            }
+            event @ (PluginEvent::Fold(_)
+            | PluginEvent::Keep
+            | PluginEvent::Commands
+            | PluginEvent::Reveal(_)
+            | PluginEvent::BrowseDetail) => {
+                page.view_event(&event);
+                Task::none()
+            }
             PluginEvent::RunTask(at) => self.run_shown_task(at),
             PluginEvent::StopTask(at) => {
                 let Some(task) = page
@@ -337,10 +530,13 @@ impl App {
                 else {
                     return Task::none();
                 };
-                self.shown_plugin_step(move |client, name| async move {
+                let said_at = SaidAt::Task(task.clone());
+                let step = self.shown_plugin_step(move |client, name, _| async move {
                     client.stop_plugin_task(&name, &task).await?;
                     Ok(format!("Stopping {task}…"))
-                })
+                });
+                self.sheets.plugins.said_at = Some(said_at);
+                step
             }
             PluginEvent::Check | PluginEvent::Changed => {
                 if matches!(page.list, Load::Idle) {
@@ -389,19 +585,35 @@ impl App {
         let Some(task) = page.plugin().and_then(|p| p.tasks.get(at)).cloned() else {
             return Task::none();
         };
+        let filled = |input: &PluginSetting| {
+            page.inputs
+                .get(&(task.name.clone(), input.key.clone()))
+                .filter(|value| !value.trim().is_empty())
+        };
+        // An input without a default is needed: the server would refuse.
+        if let Some(missing) = task
+            .inputs
+            .iter()
+            .find(|input| input.default.is_none() && filled(input).is_none())
+        {
+            let page = &mut self.sheets.plugins;
+            page.done = None;
+            page.error = Some(format!("Fill in {} first.", missing.label));
+            page.said_at = Some(SaidAt::Task(task.name));
+            return Task::none();
+        }
         let inputs: Vec<(String, String)> = task
             .inputs
             .iter()
-            .filter_map(|input| {
-                let key = (task.name.clone(), input.key.clone());
-                let value = page.inputs.get(&key).cloned()?;
-                Some((input.key.clone(), value))
-            })
+            .filter_map(|input| Some((input.key.clone(), filled(input)?.clone())))
             .collect();
-        self.shown_plugin_step(move |client, name| async move {
+        let said_at = SaidAt::Task(task.name.clone());
+        let step = self.shown_plugin_step(move |client, name, _| async move {
             client.run_plugin_task(&name, &task.name, &inputs).await?;
             Ok(format!("Started {}.", task.label))
-        })
+        });
+        self.sheets.plugins.said_at = Some(said_at);
+        step
     }
 
     /// Removes the shown plugin from the server, once asked twice.
@@ -414,9 +626,9 @@ impl App {
             page.removing = true;
             return Task::none();
         }
-        let task = self.shown_plugin_step(|client, name| async move {
+        let task = self.shown_plugin_step(|client, name, called| async move {
             client.remove_plugin(&name).await?;
-            Ok(format!("Removed {name}."))
+            Ok(format!("Removed {called}."))
         });
         self.sheets.plugins.shown = None;
         task
@@ -438,15 +650,22 @@ impl App {
     }
 
     /// Takes a step on the shown plugin, unless one is on its way.
+    ///
+    /// `make` gets the client, the plugin's name, and what people call it
+    /// for its outcome's words.
     fn shown_plugin_step<F, Fut>(&mut self, make: F) -> Task<Message>
     where
-        F: FnOnce(Client, String) -> Fut + Send + 'static,
+        F: FnOnce(Client, String, String) -> Fut + Send + 'static,
         Fut: Future<Output = Result<String, Error>> + Send + 'static,
     {
-        let Some(name) = self.sheets.plugins.shown.clone() else {
+        let page = &self.sheets.plugins;
+        let Some(name) = page.shown.clone() else {
             return Task::none();
         };
-        self.plugin_step(move |client| make(client, name))
+        let called = page
+            .plugin()
+            .map_or_else(|| name.clone(), |p| p.called().to_owned());
+        self.plugin_step(move |client| make(client, name, called))
     }
 
     /// Takes a step on the server's plugins, unless one is on its way;
@@ -468,9 +687,22 @@ impl App {
         page.removing = false;
         page.done = None;
         page.error = None;
+        page.said_at = None;
         Task::perform(
-            async move { make(client).await.map_err(|e| e.to_string()) },
+            async move { make(client).await.map_err(|e| said(&e)) },
             |result| Message::Plugins(PluginEvent::Done(result)),
         )
     }
+}
+
+/// Why `error` happened, in the words a person reads: what the server
+/// said, without the status and tag around it, with a capital to start.
+fn said(error: &Error) -> String {
+    let words = error
+        .server_message()
+        .map_or_else(|| error.to_string(), ToOwned::to_owned);
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }

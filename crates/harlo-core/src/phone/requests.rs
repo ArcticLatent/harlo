@@ -306,6 +306,8 @@ mod tests {
             message: message.map(str::to_owned),
             files: Vec::new(),
             call: None,
+            wants: None,
+            facts: Vec::new(),
         }
     }
 

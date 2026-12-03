@@ -179,6 +179,14 @@ pub enum Compaction {
 }
 
 impl Script {
+    /// Whether a plugin drew pictures or a video under any of its calls.
+    #[must_use]
+    pub fn shows_media(&self) -> bool {
+        self.calls
+            .iter()
+            .any(|call| call.view.as_ref().is_some_and(|v| v.view.shows_media()))
+    }
+
     /// What the call it is running says of how it's going, such as
     /// `comfyui.job · node 3: 8/20`; `None` when nothing is running or
     /// the tool says nothing.
@@ -269,7 +277,9 @@ impl Entry {
     ///
     /// What the person decided stays in sight (an answer they gave, a call
     /// they declined), and so does a call that failed or that a rule
-    /// refused. A call that never ran because of one of those doesn't.
+    /// refused. A call that never ran because of one of those doesn't. So
+    /// does what the run made: a script whose calls a plugin drew pictures
+    /// or a video under, such as a generated image.
     #[must_use]
     pub fn stands_out(&self) -> bool {
         match self {
@@ -277,7 +287,9 @@ impl Entry {
                 failure: Some(Failure::Tool | Failure::Declined | Failure::Denied),
                 ..
             } => true,
-            Self::Tool { answers, .. } => !answers.is_empty(),
+            Self::Tool {
+                answers, script, ..
+            } => !answers.is_empty() || script.as_deref().is_some_and(Script::shows_media),
             _ => false,
         }
     }

@@ -151,6 +151,10 @@ pub(super) struct SettingSpec {
     /// What it is until a person fills it in.
     #[serde(default)]
     pub default: Option<Value>,
+    /// The other settings it's asked with; always, unless named. (A
+    /// task's inputs are always asked.)
+    #[serde(default)]
+    pub when: Option<serde_json::Map<String, Value>>,
 }
 
 /// The kind of answer a plugin's setting takes.
@@ -282,6 +286,9 @@ pub(crate) enum Kind {
     Action,
     /// A call of one of its MCP servers' tools, to draw.
     Render,
+    /// A call of one of the tools it draws, to put into words while the
+    /// person is asked to allow it.
+    Describe,
 }
 
 impl Kind {
@@ -293,6 +300,7 @@ impl Kind {
             Self::Panel => "panel",
             Self::Action => "action",
             Self::Render => "render",
+            Self::Describe => "describe",
         }
     }
 }
@@ -646,7 +654,7 @@ impl Declared<'_> {
 
 /// What `plugin.js` starts with: `harlo`, on one line so the file's own
 /// lines keep their numbers but for one.
-const BEFORE: &str = r#"const __run = { tool: {}, command: {}, event: {}, panel: {}, action: {}, render: {} }; globalThis.harlo = { tool: (name, run) => { __run.tool[name] = run; }, command: (name, run) => { __run.command[name] = run; }, on: (name, run) => { __run.event[name] = run; }, panel: (name, run) => { __run.panel[name] = run; }, action: (name, run) => { __run.action[name] = run; }, render: (name, run) => { __run.render[name] = run; }, settings: { get: (key) => tools.host.setting({ key }) }, project: Object.fromEntries(["read", "grep", "glob", "edit", "write", "shell"].map((tool) => [tool, (args) => tools.host.project({ tool, args: args || {} })])), fetch: async (url, init) => { const r = await tools.host.fetch({ ...(init || {}), url: String(url) }); return { ...r, text: () => r.body, json: () => JSON.parse(r.body) }; }, storage: { get: (key) => tools.host.get({ key }), set: (key, value) => tools.host.set({ key, value }), delete: (key) => tools.host.delete({ key }) }, plugin: input.context.plugin, session: input.context.session };"#;
+const BEFORE: &str = r#"const __run = { tool: {}, command: {}, event: {}, panel: {}, action: {}, render: {}, describe: {} }; globalThis.harlo = { tool: (name, run) => { __run.tool[name] = run; }, command: (name, run) => { __run.command[name] = run; }, on: (name, run) => { __run.event[name] = run; }, panel: (name, run) => { __run.panel[name] = run; }, action: (name, run) => { __run.action[name] = run; }, render: (name, run) => { __run.render[name] = run; }, describe: (name, run) => { __run.describe[name] = run; }, settings: { get: (key) => tools.host.setting({ key }) }, project: Object.fromEntries(["read", "grep", "glob", "edit", "write", "shell"].map((tool) => [tool, (args) => tools.host.project({ tool, args: args || {} })])), fetch: async (url, init) => { const r = await tools.host.fetch({ ...(init || {}), url: String(url) }); return { ...r, text: () => r.body, json: () => JSON.parse(r.body) }; }, storage: { get: (key) => tools.host.get({ key }), set: (key, value) => tools.host.set({ key, value }), delete: (key) => tools.host.delete({ key }) }, plugin: input.context.plugin, session: input.context.session };"#;
 
 /// What follows `plugin.js`: the call itself.
 const AFTER: &str = r#"
@@ -904,7 +912,7 @@ impl Program {
             Kind::Event => self.events.iter().any(|e| e == name),
             Kind::Panel => self.panels.iter().any(|p| p.name == name),
             Kind::Action => tool_name(name),
-            Kind::Render => self.renders.iter().any(|t| t == name),
+            Kind::Render | Kind::Describe => self.renders.iter().any(|t| t == name),
         };
         if !known {
             return Err(format!(

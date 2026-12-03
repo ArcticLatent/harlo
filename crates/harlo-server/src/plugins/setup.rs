@@ -6,15 +6,20 @@
 //!   `${plugin}` (its files), `${home}`, `${settings.<key>}` and, in a
 //!   task, `${input.<key>}`.
 //! - **`when`.** An MCP server with `"when": {"mode": "local"}` is used
-//!   only while the setting `mode` is `local` (or one of a list).
+//!   only while the setting `mode` is `local` (or one of a list). A
+//!   setting, requirement or task with one is listed only while it holds,
+//!   and such a task runs only then.
 //! - **`requires`.** Programs the plugin needs, each found on the server's
-//!   `PATH` or at a path, with the version it reports when it asks one.
-//!   A plugin's page says what's missing and how to get it.
+//!   `PATH` or at a path, with the version it reports when it asks one;
+//!   with `"file": true`, a file that must be there, such as an app's
+//!   `main.py`. A plugin's page says what's missing and how to get it.
 //! - **`tasks`.** Commands a person runs from the plugin's page, such as
 //!   an install: each a list of steps, each a program and its arguments
 //!   (no shell). They wait for a yes with the rest of what the plugin
 //!   asks, worded as they run, and run in the plugin's data folder with
-//!   their output shown as it comes; a person can stop one.
+//!   their output shown as it comes; a person can stop one. A task's
+//!   `needs` names requirements it waits for: until they're there, it's
+//!   listed with the first missing one and doesn't run.
 
 // Rust guideline compliant 2026-10-09
 
@@ -69,6 +74,19 @@ pub(super) struct Requirement {
     /// A page about it.
     #[serde(default)]
     pub url: Option<String>,
+    /// Whether it's a file that must be there rather than a program.
+    #[serde(default)]
+    pub file: bool,
+    /// The settings it's needed with; always, unless named.
+    #[serde(default)]
+    pub when: Option<Map<String, Value>>,
+}
+
+impl Requirement {
+    /// What people call it: its name, else the program.
+    pub(super) fn called(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.program)
+    }
 }
 
 /// A command a person runs from a plugin's page, as `plugin.json` names it.
@@ -88,6 +106,13 @@ pub(super) struct TaskSpec {
     /// What a person picks or fills in before it runs, as `${input.<key>}`.
     #[serde(default)]
     pub inputs: Vec<SettingSpec>,
+    /// The requirements, by what people call them, that must be there
+    /// before it runs.
+    #[serde(default)]
+    pub needs: Vec<String>,
+    /// The settings it's for; always, unless named.
+    #[serde(default)]
+    pub when: Option<Map<String, Value>>,
 }
 
 impl TaskSpec {
@@ -165,11 +190,15 @@ fn unknown_places<'a>(text: &'a str, settings: &[&str], inputs: &[&str]) -> Vec<
     unknown
 }
 
-/// Whether the `when` of an MCP server `spec` holds for `settings`: each
-/// setting it names has the value it names, or one of a list. One with no
+/// Whether `when` holds for `settings`.
+///
+/// Each setting it names has the value it names, or one of a list; no
 /// `when` always holds.
-fn holds(spec: &Value, settings: &BTreeMap<String, String>) -> bool {
-    spec["when"].as_object().is_none_or(|when| {
+pub(super) fn holds(
+    when: Option<&Map<String, Value>>,
+    settings: &BTreeMap<String, String>,
+) -> bool {
+    when.is_none_or(|when| {
         when.iter().all(|(key, wanted)| {
             let have = settings.get(key).map(String::as_str);
             match wanted {
@@ -191,7 +220,7 @@ pub(super) fn servers(mcp: &Map<String, Value>, places: &Places<'_>) -> Map<Stri
             .map(|t| filled_in(t, places).unwrap_or_default())
     };
     mcp.iter()
-        .filter(|(_, spec)| holds(spec, places.settings))
+        .filter(|(_, spec)| holds(spec["when"].as_object(), places.settings))
         .map(|(name, spec)| {
             let mut spec = spec.clone();
             if let Some(entry) = spec.as_object_mut() {
@@ -269,9 +298,17 @@ pub(super) fn fault(
             .as_ref()
             .is_some_and(|task| !tasks.iter().any(|t| t.name == *task))
     }) {
+        return Some(format!("{} names a task it doesn't have.", bad.called()));
+    }
+    if let Some((task, need)) = tasks.iter().find_map(|t| {
+        t.needs
+            .iter()
+            .find(|need| !requires.iter().any(|r| r.called() == need.as_str()))
+            .map(|need| (t, need))
+    }) {
         return Some(format!(
-            "{} names a task it doesn't have.",
-            bad.name.as_deref().unwrap_or(&bad.program)
+            "The task \"{}\" needs {need}, which it doesn't require.",
+            task.name
         ));
     }
     let mut texts: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -333,14 +370,31 @@ pub(super) fn asks(requires: &[Requirement], tasks: &[TaskSpec]) -> Vec<(String,
     asks
 }
 
+/// The first requirement `task` needs that's missing, among `requires` (by
+/// what people call them, as clients see them); none when it may run.
+///
+/// One whose version is still being asked doesn't hold it back, nor one
+/// that isn't for the settings as they are.
+pub(super) fn waits<'a>(task: &TaskSpec, requires: &[(&'a str, Value)]) -> Option<&'a str> {
+    task.needs.iter().find_map(|need| {
+        let (called, shown) = requires.iter().find(|(called, _)| called == need)?;
+        let missing = shown["ok"] == json!(false) && shown["checking"] != json!(true);
+        missing.then_some(*called)
+    })
+}
+
 /// Where `program` is: the file it names when it's a path, else the
-/// first match on the server's `PATH`.
-fn found(program: &str) -> Option<PathBuf> {
+/// first match on the server's `PATH`. With `file`, any file at its path
+/// will do, a program or not.
+fn found(program: &str, file: bool) -> Option<PathBuf> {
     let runnable = |path: &Path| {
         use std::os::unix::fs::PermissionsExt as _;
         path.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .is_ok_and(|m| m.is_file() && (file || m.permissions().mode() & 0o111 != 0))
     };
+    if file && !program.contains('/') {
+        return None;
+    }
     if program.contains('/') {
         let path = PathBuf::from(program);
         return runnable(&path).then_some(path);
@@ -424,14 +478,14 @@ impl Server {
         places: &Places<'_>,
         may_run: bool,
     ) -> Value {
-        let name = requirement.name.as_deref().unwrap_or(&requirement.program);
+        let name = requirement.called();
         let mut shown = json!({
             "name": name, "program": requirement.program, "min": requirement.min,
             "hint": requirement.hint, "task": requirement.task, "url": requirement.url,
         });
         let path = filled_in(&requirement.program, places)
             .as_deref()
-            .and_then(found);
+            .and_then(|program| found(program, requirement.file));
         let Some(path) = path else {
             shown["ok"] = json!(false);
             shown["why"] = json!(format!("{name} isn't installed."));
@@ -794,6 +848,8 @@ mod tests {
                 .map(|s| s.into_iter().map(str::to_owned).collect())
                 .collect(),
             inputs: Vec::new(),
+            needs: Vec::new(),
+            when: None,
         };
         let mcp = Map::new();
         let fine = task("setup", vec![vec!["python3", "-m", "venv", "${data}/venv"]]);
@@ -816,8 +872,77 @@ mod tests {
             hint: None,
             task: Some("install".to_owned()),
             url: None,
+            file: false,
+            when: None,
         };
-        assert!(fault(&[orphan], &[fine], &mcp, &[]).is_some());
+        assert!(
+            fault(
+                std::slice::from_ref(&orphan),
+                std::slice::from_ref(&fine),
+                &mcp,
+                &[]
+            )
+            .is_some()
+        );
+        let mut needy = fine.clone();
+        needy.needs = vec!["ComfyUI".to_owned()];
+        assert!(
+            fault(&[], std::slice::from_ref(&needy), &mcp, &[])
+                .is_some_and(|why| why.contains("needs ComfyUI")),
+            "a need is one of its requirements"
+        );
+        let comfyui = Requirement {
+            name: Some("ComfyUI".to_owned()),
+            task: None,
+            ..orphan
+        };
+        assert_eq!(fault(&[comfyui], &[needy], &mcp, &[]), None);
+    }
+
+    #[test]
+    fn a_task_waits_for_what_it_needs_that_is_missing() {
+        let task: TaskSpec = serde_json::from_value(json!({
+            "name": "start", "steps": [["comfy", "launch"]], "needs": ["comfy-cli", "ComfyUI"]
+        }))
+        .expect("a task");
+        let stands = |ok: bool, checking: bool| json!({ "ok": ok, "checking": checking });
+        assert_eq!(
+            waits(
+                &task,
+                &[
+                    ("comfy-cli", stands(true, false)),
+                    ("ComfyUI", stands(false, false))
+                ]
+            ),
+            Some("ComfyUI")
+        );
+        assert_eq!(
+            waits(
+                &task,
+                &[
+                    ("comfy-cli", stands(false, true)),
+                    ("ComfyUI", stands(true, false))
+                ]
+            ),
+            None,
+            "a version still asked doesn't hold it back"
+        );
+        assert_eq!(waits(&task, &[]), None, "nor what isn't for these settings");
+    }
+
+    #[test]
+    fn a_file_requirement_is_any_file_at_its_path() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let main = folder.path().join("main.py");
+        std::fs::write(&main, "print()").expect("main.py");
+        let path = main.to_string_lossy();
+        assert_eq!(found(&path, true), Some(main.clone()));
+        assert_eq!(found(&path, false), None, "not a program");
+        assert_eq!(
+            found("main.py", true),
+            None,
+            "a file isn't looked for on PATH"
+        );
     }
 
     #[test]

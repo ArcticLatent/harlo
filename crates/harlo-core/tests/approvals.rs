@@ -65,6 +65,8 @@ fn approvals_say_what_the_agent_wants() {
         message: None,
         files: Vec::new(),
         call: None,
+        wants: None,
+        facts: Vec::new(),
     };
     let said = describe(&asked("shell", &["cargo test"]));
     assert_eq!(
@@ -106,6 +108,8 @@ fn always_allow_says_what_it_covers_in_words() {
         message: None,
         files: Vec::new(),
         call: None,
+        wants: None,
+        facts: Vec::new(),
     };
     let cases = [
         (

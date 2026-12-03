@@ -103,7 +103,9 @@ fn covers(section: Section) -> &'static str {
             "engines model servers download ollama llama.cpp vllm strata basalt ninfer"
         }
         Section::Agents => "approvals permissions rules",
-        Section::Extensions => "mcp servers skills plugins",
+        Section::Mcp => "mcp servers tools",
+        Section::Skills => "skill.md instructions",
+        Section::Plugins => "packages extensions",
         Section::Tools => "web search fetch",
         Section::Memory => "notes kept between sessions",
         Section::Experimental => "features being tried",

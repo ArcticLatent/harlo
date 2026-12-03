@@ -1355,3 +1355,57 @@ fn a_running_calls_progress_is_said_until_it_ends() {
     script.calls[1].progress = None;
     assert_eq!(script.progress(), None);
 }
+
+#[test]
+fn a_folded_run_keeps_the_pictures_and_videos_a_plugin_drew() {
+    use harlo_core::server::{CallView, View, ViewPart, ViewPicture};
+    let drawn = |parts: Vec<ViewPart>| {
+        let mut made = script_call("comfyui.fetch_outputs", ToolStatus::Completed);
+        made.view = Some(CallView {
+            plugin: "comfyui".into(),
+            view: View { parts },
+        });
+        made
+    };
+    let picture = ViewPicture {
+        src: "http://127.0.0.1:8188/view?filename=cabin.png".into(),
+        alt: Some("cabin.png".into()),
+        action: None,
+    };
+    let video = ViewPart::from_json(&json!({ "type": "video", "src": "lake.mp4" }))
+        .expect("a video part with a source");
+    let row = |calls| {
+        let Part::Tool(base) = call("execute", json!({ "code": "return 1;" }), Some(10.0)) else {
+            unreachable!("a tool call")
+        };
+        entries(&[Message::Assistant {
+            id: "msg_a".into(),
+            agent: "build".into(),
+            parts: vec![Part::Tool(ToolCall { calls, ..base })],
+            files: Vec::new(),
+            model: None,
+        }])
+        .remove(0)
+    };
+    // A picture, deep in a section, or a video: what the run made stays in sight.
+    let nested = ViewPart::Section {
+        title: Some("Job".into()),
+        children: vec![ViewPart::Stack(vec![ViewPart::Image(picture.clone())])],
+    };
+    assert!(row(vec![drawn(vec![nested])]).stands_out());
+    assert!(row(vec![drawn(vec![ViewPart::Gallery(vec![picture])])]).stands_out());
+    assert!(row(vec![drawn(vec![video])]).stands_out());
+    // Words alone, or no view, fold away with the rest.
+    let words = ViewPart::Badge {
+        text: "Done".into(),
+        tone: harlo_core::server::Tone::Good,
+    };
+    assert!(!row(vec![drawn(vec![words])]).stands_out());
+    assert!(
+        !row(vec![script_call(
+            "comfyui.search_models",
+            ToolStatus::Completed
+        )])
+        .stands_out()
+    );
+}

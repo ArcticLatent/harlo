@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use harlo_core::diff;
-use harlo_core::timeline::{Change, Entry, Live, tools_summary};
+use harlo_core::timeline::{Change, Entry, Live, Script, tools_summary};
 use harlo_core::workspace::{EventKind, ToolStatus};
 
 /// The server's name for the tool that runs a command.
@@ -400,8 +400,9 @@ impl Timeline {
             match change {
                 Change::Put(entry) => {
                     if let Some(&index) = self.index.get(entry.key()) {
-                        structure |=
-                            self.rows[index].entry.is_running_tool() != entry.is_running_tool();
+                        let old = &self.rows[index].entry;
+                        structure |= old.is_running_tool() != entry.is_running_tool()
+                            || drawn(old) != drawn(&entry);
                         // The server's copy replaces a prompt Harlo showed while sending it;
                         // a fade under way carries on.
                         let stamp = self.stamp();
@@ -584,6 +585,7 @@ impl Timeline {
     /// A folded group keeps the rows that [`Entry::stands_out`] under its
     /// header.
     fn regroup(&mut self) {
+        self.prune_repeats();
         let mut items = Vec::with_capacity(self.rows.len());
         let mut at = 0;
         while at < self.rows.len() {
@@ -616,6 +618,33 @@ impl Timeline {
         }
         self.items = items;
         self.revision += 1;
+    }
+
+    /// Leaves out of each call's view the pictures and videos a call before
+    /// it in the same turn already drew, so a result shows once.
+    ///
+    /// A plugin can draw what one job made under each call that reads it,
+    /// such as waiting for the job and then saving what it made. The later
+    /// calls stay, with the rest of what they drew; left without media,
+    /// they fold away with the other calls.
+    fn prune_repeats(&mut self) {
+        let mut seen = HashSet::new();
+        for at in 0..self.rows.len() {
+            let pruned = match &mut self.rows[at].entry {
+                Entry::Prompt { .. } => {
+                    seen.clear();
+                    false
+                }
+                Entry::Tool {
+                    script: Some(script),
+                    ..
+                } => prune_script(script, &mut seen),
+                _ => false,
+            };
+            if pruned {
+                self.rows[at].stamp = self.stamp();
+            }
+        }
     }
 
     /// The run of rows starting at `at` that folds into a group, if any.
@@ -783,4 +812,35 @@ pub struct RowView<'a> {
     pub sending: bool,
     /// Whether it's a prompt that just arrived, which fades in.
     pub fresh: bool,
+}
+
+/// What plugins drew under a tool entry's script calls, call by call.
+fn drawn(entry: &Entry) -> Vec<Option<&harlo_core::server::CallView>> {
+    match entry {
+        Entry::Tool {
+            script: Some(script),
+            ..
+        } => script.calls.iter().map(|call| call.view.as_ref()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Leaves out of `script`'s call views the media `seen` holds, by plugin
+/// and place, and adds what's left to it; whether anything was left out.
+fn prune_script(script: &mut Script, seen: &mut HashSet<(String, String)>) -> bool {
+    let mut pruned = false;
+    for call in &mut script.calls {
+        let Some(drawn) = call.view.as_mut() else {
+            continue;
+        };
+        let plugin = drawn.plugin.clone();
+        let shown: Vec<String> = drawn.view.media().into_iter().map(str::to_owned).collect();
+        let was_seen = |src: &str| seen.contains(&(plugin.clone(), src.to_owned()));
+        if shown.iter().any(|src| was_seen(src)) {
+            drawn.view = drawn.view.without_media(was_seen);
+            pruned = true;
+        }
+        seen.extend(shown.into_iter().map(|src| (plugin.clone(), src)));
+    }
+    pruned
 }

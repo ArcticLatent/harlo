@@ -118,6 +118,23 @@ pub struct Permission {
     pub metadata: Map<String, Value>,
 }
 
+/// What a call of tool `tool` of catalog `namespace`, called `name`,
+/// needs permission for: the tool by its name, on anything.
+///
+/// What it would do is in its input, shown while asking, and put into
+/// words there by the plugin the tool is of, if any.
+fn external_permission(name: &str, namespace: &str, tool: &str, input: &Value) -> Permission {
+    Permission {
+        action: name.to_owned().into(),
+        resources: vec!["*".to_owned()],
+        metadata: Map::from_iter([
+            ("namespace".to_owned(), Value::String(namespace.to_owned())),
+            ("tool".to_owned(), Value::String(tool.to_owned())),
+            ("input".to_owned(), input.clone()),
+        ]),
+    }
+}
+
 /// What a tool returned.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Output {
@@ -728,11 +745,12 @@ impl Plan {
                 resources: vec![query.clone()],
                 metadata: Map::new(),
             },
-            Self::External { name, .. } => Permission {
-                action: name.clone().into(),
-                resources: vec!["*".to_owned()],
-                metadata: Map::new(),
-            },
+            Self::External {
+                name,
+                namespace,
+                tool,
+                input,
+            } => external_permission(name, namespace, tool, input),
         }
     }
 

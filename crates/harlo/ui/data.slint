@@ -452,6 +452,14 @@ export struct UndoCard {
     busy: bool,
 }
 
+/// A label and its value, in a panel or on a card.
+export struct Fact {
+    label: string,
+    value: string,
+    /// 0 for words, 1 for a number, set in the code font, 2 for an agent.
+    kind: int,
+}
+
 /// An action the agent asks to take.
 export struct ApprovalCard {
     shown: bool,
@@ -464,7 +472,13 @@ export struct ApprovalCard {
     /// Whether `detail` is a command to run.
     command: bool,
     files: [CardFile],
+    /// What a tool's call would act on, as names and values.
+    facts: [Fact],
+    /// What "Allow once" lets happen, when the facts say more than the title.
+    once-note: string,
     message: string,
+    /// The rule that made it ask, apart from what it asks to do.
+    rule: string,
     /// The "Always allow" button's label.
     always: string,
     /// What "Always allow" covers, in words, and where to take it back.
@@ -513,14 +527,6 @@ export struct QuestionCard {
     title: string,
     count: int,
     busy: bool,
-}
-
-/// A label and its value, in a panel.
-export struct Fact {
-    label: string,
-    value: string,
-    /// 0 for words, 1 for a number, set in the code font, 2 for an agent.
-    kind: int,
 }
 
 /// An instruction file in the Context panel, and where it applies.
@@ -825,6 +831,14 @@ export struct SheetRow {
     /// For a text field (kind 6) with no `action`: saved when Enter is
     /// pressed or the field is left, rather than as it's typed.
     saves: bool,
+    /// For a row with a line under its name (kind 13): code under that
+    /// line, such as the commands a task runs, in the code font; `label`
+    /// then holds it as written, for screen readers.
+    code: string,
+    /// For a row with a line under its name (kind 13): its button shows
+    /// but can't be pressed yet, as a task's Run before what it needs is
+    /// filled in.
+    idle: bool,
 }
 
 /// A theme in Settings → Appearance: its id and name, whether it's the one
@@ -930,6 +944,14 @@ export global State {
     /// page starts at its top.
     in property <string> sheet-page;
     in property <[SheetRow]> sheet-rows;
+    /// The row of `sheet-rows` the page scrolls to each time
+    /// `sheet-reveals` changes, as when a button takes the person to it.
+    in property <int> sheet-reveal: -1;
+    in property <int> sheet-reveals;
+    /// Where on the window that row stands, and how many times one has
+    /// asked for the page to scroll to it: the page's scroller follows.
+    in-out property <length> sheet-reveal-y;
+    in-out property <int> sheet-revealed;
     in property <string> sheet-note;
     /// The stats' numbers, day bars and range: 0 a week, 1 a month, 2 all.
     in property <[StatTile]> stat-tiles;

@@ -798,7 +798,7 @@ pub const UPDATE_PLUGIN: i32 = 96;
 pub const INSTALL_PLUGIN: i32 = 97;
 
 /// The Settings button that turns the shown plugin on (item 1) or off
-/// (item 0).
+/// (item 0); with 2 added, About's In use row has it, not the State row.
 pub const SWITCH_PLUGIN: i32 = 98;
 
 /// The Settings button that removes the shown plugin, asking once.
@@ -816,6 +816,18 @@ pub const RUN_PLUGIN_TASK: i32 = 111;
 pub const STOP_PLUGIN_TASK: i32 = 112;
 /// Lists the plugins again, to see whether what one needs is there now.
 pub const CHECK_PLUGIN: i32 = 113;
+/// Shows or folds away what the shown plugin's task at the item's place
+/// printed.
+pub const FOLD_PLUGIN_TASK: i32 = 114;
+/// Keeps the shown plugin after Remove was pressed once.
+pub const KEEP_PLUGIN: i32 = 115;
+/// Shows or folds away the commands the shown plugin's tasks run.
+pub const SHOW_TASK_COMMANDS: i32 = 116;
+/// Takes the person to the shown plugin's task at the item's place.
+pub const REVEAL_PLUGIN_TASK: i32 = 117;
+/// Shows or folds away what went wrong asking GitHub for the published
+/// plugins.
+pub const SHOW_BROWSE_DETAIL: i32 = 118;
 
 /// The switches of the shown plugin's on-or-off settings: this, plus the
 /// setting's place.
@@ -902,7 +914,9 @@ pub fn docs_page(app: &App) -> String {
             Section::Models => "model-menu",
             Section::LocalModels => "local-models",
             Section::Agents => "agents",
-            Section::Extensions => "extensions",
+            Section::Mcp => "mcp",
+            Section::Skills => "skills",
+            Section::Plugins => "plugins",
             Section::Tools => "websearch",
             Section::Memory => "memory",
             Section::Experimental => "experimental",
@@ -1162,7 +1176,7 @@ fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
         ))),
         DISMISS_PROPOSAL => Some(Message::Memory(app::MemoryEvent::Dismiss)),
         OPEN_PROPOSAL_SESSION => Some(Message::Memory(app::MemoryEvent::OpenSource)),
-        OPEN_PLUGIN..=ADD_PUBLISHED_PLUGIN | RUN_PLUGIN_TASK..=CHECK_PLUGIN => {
+        OPEN_PLUGIN..=ADD_PUBLISHED_PLUGIN | RUN_PLUGIN_TASK..=SHOW_BROWSE_DETAIL => {
             plugin_action(number, item)
         }
         _ => claude_action_of(number).map(|action| Message::Claude(app::ClaudeEvent::Act(action))),
@@ -1179,7 +1193,16 @@ fn plugin_action(number: i32, item: i32) -> Option<Message> {
         APPROVE_PLUGIN => PluginEvent::Approve,
         UPDATE_PLUGIN => PluginEvent::Update,
         INSTALL_PLUGIN => PluginEvent::Install,
-        SWITCH_PLUGIN => PluginEvent::Switch(item == 1),
+        // (Its first bit turns it on; the second says About's In use row
+        // took it, not the State row.)
+        SWITCH_PLUGIN => PluginEvent::Switch(
+            item & 1 == 1,
+            if item & 2 == 0 {
+                app::SaidAt::State
+            } else {
+                app::SaidAt::InUse
+            },
+        ),
         REMOVE_PLUGIN => PluginEvent::Remove,
         CLEAR_PLUGIN_SETTING => PluginEvent::Clear(usize::try_from(item).ok()?),
         BROWSE_PLUGINS => PluginEvent::Browse,
@@ -1187,6 +1210,11 @@ fn plugin_action(number: i32, item: i32) -> Option<Message> {
         RUN_PLUGIN_TASK => PluginEvent::RunTask(usize::try_from(item).ok()?),
         STOP_PLUGIN_TASK => PluginEvent::StopTask(usize::try_from(item).ok()?),
         CHECK_PLUGIN => PluginEvent::Check,
+        FOLD_PLUGIN_TASK => PluginEvent::Fold(usize::try_from(item).ok()?),
+        KEEP_PLUGIN => PluginEvent::Keep,
+        SHOW_TASK_COMMANDS => PluginEvent::Commands,
+        REVEAL_PLUGIN_TASK => PluginEvent::Reveal(usize::try_from(item).ok()?),
+        SHOW_BROWSE_DETAIL => PluginEvent::BrowseDetail,
         _ => return None,
     };
     Some(Message::Plugins(event))
@@ -1781,6 +1809,11 @@ pub fn window_key(app: &App, press: &KeyPress) -> Option<Message> {
     // A menu over a sheet closes before the sheet.
     if app.picker.is_some() && press.key == Key::Escape {
         return Some(Message::ClosePicker);
+    }
+    // Escape takes back a plugin's Remove pressed once before it closes
+    // Settings.
+    if app.sheets.open.is_some() && press.key == Key::Escape && app.sheets.plugins.removing {
+        return Some(Message::Plugins(app::PluginEvent::Keep));
     }
     if app.sheets.open.is_some() && press.key == Key::Escape {
         return Some(Message::Sheet(app::SheetEvent::Close));

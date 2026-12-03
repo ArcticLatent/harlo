@@ -93,7 +93,7 @@ pub use notes::{Note, NoteKey, Notes, NotesEvent};
 pub use notices::Notice;
 pub use phone::{Host as PhoneHost, Paired, PhoneEvent, PhoneState, Shown};
 pub use pictures::{PictureEvent, PicturesState, Pixels, Sent, Thumb, Viewing};
-pub use plugins::{PluginEvent, Plugins};
+pub use plugins::{PluginEvent, PluginTab, Plugins, SaidAt, typed_inputs};
 pub use projects::{ProjectEvent, Projects, icon_url};
 pub use providers::{Attempt as SignInAttempt, FORM_FIELDS, ProviderEvent, Providers};
 pub use schedules::{
@@ -355,7 +355,7 @@ pub enum Message {
     Update(UpdateEvent),
     /// Something happened in Settings → Memory.
     Memory(MemoryEvent),
-    /// Something happened in Settings → Extensions → Plugins.
+    /// Something happened in Settings → Plugins.
     Plugins(PluginEvent),
     /// Something happened to pictures: a thumbnail, the viewer, the grid.
     Pictures(PictureEvent),

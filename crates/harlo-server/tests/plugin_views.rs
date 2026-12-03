@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use harlo_client::{Delivery, Message, Prompt};
+use harlo_client::{Delivery, Effect, Message, PermissionReply, Prompt, Rule};
 use serde_json::{Value, json};
 use support::Sandbox;
 
@@ -40,6 +40,18 @@ harlo.render("gen.render", async ({ result }) => ({
   type: "gallery",
   images: result.images.map((src) => ({ src })),
 }));
+harlo.describe("gen.render", async ({ args }) => {
+  // (A plugin that takes too long: the card shows without its words.)
+  while (args.prompt === "slow") {}
+  return {
+  wants: "render a picture",
+  details: [
+    { key: "Prompt", value: args.prompt },
+    { key: "Size", value: 512 },
+    { key: "", value: "a detail without a name is left out" },
+  ],
+  };
+});
 "#;
 
 /// The plugin's MCP server: one tool, which answers with where its
@@ -400,4 +412,112 @@ fn urlencode(text: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// Starts a session whose script renders with `prompt` under a rule that
+/// asks; the session's ID and the request, once it's asked.
+async fn render_asked(sandbox: &Sandbox, prompt: &str) -> (String, harlo_client::Permission) {
+    let client = sandbox.client();
+    let session = client
+        .create_session(sandbox.project().to_str().expect("utf-8"))
+        .await
+        .expect("session");
+    client
+        .set_permissions(&session.id, &[Rule::any("gen_render", Effect::Ask)])
+        .await
+        .expect("rules");
+    let code = format!(
+        "return await tools.gen.render({})",
+        json!({ "prompt": prompt })
+    );
+    let script = format!("tool execute {} ;; say Done.", json!({ "code": code }));
+    client
+        .prompt(&session.id, &Prompt::new(&script, Delivery::Queue))
+        .await
+        .expect("prompt");
+    for _ in 0..600 {
+        let pending = client.permissions(&session.id).await.expect("permissions");
+        if let Some(first) = pending.into_iter().next() {
+            return (session.id, first);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the call didn't ask");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_says_what_a_call_it_draws_would_do_while_its_asked() {
+    let sandbox = Sandbox::start().await;
+    let repo = studio(&sandbox);
+    post(&sandbox, "/harlo/plugins", Some(json!({ "src": repo }))).await;
+    post(&sandbox, "/harlo/plugins/studio/approve", None).await;
+    let client = sandbox.client();
+    let (session, asked) = render_asked(&sandbox, "a lake").await;
+    assert_eq!(asked.action, "gen_render");
+    // The plugin's words for it, apart from the rule that asks.
+    assert_eq!(asked.wants.as_deref(), Some("render a picture"));
+    assert_eq!(
+        asked.facts,
+        [
+            ("Prompt".to_owned(), "a lake".to_owned()),
+            ("Size".to_owned(), "512".to_owned())
+        ]
+    );
+    assert!(
+        asked
+            .message
+            .as_deref()
+            .is_some_and(|m| m.starts_with("Asks because")),
+        "{:?}",
+        asked.message
+    );
+    // Allowing it once runs it, as before.
+    client
+        .reply_permission(&session, &asked.id, PermissionReply::Once, None)
+        .await
+        .expect("reply");
+    for _ in 0..400 {
+        let messages = client.messages(&session).await.expect("messages");
+        if messages.iter().any(|m| matches!(m, Message::Idle { .. })) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (_, listed) = call(
+        &sandbox,
+        reqwest::Method::GET,
+        &format!("/api/session/{session}/message"),
+        None,
+    )
+    .await;
+    let calls: Vec<Value> = (listed["data"].as_array().into_iter().flatten())
+        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+        .filter(|part| part["type"] == "tool")
+        .flat_map(|part| {
+            part["state"]["metadata"]["toolCalls"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(calls[0]["status"], "completed", "{calls:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_too_slow_to_say_leaves_the_card_with_the_calls_input() {
+    let sandbox = Sandbox::start().await;
+    let repo = studio(&sandbox);
+    post(&sandbox, "/harlo/plugins", Some(json!({ "src": repo }))).await;
+    post(&sandbox, "/harlo/plugins/studio/approve", None).await;
+    let started = std::time::Instant::now();
+    let (_, asked) = render_asked(&sandbox, "slow").await;
+    // Asked after the five seconds the card waits, without the plugin's
+    // words; what the call was given stands in for them.
+    assert!(
+        started.elapsed() < Duration::from_secs(9),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(asked.wants, None);
+    assert_eq!(asked.facts, [("prompt".to_owned(), "slow".to_owned())]);
 }

@@ -1,4 +1,4 @@
-//! Settings → Extensions → Plugins against a private `harlo-server` with
+//! Settings → Plugins against a private `harlo-server` with
 //! scratch `HOME`/`XDG_*` folders: a plugin from a git repository in the
 //! scratch folder is added, allowed, given its token, turned off and
 //! removed, and one is added from the list of published plugins.
@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use i_slint_backend_testing::AccessibleRole;
 
-use harlo::app::{FilesEvent, Load, Message, PluginEvent};
+use harlo::app::{FilesEvent, Load, Message, PluginEvent, PluginTab, SettingChoice, SheetEvent};
 use harlo::ui::{State, VideoScreen};
 use harlo_core::server::{Connected, Delivery, PluginState, Prompt, PublishedPlugin, Update};
 use server::{Sandbox, WAIT};
@@ -99,6 +99,51 @@ fn state(ui: &Ui, name: &str) -> Option<PluginState> {
     }
 }
 
+/// Shows `tab` of the shown plugin's page, as its tab button does.
+fn show_tab(ui: &Ui, tab: PluginTab) {
+    let at = PluginTab::ALL
+        .iter()
+        .position(|t| *t == tab)
+        .unwrap_or_default();
+    ui.send(Message::Sheet(SheetEvent::Choose(
+        SettingChoice::PluginTab,
+        at,
+    )));
+}
+
+/// Checks that the shown plugin "helper"'s page, before it's allowed,
+/// opens on what it asks for, grouped, and its About tab says what it
+/// adds.
+fn shows_what_it_asks_and_adds(ui: &Ui) {
+    assert!(ui.shows("Waits for you to allow what it asks"));
+    assert!(ui.shows("Helps with releases."));
+    assert!(
+        ui.shows("Before you allow it"),
+        "it opens on its permissions"
+    );
+    assert!(ui.shows("Start the MCP server “helper-tools”"));
+    assert!(ui.shows("Run its code (plugin.js) in a sandbox, for its tools and commands"));
+    assert!(ui.shows("Reach these over the network"));
+    assert!(ui.shows("api.example.com"));
+    let rows = ui.window.global::<State>().get_sheet_rows();
+    assert!(
+        rows.iter().any(|row| row.name.starts_with("It asks for ")
+            && row.name.contains(" permissions, listed below.")),
+        "how much there is to read, before the list"
+    );
+    let allows = rows.iter().filter(|row| row.action == "Allow").count();
+    assert_eq!(allows, 2, "Allow in the State row and after the list");
+    assert!(!ui.shows("What it adds"), "a tab at a time");
+    show_tab(ui, PluginTab::About);
+    assert!(ui.shows("What it adds"));
+    assert!(ui.shows("shout"), "its tool, by name");
+    assert!(ui.shows("lint"), "its skill, by name");
+    assert!(!ui.shows("Commands"), "nothing of what it doesn't bring");
+    assert!(!ui.shows("Before you allow it"));
+    show_tab(ui, PluginTab::Permissions);
+    assert!(ui.shows("Before you allow it"));
+}
+
 #[test]
 fn a_plugin_is_added_allowed_turned_off_and_removed() {
     let mut tasks = Tasks::new();
@@ -107,7 +152,6 @@ fn a_plugin_is_added_allowed_turned_off_and_removed() {
     let ui = window(&sandbox);
 
     ui.press("Settings");
-    ui.press("Extensions");
     ui.press("Plugins");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("None yet.")),
@@ -117,9 +161,16 @@ fn a_plugin_is_added_allowed_turned_off_and_removed() {
     // Something that isn't a plugin's source adds nothing and says why.
     ui.fill(SOURCE, "git@example.com:someone/thing.git");
     ui.press("Add Plugin");
+    let refusal = |ui: &Ui| ui.app().sheets.plugins.error.clone();
     assert!(
-        tasks.until(&ui, WAIT, |ui| ui.shows("Not done")),
+        tasks.until(&ui, WAIT, |ui| refusal(ui)
+            .is_some_and(|why| ui.shows(&why))),
         "the refusal shows"
+    );
+    let why = refusal(&ui).unwrap_or_default();
+    assert!(
+        !why.contains("server answered"),
+        "in the server's own words: {why}"
     );
     assert!(ui.shows("None yet."));
 
@@ -130,57 +181,88 @@ fn a_plugin_is_added_allowed_turned_off_and_removed() {
             == Some(PluginState::Waiting)),
         "it's added, and waits"
     );
-    assert!(ui.shows("Added helper. It waits for you to allow what it asks."));
+    assert!(ui.shows("Added helper."));
 
     // Its page says how it stands, what it brings and what it asks for.
     ui.press("helper");
-    assert!(ui.shows("Waits for you to allow what it asks"));
-    assert!(ui.shows("Helps with releases."));
-    assert!(ui.shows("It asks to"));
-    assert!(ui.shows("Start the MCP server “helper-tools”: true"));
-    assert!(ui.shows("helper-tools"));
-    assert!(ui.shows("Run its code (plugin.js) in a sandbox, for its tools and commands"));
-    assert!(ui.shows("Reach api.example.com over the network"));
-    assert!(ui.shows("shout"), "its tool, by name");
+    shows_what_it_asks_and_adds(&ui);
+    // About agrees: it isn't in use until it's allowed, and can't be
+    // turned off before.
+    show_tab(&ui, PluginTab::About);
+    assert!(ui.shows("Not until you allow it"));
+    assert!(!ui.shows("Turn off"));
     ui.press("Allow");
     assert!(
         tasks.until(&ui, WAIT, |ui| state(ui, "helper")
             == Some(PluginState::Active)),
         "allowed, it's in use"
     );
-    assert!(ui.shows("helper is in use."));
-    assert!(ui.shows("You allowed it to"));
+    assert_eq!(
+        row_value(&ui, "State").as_deref(),
+        Some("helper is in use."),
+        "said in the row it was allowed from"
+    );
 
-    // What it asks a person to fill in: a secret is kept, not shown.
-    ui.wheel("You allowed it to", -2);
-    assert!(ui.shows("What you fill in"));
+    // Allowed, it shows its setup: what it asks a person to fill in. A
+    // secret is kept, not shown.
+    assert!(ui.shows("API token"));
     ui.fill("API token", "s3cret");
     ui.press("Save API token");
     let said = |ui: &Ui, what: &str| ui.app().sheets.plugins.done.as_deref() == Some(what);
     assert!(
-        tasks.until(&ui, WAIT, |ui| said(ui, "Saved API token.")
-            && ui.shows("Filled in")),
-        "the token is kept"
+        tasks.until(&ui, WAIT, |ui| said(ui, "API token saved.")
+            && row_value(ui, "API token").as_deref() == Some("API token saved.")),
+        "the token is kept, said in its row"
     );
     assert!(!ui.shows("s3cret"));
     ui.press("Clear");
     assert!(
-        tasks.until(&ui, WAIT, |ui| said(ui, "Cleared API token.")
-            && !ui.shows("Filled in")),
+        tasks.until(&ui, WAIT, |ui| said(ui, "API token cleared.")
+            && ui.shows("API token cleared.")
+            && ui.find("Clear").is_empty()),
         "and cleared"
     );
 
-    // The rest of its page is further down; what a step did is said at
-    // its top.
-    ui.wheel("What it brings", -40);
-    assert!(ui.shows("1.2.0"), "the version it gives itself");
+    // What it was allowed, and the rest about it, are tabs of their own;
+    // what a step did is said at the top.
+    show_tab(&ui, PluginTab::Permissions);
+    assert!(ui.shows("What you allowed"));
+    show_tab(&ui, PluginTab::About);
+    let commit: String = ui
+        .app()
+        .sheets
+        .plugins
+        .plugin()
+        .map(|p| p.commit.chars().take(10).collect())
+        .unwrap_or_default();
+    assert!(
+        ui.shows("1.2.0") && ui.shows(&commit),
+        "the version it gives itself, and the commit kept"
+    );
     ui.press("Update");
     assert!(
         tasks.until(&ui, WAIT, |ui| {
-            ui.app().sheets.plugins.done.as_deref() == Some("helper is up to date.")
+            row_value(ui, "Version").as_deref() == Some("helper is up to date.")
         }),
-        "nothing newer to fetch"
+        "nothing newer to fetch, said in its row"
     );
+    turned_off_on_and_removed(&ui, &mut tasks);
+    assert!(!sandbox.root().join("data/harlo/plugins/helper").exists());
+}
+
+/// The value of the shown sheet's first row called `name`, if one is.
+fn row_value(ui: &Ui, name: &str) -> Option<String> {
+    ui.window
+        .global::<State>()
+        .get_sheet_rows()
+        .iter()
+        .find(|row| row.name == name)
+        .map(|row| row.value.to_string())
+}
+
+/// Turns the shown plugin "helper" off and on, from its State row as it
+/// stands, and removes it, once Remove is pressed a second time.
+fn turned_off_on_and_removed(ui: &Ui, tasks: &mut Tasks) {
     // A step is over once the page says so: the list can show its
     // outcome sooner, read by a reload the step before it started, and a
     // press while a step is under way does nothing.
@@ -189,26 +271,44 @@ fn a_plugin_is_added_allowed_turned_off_and_removed() {
     };
     ui.press("Turn off");
     assert!(
-        tasks.until(&ui, WAIT, |ui| stands(ui, PluginState::Off)),
+        tasks.until(ui, WAIT, |ui| stands(ui, PluginState::Off)),
         "turned off"
     );
+    // Said in the row it was pressed in, not above it.
+    assert_eq!(
+        row_value(ui, "In use").as_deref(),
+        Some("Turned helper off.")
+    );
+    assert_eq!(row_value(ui, "State").as_deref(), Some("Turned off"));
+    // Turning it on again is at hand on every tab, by how it stands.
+    ui.press("Setup");
+    assert!(ui.shows("What it needs and its tasks show here while it's on."));
     ui.press("Turn on");
     assert!(
-        tasks.until(&ui, WAIT, |ui| stands(ui, PluginState::Active)),
+        tasks.until(ui, WAIT, |ui| stands(ui, PluginState::Active)),
         "turned on again"
     );
+    assert_eq!(row_value(ui, "State").as_deref(), Some("Turned helper on."));
 
-    // Removing asks once.
+    // Removing asks once, and can be called off.
+    show_tab(ui, PluginTab::About);
     ui.press("Remove");
     assert!(ui.shows("Remove it from the server?"));
-    assert_eq!(state(&ui, "helper"), Some(PluginState::Active));
+    ui.press("Keep it");
+    assert!(!ui.shows("Remove it from the server?"));
+    // Escape calls it off too, and leaves Settings open.
+    ui.press("Remove");
+    ui.key(slint::platform::Key::Escape);
+    assert!(!ui.shows("Remove it from the server?"));
+    assert!(ui.app().sheets.open.is_some(), "Settings stays open");
+    ui.press("Remove");
+    assert_eq!(state(ui, "helper"), Some(PluginState::Active));
     ui.press("Remove for good");
     assert!(
-        tasks.until(&ui, WAIT, |ui| ui.shows("Removed helper.")
+        tasks.until(ui, WAIT, |ui| ui.shows("Removed helper.")
             && ui.shows("None yet.")),
         "removed, the list shows again"
     );
-    assert!(!sandbox.root().join("data/harlo/plugins/helper").exists());
 }
 
 #[test]
@@ -219,7 +319,6 @@ fn a_published_plugin_is_added_from_the_list_once_its_asked_for() {
     let ui = window(&sandbox);
 
     ui.press("Settings");
-    ui.press("Extensions");
     ui.press("Plugins");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("Published plugins")),
@@ -231,10 +330,16 @@ fn a_published_plugin_is_added_from_the_list_once_its_asked_for() {
     // asked again.
     ui.press("Browse");
     assert!(
-        tasks.until(&ui, WAIT, |ui| ui.shows("Couldn't list them")),
-        "the failure shows"
+        tasks.until(&ui, WAIT, |ui| ui.shows("Couldn't reach GitHub")),
+        "the failure shows, in words"
     );
-    assert!(ui.shows("Try again"));
+    assert!(ui.shows("Check that the server's computer is online, then try again."));
+    assert!(!ui.find("Try again: Couldn't reach GitHub").is_empty());
+    // What the server said is folded away until asked for.
+    assert!(!ui.shows("Hide: What went wrong"));
+    ui.press("Show: What went wrong");
+    assert!(ui.shows("Hide: What went wrong"));
+    ui.press("Hide: What went wrong");
 
     // The list as the server gives it, with the scratch repository for an
     // address.
@@ -268,18 +373,24 @@ fn studio(sandbox: &Sandbox) -> PathBuf {
     std::fs::create_dir_all(&repo).expect("folders");
     std::fs::write(
         repo.join("plugin.json"),
-        r#"{ "name": "studio",
+        r#"{ "name": "studio", "title": "Studio",
              "settings": [
                { "key": "mode", "label": "Where", "type": "select", "default": "local",
                  "options": [{ "value": "local", "label": "This computer" }, { "value": "cloud", "label": "Cloud" }] },
                { "key": "fast", "label": "Fast previews", "type": "toggle" } ],
              "requires": [{ "name": "studio-mcp", "program": "${data}/bin/studio-mcp",
-                            "task": "setup", "hint": "Set it up below." }],
+                            "task": "setup", "hint": "Set it up below." },
+                          { "name": "Git", "program": "git", "version": ["--version"], "min": "1.0",
+                            "hint": "Install Git." }],
              "tasks": [{ "name": "setup", "label": "Set up", "description": "Installs studio-mcp.",
                          "inputs": [{ "key": "gpu", "label": "Graphics", "type": "select", "default": "cpu",
                                       "options": [{ "value": "nvidia", "label": "NVIDIA" }, { "value": "cpu", "label": "None" }] }],
                          "steps": [["mkdir", "-p", "bin"],
-                                   ["sh", "-c", "printf '#!/bin/sh\\n' > bin/studio-mcp && chmod +x bin/studio-mcp && echo installed for ${input.gpu}"]] }] }"#,
+                                   ["sh", "-c", "printf '#!/bin/sh\\n' > bin/studio-mcp && chmod +x bin/studio-mcp && echo installed for ${input.gpu}"]] },
+                       { "name": "link", "label": "Link", "description": "Links a folder of yours.",
+                         "inputs": [{ "key": "folder", "label": "Your folder", "type": "path" }],
+                         "needs": ["studio-mcp"],
+                         "steps": [["echo", "linked ${input.folder}"]] }] }"#,
     )
     .expect("the manifest");
     git(&repo, &["init", "-q"]);
@@ -295,14 +406,19 @@ fn a_plugin_sets_up_what_it_needs_from_its_page() {
     let repo = studio(&sandbox);
     let ui = window(&sandbox);
     ui.press("Settings");
-    ui.press("Extensions");
     ui.press("Plugins");
     assert!(tasks.until(&ui, WAIT, |ui| ui.shows("None yet.")));
     ui.fill(SOURCE, &repo.to_string_lossy());
     ui.press("Add Plugin");
     assert!(tasks.until(&ui, WAIT, |ui| state(ui, "studio")
         == Some(PluginState::Waiting)));
-    ui.press("studio");
+    // (By its title.)
+    ui.press("Studio");
+    // Before it's allowed, its setup doesn't show; its tasks are one ask.
+    assert!(!ui.shows("What it needs"));
+    ui.press("Setup");
+    assert!(ui.shows("What it needs and its tasks show here once you allow it."));
+    tasks_are_described(&ui);
     let asks = ui
         .app()
         .sheets
@@ -319,37 +435,47 @@ fn a_plugin_sets_up_what_it_needs_from_its_page() {
         == Some(PluginState::Active)
         && !ui.app().sheets.plugins.busy));
 
-    // What it needs, and that it's missing.
-    assert!(ui.shows("What it needs on the server's computer"));
-    assert!(ui.shows("studio-mcp isn't installed. Set it up below."));
-
-    // Its settings: a choice, and a switch.
-    let setting = |ui: &Ui, key: &str| {
+    // What it needs: one missing, with the task that installs it, and one
+    // installed, with its version.
+    assert!(ui.shows("What it needs"));
+    assert!(
+        ui.shows("studio-mcp isn't installed."),
+        "the button says where"
+    );
+    // Its task asks for a graphics card: the button takes the person there.
+    assert!(ui.shows("Set up…: studio-mcp"), "the task that installs it");
+    let revealed = ui.window.global::<State>().get_sheet_revealed();
+    ui.press("Set up…: studio-mcp");
+    ui.turn();
+    assert_eq!(
+        ui.window.global::<State>().get_sheet_revealed(),
+        revealed + 1,
+        "the page scrolls to the task"
+    );
+    assert!(!ui.find("Run: Set up").is_empty(), "the task in view");
+    let git_need = |ui: &Ui| {
         ui.app()
             .sheets
             .plugins
             .plugin()
-            .and_then(|p| p.settings.iter().find(|s| s.key == key).cloned())
-            .and_then(|s| s.value)
+            .and_then(|p| p.requires.get(1).cloned())
     };
-    ui.wheel("What it needs on the server's computer", -3);
-    assert!(ui.shows("What you fill in"));
-    ui.press("Where: Cloud");
-    assert!(tasks.until(&ui, WAIT, |ui| setting(ui, "mode").as_deref()
-        == Some("cloud")));
-    ui.find("Fast previews")
-        .into_iter()
-        .find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
-        .expect("the switch")
-        .invoke_accessible_default_action();
-    assert!(tasks.until(&ui, WAIT, |ui| setting(ui, "fast").as_deref()
-        == Some("true")
-        && !ui.app().sheets.plugins.busy));
+    assert!(tasks.until(&ui, WAIT, |ui| git_need(ui).is_some_and(|g| g.ok)));
+    let version = git_need(&ui)
+        .and_then(|g| g.version)
+        .expect("Git said its version");
+    assert!(ui.shows(&format!("Installed · {version}")));
 
     // The task runs with what was picked, and its output shows.
     assert!(ui.shows("Tasks"));
+    // A task waits for what it needs, without a button.
+    let waits = "Needs studio-mcp first. Links a folder of yours.";
+    ui.wheel("Tasks", -2);
+    assert!(ui.shows(waits));
+    assert!(ui.find("Run: Link").is_empty());
+    ui.wheel(waits, 2);
     ui.press("Graphics: NVIDIA");
-    ui.press("Run");
+    ui.press("Run: Set up");
     let mut found = false;
     for _ in 0..40 {
         ui.send(Message::Plugins(PluginEvent::Check));
@@ -364,7 +490,11 @@ fn a_plugin_sets_up_what_it_needs_from_its_page() {
         }
     }
     assert!(found, "the program is set up");
-    assert!(ui.shows("Run again"));
+    assert!(ui.shows("Run again: Set up"));
+    assert!(
+        !ui.shows("Set up…: studio-mcp"),
+        "installed, it asks nothing"
+    );
     let printed = ui
         .app()
         .sheets
@@ -374,6 +504,84 @@ fn a_plugin_sets_up_what_it_needs_from_its_page() {
         .map(|r| r.output.join("\n"))
         .unwrap_or_default();
     assert!(printed.contains("installed for nvidia"), "{printed}");
+    output_folds(&ui);
+    typed_inputs_are_asked_for(&ui, &mut tasks);
+    settings_are_kept(&ui, &mut tasks);
+}
+
+/// Runs the shown plugin's task "Link", whose folder is typed in: first
+/// without one, which it says under the task, then with one.
+fn typed_inputs_are_asked_for(ui: &Ui, tasks: &mut Tasks) {
+    assert!(ui.shows("Your folder"), "a field for what's typed in");
+    let idle = |ui: &Ui| {
+        ui.window
+            .global::<State>()
+            .get_sheet_rows()
+            .iter()
+            .any(|row| row.name == "Link" && row.idle)
+    };
+    assert!(idle(ui), "Run waits for the folder");
+    ui.press("Run: Link");
+    assert!(
+        ui.app()
+            .sheets
+            .plugins
+            .plugin()
+            .is_some_and(|p| p.runs.iter().all(|r| r.task != "link"))
+    );
+    ui.fill("Your folder", "/srv/models");
+    assert!(!idle(ui), "filled in, it can run");
+    ui.press("Run: Link");
+    let linked = |ui: &Ui| {
+        ui.app().sheets.plugins.plugin().is_some_and(|p| {
+            p.runs.iter().any(|r| {
+                r.task == "link"
+                    && r.status == "done"
+                    && r.output.iter().any(|l| l == "linked /srv/models")
+            })
+        })
+    };
+    let mut found = false;
+    for _ in 0..40 {
+        ui.send(Message::Plugins(PluginEvent::Check));
+        if tasks.until(ui, std::time::Duration::from_millis(250), linked) {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "it ran with the folder typed");
+    assert!(!ui.shows("Fill in Your folder first."));
+}
+
+/// Picks the shown plugin's choice setting and turns its switch on, and
+/// waits for the server to keep them.
+fn settings_are_kept(ui: &Ui, tasks: &mut Tasks) {
+    let setting = |ui: &Ui, key: &str| {
+        ui.app()
+            .sheets
+            .plugins
+            .plugin()
+            .and_then(|p| p.settings.iter().find(|s| s.key == key).cloned())
+            .and_then(|s| s.value)
+    };
+    // (At the top of the setup, before what it needs.)
+    for _ in 0..20 {
+        if !ui.find("Where: Cloud").is_empty() {
+            break;
+        }
+        ui.wheel("Tasks", 1);
+    }
+    ui.press("Where: Cloud");
+    assert!(tasks.until(ui, WAIT, |ui| setting(ui, "mode").as_deref()
+        == Some("cloud")));
+    ui.find("Fast previews")
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
+        .expect("the switch")
+        .invoke_accessible_default_action();
+    assert!(tasks.until(ui, WAIT, |ui| setting(ui, "fast").as_deref()
+        == Some("true")
+        && !ui.app().sheets.plugins.busy));
 }
 
 /// The plugin "board"'s repository: a panel its code draws every
@@ -682,4 +890,37 @@ fn a_tools_view_shows_under_its_call_and_its_button_draws_another() {
         ui.app().views.failures
     );
     assert!(!ui.shows("Counted 1"), "in the first one's place");
+}
+
+/// The output of the shown plugin's finished task "Set up" is folded away
+/// until it's asked for.
+fn output_folds(ui: &Ui) {
+    assert!(
+        ui.find("What Set up printed").is_empty(),
+        "a finished run's output is folded away"
+    );
+    ui.press("Show: What it printed");
+    // (Rows show once they're scrolled into view.)
+    ui.wheel("What it printed", -3);
+    assert!(!ui.find("What Set up printed").is_empty());
+    ui.press("Hide: What it printed");
+}
+
+/// The shown plugin "studio"'s permissions: its version checks, and a row
+/// for each task that says what it does and, asked for, what it runs.
+fn tasks_are_described(ui: &Ui) {
+    show_tab(ui, PluginTab::Permissions);
+    assert!(ui.shows("Run its tasks when you press their buttons"));
+    assert!(ui.shows("Run these to see their versions"));
+    assert!(ui.shows("git --version"));
+    assert!(
+        ui.shows("Installs studio-mcp.") && ui.shows("Links a folder of yours."),
+        "what each task does, a row each"
+    );
+    ui.press("Show commands: Run its tasks when you press their buttons");
+    assert!(
+        ui.shows("mkdir -p bin\nsh -c printf '#!/bin/sh\\n' > bin/studio-mcp && chmod +x bin/studio-mcp && echo installed for cpu"),
+        "and, asked for, what each runs, a step a line, with what's chosen"
+    );
+    assert!(ui.shows("echo linked ‹Your folder›"));
 }

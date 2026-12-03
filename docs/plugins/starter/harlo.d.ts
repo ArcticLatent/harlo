@@ -74,6 +74,12 @@ interface HarloTurnEnded {
   session: { id: string; directory: string; title: string | null; parentID: string | null };
 }
 
+/** What a call would do, said for the person asked to allow it. */
+interface HarloDescription {
+  wants?: string;
+  details?: { key: string; value: string | number }[];
+}
+
 /** An answer to `harlo.fetch`. */
 interface HarloResponse {
   status: number;
@@ -105,6 +111,18 @@ interface Harlo {
   render(
     tool: string,
     draw: (call: { tool: string; args: any; result: any }, context: HarloContext) => HarloView | Promise<HarloView>,
+  ): void;
+  /**
+   * Registers what a call of a tool named under `renders` would do, in words, for the card asking
+   * the person to allow it: `wants` completes "Allow the agent to …", and up to eight details show
+   * as names and values.
+   */
+  describe(
+    tool: string,
+    say: (
+      call: { tool: string; args: any },
+      context: HarloContext,
+    ) => HarloDescription | Promise<HarloDescription>,
   ): void;
 
   /** Asks a host that `permissions.network` names. `https` only, or `http` to this computer. */

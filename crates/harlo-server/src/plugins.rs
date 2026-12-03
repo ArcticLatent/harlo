@@ -98,6 +98,8 @@ struct List {
 struct Manifest {
     /// Its name; without one, the last part of its address.
     name: Option<String>,
+    /// The name people see, such as `ComfyUI`; its name when it has none.
+    title: Option<String>,
     /// What it's for, in a line.
     description: Option<String>,
     /// Its own version, shown to people.
@@ -550,15 +552,20 @@ impl Server {
     /// A plugin as clients see it.
     fn shown(self: &Arc<Self>, seen: &Seen) -> Value {
         let mut plugin = shown(seen);
-        plugin["settings"] = json!(code::settings_shown(
-            self,
-            &seen.name,
-            &seen.manifest.settings
-        ));
+        let settings = code::values(self, &seen.name, &seen.manifest.settings);
+        // What's for other settings than these isn't listed.
+        let applies = |when| setup::holds(when, &settings);
+        let asked: Vec<code::SettingSpec> = seen
+            .manifest
+            .settings
+            .iter()
+            .filter(|s| applies(s.when.as_ref()))
+            .cloned()
+            .collect();
+        plugin["settings"] = json!(code::settings_shown(self, &seen.name, &asked));
         if let Some(why) = lock(&self.plugins).faults.get(&seen.name) {
             plugin["eventError"] = json!(why);
         }
-        let settings = code::values(self, &seen.name, &seen.manifest.settings);
         let data = self.plugin_data(&seen.name);
         let places = setup::Places {
             data: &data,
@@ -567,25 +574,29 @@ impl Server {
             inputs: &BTreeMap::new(),
         };
         let active = seen.standing == Standing::Active;
-        plugin["requires"] = seen
+        let requires: Vec<(&str, Value)> = seen
             .manifest
             .requires
             .iter()
-            .map(|r| self.requirement_shown(r, &places, active))
+            .filter(|r| applies(r.when.as_ref()))
+            .map(|r| (r.called(), self.requirement_shown(r, &places, active)))
             .collect();
         plugin["tasks"] = seen
             .manifest
             .tasks
             .iter()
+            .filter(|task| applies(task.when.as_ref()))
             .map(|task| {
                 json!({
                     "name": task.name,
                     "label": task.label.as_deref().unwrap_or(&task.name),
                     "description": task.description,
                     "inputs": task.inputs.iter().map(|i| code::spec_shown(i, None)).collect::<Vec<_>>(),
+                    "waits": setup::waits(task, &requires),
                 })
             })
             .collect();
+        plugin["requires"] = requires.into_iter().map(|(_, shown)| shown).collect();
         plugin["runs"] = json!(self.task_runs(&seen.name));
         plugin["panels"] = seen
             .manifest
@@ -628,6 +639,12 @@ impl Server {
             )));
         }
         let settings = code::values(self, name, &seen.manifest.settings);
+        let label = spec.label.as_deref().unwrap_or(&spec.name);
+        if !setup::holds(spec.when.as_ref(), &settings) {
+            return Err(Refusal::Bad(format!(
+                "“{label}” isn't for {name}'s settings as they are."
+            )));
+        }
         let data = self.plugin_data(name);
         let places = setup::Places {
             data: &data,
@@ -635,6 +652,17 @@ impl Server {
             settings: &settings,
             inputs: &BTreeMap::new(),
         };
+        let requires: Vec<(&str, Value)> = seen
+            .manifest
+            .requires
+            .iter()
+            .filter(|r| spec.needs.iter().any(|need| need == r.called()))
+            .filter(|r| setup::holds(r.when.as_ref(), &settings))
+            .map(|r| (r.called(), self.requirement_shown(r, &places, true)))
+            .collect();
+        if let Some(need) = setup::waits(spec, &requires) {
+            return Err(Refusal::Bad(format!("“{label}” needs {need} first.")));
+        }
         self.start_task(name, spec, inputs, &places)
             .map_err(Refusal::Bad)
     }
@@ -932,6 +960,9 @@ fn shown(seen: &Seen) -> Value {
     if let Some(version) = &seen.entry.version {
         plugin["version"] = json!(version);
     }
+    if let Some(title) = &seen.manifest.title {
+        plugin["title"] = json!(title);
+    }
     if let Some(description) = &seen.manifest.description {
         plugin["description"] = json!(description);
     }
@@ -942,7 +973,9 @@ fn shown(seen: &Seen) -> Value {
         plugin["error"] = json!(why);
     }
     if seen.root.is_dir() {
-        plugin["skills"] = json!(harlo_engine::skills::in_folder(&seen.root).len());
+        let skills = harlo_engine::skills::in_folder(&seen.root);
+        plugin["skills"] = json!(skills.len());
+        plugin["skillNames"] = json!(skills.iter().map(|s| &s.name).collect::<Vec<_>>());
         plugin["commands"] = json!(
             harlo_engine::commands::in_folder(&seen.root).len() + seen.manifest.commands.len()
         );

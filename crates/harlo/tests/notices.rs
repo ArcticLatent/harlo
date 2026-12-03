@@ -115,6 +115,8 @@ fn an_approval_asked_for_notifies() {
         message: None,
         files: Vec::new(),
         call: None,
+        wants: None,
+        facts: Vec::new(),
     }))));
     let notice = last(&ui).expect("a notice");
     assert_eq!(notice.kind, Kind::Approval);

@@ -184,7 +184,7 @@ The first time the server starts, it looks for an earlier OpenCode setup. If the
 
 ### Plugins
 
-A plugin is a git repository that brings skills, commands, agents, MCP servers and tools of its own. Settings → Extensions → Plugins adds one by its address, or from the list of those people have published. Harlo fetches a plugin only when you add or update it, and what would act for you (programs it starts, its code, what its code may reach) waits for your yes. [docs/plugins.md](docs/plugins.md) has how to write one, with a starter to copy.
+A plugin is a git repository that brings skills, commands, agents, MCP servers and tools of its own. Settings → Plugins adds one by its address, or from the list of those people have published. Harlo fetches a plugin only when you add or update it, and what would act for you (programs it starts, its code, what its code may reach) waits for your yes. [docs/plugins.md](docs/plugins.md) has how to write one, with a starter to copy.
 
 ### Skills
 

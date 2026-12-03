@@ -237,6 +237,7 @@
   <tr><td>Deny</td><td data-label="Key"><kbd>Alt</kbd>+<kbd>D</kbd></td><td>Refuses it.</td></tr>
   <tr><td>Deny with a reason…</td><td data-label="Key"></td><td>Refuses it and tells the agent what to do instead.</td></tr>
 </table>
+<p>For a tool a plugin brings, the card lists what the call would do in the plugin's words, such as the file a download fetches, the folder it goes into and its size, and shows the rule that made it ask on a line of its own.</p>
 <p>What you always allowed is listed in <span class="ui">Settings → Agents → Saved approvals</span>. Remove one there to be asked again.</p>
 
 <figure class="frame">
@@ -437,7 +438,7 @@ Explain $ARGUMENTS to someone new to this codebase:
 what it is for, how it is used, and what to read next.</code></pre>
 
 <h3 id="skills">Skills</h3>
-<p>A skill is a folder with a <code>SKILL.md</code>: instructions the agent loads when a task calls for them. Harlo finds skills in <code>.claude/skills/</code>, <code>.agents/skills/</code> and <code>.harlo/skills/</code>, in the project and in your home folder, and in <code>~/.config/harlo/skills/</code>. Type <code>/</code> to attach one to a message yourself. <code>disable-model-invocation: true</code> in a skill’s front matter keeps the agent from loading it on its own. <span class="ui">Settings → Extensions → Skills</span> lists the ones found.</p>
+<p>A skill is a folder with a <code>SKILL.md</code>: instructions the agent loads when a task calls for them. Harlo finds skills in <code>.claude/skills/</code>, <code>.agents/skills/</code> and <code>.harlo/skills/</code>, in the project and in your home folder, and in <code>~/.config/harlo/skills/</code>. Type <code>/</code> to attach one to a message yourself. <code>disable-model-invocation: true</code> in a skill’s front matter keeps the agent from loading it on its own. <span class="ui">Settings → Skills</span> lists the ones found.</p>
 
 <h3 id="instructions">Instructions (AGENTS.md)</h3>
 <p>What you want every session to know goes in <code>AGENTS.md</code> files, which the model reads at the start:</p>
@@ -466,7 +467,7 @@ what it is for, how it is used, and what to read next.</code></pre>
 <h2>MCP servers, skills and plugins</h2>
 
 <h3 id="mcp">MCP servers</h3>
-<p>An MCP server gives agents more tools: a database, an issue tracker, a browser. <span class="ui">Settings → Extensions → MCP servers → Add an MCP server</span> has a list of ready ones, and <b>Your own</b> for any other:</p>
+<p>An MCP server gives agents more tools: a database, an issue tracker, a browser. <span class="ui">Settings → MCP → Add an MCP server</span> has a list of ready ones, and <b>Your own</b> for any other:</p>
 <ul>
   <li><b>A program</b> on the server’s computer: give its command, such as <code>npx -y some-mcp-server</code>.</li>
   <li><b>A service</b> at an address. If it asks you to sign in, press <span class="ui">Sign in</span> and finish in the browser.</li>
@@ -474,7 +475,7 @@ what it is for, how it is used, and what to read next.</code></pre>
 <p>On a server’s page you can connect and disconnect it, turn it off, and remove it. <span class="ui">Agents use its tools</span> chooses between <b>Through scripts</b> (the agent calls the tools from a script it writes) and <b>Listed one by one</b>. MCP servers are saved in <code>harlo.json</code> and work for every session on the server. In a message, <code>@</code> mentions a server’s resources, and an agent can read them itself. A server that couldn’t be reached is tried again when you next send a message, half a minute after it failed at the earliest.</p>
 
 <h3 id="plugins">Plugins</h3>
-<p>A plugin is a git repository that brings skills, commands, agents, MCP servers and tools of its own. In <span class="ui">Settings → Extensions → Plugins</span>, type the repository’s address and press <span class="ui">Add</span>, or press <span class="ui">Browse</span> to see the ones people have published.</p>
+<p>A plugin is a git repository that brings skills, commands, agents, MCP servers and tools of its own. In <span class="ui">Settings → Plugins</span>, type the repository’s address and press <span class="ui">Add</span>, or press <span class="ui">Browse</span> to see the ones people have published.</p>
 <ul>
   <li>Harlo fetches a plugin only when you add or update it, never on its own.</li>
   <li>What would act for you waits for your yes: the programs it starts, the code it runs, and what that code may reach. An update that asks for something new waits again.</li>
@@ -551,7 +552,9 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td>Models</td><td>Which models the model menus offer.</td></tr>
   <tr><td>Local models</td><td>Ollama and llama.cpp, their servers, and models that fit this computer.</td></tr>
   <tr><td>Agents</td><td>The sandbox, the agents, and your saved approvals.</td></tr>
-  <tr><td>Extensions</td><td>MCP servers, skills and plugins.</td></tr>
+  <tr><td>MCP</td><td>MCP servers: adding one, signing in, and each one’s tools.</td></tr>
+  <tr><td>Skills</td><td>The skills agents can load in this folder.</td></tr>
+  <tr><td>Plugins</td><td>Adding plugins, allowing what they ask, setting them up.</td></tr>
   <tr><td>Tools</td><td>The web search service and its key.</td></tr>
   <tr><td>Memory</td><td>The notes the agent keeps between sessions.</td></tr>
   <tr><td>Experimental</td><td>Features still being tried, each with a switch.</td></tr>

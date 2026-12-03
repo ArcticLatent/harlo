@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use harlo_core::server::{
-    CallView, Plugin, PluginPanel, PluginState, Streamed, Tone, View, ViewAction, ViewField,
-    ViewFieldKind, ViewItem, ViewPart, ViewPicture, ViewVideo,
+    CallView, Picture, Plugin, PluginPanel, PluginState, Streamed, Tone, View, ViewAction,
+    ViewField, ViewFieldKind, ViewItem, ViewPart, ViewPicture, ViewVideo,
 };
 use harlo_core::timeline::Entry;
 use serde_json::Value;
@@ -484,7 +484,15 @@ impl App {
                 _ => None,
             },
             LineKind::Item(it) => it.action.clone(),
-            LineKind::Pictures(pictures) => pictures.get(item).and_then(|p| p.action.clone()),
+            LineKind::Pictures(pictures) => match pictures.get(item) {
+                // A picture that does nothing of its own opens in the viewer.
+                Some(picture) if picture.action.is_none() => {
+                    let name = picture_name(&picture.src, picture.alt.as_deref());
+                    let src = picture.src.clone();
+                    return self.open_picture(place.clone(), src, name);
+                }
+                picture => picture.and_then(|p| p.action.clone()),
+            },
             // A toggle turns, a select picks its option `item`.
             LineKind::Field { form, field } => {
                 let value = match field.kind {
@@ -541,6 +549,52 @@ impl App {
             })
             .collect();
         Value::Object(args)
+    }
+
+    /// Opens the picture at `src` that a view at `place` shows in the
+    /// picture viewer, whole, fetched through the server.
+    ///
+    /// When it can't be fetched or isn't a picture, says so where a
+    /// failed action under that view would.
+    fn open_picture(&self, place: Place, src: String, name: String) -> Task<Message> {
+        // A picture written into the view needs no server.
+        let inline = inline_picture(&src);
+        let client = self.client.clone();
+        if inline.is_none() && client.is_none() {
+            return Task::none();
+        }
+        let (plugin, directory) = match &place {
+            Place::Call(key, call) => match self.call_view(key, *call) {
+                Some(view) => (view.plugin.clone(), self.folder()),
+                None => return Task::none(),
+            },
+            Place::Panel | Place::Reply => match self.views.panel.as_ref() {
+                Some(shown) => (shown.plugin.clone(), shown.directory.clone()),
+                None => return Task::none(),
+            },
+        };
+        Task::perform(
+            async move {
+                let bytes = match (inline, client) {
+                    (Some(bytes), _) => bytes,
+                    (None, Some(client)) => client
+                        .plugin_picture(&plugin, &src, &directory, None)
+                        .await
+                        .map_err(|e| e.to_string())?,
+                    (None, None) => return Err("Harlo isn't connected to its server".to_owned()),
+                };
+                let mime = image::guess_format(&bytes).map_err(|e| e.to_string())?;
+                Picture::new(&name, mime.to_mime_type(), bytes)
+                    .ok_or_else(|| "it isn't a picture Harlo can show".to_owned())
+            },
+            move |opened| match opened {
+                Ok(picture) => Message::Pictures(PictureEvent::Show(picture)),
+                Err(why) => Message::Views(ViewEvent::Pressed(
+                    place,
+                    Err(format!("The picture couldn't be opened: {why}.")),
+                )),
+            },
+        )
     }
 
     /// Runs `action`, pressed at `place`: Harlo's own here, the plugin's
@@ -762,6 +816,19 @@ fn inline_picture(src: &str) -> Option<Vec<u8>> {
         return None;
     }
     base64::engine::general_purpose::STANDARD.decode(data).ok()
+}
+
+/// The name a view's picture shows in the viewer: its description, or the
+/// file it is.
+fn picture_name(src: &str, alt: Option<&str>) -> String {
+    if let Some(alt) = alt.filter(|a| !a.trim().is_empty()) {
+        return alt.to_owned();
+    }
+    let path = src.split(['?', '#']).next().unwrap_or(src);
+    match path.rsplit('/').next() {
+        Some(file) if !file.is_empty() && !src.starts_with("data:") => file.to_owned(),
+        _ => "picture".to_owned(),
+    }
 }
 
 /// The key a view's picture is kept under: from its plugin and where it is.

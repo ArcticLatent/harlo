@@ -30,6 +30,9 @@ pub enum PictureEvent {
     Thumbed(u64, Option<Arc<Pixels>>),
     /// Show the picture with this key in the viewer.
     View(u64),
+    /// Show this picture in the viewer: one a plugin's view showed, which
+    /// isn't among the session's.
+    Show(Picture),
     /// The viewer's picture was decoded whole, or couldn't be.
     Decoded(u64, Option<Arc<Pixels>>),
     /// Close the viewer, or the grid when the viewer isn't open.
@@ -210,17 +213,12 @@ impl App {
                 let Some(sent) = sent else {
                     return Task::none();
                 };
-                let data = Arc::clone(&sent.picture.data);
-                let state = &mut self.pictures;
-                state.error = None;
-                state.viewing = Some(Viewing {
-                    sent,
-                    pixels: None,
-                    failed: false,
-                    turns: 0,
-                });
-                return Task::perform(decode(data, None), move |pixels| {
-                    Message::Pictures(PictureEvent::Decoded(key, pixels))
+                return self.view_picture(sent);
+            }
+            PictureEvent::Show(picture) => {
+                return self.view_picture(Sent {
+                    picture,
+                    mine: false,
                 });
             }
             PictureEvent::Decoded(key, pixels) => {
@@ -269,6 +267,23 @@ impl App {
     #[must_use]
     pub fn pictures_shown(&self) -> bool {
         self.pictures.viewing.is_some() || self.pictures.grid
+    }
+
+    /// Opens the viewer on `sent`, and decodes it whole.
+    fn view_picture(&mut self, sent: Sent) -> Task<Message> {
+        let key = sent.picture.key;
+        let data = Arc::clone(&sent.picture.data);
+        let state = &mut self.pictures;
+        state.error = None;
+        state.viewing = Some(Viewing {
+            sent,
+            pixels: None,
+            failed: false,
+            turns: 0,
+        });
+        Task::perform(decode(data, None), move |pixels| {
+            Message::Pictures(PictureEvent::Decoded(key, pixels))
+        })
     }
 
     /// Closes what pictures show over the session: the viewer first, then
