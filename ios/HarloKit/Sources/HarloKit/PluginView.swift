@@ -11,8 +11,9 @@ public indirect enum ViewPart: Equatable, Sendable {
     case text(String, tone: ViewTone, mono: Bool)
     case markdown(String)
     case badge(String, tone: ViewTone)
-    /// From 0 to 1; nil while it isn't known.
-    case progress(value: Double?, label: String)
+    /// From 0 to 1; nil while it isn't known. A button at its end, such as
+    /// one that stops it, when the part names an action.
+    case progress(value: Double?, label: String, button: ViewButton? = nil)
     case image(ViewPicture)
     case gallery([ViewPicture])
     case video(ViewVideo)
@@ -48,7 +49,9 @@ public indirect enum ViewPart: Equatable, Sendable {
         case "text": self = .text(words, tone: tone, mono: v["mono"].bool ?? false)
         case "markdown": self = .markdown(words)
         case "badge": self = .badge(words, tone: tone)
-        case "progress": self = .progress(value: v["value"].double.map { min(max($0, 0), 1) }, label: v["label"].text)
+        case "progress":
+            let button = ViewAction(v).map { ViewButton(label: v["button"].text.isEmpty ? "Stop" : v["button"].text, action: $0) }
+            self = .progress(value: v["value"].double.map { min(max($0, 0), 1) }, label: v["label"].text, button: button)
         case "image":
             guard let picture = ViewPicture(v) else { return nil }
             self = .image(picture)
@@ -97,6 +100,17 @@ public enum ViewTone: String, Equatable, Sendable {
         case "primary": self = .accent
         default: self = ViewTone(rawValue: v.text) ?? .plain
         }
+    }
+}
+
+/// A button that belongs to another part, such as a progress bar's Stop.
+public struct ViewButton: Equatable, Sendable {
+    public var label: String
+    public var action: ViewAction
+
+    public init(label: String, action: ViewAction) {
+        self.label = label
+        self.action = action
     }
 }
 

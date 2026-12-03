@@ -324,6 +324,9 @@ pub enum ViewPart {
         value: Option<f64>,
         /// What's coming along.
         label: Option<String>,
+        /// A button at the end of its label, such as one that stops it:
+        /// its words and what it does.
+        button: Option<(String, ViewAction)>,
     },
     /// A picture.
     Image(ViewPicture),
@@ -500,6 +503,12 @@ impl ViewPart {
             "progress" => Self::Progress {
                 value: value["value"].as_f64().map(|v| v.clamp(0.0, 1.0)),
                 label: text(value, "label"),
+                button: ViewAction::of(value).map(|action| {
+                    (
+                        text(value, "button").unwrap_or_else(|| "Stop".to_owned()),
+                        action,
+                    )
+                }),
             },
             "image" => Self::Image(ViewPicture::from_json(value)?),
             "gallery" => Self::Gallery(list(value, "images", ViewPicture::from_json)),
@@ -604,8 +613,17 @@ impl From<&ViewPart> for Value {
             ViewPart::Badge { text, tone } => {
                 json!({ "type": "badge", "text": text, "tone": tone.name() })
             }
-            ViewPart::Progress { value, label } => {
-                json!({ "type": "progress", "value": value, "label": label })
+            ViewPart::Progress {
+                value,
+                label,
+                button,
+            } => {
+                let mut out = json!({ "type": "progress", "value": value, "label": label });
+                if let Some((words, action)) = button {
+                    out["button"] = json!(words);
+                    add_action(&mut out, Some(action));
+                }
+                out
             }
             ViewPart::Image(picture) => {
                 let mut part = Self::from(picture);
@@ -731,6 +749,7 @@ mod tests {
             { "type": "section", "title": "Queue", "children": [
                 { "type": "text", "text": "Running", "tone": "good", "mono": true },
                 { "type": "progress", "value": 0.5, "label": "Step 10/20" },
+                { "type": "progress", "label": "a.bin", "action": "stop", "args": { "id": 2 }, "button": "Halt" },
                 { "type": "gallery", "images": [{ "src": "a.png", "alt": "A", "action": "pick", "args": { "n": 1 } }] },
                 { "type": "video", "src": "out.mp4", "caption": "Clip", "loop": true },
             ] },
@@ -763,6 +782,20 @@ mod tests {
                 { "key": "size", "type": "select", "options": ["512", { "value": 1024, "label": "Large" }] },
             ] },
         ] }));
+        let stopped =
+            ViewPart::from_json(&json!({ "type": "progress", "value": 2, "action": "stop" }));
+        let Some(ViewPart::Progress {
+            value,
+            button: Some((words, action)),
+            ..
+        }) = stopped
+        else {
+            panic!("a progress with a button: {stopped:?}");
+        };
+        assert_eq!(
+            (value, words.as_str(), action.name.as_str()),
+            (Some(1.0), "Stop", "stop")
+        );
         let [ViewPart::Stack(parts)] = view.parts.as_slice() else {
             panic!("a stack: {view:?}");
         };

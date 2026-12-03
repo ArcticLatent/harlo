@@ -201,32 +201,51 @@ export component ViewLine inherits VerticalLayout {
         }
     }
     // How far something has come; a bar that sweeps when it isn't known.
-    if root.entry.kind == 5: VerticalLayout {
-        spacing: Space.xs;
-        if root.entry.detail != "": Text {
-            text: root.entry.detail;
-            wrap: word-wrap;
-            font-size: Size.small;
-            color: Theme.text-weak;
-        }
-        Rectangle {
-            height: Space.xs;
-            border-radius: self.height / 2;
-            background: Theme.border-weak-base;
-            clip: true;
-            accessible-role: progress-indicator;
-            accessible-value: root.entry.value >= 0 ? round(root.entry.value * 100) + "%" : "";
-            if root.entry.value >= 0: Rectangle {
-                x: 0;
-                width: max(parent.height, parent.width * root.entry.value);
-                border-radius: parent.border-radius;
-                background: Theme.text-interactive-base;
+    // A button it has, such as Stop, sits at the end of its label and bar.
+    if root.entry.kind == 5: HorizontalLayout {
+        spacing: Space.m;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: Space.xs;
+            if root.entry.detail != "": Text {
+                min-width: 0px;
+                text: root.entry.detail;
+                wrap: word-wrap;
+                font-size: Size.small;
+                color: Theme.text-weak;
             }
-            if root.entry.value < 0: Rectangle {
-                width: parent.width * 0.3;
-                x: parent.width * 1.3 * mod(animation-tick() / Motion.breath, 1) - self.width;
-                border-radius: parent.border-radius;
-                background: Theme.text-interactive-base;
+            Rectangle {
+                height: Space.xs;
+                border-radius: self.height / 2;
+                background: Theme.border-weak-base;
+                clip: true;
+                accessible-role: progress-indicator;
+                accessible-value: root.entry.value >= 0 ? round(root.entry.value * 100) + "%" : "";
+                if root.entry.value >= 0: Rectangle {
+                    x: 0;
+                    width: max(parent.height, parent.width * root.entry.value);
+                    border-radius: parent.border-radius;
+                    background: Theme.text-interactive-base;
+                }
+                if root.entry.value < 0: Rectangle {
+                    width: parent.width * 0.3;
+                    x: parent.width * 1.3 * mod(animation-tick() / Motion.breath, 1) - self.width;
+                    border-radius: parent.border-radius;
+                    background: Theme.text-interactive-base;
+                }
+            }
+        }
+        // Quiet, so it doesn't outweigh the bar; it names what it stops
+        // to a screen reader.
+        if root.entry.pressable: VerticalLayout {
+            alignment: center;
+            ViewButton {
+                text: root.entry.text;
+                tone: 0;
+                about: root.entry.detail;
+                clicked => { Logic.view-press(root.key, root.place, root.line, 0); }
             }
         }
     }

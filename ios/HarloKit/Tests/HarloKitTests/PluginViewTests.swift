@@ -31,6 +31,8 @@ final class PluginViewTests: XCTestCase {
         XCTAssertEqual(pairs.map(\.value), ["12"])
         XCTAssertEqual(pairs.first?.tone, .good)
         XCTAssertEqual(c[2], .progress(value: 1, label: "Done"))
+        let stop = ViewPart.parts(try JSON.parse(#"{ "type": "progress", "label": "a.bin", "action": "stop", "args": { "id": 2 } }"#))
+        XCTAssertEqual(stop, [.progress(value: nil, label: "a.bin", button: ViewButton(label: "Stop", action: ViewAction(name: "stop", args: ["id": 2])))])
         XCTAssertEqual(c[3], .button(label: "Cancel", action: ViewAction(name: "cancel", args: ["id": 3]), tone: .bad))
         guard case .video(let video) = c[4] else { return XCTFail("a video") }
         XCTAssertTrue(video.autoplay && video.looping && video.muted)

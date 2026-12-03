@@ -249,7 +249,7 @@ harlo.render("comfyui.run_workflow", async ({ tool, args, result }, context) => 
 | `heading`, `markdown` | `text`. |
 | `text` | `text`, `tone`, `mono`. |
 | `badge` | `text`, `tone`. |
-| `progress` | `value` from 0 to 1 (none for not known), `label`. |
+| `progress` | `value` from 0 to 1 (none for not known), `label`; with an `action` (and `args`), a quiet button at its end, `button` its words (Stop when none). |
 | `image` | `src`, `alt`, `action`, `args`. |
 | `gallery` | `images`: each as an `image`. |
 | `video` | `src`, `caption`, `autoplay` (plays at once, without sound), `loop`, `muted`. |

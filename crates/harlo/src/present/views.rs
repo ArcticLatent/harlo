@@ -147,6 +147,23 @@ struct Drawn<'a> {
     directory: &'a str,
 }
 
+/// Fills `row` as a progress line: its share, its label, and the words of
+/// the button at its end, when it has one.
+fn progress_row(row: &mut ViewRow, value: Option<f64>, label: Option<&str>, button: Option<&str>) {
+    row.kind = 5;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a share from 0 to 1 needs no more than a float's precision"
+    )]
+    let share = value.map_or(-1.0, |v| v as f32);
+    row.value = share;
+    row.detail = label.unwrap_or_default().into();
+    if let Some(words) = button {
+        row.text = words.into();
+        row.pressable = true;
+    }
+}
+
 /// The lines of the view at `place`, as the window draws them.
 fn rows(
     app: &App,
@@ -192,16 +209,11 @@ fn rows(
                     row.kind = 4;
                     row.chips = list(chips.iter().map(chip));
                 }
-                ViewLineKind::Progress { value, label } => {
-                    row.kind = 5;
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "a share from 0 to 1 needs no more than a float's precision"
-                    )]
-                    let share = value.map_or(-1.0, |v| v as f32);
-                    row.value = share;
-                    row.detail = label.unwrap_or_default().into();
-                }
+                ViewLineKind::Progress {
+                    value,
+                    label,
+                    button,
+                } => progress_row(&mut row, value, label, button.map(|(words, _)| words)),
                 ViewLineKind::Pictures(pictures) => {
                     row.kind = 6;
                     row.pictures = list(pictures.iter().map(|p| ViewPic {

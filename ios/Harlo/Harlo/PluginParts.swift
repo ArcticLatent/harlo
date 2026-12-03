@@ -169,17 +169,26 @@ struct PartView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background { Capsule().fill(color(tone == .plain ? .accent : tone).opacity(0.15)) }
-        case .progress(let value, let label):
-            VStack(alignment: .leading, spacing: 4) {
-                if let value {
-                    ProgressView(value: value)
-                } else {
-                    ProgressView().frame(maxWidth: .infinity, alignment: .leading)
+        case .progress(let value, let label, let button):
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let value {
+                        ProgressView(value: value)
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if !label.isEmpty {
+                        Text(label)
+                            .scaledFont(13)
+                            .foregroundStyle(Color(p.muted))
+                    }
                 }
-                if !label.isEmpty {
-                    Text(label)
-                        .scaledFont(13)
-                        .foregroundStyle(Color(p.muted))
+                // Quiet, beside the bar it belongs to; it names what it stops.
+                if let button {
+                    Button(button.label) { act?(button.action) }
+                        .buttonStyle(.bordered)
+                        .tint(Color(p.muted))
+                        .accessibilityHint(label)
                 }
             }
         case .image(let picture):

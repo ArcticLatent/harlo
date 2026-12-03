@@ -50,7 +50,7 @@ type HarloPart =
   | { type: "heading" | "markdown" | "empty"; text: string }
   | { type: "text"; text: string; tone?: HarloTone; mono?: boolean }
   | { type: "badge"; text: string; tone?: HarloTone }
-  | { type: "progress"; value?: number; label?: string }
+  | { type: "progress"; value?: number; label?: string; action?: string; args?: Json; button?: string }
   | ({ type: "image" } & HarloPicture)
   | { type: "gallery"; images: HarloPicture[] }
   | { type: "video"; src: string; caption?: string; autoplay?: boolean; loop?: boolean; muted?: boolean }

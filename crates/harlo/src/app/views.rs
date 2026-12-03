@@ -484,6 +484,7 @@ impl App {
                 _ => None,
             },
             LineKind::Item(it) => it.action.clone(),
+            LineKind::Progress { button, .. } => button.map(|(_, action)| action.clone()),
             LineKind::Pictures(pictures) => match pictures.get(item) {
                 // A picture that does nothing of its own opens in the viewer.
                 Some(picture) if picture.action.is_none() => {
@@ -874,6 +875,8 @@ pub enum LineKind<'a> {
         value: Option<f64>,
         /// What's coming along.
         label: Option<&'a str>,
+        /// A button at the end of its label: its words and what it does.
+        button: Option<(&'a str, &'a ViewAction)>,
     },
     /// Pictures: one drawn wide, or several in a grid.
     Pictures(Vec<&'a ViewPicture>),
@@ -984,10 +987,17 @@ impl<'a> Lines<'a> {
             ViewPart::Badge { .. } | ViewPart::Button { .. } => {
                 self.row(std::slice::from_ref(part), depth);
             }
-            ViewPart::Progress { value, label } => self.push(
+            ViewPart::Progress {
+                value,
+                label,
+                button,
+            } => self.push(
                 LineKind::Progress {
                     value: *value,
                     label: label.as_deref(),
+                    button: button
+                        .as_ref()
+                        .map(|(words, action)| (words.as_str(), action)),
                 },
                 depth,
             ),
@@ -1135,5 +1145,27 @@ mod tests {
             )
         ));
         assert_eq!(lines.len(), 5);
+    }
+
+    #[test]
+    fn a_progress_with_an_action_has_its_button() {
+        let view = View::from_json(&json!([
+            { "type": "progress", "value": 0.5, "label": "a.bin", "action": "stop", "args": { "id": 2 } },
+            { "type": "progress", "label": "b.bin" },
+        ]));
+        let lines = lines(&view);
+        let LineKind::Progress {
+            button: Some((words, action)),
+            ..
+        } = &lines[0].kind
+        else {
+            panic!("a progress with a button: {lines:?}");
+        };
+        assert_eq!((*words, action.name.as_str()), ("Stop", "stop"));
+        assert_eq!(action.args, json!({ "id": 2 }));
+        assert!(matches!(
+            lines[1].kind,
+            LineKind::Progress { button: None, .. }
+        ));
     }
 }
