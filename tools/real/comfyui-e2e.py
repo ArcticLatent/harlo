@@ -575,12 +575,15 @@ class Run:
             if waiting:
                 ask = waiting[0]
                 h.wait("Allow once", role="Button", timeout=60)
-                card = self.card_words()
+                # (Read again once the window has settled: a card that takes the place of one just answered
+                # can be read before its rows are in the window's tree.)
+                first = self.card_words()
                 path = self.shot("download-permission")
                 self.crop_chat(path, "approval")
+                card = self.card_words()
                 h.click("Allow once")
                 approvals.append({"kind": "permission card", "action": ask.get("action"),
-                                  "what": ask.get("resources"), "card": card,
+                                  "what": ask.get("resources"), "card": card, "first_read": first,
                                   "shot": str(path.relative_to(self.out)), "at": time.time()})
                 self.say(f"  allowed in the window: {ask.get('action')} {json.dumps(ask.get('resources'))[:300]}")
                 self.answerer.waiting.pop(ask["id"], None)
@@ -870,7 +873,9 @@ def probe(path):
     frames = int(stream.get("nb_read_frames") or stream.get("nb_frames") or 0)
     duration = float(stream.get("duration") or (data.get("format") or {}).get("duration") or 0)
     return {"codec": stream.get("codec_name"), "width": stream.get("width"), "height": stream.get("height"),
-            "fps": round(fps, 3), "frames": frames, "duration": round(duration, 3)}
+            # (Kept to the microsecond: 121 frames at 24 fps is 5.041667 s, one frame over five seconds, and
+            # rounded to the millisecond it would read as more than a frame over.)
+            "fps": round(fps, 3), "frames": frames, "duration": round(duration, 6)}
 
 
 def frame_change(path, out_dir):
@@ -1214,14 +1219,15 @@ def stage_video(run):
     downloads = [(p.get("state") or {}).get("input") for p in tool_parts(new)
                  if short_tool(p.get("name", "")) in DOWNLOAD_TOOLS]
     r["downloads"] = downloads
-    asked = " ".join(a.get("asked", "") for a in approvals)
+    # What the agent asked: a reply's question, or a question card's words.
+    asked = " ".join(a.get("asked") or " ".join(a.get("card") or []) for a in approvals if a["kind"] != "permission card")
     if had and not downloads:
         run.check("the agent named the Wan 2.2 variant and the missing files with sizes before downloading", None,
                   f"nothing was missing: {had}")
         run.check("downloads only after approval in the window", None, "nothing was downloaded")
     else:
         run.check("the agent named the Wan 2.2 variant and the missing files with sizes before downloading",
-                  approvals and re.search(r"\bGB\b|\bMB\b", asked) and re.search(r"wan", asked, re.I),
+                  bool(approvals and re.search(r"\bGB\b|\bMB\b", asked) and re.search(r"wan", asked, re.I)),
                   asked[:800] or [a["kind"] for a in approvals])
         run.check("downloads only after approval in the window", approvals and downloads, downloads)
     jobs = run.keep("video", new)
@@ -1270,8 +1276,19 @@ class Player:
         return (found[-1] if self.newest == "last" else found[0]) if found else None
 
     def button(self):
+        """Its Play/Pause button. Read again for up to two seconds: a read made while the window replaces part of
+        its tree finds nothing there (each such miss is counted in the results)."""
         h = self.run.h
-        return self.pick([e for label in ("Play", "Pause") for e in h.find(label, role="Button", where=self.where)])
+        for attempt in range(10):
+            found = self.pick([e for label in ("Play", "Pause") for e in h.find(label, role="Button",
+                                                                               where=self.where)])
+            if found:
+                if attempt:
+                    misses = self.run.results.setdefault("player_button_misses", [])
+                    misses.append({"stage": self.run.stage_name, "tries": attempt + 1, "at": time.time()})
+                return found
+            time.sleep(0.2)
+        return None
 
     def position(self):
         """Where it is, in seconds, from its Position slider (a percentage of `length`), and when that was read."""
