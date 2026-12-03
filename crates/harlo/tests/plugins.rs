@@ -61,6 +61,56 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
+/// Runs the window, passing it the server's `events` as the app's own
+/// connection would, until `done` holds or [`WAIT`] passes; whether it held.
+///
+/// The test window has no event stream of its own, so without this it
+/// only learns what a reload it asked for happens to bring.
+fn until_heard(
+    tasks: &mut Tasks,
+    ui: &Ui,
+    events: &mut harlo_client::Events,
+    done: impl Fn(&Ui) -> bool,
+) -> bool {
+    /// How long each turn runs the window, then listens for an event.
+    const TURN: std::time::Duration = std::time::Duration::from_millis(50);
+    let deadline = std::time::Instant::now() + WAIT;
+    while std::time::Instant::now() < deadline {
+        if tasks.until(ui, TURN, &done) {
+            return true;
+        }
+        let next = tasks.block_on(async { tokio::time::timeout(TURN, events.next()).await });
+        if let Ok(Some(Ok(event))) = next {
+            ui.send(Message::Server(Update::Event(event)));
+        }
+    }
+    done(ui)
+}
+
+/// Waits until the shown plugin's second requirement, Git, is installed
+/// and new enough, then checks its page shows the version Git said.
+///
+/// Git's version is asked in the background; the page hears it from the
+/// server's event, not from a reload that happens to come after.
+fn git_shows_its_version(tasks: &mut Tasks, ui: &Ui, events: &mut harlo_client::Events) {
+    let git_need = |ui: &Ui| {
+        ui.app()
+            .sheets
+            .plugins
+            .plugin()
+            .and_then(|p| p.requires.get(1).cloned())
+    };
+    assert!(
+        until_heard(tasks, ui, events, |ui| git_need(ui).is_some_and(|g| g.ok)),
+        "Git's version never showed: {:?}",
+        git_need(ui)
+    );
+    let version = git_need(ui)
+        .and_then(|g| g.version)
+        .expect("Git said its version");
+    assert!(ui.shows(&format!("Installed · {version}")));
+}
+
 /// A plugin's repository in the sandbox's scratch folder: a skill, and
 /// what waits for a yes: an MCP server, and code that reaches a host.
 fn repository(sandbox: &Sandbox) -> PathBuf {
@@ -404,6 +454,9 @@ fn a_plugin_sets_up_what_it_needs_from_its_page() {
     let mut tasks = Tasks::new();
     let sandbox = tasks.block_on(Sandbox::start());
     let repo = studio(&sandbox);
+    let mut events = tasks
+        .block_on(sandbox.client().events())
+        .expect("the server's events");
     let ui = window(&sandbox);
     ui.press("Settings");
     ui.press("Plugins");
@@ -453,18 +506,7 @@ fn a_plugin_sets_up_what_it_needs_from_its_page() {
         "the page scrolls to the task"
     );
     assert!(!ui.find("Run: Set up").is_empty(), "the task in view");
-    let git_need = |ui: &Ui| {
-        ui.app()
-            .sheets
-            .plugins
-            .plugin()
-            .and_then(|p| p.requires.get(1).cloned())
-    };
-    assert!(tasks.until(&ui, WAIT, |ui| git_need(ui).is_some_and(|g| g.ok)));
-    let version = git_need(&ui)
-        .and_then(|g| g.version)
-        .expect("Git said its version");
-    assert!(ui.shows(&format!("Installed · {version}")));
+    git_shows_its_version(&mut tasks, &ui, &mut events);
 
     // The task runs with what was picked, and its output shows.
     assert!(ui.shows("Tasks"));
