@@ -132,7 +132,7 @@ Between the phone and your computer everything is end-to-end encrypted: on your 
 | **Sessions your way** | Fork, move, archive, export and import sessions; side questions with `/btw`, goals with `/goal`, shell commands with `!`, and questions the agent asks you. |
 | **Your other machines** | Harlo follows a Harlo server on another computer over SSH: a GPU box, a build server, a NAS. Settings → Local models then sets up that computer's models. |
 | **And** | A terminal, an editor, notes, schedules that send prompts or run commands, dictation recognised on your computer, and desktop notifications with a sound each. |
-| **Yours to shape** | Harlo's own dark and light themes or one of 38 more on palettes you know (Catppuccin, Gruvbox, Tokyo Night, Nord and others), your own theme files, an avatar, contrast, fonts, text sizes, chat width and motion of your choosing. |
+| **Yours to shape** | Harlo's own dark and light themes or one of 38 more on palettes you know (Catppuccin, Gruvbox, Tokyo Night, Nord and others), your own themes from the [theme builder](https://harlo.run/theme-builder), an avatar, contrast, fonts, text sizes, chat width and motion of your choosing. |
 
 ## Install
 
@@ -145,7 +145,7 @@ Download the file for your system from [harlo.run/download](https://harlo.run/do
 | Arch, Manjaro, EndeavourOS, CachyOS | `harlo-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./harlo-*.pkg.tar.zst` |
 | Any other distribution | `harlo-<version>-x86_64.AppImage` | `chmod +x harlo-*.AppImage`, then run it |
 
-Harlo needs glibc 2.35 or newer, an x86-64 CPU with AVX2, and git. It updates itself: Settings → General → Updates. Each release lists its files' SHA-256 sums in `SHA256SUMS`.
+Harlo needs glibc 2.35 or newer, an x86-64 CPU with AVX2, and git. It updates itself: a card in the window's corner offers a new version, and Settings → General → Updates has the rest. Each release lists its files' SHA-256 sums in `SHA256SUMS`.
 
 On first start, Harlo's setup guide walks through its server, your models, Git and the theme (`harlo --setup` opens it again).
 

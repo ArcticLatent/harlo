@@ -41,7 +41,7 @@ use crate::model::{self, Picker, READ_ONLY, Variant};
 use crate::theme::color;
 use crate::ui::{
     AppWindow, AttachedChip, Chip, Content, InboxRow, LocationRow, MenuItem, Question, RowKind,
-    SidebarRow, State, Tab,
+    SidebarRow, State, Tab, UpdateCard,
 };
 
 /// The models the window's lists show, kept for the window's lifetime.
@@ -275,6 +275,7 @@ impl Presenter {
             String::new()
         };
         state.set_sidebar_notice(notice.into());
+        state.set_update_card(update_card(app));
         let rows = sidebar_rows(app, &self.marks);
         // Where the keyboard starts in the list: the open session's row.
         let selected = rows.iter().position(|row| row.selected).unwrap_or(0);
@@ -601,6 +602,39 @@ impl Presenter {
         state.set_menu_note(note.into());
     }
 }
+
+/// The card about a new Harlo, for the window's corner.
+fn update_card(app: &App) -> UpdateCard {
+    use crate::app::UpdateStep as Step;
+    let Some(card) = app.update_card() else {
+        return UpdateCard {
+            progress: NO_BAR,
+            button: -1,
+            ..UpdateCard::default()
+        };
+    };
+    let (button, progress) = match card.step {
+        Step::Found => (0, NO_BAR),
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a fraction from 0 to 1 fits a float"
+        )]
+        Step::Downloading(fraction) => (-1, fraction as f32),
+        Step::Installing => (-1, -1.0),
+        Step::Installed => (1, NO_BAR),
+        Step::Failed => (2, NO_BAR),
+    };
+    UpdateCard {
+        shown: true,
+        title: card.title.into(),
+        detail: card.detail.into(),
+        button,
+        progress,
+    }
+}
+
+/// The update card's progress when it has no bar.
+const NO_BAR: f32 = -2.0;
 
 /// `label` as styled text with the characters at the places `marked` in
 /// the accent colour; empty when none are marked.

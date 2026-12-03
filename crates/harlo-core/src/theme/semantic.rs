@@ -151,7 +151,7 @@ const BUNDLED: [&str; 40] = [
 pub const CREDITS: &str = include_str!("../../themes/native/CREDITS");
 
 /// What an imported theme's id starts with.
-const IMPORTED_PREFIX: &str = "imported-";
+pub const IMPORTED_PREFIX: &str = "imported-";
 
 /// What marks one of Harlo's own colours in another editor's style, before
 /// its key.
@@ -510,6 +510,7 @@ fn read(json: &str, complete: bool) -> Result<Vec<Scheme>, ThemeError> {
                     &family.author,
                     mode,
                     style,
+                    None,
                 ))
             })
             .collect();
@@ -529,18 +530,88 @@ fn read(json: &str, complete: bool) -> Result<Vec<Scheme>, ThemeError> {
     }
     let id = file.id.clone().unwrap_or_else(|| slug(&file.name));
     let mode = file.appearance.mode();
-    Ok(vec![scheme(id, &file.name, &file.author, mode, style)])
+    Ok(vec![scheme(
+        id,
+        &file.name,
+        &file.author,
+        mode,
+        style,
+        Some(json.into()),
+    )])
 }
 
-/// A theme of `style`'s colours.
-fn scheme(id: String, name: &str, author: &str, mode: Mode, style: Style) -> Scheme {
+/// A theme of `style`'s colours, read from the Harlo theme `file` if it
+/// was.
+fn scheme(
+    id: String,
+    name: &str,
+    author: &str,
+    mode: Mode,
+    style: Style,
+    file: Option<std::sync::Arc<str>>,
+) -> Scheme {
     Scheme {
         id,
         name: name.to_owned(),
         author: author.to_owned(),
         mode,
         style: Box::new(style),
+        file,
     }
+}
+
+/// `scheme` as a complete Harlo theme file: every colour as Harlo draws
+/// it with the standard contrast, in hex.
+pub(super) fn write(scheme: &Scheme) -> String {
+    let tokens = scheme.tokens();
+    let hex = |token: &str| {
+        let color = scheme.style.get(token).or_else(|| tokens.get(token));
+        Value::String(color.map(|c| c.to_string()).unwrap_or_default())
+    };
+    // The second diff colours aren't the window's tokens: where a theme
+    // gives none, its first ones stand in.
+    let colors: serde_json::Map<String, Value> = KEYS
+        .iter()
+        .map(|(key, tokens, _)| {
+            let value = match tokens[0] {
+                ALT_ADDED if scheme.style.get(ALT_ADDED).is_none() => hex("diff-added"),
+                ALT_REMOVED if scheme.style.get(ALT_REMOVED).is_none() => hex("diff-removed"),
+                token => hex(token),
+            };
+            ((*key).to_owned(), value)
+        })
+        .collect();
+    let syntax: serde_json::Map<String, Value> = SYNTAX
+        .iter()
+        .map(|kind| ((*kind).to_owned(), hex(&format!("syntax-{kind}"))))
+        .collect();
+    let terminal: serde_json::Map<String, Value> = ANSI
+        .iter()
+        .flat_map(|name| {
+            [
+                ((*name).to_owned(), hex(&format!("terminal-{name}"))),
+                (
+                    format!("bright_{name}"),
+                    hex(&format!("terminal-bright-{name}")),
+                ),
+            ]
+        })
+        .collect();
+    let file = serde_json::json!({
+        "id": scheme.id.strip_prefix(IMPORTED_PREFIX).unwrap_or(&scheme.id),
+        "name": scheme.name,
+        "author": scheme.author,
+        "appearance": match scheme.mode {
+            Mode::Dark => "dark",
+            Mode::Light => "light",
+        },
+        "colors": colors,
+        "syntax": syntax,
+        "terminal": terminal,
+    });
+    let mut text = serde_json::to_string_pretty(&file).unwrap_or_default();
+    text.push('\n');
+    text
 }
 
 /// The colour `value` writes: a hex colour, or one of `palette` by name
@@ -857,18 +928,32 @@ pub fn import(folder: &Path) -> (Vec<Scheme>, Vec<(PathBuf, ThemeError)>) {
     files.sort();
     let (mut themes, mut failed) = (Vec::new(), Vec::new());
     for file in files {
-        let read = std::fs::read_to_string(&file)
-            .map_err(|e| ThemeError::format(&e.to_string()))
-            .and_then(|text| parse(&text));
-        match read {
-            Ok(found) => themes.extend(found.into_iter().map(|mut theme| {
-                theme.id = format!("{IMPORTED_PREFIX}{}", theme.id);
-                theme
-            })),
+        match import_file(&file) {
+            Ok(found) => themes.extend(found),
             Err(e) => failed.push((file, e)),
         }
     }
     (themes, failed)
+}
+
+/// Reads the themes in the theme file `path`, a Harlo theme or a family in
+/// the Zed editor's format.
+///
+/// The themes' ids start with `imported-`, as [`import`]'s do.
+///
+/// # Errors
+///
+/// Returns an error if the file can't be read, or isn't a theme file (see
+/// [`parse`]).
+pub fn import_file(path: &Path) -> Result<Vec<Scheme>, ThemeError> {
+    let text = std::fs::read_to_string(path).map_err(|e| ThemeError::format(&e.to_string()))?;
+    Ok(parse(&text)?
+        .into_iter()
+        .map(|mut theme| {
+            theme.id = format!("{IMPORTED_PREFIX}{}", theme.id);
+            theme
+        })
+        .collect())
 }
 
 /// `name` in lower case, its runs of anything but letters and digits as

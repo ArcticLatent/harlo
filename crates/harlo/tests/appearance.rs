@@ -6,7 +6,7 @@
 
 mod support;
 
-use harlo::app::{App, Message, Section, Setting, SettingChoice, SheetEvent};
+use harlo::app::{App, Message, Section, Setting, SettingChoice, SheetEvent, ThemeFileEvent};
 use harlo::ui::{Motion, Size, State, Theme, ThemeCard};
 use harlo_core::layout::{Appearance, ChatWidth, Preferences, Speed, TextSize};
 use harlo_core::theme::{
@@ -20,6 +20,14 @@ use support::{Ui, demo, ui};
 fn appearance(app: App) -> Ui {
     let ui = ui(app);
     ui.send(Message::Sheet(SheetEvent::Open(Section::Appearance)));
+    ui
+}
+
+/// Settings open at Appearance, searched for `query`: the rows under the
+/// themes are far down the page.
+fn appearance_found(app: App, query: &str) -> Ui {
+    let ui = appearance(app);
+    ui.send(Message::Sheet(SheetEvent::Query(query.into())));
     ui
 }
 
@@ -383,6 +391,132 @@ fn an_imported_theme_saved_as_the_choice_shows_once_read() {
     assert!(app.import_themes(folder.path()).is_empty());
     let page = Rgba::parse("#101820").expect("a colour");
     assert_eq!(app.tokens.background_base, page);
+}
+
+/// A Harlo theme file, dark, named `name`, whose workspace is `page`.
+fn theme_file(name: &str, page: &str) -> String {
+    format!(
+        r##"{{"name": "{name}", "author": "Me", "appearance": "dark",
+            "colors": {{"workspace": "{page}", "text": "#eeeeee"}}}}"##
+    )
+}
+
+#[test]
+fn a_theme_file_imported_is_kept_beside_the_config_and_used() {
+    let config = tempfile::tempdir().expect("a scratch config folder");
+    let elsewhere = tempfile::tempdir().expect("a scratch folder");
+    let file = elsewhere.path().join("mine.json");
+    std::fs::write(&file, theme_file("Mine", "#101820")).expect("a theme written");
+    let mut app = demo::app();
+    app.config_folder = Some(config.path().to_path_buf());
+    let ui = appearance_found(app, "import");
+    assert!(ui.shows("Import a theme"));
+    ui.press("Import…");
+    assert!(ui.messages().iter().any(|m| matches!(
+        m,
+        Message::Sheet(SheetEvent::ThemeFile(ThemeFileEvent::Import))
+    )));
+
+    let _ = ui.driver.take_tasks();
+    let mut tasks = support::tasks::Tasks::new();
+    ui.send(Message::Sheet(SheetEvent::ThemeFile(
+        ThemeFileEvent::Chosen(Some(file)),
+    )));
+    assert!(tasks.until(&ui, std::time::Duration::from_secs(5), |ui| {
+        ui.shows("Mine is in use.")
+    }));
+    let kept = config
+        .path()
+        .join(harlo::app::THEMES_FOLDER)
+        .join("mine.json");
+    assert_eq!(
+        std::fs::read_to_string(&kept).expect("copied"),
+        theme_file("Mine", "#101820")
+    );
+    assert_eq!(ui.app().preferences.dark_theme, "imported-mine");
+    let page = Rgba::parse("#101820").expect("a colour");
+    assert_eq!(background(&ui), harlo::theme::color(page));
+    assert!(ui.app().themes.iter().any(|t| t.name == "Mine"));
+
+    // The same theme changed in the builder and imported again takes its
+    // place.
+    let again = elsewhere.path().join("mine.json");
+    std::fs::write(&again, theme_file("Mine", "#203040")).expect("a theme written");
+    let before = ui.app().themes.len();
+    ui.send(Message::Sheet(SheetEvent::ThemeFile(
+        ThemeFileEvent::Chosen(Some(again)),
+    )));
+    let page = harlo::theme::color(Rgba::parse("#203040").expect("a colour"));
+    assert!(tasks.until(&ui, std::time::Duration::from_secs(5), |ui| {
+        background(ui) == page
+    }));
+    assert_eq!(ui.app().themes.len(), before);
+}
+
+#[test]
+fn a_file_that_is_no_theme_is_not_imported_and_says_why() {
+    let config = tempfile::tempdir().expect("a scratch config folder");
+    let file = config.path().join("notes.json");
+    std::fs::write(&file, r#"{"notes": []}"#).expect("a file written");
+    let mut app = demo::app();
+    app.config_folder = Some(config.path().to_path_buf());
+    let ui = appearance_found(app, "import");
+    let _ = ui.driver.take_tasks();
+    let mut tasks = support::tasks::Tasks::new();
+    ui.send(Message::Sheet(SheetEvent::ThemeFile(
+        ThemeFileEvent::Chosen(Some(file)),
+    )));
+    assert!(tasks.until(&ui, std::time::Duration::from_secs(5), |ui| {
+        ui.shows("Not imported")
+    }));
+    assert!(
+        !config
+            .path()
+            .join(harlo::app::THEMES_FOLDER)
+            .join("notes.json")
+            .exists()
+    );
+    assert_eq!(
+        ui.app().preferences.dark_theme,
+        Preferences::default().dark_theme
+    );
+}
+
+#[test]
+fn the_theme_showing_is_exported_as_its_file() {
+    let ui = appearance_found(demo::app(), "export");
+    assert!(ui.shows("Kanagawa Dragon, as a file to share or to change in the builder."));
+    ui.press("Export…");
+    assert!(ui.messages().iter().any(|m| matches!(
+        m,
+        Message::Sheet(SheetEvent::ThemeFile(ThemeFileEvent::Export))
+    )));
+    ui.send(Message::Sheet(SheetEvent::ThemeFile(
+        ThemeFileEvent::Exported(Some(Ok("/somewhere/kanagawa-dragon.json".into()))),
+    )));
+    assert!(ui.shows("/somewhere/kanagawa-dragon.json"));
+    ui.send(Message::Sheet(SheetEvent::ThemeFile(
+        ThemeFileEvent::Exported(Some(Err("Permission denied".into()))),
+    )));
+    assert!(ui.shows("Not exported"));
+    assert!(ui.shows("Permission denied"));
+    // Opening Appearance again starts clean.
+    ui.send(Message::Sheet(SheetEvent::Section(Section::General)));
+    ui.send(Message::Sheet(SheetEvent::Section(Section::Appearance)));
+    ui.send(Message::Sheet(SheetEvent::Query("export".into())));
+    assert!(ui.shows("Export this theme"));
+    assert!(!ui.shows("Not exported"));
+}
+
+#[test]
+fn the_theme_builder_opens_on_the_website() {
+    let ui = appearance_found(demo::app(), "builder");
+    assert!(ui.shows("Theme builder"));
+    ui.press("Open: Theme builder");
+    assert!(ui.messages().iter().any(|m| matches!(
+        m,
+        Message::OpenLink(url) if url == "https://harlo.run/theme-builder"
+    )));
 }
 
 #[test]

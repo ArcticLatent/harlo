@@ -4,6 +4,7 @@
 /privacy.html  /privacy  301
 /support.html  /support  301
 /docs.html  /docs  301
+/theme-builder.html  /theme-builder  301
 /documentation  /docs  301
 /guide  /docs  301
 /manual  /docs  301
@@ -12,3 +13,5 @@
 /github  https://github.com/ArcticLatent/harlo  302
 /ios  /#iphone  302
 /app  /#iphone  302
+/themes  /theme-builder  302
+/theme  /theme-builder  302

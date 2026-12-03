@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theme builder · Harlo</title>
+<meta name="description" content="Make a colour theme for Harlo: start from one of its themes, change any colour and watch the window take it, then download the file and import it in Harlo.">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf5ef" media="(prefers-color-scheme: light)">
+<link rel="canonical" href="https://harlo.run/theme-builder">
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=2">
+<link rel="preload" href="/fonts/Fredoka-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/theme-builder.css">
+<script src="/theme.js"></script>
+</head>
+<body class="builder-page">
+<a class="skip" href="#editor">Skip to the colours</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Harlo, the home page"><img src="/assets/mark.svg" width="124" height="128" alt=""><span class="word"></span></a>
+    <nav class="links" aria-label="Harlo">
+      <a class="hide-small" href="/#features">Features</a>
+      <a class="hide-small" href="/#models">Models</a>
+      <a class="hide-small" href="/#iphone">iPhone</a>
+      <a href="/docs">Docs</a>
+      <a class="hide-mid" href="/docs#plugins">Plugins</a>
+    </nav>
+    <div class="top-end">
+      <a class="nav-cta" href="/download">Download</a>
+      <button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Switch between light and dark" title="Light or dark"><svg class="only-dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="only-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg></button>
+    </div>
+  </div>
+</header>
+
+<main class="builder" id="main">
+  <div class="intro">
+    <h1>Theme builder</h1>
+    <p>Start from one of Harlo’s themes, change any colour and watch the window take it. Then download the file and import it in Harlo, in Settings → Appearance. Your work stays in this browser until you start another.</p>
+  </div>
+
+  <div class="bar" role="toolbar" aria-label="The theme">
+    <div class="bar-group">
+      <label class="field-label" for="start">Start from</label>
+      <select id="start" class="input"></select>
+      <button class="btn small" type="button" id="open-file">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+        Open a file…
+      </button>
+      <input type="file" id="file" accept=".json,application/json" hidden>
+    </div>
+    <div class="bar-group grow">
+      <label class="field-label" for="name">Name</label>
+      <input id="name" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="My theme">
+      <label class="field-label" for="author">By</label>
+      <input id="author" class="input narrow-input" type="text" autocomplete="off" spellcheck="false" placeholder="Your name">
+      <div class="segmented" role="radiogroup" aria-label="Dark or light">
+        <button type="button" role="radio" data-appearance="dark">Dark</button>
+        <button type="button" role="radio" data-appearance="light">Light</button>
+      </div>
+    </div>
+    <div class="bar-group">
+      <button class="icon-btn" type="button" id="undo" aria-label="Undo" title="Undo (Ctrl+Z)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+      <button class="icon-btn" type="button" id="redo" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+      <button class="btn small" type="button" id="copy">Copy</button>
+      <button class="btn small primary" type="button" id="download">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+        Download
+      </button>
+    </div>
+  </div>
+  <p class="said" id="said" role="status" aria-live="polite"></p>
+
+  <div class="work">
+    <section class="editor" id="editor" aria-label="Colours">
+      <div class="find">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="find" type="search" class="input" placeholder="Find a colour" aria-label="Find a colour" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="checks" id="checks"></div>
+      <div id="groups"></div>
+      <datalist id="refs"></datalist>
+    </section>
+
+    <section class="stage" aria-label="Preview">
+      <div class="stage-bar">
+        <p class="hint">Press any part of the window to find its colour.</p>
+        <div class="segmented small" role="radiogroup" aria-label="Diff colours">
+          <button type="button" role="radio" data-diff="first" aria-checked="true">Green and red</button>
+          <button type="button" role="radio" data-diff="alt" aria-checked="false">Blue and orange</button>
+        </div>
+      </div>
+      <div class="fit">
+      <div class="preview" id="preview">
+        <div class="hw" data-k="workspace">
+          <div class="rail" data-k="sidebar">
+            <span class="ri on" data-k="item.selected"><svg viewBox="0 0 24 24" data-k="icon.selected"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
+            <span class="ri" data-k="icon.muted"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+            <span class="ri" data-k="icon.muted"><svg viewBox="0 0 24 24"><path d="M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM18 9a9 9 0 0 1-9 9"/></svg></span>
+            <span class="ri end" data-k="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></span>
+          </div>
+          <div class="side" data-k="sidebar">
+            <div class="proj"><span class="pm" data-k="accent.subtle"><b data-k="text.accent">h</b></span><b data-k="text.strong">harlo</b><span class="faint" data-k="text.faint">main</span></div>
+            <div class="srow sel" data-k="item.selected"><span class="st" data-k="text.accent.selected">Theme import and export</span><span class="faint" data-k="text.faint">now</span></div>
+            <div class="srow hov" data-k="item.hover"><span class="st" data-k="text">Update card in the corner</span><span class="faint" data-k="text.faint">4m</span></div>
+            <div class="srow"><span class="st strong" data-k="text.strong">Fix the release build</span><span class="dot" data-k="accent"></span></div>
+            <div class="srow held" data-k="item.pressed"><span class="st" data-k="text">Plugin view parts</span><span class="faint" data-k="text.faint">1h</span></div>
+            <div class="srow"><span class="st muted" data-k="text.muted">Wiki map benchmark</span><span class="faint" data-k="text.faint">2d</span></div>
+            <div class="where" data-k="border.faint"><span class="ok" data-k="success"></span><span class="muted" data-k="text.muted">This computer</span></div>
+          </div>
+          <div class="main">
+            <div class="tabs" data-k="border.subtle">
+              <span class="tab on" data-k="text.strong">Theme import and export</span>
+              <span class="tab" data-k="text.muted">appearance.rs</span>
+            </div>
+            <div class="chat">
+              <div class="you" data-k="message.user"><span data-k="text">Can a theme from the builder be imported, and the one in use exported?</span></div>
+              <div class="who"><span class="agent" data-k="text.agent">Harlo</span><span class="faint" data-k="text.faint">GPT-6.2 · 41s</span></div>
+              <div class="reply">
+                <p class="h" data-k="markdown.heading">Import and export</p>
+                <p data-k="text">Both are in <b data-k="markdown.strong">Settings → Appearance</b>. An imported file is <i data-k="markdown.emphasis">copied</i> beside the config as <code data-k="markdown.code">themes/mine.json</code>, then put to use. <a data-k="markdown.link">Read the theme format</a>.</p>
+                <p class="quote" data-k="markdown.quote">A theme with the id of one imported before takes its place.</p>
+              </div>
+              <pre class="code" data-k="well"><span data-k="syntax.comment">// The theme showing, as a file.</span>
+<span data-k="syntax.keyword">pub fn</span> <span data-k="syntax.function">file</span><span data-k="syntax.punctuation">(</span><span data-k="syntax.operator">&amp;</span><span data-k="syntax.variable">self</span><span data-k="syntax.punctuation">)</span> <span data-k="syntax.operator">-&gt;</span> <span data-k="syntax.type">String</span> <span data-k="syntax.punctuation">{</span>
+    <span data-k="syntax.variable">self</span><span data-k="syntax.punctuation">.</span><span data-k="syntax.property">file</span><span data-k="syntax.punctuation">.</span><span data-k="syntax.function">unwrap_or</span><span data-k="syntax.punctuation">(</span><span data-k="syntax.string">"{}"</span><span data-k="syntax.punctuation">,</span> <span data-k="syntax.constant">MAX</span><span data-k="syntax.punctuation">)</span>
+<span data-k="syntax.punctuation">}</span></pre>
+              <div class="tool" data-k="card">
+                <div class="tool-head" data-k="border"><span data-k="text.strong">Edited</span> <span class="mono muted" data-k="text.muted">appearance.rs</span><span class="counts"><span data-k="text.added">+12</span> <span data-k="text.removed">−3</span></span></div>
+                <div class="dl add" data-k="diff.added"><span class="sign">+</span>    self.add_theme(theme);</div>
+                <div class="dl del" data-k="diff.removed"><span class="sign">−</span>    self.themes.push(theme);</div>
+                <div class="dl"><span class="sign"> </span>    self.retheme();</div>
+              </div>
+              <div class="states">
+                <span data-k="success"><i></i>Tests pass</span>
+                <span data-k="warning"><i></i>2 warnings</span>
+                <span data-k="error"><i></i>1 failed</span>
+                <span data-k="info"><i></i>Indexed</span>
+              </div>
+            </div>
+            <div class="composer" data-k="composer">
+              <p class="ph" data-k="text.faint">Ask Harlo, or type / for commands</p>
+              <div class="cbar">
+                <span class="chip" data-k="chip"><span data-k="text.muted">GPT-6.2</span></span>
+                <span class="chip quiet" data-k="icon.muted">Ask first</span>
+                <span class="send" data-k="primary"><svg viewBox="0 0 24 24" data-k="primary.foreground"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span>
+              </div>
+            </div>
+            <div class="term" data-k="well"><span data-k="terminal.green">~/harlo</span> <span data-k="terminal.blue">main</span> <span data-k="terminal.bright_black">$</span> <span data-k="terminal.white">git status --short</span>
+<span data-k="terminal.yellow"> M</span> <span data-k="terminal.white">crates/harlo/src/app/appearance.rs</span>  <span data-k="terminal.red">D</span> <span data-k="terminal.white">old.json</span>  <span data-k="terminal.bright_green">A</span> <span data-k="terminal.white">site/theme-builder.html</span>
+<span class="ansi"><i data-k="terminal.black"></i><i data-k="terminal.red"></i><i data-k="terminal.green"></i><i data-k="terminal.yellow"></i><i data-k="terminal.blue"></i><i data-k="terminal.magenta"></i><i data-k="terminal.cyan"></i><i data-k="terminal.white"></i></span>
+<span class="ansi"><i data-k="terminal.bright_black"></i><i data-k="terminal.bright_red"></i><i data-k="terminal.bright_green"></i><i data-k="terminal.bright_yellow"></i><i data-k="terminal.bright_blue"></i><i data-k="terminal.bright_magenta"></i><i data-k="terminal.bright_cyan"></i><i data-k="terminal.bright_white"></i></span></div>
+          </div>
+        </div>
+
+        <div class="hw settings" data-k="workspace">
+          <div class="scrim" data-k="scrim"></div>
+          <div class="menu" data-k="menu">
+            <div class="mrow hov" data-k="item.hover"><span data-k="text">GPT-6.2</span><svg viewBox="0 0 24 24" data-k="icon.selected"><path d="m5 12 5 5 9-10"/></svg></div>
+            <div class="mrow"><span data-k="text">Claude Opus 5.5</span></div>
+            <div class="mrow"><span class="muted" data-k="text.muted">All models…</span></div>
+          </div>
+          <div class="dialog" data-k="dialog">
+            <p class="dt" data-k="text.strong">Appearance</p>
+            <div class="drow">
+              <span><span data-k="text">Glass</span><span class="sub" data-k="text.muted">Translucent menus and dialogs.</span></span>
+              <span class="switch on" data-k="accent"><i data-k="accent.foreground"></i></span>
+            </div>
+            <div class="drow">
+              <span><span data-k="text">Start at login</span><span class="sub" data-k="text.muted">Open Harlo when you log in.</span></span>
+              <span class="switch" data-k="switch.off"><i></i></span>
+            </div>
+            <div class="drow">
+              <span data-k="text">Contrast</span>
+              <span class="choices" data-k="border.control"><span class="choice on" data-k="accent.subtle">Standard</span><span class="choice" data-k="text.muted">More</span></span>
+            </div>
+            <div class="drow">
+              <span class="input-mock" data-k="field"><span data-k="text">Kanagawa Dragon</span></span>
+              <span class="input-mock focus" data-k="focus"><span data-k="text.faint">Search</span></span>
+            </div>
+            <div class="drow buttons">
+              <span class="tag" data-k="accent.subtle"><span data-k="text.accent">Recommended</span></span>
+              <span class="b" data-k="control"><span data-k="text.strong">Export…</span></span>
+              <span class="b hover" data-k="border.control.hover"><span data-k="text.strong">Import…</span></span>
+              <span class="b accent" data-k="border.accent"><span data-k="text.accent">Theme builder</span></span>
+              <span class="b primary" data-k="primary"><span data-k="primary.foreground">Update</span></span>
+              <span class="b primary hover" data-k="primary.hover"><span data-k="primary.foreground">Restart</span></span>
+            </div>
+            <div class="drow card-row">
+              <span class="pop" data-k="border.popover"><span data-k="text">Menu outline</span></span>
+              <span class="accent-fill" data-k="accent.hover"><span data-k="accent.foreground">On</span></span>
+              <span class="b" data-k="border.accent.hover"><span data-k="text.accent">Hovered</span></span>
+            </div>
+          </div>
+        </div>
+      </div>
+      </div>
+      <div class="tip" id="tip" hidden></div>
+    </section>
+  </div>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div>
+      <div>
+        <a class="brand" href="/" aria-label="Harlo, the home page"><img src="/assets/mark.svg" width="124" height="128" alt=""><span class="word"></span></a>
+        <p>Native coding agents, built with care.</p>
+      </div>
+      <div class="foot-end">
+        <nav aria-label="More">
+          <a href="/download">Download</a>
+          <a href="/docs">Docs</a>
+          <a href="https://github.com/ArcticLatent/harlo">GitHub</a>
+          <a href="/privacy">Privacy</a>
+          <a href="/support">Support</a>
+        </nav>
+        <p>Free and open source, under the MIT licence</p>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script src="/builder-themes.js"></script>
+<script src="/theme-builder.js"></script>
+</body>
+</html>

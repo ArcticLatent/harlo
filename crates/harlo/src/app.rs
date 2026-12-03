@@ -66,6 +66,7 @@ mod views;
 mod voice;
 
 pub use agents::{ApprovalEvent, Approvals};
+pub use appearance::{THEMES_FOLDER, ThemeFileEvent, ThemeFileNote};
 pub use arrange::{Document, Edge};
 pub use asides::{Answer, Aside, AsideEvent};
 pub use changes::{
@@ -108,7 +109,10 @@ pub use sheets::{
 pub use subagents::Child;
 pub use terminal::{Event as TerminalEvent, Shell, Terminals};
 pub use undo::StagedUndo;
-pub use updates::{Phase as UpdatePhase, ServerRestart, UpdateEvent, Updates, VERSION};
+pub use updates::{
+    Card as UpdateCard, CardStep as UpdateStep, Phase as UpdatePhase, ServerRestart, UpdateEvent,
+    Updates, VERSION,
+};
 pub use views::{
     Chip as ViewChip, Line as ViewLine, LineKind as ViewLineKind, PanelView, Place as ViewPlace,
     RailPanel, ViewEvent, Views, lines as view_lines, picture_key as view_picture_key,

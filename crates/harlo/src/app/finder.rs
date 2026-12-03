@@ -91,7 +91,9 @@ impl Entry {
 fn covers(section: Section) -> &'static str {
     match section {
         Section::General => "start at login tray reopen tabs updates avatar name",
-        Section::Appearance => "theme colours colors dark light font size glass",
+        Section::Appearance => {
+            "theme colours colors dark light font size glass import export builder"
+        }
         Section::Notifications => "sounds quiet hours alerts",
         Section::Shortcuts => "keyboard keys",
         Section::Voice => "dictation microphone speech language",

@@ -526,7 +526,7 @@ fn font_row(name: &str, chosen: &str, own: &str, setting: i32) -> SheetRow {
 
 /// Light or dark and the themes for it, then the colours, text and motion.
 fn appearance_rows(app: &App) -> Vec<SheetRow> {
-    vec![
+    let mut rows = vec![
         choice(
             app,
             SettingChoice::Appearance,
@@ -534,6 +534,9 @@ fn appearance_rows(app: &App) -> Vec<SheetRow> {
             "System follows the desktop.",
         ),
         themes_row(app.mode()),
+    ];
+    own_theme_rows(app, &mut rows);
+    rows.extend([
         heading("Colours"),
         choice(
             app,
@@ -591,7 +594,67 @@ fn appearance_rows(app: &App) -> Vec<SheetRow> {
             "Animation",
             "Sliding panels and fades.",
         ),
-    ]
+    ]);
+    rows
+}
+
+/// Themes of the user's own: the builder on the website, importing a file
+/// and exporting the theme showing, and what the last of those did.
+fn own_theme_rows(app: &App, rows: &mut Vec<SheetRow>) {
+    use crate::app::ThemeFileNote as Note;
+    use crate::window::{EXPORT_THEME, IMPORT_THEME};
+    let with = |mut row: SheetRow, action: &str, step: i32| {
+        row.action = action.into();
+        row.setting = step;
+        row
+    };
+    rows.extend([
+        heading("Your own themes"),
+        link(
+            Icon::Palette,
+            "Theme builder",
+            "Make a theme in your browser, then import its file here.",
+            "Open",
+            4,
+        ),
+        with(
+            pair(
+                "Import a theme",
+                "A theme file from the builder, or a family of Zed themes.",
+                0,
+            ),
+            "Import…",
+            IMPORT_THEME,
+        ),
+        with(
+            pair(
+                "Export this theme",
+                &format!(
+                    "{}, as a file to share or to change in the builder.",
+                    app.theme().name
+                ),
+                0,
+            ),
+            "Export…",
+            EXPORT_THEME,
+        ),
+    ]);
+    let said = match &app.sheets.theme_file {
+        None => return,
+        Some(Note::Imported(names)) => match names.as_slice() {
+            [one] => pair("Imported", &format!("{one} is in use."), 1),
+            [first, ..] => pair(
+                "Imported",
+                &format!("{} themes; {first} is in use.", names.len()),
+                1,
+            ),
+            [] => return,
+        },
+        Some(Note::Exported(path)) => pair("Exported", &path.display().to_string(), 1),
+        Some(Note::NotImported(why)) => pair("Not imported", why, 2),
+        Some(Note::NotExported(why)) => pair("Not exported", why, 2),
+    };
+    rows.push(said);
 }
 
 /// The row of theme cards for `mode`.

@@ -766,6 +766,9 @@ pub struct Scheme {
     pub mode: Mode,
     /// The colours it gives, by token.
     style: Box<semantic::Style>,
+    /// The Harlo theme file it was read from; none for one read from
+    /// another editor's file.
+    file: Option<std::sync::Arc<str>>,
 }
 
 impl Scheme {
@@ -787,6 +790,18 @@ impl Scheme {
     #[must_use]
     pub fn tokens_with(&self, look: Look) -> Tokens {
         semantic::resolve(&self.style, self.mode, look)
+    }
+
+    /// The theme as a Harlo theme file, to share or to edit.
+    ///
+    /// A theme read from a Harlo theme file is that file, its palette and
+    /// comments kept. One read from another editor's file is written out
+    /// whole: every colour as Harlo draws it with the standard contrast.
+    #[must_use]
+    pub fn file(&self) -> String {
+        self.file
+            .as_deref()
+            .map_or_else(|| semantic::write(self), str::to_owned)
     }
 }
 

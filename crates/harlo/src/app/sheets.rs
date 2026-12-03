@@ -617,6 +617,8 @@ pub enum Event {
     Switch(Setting),
     /// Use the theme with this id while the window is in its mode.
     Theme(String),
+    /// Something about importing or exporting a theme file.
+    ThemeFile(super::ThemeFileEvent),
     /// Take option `.1` (counted from 0) of a choice.
     Choose(SettingChoice, usize),
     /// Make this the model new sessions use, in the server's global config.
@@ -754,6 +756,8 @@ pub struct Sheets {
     pub approvals: super::Approvals,
     /// The MCP servers' pages.
     pub mcp: super::McpServers,
+    /// What the last theme import or export did, for Appearance to say.
+    pub theme_file: Option<super::ThemeFileNote>,
     /// Whether About shows the colour themes' licence.
     pub theme_licence: bool,
     /// Whether Notifications lists the names its templates fill in.
@@ -864,6 +868,7 @@ impl App {
             Event::DefaultModel(model) => return self.set_default_model(&model),
             event @ (Event::SystemFonts(_)
             | Event::Font { .. }
+            | Event::ThemeFile(_)
             | Event::ThemeLicence
             | Event::TemplateWords
             | Event::SoundLicence
@@ -946,6 +951,10 @@ impl App {
             }
             // The sound system's: for the name of its default microphone.
             Section::Voice => self.list_microphones(),
+            Section::Appearance => {
+                self.sheets.theme_file = None;
+                Task::none()
+            }
             _ => Task::none(),
         }
     }
@@ -954,6 +963,7 @@ impl App {
     /// or shows or hides the colour themes' licence or the template names.
     fn look_event(&mut self, event: Event) -> Task<Message> {
         match event {
+            Event::ThemeFile(event) => self.theme_file_event(event),
             Event::ThemeLicence => {
                 self.sheets.theme_licence = !self.sheets.theme_licence;
                 Task::none()
@@ -1200,7 +1210,7 @@ impl App {
     }
 
     /// Uses the theme `id` while the window is in its mode.
-    fn pick_theme(&mut self, id: String) -> Task<Message> {
+    pub(super) fn pick_theme(&mut self, id: String) -> Task<Message> {
         let Some(mode) = self.themes.iter().find(|t| t.id == id).map(|t| t.mode) else {
             return Task::none();
         };

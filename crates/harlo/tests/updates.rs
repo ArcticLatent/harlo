@@ -1,6 +1,7 @@
-//! Harlo's own updates in Settings → General: never looked for when built
-//! from source; for a package, a new release found, downloaded, installed
-//! and restarted into, or why not; and the server left on the old version.
+//! Harlo's own updates in Settings → General and on the card in the
+//! window's corner: never looked for when built from source; for a
+//! package, a new release found, downloaded, installed and restarted into,
+//! or why not; and the server left on the old version.
 //!
 //! Nothing here reaches the network: the window's tasks don't run, and
 //! what they would report is sent as messages.
@@ -12,11 +13,14 @@ mod support;
 use std::sync::Arc;
 
 use harlo::app::{
-    App, Message, Section, ServerRestart, Setting, SheetEvent, UpdateEvent, UpdatePhase, VERSION,
+    App, Message, Section, ServerRestart, Setting, Sheet, SheetEvent, UpdateEvent, UpdatePhase,
+    VERSION,
 };
+use harlo::ui::State;
 use harlo_core::download::Download;
 use harlo_core::server::{Client, Connected, Endpoint, Update};
 use harlo_core::updates::{Asset, InstallError, InstallKind, Release};
+use slint::ComponentHandle as _;
 use support::{Ui, demo, ui};
 
 /// A release far newer than this Harlo.
@@ -203,4 +207,117 @@ fn a_server_left_on_the_old_version_can_be_restarted() {
         ServerRestart::Failed("The server didn't stop in time.".into())
     );
     assert!(ui.shows("Not restarted"));
+}
+
+/// The demo installed from a Debian package, on its main window.
+fn packaged_window() -> Ui {
+    let mut app = demo::app();
+    app.updates.kind = Some(InstallKind::Deb);
+    ui(app)
+}
+
+/// The update card as the window has it.
+fn card(ui: &Ui) -> harlo::ui::UpdateCard {
+    ui.window.global::<State>().get_update_card()
+}
+
+#[test]
+fn the_card_in_the_corner_follows_an_update_to_restart() {
+    let ui = packaged_window();
+    assert!(!card(&ui).shown);
+    update(&ui, UpdateEvent::Checked(Ok(release(NEXT))));
+    assert!(card(&ui).shown);
+    assert!(ui.shows(&format!("Harlo {NEXT} is out")));
+    assert!(ui.shows(&format!("You have {VERSION}.")));
+    ui.press("What's new");
+    assert_eq!(pressed(&ui), Some(UpdateEvent::NoticeClicked));
+    // It opens Settings at General, and the card goes under it.
+    update(&ui, UpdateEvent::NoticeClicked);
+    assert_eq!(ui.app().sheets.open, Some(Sheet::Settings));
+    assert_eq!(ui.app().sheets.section, Section::General);
+    assert!(ui.find("Not now").is_empty());
+    // Pressed again from the notification, Settings stays open.
+    update(&ui, UpdateEvent::NoticeClicked);
+    assert_eq!(ui.app().sheets.open, Some(Sheet::Settings));
+    ui.send(Message::Sheet(SheetEvent::Close));
+    ui.press("Update");
+    assert_eq!(pressed(&ui), Some(UpdateEvent::Install));
+
+    update(&ui, UpdateEvent::Install);
+    assert!(ui.shows(&format!("Updating to Harlo {NEXT}")));
+    update(&ui, UpdateEvent::Downloaded(Download::Progress(0.42)));
+    assert!(ui.shows("Downloading… 42%"));
+    assert!((card(&ui).progress - 0.42).abs() < 1e-6);
+    // Under way, there's nothing to press and nothing to put away.
+    assert!(ui.find("Not now").is_empty());
+    update(&ui, UpdateEvent::Downloaded(Download::Done(Ok(()))));
+    assert!(ui.shows("Installing… Your password may be asked for."));
+    assert!(card(&ui).progress < 0.0, "a sweep: its end isn't known");
+
+    update(&ui, UpdateEvent::Installed(Ok(())));
+    assert!(ui.shows(&format!("Harlo {NEXT} is installed")));
+    assert!(card(&ui).progress < -1.0, "no bar");
+    ui.press("Restart");
+    assert_eq!(pressed(&ui), Some(UpdateEvent::Restart));
+}
+
+#[test]
+fn a_card_put_away_stays_away_until_a_newer_release() {
+    let ui = packaged_window();
+    update(&ui, UpdateEvent::Checked(Ok(release(NEXT))));
+    ui.press("Not now");
+    assert_eq!(pressed(&ui), Some(UpdateEvent::HideCard));
+    update(&ui, UpdateEvent::HideCard);
+    assert!(!card(&ui).shown);
+    // Settings → General still offers it.
+    ui.send(Message::Sheet(SheetEvent::Open(Section::General)));
+    assert!(ui.shows(&format!("Harlo {NEXT} is out")));
+    ui.send(Message::Sheet(SheetEvent::Close));
+
+    update(&ui, UpdateEvent::Check { asked: false });
+    update(&ui, UpdateEvent::Checked(Ok(release(NEXT))));
+    assert!(!card(&ui).shown, "the same release");
+    update(&ui, UpdateEvent::Check { asked: false });
+    update(&ui, UpdateEvent::Checked(Ok(release("100.0.0"))));
+    assert!(card(&ui).shown, "a newer one");
+    assert!(ui.shows("Harlo 100.0.0 is out"));
+}
+
+#[test]
+fn the_card_says_an_install_failed_but_not_a_look() {
+    let ui = packaged_window();
+    update(&ui, UpdateEvent::Check { asked: true });
+    update(&ui, UpdateEvent::Checked(Err("offline".into())));
+    assert!(!card(&ui).shown, "a failed look shows only in Settings");
+
+    update(&ui, UpdateEvent::Check { asked: true });
+    update(&ui, UpdateEvent::Checked(Ok(release(NEXT))));
+    update(&ui, UpdateEvent::Install);
+    update(
+        &ui,
+        UpdateEvent::Installed(Err(InstallError {
+            message: "dpkg was interrupted".into(),
+            manual: None,
+        })),
+    );
+    assert!(ui.shows("Harlo wasn't updated"));
+    assert!(ui.shows("dpkg was interrupted"));
+    ui.press("Open Settings");
+    assert_eq!(pressed(&ui), Some(UpdateEvent::NoticeClicked));
+
+    // A look after it starts afresh: the card goes with the failure.
+    update(&ui, UpdateEvent::Check { asked: true });
+    update(&ui, UpdateEvent::Checked(Err("offline".into())));
+    assert!(!card(&ui).shown);
+}
+
+#[test]
+fn settings_puts_the_card_away_while_it_is_open() {
+    let ui = packaged_window();
+    update(&ui, UpdateEvent::Checked(Ok(release(NEXT))));
+    assert!(!ui.find("Not now").is_empty());
+    ui.send(Message::Sheet(SheetEvent::Open(Section::General)));
+    assert!(ui.find("Not now").is_empty());
+    ui.send(Message::Sheet(SheetEvent::Close));
+    assert!(!ui.find("Not now").is_empty());
 }

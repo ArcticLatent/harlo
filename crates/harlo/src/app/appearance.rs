@@ -5,11 +5,50 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::path::{Path, PathBuf};
+
 use harlo_core::layout::{Appearance, ChatWidth, Speed, TextSize, TrayIcon};
+use harlo_core::theme::semantic::{self, IMPORTED_PREFIX};
 use harlo_core::theme::{Contrast, DiffColors, Look, Mode, Scheme, Tokens};
 use harlo_core::voice::{LANGUAGE_CODES, Model};
 
-use super::{App, SettingChoice};
+use super::{App, Message, SettingChoice, SheetEvent};
+use crate::task::Task;
+
+/// The folder beside the config that holds the theme files Harlo reads as
+/// it starts; an imported file is copied there.
+pub const THEMES_FOLDER: &str = "themes";
+
+/// Something about importing or exporting a theme file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ThemeFileEvent {
+    /// Choose a theme file to import.
+    Import,
+    /// The theme file chosen to import; `None` when the dialog was
+    /// cancelled.
+    Chosen(Option<PathBuf>),
+    /// The themes the file chosen holds, once copied beside the config, or
+    /// why it couldn't be imported.
+    Imported(Result<Vec<Scheme>, String>),
+    /// Save the theme showing to a file.
+    Export,
+    /// Where the theme was saved, or why it couldn't be; `None` when the
+    /// dialog was cancelled.
+    Exported(Option<Result<PathBuf, String>>),
+}
+
+/// What the last theme import or export did, for Settings → Appearance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThemeFileNote {
+    /// These themes were imported, by name; the first is in use.
+    Imported(Vec<String>),
+    /// The theme showing was saved to this file.
+    Exported(PathBuf),
+    /// Importing failed, and why.
+    NotImported(String),
+    /// Saving failed, and why.
+    NotExported(String),
+}
 
 /// Each choice's values, in the order of its options.
 const APPEARANCES: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
@@ -186,21 +225,109 @@ impl App {
     /// read as themes, each with why.
     pub fn import_themes(
         &mut self,
-        folder: &std::path::Path,
-    ) -> Vec<(std::path::PathBuf, harlo_core::theme::ThemeError)> {
-        let (found, failed) = harlo_core::theme::semantic::import(folder);
-        for mut theme in found {
-            if self.themes.iter().any(|t| t.id == theme.id) {
-                continue;
+        folder: &Path,
+    ) -> Vec<(PathBuf, harlo_core::theme::ThemeError)> {
+        let (found, failed) = semantic::import(folder);
+        for theme in found {
+            if !self.themes.iter().any(|t| t.id == theme.id) {
+                self.add_theme(theme);
             }
-            if self.themes.iter().any(|t| t.name == theme.name) {
-                theme.name = format!("{} (imported)", theme.name);
-            }
-            self.themes.push(theme);
         }
         self.previews = std::sync::OnceLock::new();
         self.retheme();
         failed
+    }
+
+    /// Adds `theme`, in place of one with its id, called "(imported)"
+    /// after its name when another theme has that name.
+    fn add_theme(&mut self, mut theme: Scheme) {
+        if self
+            .themes
+            .iter()
+            .any(|t| t.name == theme.name && t.id != theme.id)
+        {
+            theme.name = format!("{} (imported)", theme.name);
+        }
+        match self.themes.iter_mut().find(|t| t.id == theme.id) {
+            Some(old) => *old = theme,
+            None => self.themes.push(theme),
+        }
+    }
+
+    /// Imports a theme file the user chooses, or saves the theme showing to
+    /// one.
+    ///
+    /// An imported file is copied to the themes folder beside the config,
+    /// so its themes are there each time Harlo starts, and the first of
+    /// them is put to use. One with the id of a theme imported before
+    /// takes its place.
+    pub(super) fn theme_file_event(&mut self, event: ThemeFileEvent) -> Task<Message> {
+        match event {
+            ThemeFileEvent::Import => Task::perform(choose_theme_file(), |file| {
+                file_event(ThemeFileEvent::Chosen(file))
+            }),
+            ThemeFileEvent::Chosen(Some(file)) => {
+                let Some(folder) = self.config_folder.as_ref().map(|f| f.join(THEMES_FOLDER))
+                else {
+                    self.sheets.theme_file = Some(ThemeFileNote::NotImported(
+                        "Harlo has no config folder to keep it in.".to_owned(),
+                    ));
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || copy_theme(&file, &folder))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    |themes| file_event(ThemeFileEvent::Imported(themes)),
+                )
+            }
+            ThemeFileEvent::Imported(Ok(themes)) => self.take_imported(themes),
+            ThemeFileEvent::Imported(Err(why)) => {
+                self.sheets.theme_file = Some(ThemeFileNote::NotImported(why));
+                Task::none()
+            }
+            ThemeFileEvent::Export => {
+                let theme = self.theme();
+                let id = theme.id.strip_prefix(IMPORTED_PREFIX).unwrap_or(&theme.id);
+                let (name, text) = (format!("{id}.json"), theme.file());
+                Task::perform(save_theme_file(name, text), |saved| {
+                    file_event(ThemeFileEvent::Exported(saved))
+                })
+            }
+            ThemeFileEvent::Exported(Some(saved)) => {
+                self.sheets.theme_file = Some(match saved {
+                    Ok(path) => ThemeFileNote::Exported(path),
+                    Err(why) => ThemeFileNote::NotExported(why),
+                });
+                Task::none()
+            }
+            ThemeFileEvent::Chosen(None) | ThemeFileEvent::Exported(None) => Task::none(),
+        }
+    }
+
+    /// Adds the themes a file imported held and uses the first: the first
+    /// for the window's mode, if one is.
+    fn take_imported(&mut self, themes: Vec<Scheme>) -> Task<Message> {
+        let mode = self.mode();
+        let first = themes
+            .iter()
+            .find(|t| t.mode == mode)
+            .or_else(|| themes.first())
+            .map(|t| t.id.clone());
+        let names = themes.iter().map(|t| t.name.clone()).collect();
+        for theme in themes {
+            self.add_theme(theme);
+        }
+        self.previews = std::sync::OnceLock::new();
+        self.sheets.theme_file = Some(ThemeFileNote::Imported(names));
+        if let Some(id) = first {
+            self.pick_theme(id)
+        } else {
+            self.retheme();
+            Task::none()
+        }
     }
 
     /// The colours each of [`App::themes`] gives with the look chosen, in
@@ -240,4 +367,56 @@ impl App {
         self.system_mode = if dark { Mode::Dark } else { Mode::Light };
         self.retheme();
     }
+}
+
+/// `event` as the window's message.
+fn file_event(event: ThemeFileEvent) -> Message {
+    Message::Sheet(SheetEvent::ThemeFile(event))
+}
+
+/// Asks for a theme file to import; `None` when the dialog is cancelled.
+async fn choose_theme_file() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Import a theme")
+        .add_filter("Theme", &["json"])
+        .pick_file()
+        .await
+        .map(|file| file.path().to_path_buf())
+}
+
+/// Asks where to save the theme file `text`, offering `name`, and saves
+/// it there; `None` when the dialog is cancelled.
+async fn save_theme_file(name: String, text: String) -> Option<Result<PathBuf, String>> {
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Export this theme")
+        .set_file_name(name)
+        .add_filter("Theme", &["json"])
+        .save_file()
+        .await?;
+    let path = file.path().to_path_buf();
+    Some(
+        tokio::fs::write(&path, text)
+            .await
+            .map(|()| path)
+            .map_err(|e| e.to_string()),
+    )
+}
+
+/// Reads the themes in `file` and copies it into `folder`, where Harlo
+/// reads it again as it starts.
+fn copy_theme(file: &Path, folder: &Path) -> Result<Vec<Scheme>, String> {
+    let themes = semantic::import_file(file).map_err(|e| e.to_string())?;
+    if themes.is_empty() {
+        return Err("The file holds no themes.".to_owned());
+    }
+    let name = file
+        .file_name()
+        .ok_or_else(|| "The file has no name.".to_owned())?;
+    let kept = folder.join(name);
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    // Imported from the folder itself: it's there already.
+    if std::fs::canonicalize(file).ok() != std::fs::canonicalize(&kept).ok() {
+        std::fs::copy(file, &kept).map_err(|e| e.to_string())?;
+    }
+    Ok(themes)
 }

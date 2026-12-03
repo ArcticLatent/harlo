@@ -1,7 +1,8 @@
 //! Harlo updating itself: a look for its newest release at start and every
-//! few hours, a notification when one is out, and Settings → General's
-//! Update, which downloads it, checks it against the release's signed
-//! manifest and installs it, then Restart.
+//! few hours, a notification and a card in the window's corner when one is
+//! out, and Update, on the card or in Settings → General, which downloads
+//! it, checks it against the release's signed manifest and installs it,
+//! then Restart.
 //!
 //! Only a Harlo installed from a package or an AppImage updates; one built
 //! from source never looks. After an update, the server on this computer
@@ -73,6 +74,9 @@ pub struct Updates {
     downloading: Option<String>,
     /// Where its download goes.
     file: Option<std::path::PathBuf>,
+    /// The version whose card was put away: it stays away until Harlo
+    /// starts again or a newer one is out.
+    put_away: Option<String>,
     /// Whether restarting the server is under way, or why it failed.
     pub server: ServerRestart,
 }
@@ -121,8 +125,38 @@ pub enum UpdateEvent {
     RestartServer,
     /// The server restarted, or why not.
     ServerRestarted(Result<(), String>),
-    /// The notification about a new release was clicked.
+    /// The notification about a new release was clicked, or the card's
+    /// Settings button.
     NoticeClicked,
+    /// Put the card about the update away.
+    HideCard,
+}
+
+/// The card in the window's corner while an update is out: what it says,
+/// and where the update stands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Card {
+    /// What happened, such as "Harlo 2.3.0 is out".
+    pub title: String,
+    /// A line under it.
+    pub detail: String,
+    /// Where the update stands, which picks the card's button or bar.
+    pub step: CardStep,
+}
+
+/// Where the update on the card stands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CardStep {
+    /// Found: its button downloads and installs it.
+    Found,
+    /// Downloading, this far from 0 to 1.
+    Downloading(f64),
+    /// The package manager is installing it, for as long as it takes.
+    Installing,
+    /// Installed: its button quits and starts the new Harlo.
+    Installed,
+    /// It failed: its button opens Settings → General, which says more.
+    Failed,
 }
 
 impl App {
@@ -201,13 +235,72 @@ impl App {
                 };
                 Task::none()
             }
-            UpdateEvent::NoticeClicked => Task::batch([
-                Task::effect(Effect::Raise),
-                self.update(Message::Sheet(super::SheetEvent::Section(
-                    super::Section::General,
-                ))),
-            ]),
+            UpdateEvent::NoticeClicked => {
+                // Opens Settings, or shows General in it: never closes it.
+                let general = super::Section::General;
+                let event = if self.sheets.open == Some(super::Sheet::Settings) {
+                    super::SheetEvent::Section(general)
+                } else {
+                    super::SheetEvent::Open(general)
+                };
+                Task::batch([
+                    Task::effect(Effect::Raise),
+                    self.update(Message::Sheet(event)),
+                ])
+            }
+            UpdateEvent::HideCard => {
+                self.updates.put_away = self.found_version();
+                Task::none()
+            }
         }
+    }
+
+    /// The card in the window's corner about the update, while one is out
+    /// and the card wasn't put away.
+    ///
+    /// It follows the update from being found to being installed, and
+    /// says when installing it failed; a failed look shows only in
+    /// Settings.
+    #[must_use]
+    pub fn update_card(&self) -> Option<Card> {
+        let version = self.found_version()?;
+        if self.updates.put_away.as_deref() == Some(version.as_str()) {
+            return None;
+        }
+        let card = |title: String, detail: &str, step| Card {
+            title,
+            detail: detail.to_owned(),
+            step,
+        };
+        let updating = format!("Updating to Harlo {version}");
+        Some(match &self.updates.phase {
+            Phase::Found { .. } => card(
+                format!("Harlo {version} is out"),
+                &format!("You have {VERSION}."),
+                CardStep::Found,
+            ),
+            Phase::Downloading(fraction) => card(
+                updating,
+                &format!("Downloading… {}%", (fraction * 100.0).round()),
+                CardStep::Downloading(*fraction),
+            ),
+            Phase::Installing => card(
+                updating,
+                "Installing… Your password may be asked for.",
+                CardStep::Installing,
+            ),
+            Phase::Installed(_) => card(
+                format!("Harlo {version} is installed"),
+                "Restart Harlo to use it.",
+                CardStep::Installed,
+            ),
+            Phase::Failed(failed) => card(
+                "Harlo wasn't updated".to_owned(),
+                &failed.message,
+                CardStep::Failed,
+            ),
+            Phase::Idle | Phase::Checking | Phase::Current => return None,
+        })
     }
 
     /// The version of the release found or being installed.
@@ -230,6 +323,8 @@ impl App {
             return Task::none();
         }
         self.updates.asked = asked;
+        // A look after a failed install starts afresh: its card is gone.
+        self.updates.downloading = None;
         self.updates.phase = Phase::Checking;
         Task::perform(updates::latest(), |found| {
             Message::Update(UpdateEvent::Checked(found))

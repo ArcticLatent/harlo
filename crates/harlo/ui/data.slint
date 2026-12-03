@@ -14,6 +14,22 @@ export enum Content {
 }
 
 /// A tab: a document in the center, or a terminal.
+/// The card in the window's corner while a new Harlo is out.
+export struct UpdateCard {
+    /// Whether it shows.
+    shown: bool,
+    /// What happened, such as "Harlo 2.3.0 is out".
+    title: string,
+    /// A line under it.
+    detail: string,
+    /// Its button: 0 Update, 1 Restart, 2 Settings, -1 none while the
+    /// update is under way.
+    button: int,
+    /// How far the download has come, from 0 to 1; -1 for work whose end
+    /// isn't known, and -2 for no bar.
+    progress: float,
+}
+
 export struct Tab {
     /// The tab's key, which Rust maps back to what it shows.
     key: int,
@@ -1098,6 +1114,8 @@ export global State {
     in property <int> sidebar-selected;
     /// What the list says when it has nothing to show.
     in property <string> sidebar-notice;
+    /// The card about a new Harlo, in the window's corner.
+    in property <UpdateCard> update-card;
 
     // The start screen and composer.
     in property <bool> starting;
@@ -1256,6 +1274,9 @@ export global Logic {
     callback setup-back();
     /// Use the theme with this id.
     callback pick-theme(string);
+    /// The update card's button `button` was pressed (as
+    /// `UpdateCard.button`), or 3: it was put away.
+    callback update-card(button: int);
     /// Show the theme's variant: 0 as the desktop is, 1 light, 2 dark.
     /// Takes option `option` of choice `choice` in Settings.
     callback choose(choice: int, option: int);

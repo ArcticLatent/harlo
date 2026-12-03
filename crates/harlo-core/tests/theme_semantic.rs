@@ -721,6 +721,107 @@ fn themes_are_imported_from_a_folder() {
     assert!(none.is_empty() && nothing.is_empty());
 }
 
+#[test]
+fn a_theme_read_from_a_harlo_file_exports_as_that_file() {
+    let file = native("dark", r#"{"workspace": "$ink", "text": "$sky/90"}"#);
+    let theme = semantic::parse(&file).expect("a theme").remove(0);
+    assert_eq!(theme.file(), file);
+    let dragon = bundled("kanagawa-dragon");
+    assert!(dragon.file().contains("\"dragon-black0\": \"#0d0c0c\""));
+}
+
+#[test]
+fn another_editors_theme_exports_whole_as_harlo_draws_it() {
+    let theme = one(
+        "dark",
+        r##"{"background": "#101418", "text": "#d0d4d8", "text.accent": "#6aa7ec",
+            "terminal.ansi.red": "#e06c75"}"##,
+    );
+    let written = theme.file();
+    let back = semantic::parse_complete(&written).expect("a complete Harlo theme");
+    assert_eq!(back.id, "test-theme");
+    assert_eq!((back.name.as_str(), back.mode), ("Test Theme", Mode::Dark));
+    let (was, now) = (theme.tokens(), back.tokens());
+    for name in Tokens::names() {
+        assert_eq!(
+            was.get(name).map(|c| c.to_string()),
+            now.get(name).map(|c| c.to_string()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn one_theme_file_is_imported_with_its_id_marked() {
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let path = folder.path().join("mine.json");
+    std::fs::write(&path, native("light", r#"{"workspace": "$sky"}"#)).expect("written");
+    let themes = semantic::import_file(&path).expect("read");
+    assert_eq!(themes.len(), 1);
+    assert_eq!(themes[0].id, "imported-mine");
+    assert!(themes[0].file().contains("\"Mine\""));
+    std::fs::write(&path, "{").expect("written");
+    assert!(
+        semantic::import_file(&path)
+            .expect_err("broken")
+            .is_format()
+    );
+}
+
+/// The website's theme builder offers every bundled theme as its file
+/// gives it, and every key a theme's `colors` has (`tools/site-themes.py`
+/// writes its data).
+#[test]
+fn the_websites_theme_builder_has_every_theme_and_key() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = std::fs::read_to_string(root.join("site/builder-themes.js"))
+        .expect("site/builder-themes.js");
+    let json = script
+        .split_once('=')
+        .map(|(_, data)| data.trim().trim_end_matches(';'))
+        .expect("the data");
+    let data: serde_json::Value = serde_json::from_str(json).expect("JSON");
+    let stale = "out of date: run tools/site-themes.py";
+    let keys: Vec<(String, bool)> = data["keys"]
+        .as_array()
+        .expect("keys")
+        .iter()
+        .map(|k| {
+            (
+                k[0].as_str().expect("a key").to_owned(),
+                k[1].as_bool().expect("required"),
+            )
+        })
+        .collect();
+    let harlos: Vec<(String, bool)> = semantic::keys().map(|(k, r)| (k.to_owned(), r)).collect();
+    assert_eq!(keys, harlos, "{stale}");
+    let folder = root.join("crates/harlo-core/themes/native");
+    let mut files = 0;
+    for entry in std::fs::read_dir(&folder).expect("the themes") {
+        let path = entry.expect("a file").path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        files += 1;
+        let text = std::fs::read_to_string(&path).expect("a theme");
+        let theme: serde_json::Value =
+            jsonc_parser::parse_to_serde_value(&text, &jsonc_parser::ParseOptions::default())
+                .expect("JSONC");
+        let offered = data["themes"]
+            .as_array()
+            .expect("themes")
+            .iter()
+            .find(|t| t["id"] == theme["id"])
+            .unwrap_or_else(|| panic!("{} is offered: {stale}", theme["id"]));
+        assert_eq!(*offered, theme, "{stale}");
+    }
+    assert_eq!(
+        data["themes"].as_array().map(Vec::len),
+        Some(files),
+        "{stale}"
+    );
+}
+
 /// How far apart `a` and `b` stand, `a` laid over `b` where it is
 /// translucent.
 fn apart(a: Rgba, b: Rgba) -> f64 {

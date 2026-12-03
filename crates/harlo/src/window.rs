@@ -220,10 +220,6 @@ fn perform(window: &AppWindow, effect: Effect) {
     }
 }
 
-/// The folder in the config folder whose theme files Harlo offers beside
-/// its own, such as `~/.config/harlo/themes`.
-const THEMES_FOLDER: &str = "themes";
-
 /// Builds the app as `options` say: the servers to follow, and the layout
 /// saved last time.
 fn boot(options: &Options) -> App {
@@ -250,7 +246,7 @@ fn boot(options: &Options) -> App {
     // Theme files the person put beside the config. The folder may hold
     // files of other kinds, which are left out without a word.
     if let Some(folder) = &app.config_folder {
-        let _not_themes = app.import_themes(&folder.join(THEMES_FOLDER));
+        let _not_themes = app.import_themes(&folder.join(crate::app::THEMES_FOLDER));
     }
     app.ssh_config = harlo_core::ssh::config_file();
     app.server_program = harlo_core::server::server_for_others();
@@ -875,18 +871,28 @@ pub const RESTART_HARLO: i32 = 90;
 /// runs the version before the update.
 pub const RESTART_SERVER: i32 = 91;
 
+/// Settings → Appearance: import a theme file.
+pub const IMPORT_THEME: i32 = 119;
+
+/// Settings → Appearance: save the theme showing to a file.
+pub const EXPORT_THEME: i32 = 120;
+
 /// The first number of Settings → Models' switches: the one for the model
 /// at place `n` of [`App::models`] is numbered this plus `n`.
 pub const MODEL_SWITCHES: i32 = 10_000;
 
 /// The pages Settings links to: About's source, releases and new issue,
-/// then the README's part on adding skills.
-pub const ABOUT_LINKS: [&str; 4] = [
+/// the README's part on adding skills, then the theme builder.
+pub const ABOUT_LINKS: [&str; 5] = [
     env!("CARGO_PKG_REPOSITORY"),
     concat!(env!("CARGO_PKG_REPOSITORY"), "/releases"),
     concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new"),
     concat!(env!("CARGO_PKG_REPOSITORY"), "#skills"),
+    THEME_BUILDER,
 ];
+
+/// The theme builder on Harlo's website.
+pub const THEME_BUILDER: &str = "https://harlo.run/theme-builder";
 
 /// The documentation on Harlo's website.
 pub const DOCS: &str = "https://harlo.run/docs";
@@ -1060,8 +1066,8 @@ fn provider_action(app: &App, number: i32, item: i32) -> Option<Message> {
 }
 
 /// The step a button of Appearance, Notifications or About numbered `number`
-/// takes for item `item`: a font menu, a link, the themes' licence, or the
-/// names a template fills in.
+/// takes for item `item`: a font menu, a link, the themes' licence, a theme
+/// file to import or export, or the names a template fills in.
 fn look_action(number: i32, item: i32) -> Option<Message> {
     match number {
         CHOOSE_INTERFACE_FONT => Some(Message::TogglePicker(Picker::InterfaceFont)),
@@ -1070,6 +1076,12 @@ fn look_action(number: i32, item: i32) -> Option<Message> {
             .get(usize::try_from(item).ok()?)
             .map(|url| Message::OpenLink((*url).to_owned())),
         THEME_LICENCE => Some(Message::Sheet(SheetEvent::ThemeLicence)),
+        IMPORT_THEME => Some(Message::Sheet(SheetEvent::ThemeFile(
+            app::ThemeFileEvent::Import,
+        ))),
+        EXPORT_THEME => Some(Message::Sheet(SheetEvent::ThemeFile(
+            app::ThemeFileEvent::Export,
+        ))),
         TEMPLATE_WORDS => Some(Message::Sheet(SheetEvent::TemplateWords)),
         SOUND_LICENCE => Some(Message::Sheet(SheetEvent::SoundLicence)),
         CHOOSE_SOUND => {
@@ -1096,7 +1108,6 @@ fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
     };
     match number {
         CHOOSE_DEFAULT_MODEL => Some(Message::TogglePicker(Picker::DefaultModel)),
-        CHOOSE_INTERFACE_FONT..=SOUND_LICENCE => look_action(number, item),
         OPEN_SETUP => Some(Message::Sheet(SheetEvent::OpenSetup)),
         OPEN_DOCS => Some(Message::OpenLink(DOCS.to_owned())),
         ALL_MODELS => Some(Message::Sheet(SheetEvent::AllModels)),
@@ -1179,7 +1190,10 @@ fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
         OPEN_PLUGIN..=ADD_PUBLISHED_PLUGIN | RUN_PLUGIN_TASK..=SHOW_BROWSE_DETAIL => {
             plugin_action(number, item)
         }
-        _ => claude_action_of(number).map(|action| Message::Claude(app::ClaudeEvent::Act(action))),
+        // Appearance, Notifications and About, then Claude's buttons.
+        _ => look_action(number, item).or_else(|| {
+            claude_action_of(number).map(|action| Message::Claude(app::ClaudeEvent::Act(action)))
+        }),
     }
 }
 
@@ -1465,6 +1479,13 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
     send!(on_pick_theme, |id| Message::Sheet(SheetEvent::Theme(
         id.to_string()
     )));
+    send_with!(on_update_card, |_app, button| match button {
+        0 => Some(Message::Update(UpdateEvent::Install)),
+        1 => Some(Message::Update(UpdateEvent::Restart)),
+        2 => Some(Message::Update(UpdateEvent::NoticeClicked)),
+        3 => Some(Message::Update(UpdateEvent::HideCard)),
+        _ => None,
+    });
     send_with!(on_choose, |_app, choice, option| {
         let option_at = usize::try_from(option).ok();
         if choice >= PLUGIN_INPUTS {

@@ -5,7 +5,7 @@ import { Palette } from "std-widgets.slint";
 import { TerminalView } from "terminal.slint";
 import { EditorView } from "editor.slint";
 import { SheetLayer } from "sheets.slint";
-import { Theme, Size, Fonts, Motion, Curves } from "theme.slint";
+import { Theme, Size, Space, Fonts, Motion, Curves } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Requests, Keyboard, Content, Tips } from "data.slint";
 import { LeftRail, RightRail, RailTip } from "rails.slint";
@@ -17,6 +17,7 @@ import { Region, Regions } from "widgets.slint";
 import { PickerMenu, Pickers } from "composer.slint";
 import { SessionView } from "session.slint";
 import { Column } from "timeline.slint";
+import { UpdateCard } from "update.slint";
 
 export { Theme, Size, Fonts, Motion, Icons, State, Logic, Requests, Tips, Keyboard }
 
@@ -381,6 +382,12 @@ export component AppWindow inherits Window {
             PanelBody { }
         }
 
+        // A new Harlo, in the corner beside the right rail; menus open
+        // over it, and Settings, which says the same, puts it away.
+        if State.update-card.shown && State.sheet == 0: UpdateCard {
+            x: root.width - root.right-rail - self.width - Space.l;
+            y: root.height - self.height - Space.l;
+        }
         if State.picking-location: Locations { }
         if State.picker >= 0 && State.picker != Pickers.finder
             && (State.picker < Pickers.first-in-settings

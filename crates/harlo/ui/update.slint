@@ -1,0 +1,143 @@
+// The card in the window's corner while a new Harlo is out: Update, how
+// far the download and install have come, then Restart. Settings →
+// General says the same with more.
+
+import { Theme, Size, Space, Elevation, Motion, Curves } from "theme.slint";
+import { Icons } from "icons.slint";
+import { State, Logic } from "data.slint";
+import { Icon, IconButton } from "widgets.slint";
+import { CardButton } from "waiting.slint";
+
+/// The update card. It rises into place as it first shows.
+export component UpdateCard inherits Rectangle {
+    property <float> shown: 0;
+    property <int> button: State.update-card.button;
+    property <float> progress: State.update-card.progress;
+    animate shown {
+        duration: Motion.appear;
+        easing: Curves.settle;
+    }
+    init => {
+        root.shown = 1;
+    }
+
+    width: Size.update-card;
+    height: body.preferred-height;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: State.update-card.title;
+
+    // Drawn a little lower until it has risen.
+    card := Rectangle {
+        y: (1 - root.shown) * Motion.rise;
+        height: root.height;
+        opacity: root.shown;
+        background: Theme.card;
+        border-radius: Size.composer-radius;
+        border-width: Size.hairline;
+        border-color: Theme.menu-edge;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-offset-y: Elevation.overlay-offset;
+        drop-shadow-blur: Elevation.overlay-blur;
+
+        body := VerticalLayout {
+            padding: Space.l;
+            padding-right: Space.s;
+            padding-top: Space.m;
+            spacing: Space.m;
+
+            HorizontalLayout {
+                spacing: Space.m;
+                VerticalLayout {
+                    padding-top: Space.xxs;
+                    alignment: start;
+                    Icon {
+                        width: Size.title;
+                        text: root.button == 2 ? Icons.circle-alert
+                            : root.button == 1 ? Icons.circle-check
+                            : root.button == 0 ? Icons.sparkles : Icons.arrow-down;
+                        font-size: Size.heading;
+                        color: root.button == 2 ? Theme.icon-critical-base
+                            : root.button == 1 ? Theme.icon-success-base : Theme.accent-ink;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    padding-top: Space.xxs;
+                    spacing: Space.xxs;
+                    Text {
+                        text: State.update-card.title;
+                        wrap: word-wrap;
+                        font-size: Size.text;
+                        font-weight: 600;
+                        color: Theme.text-strong;
+                    }
+                    Text {
+                        text: State.update-card.detail;
+                        wrap: word-wrap;
+                        font-size: Size.label;
+                        color: Theme.text-weak;
+                        // A failed install's reason can run long.
+                        max-height: 4 * Size.label * 1.4;
+                        overflow: elide;
+                    }
+                }
+                // While it downloads or installs there's nothing to put away.
+                if root.button >= 0: VerticalLayout {
+                    alignment: start;
+                    IconButton {
+                        glyph: Icons.close;
+                        glyph-size: Size.label;
+                        glyph-color: Theme.icon-quiet;
+                        label: "Not now";
+                        clicked => {
+                            Logic.update-card(3);
+                        }
+                    }
+                }
+            }
+
+            // How far the download has come; a sweep while it installs.
+            if root.progress > -2: Rectangle {
+                height: Space.xs;
+                border-radius: self.height / 2;
+                background: Theme.border-weak-base;
+                clip: true;
+                accessible-role: progress-indicator;
+                accessible-value: root.progress >= 0 ? round(root.progress * 100) + "%" : "";
+                if root.progress >= 0: Rectangle {
+                    x: 0;
+                    width: max(parent.height, parent.width * root.progress);
+                    border-radius: parent.border-radius;
+                    background: Theme.text-interactive-base;
+                }
+                if root.progress < 0: Rectangle {
+                    width: parent.width * 0.3;
+                    x: parent.width * 1.3 * mod(animation-tick() / Motion.breath, 1) - self.width;
+                    border-radius: parent.border-radius;
+                    background: Theme.text-interactive-base;
+                }
+            }
+
+            if root.button >= 0: HorizontalLayout {
+                padding-right: Space.s;
+                spacing: Space.s;
+                alignment: end;
+                // Settings → General has what's new; a failure says more there.
+                if root.button == 0: CardButton {
+                    text: "What's new";
+                    clicked => {
+                        Logic.update-card(2);
+                    }
+                }
+                CardButton {
+                    text: root.button == 0 ? "Update" : root.button == 1 ? "Restart" : "Open Settings";
+                    main: root.button != 2;
+                    clicked => {
+                        Logic.update-card(root.button);
+                    }
+                }
+            }
+        }
+    }
+}
