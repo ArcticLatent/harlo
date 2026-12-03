@@ -851,7 +851,7 @@ impl Server {
     /// # Errors
     ///
     /// Fails when there's no such request, it was answered differently, or
-    /// the decision isn't one of `once`, `always` and `reject`.
+    /// the decision isn't one of `once`, `script`, `always` and `reject`.
     pub(crate) fn reply(
         &self,
         id: &str,
@@ -861,11 +861,12 @@ impl Server {
     ) -> Result<(), Refusal> {
         let answer = match decision {
             "once" => Answer::Once,
+            "script" => Answer::Script,
             "always" => Answer::Always,
             "reject" => Answer::Reject(message.filter(|m| !m.trim().is_empty())),
             other => {
                 return Err(Refusal::Bad(format!(
-                    "{other} isn't a decision: once, always or reject."
+                    "{other} isn't a decision: once, script, always or reject."
                 )));
             }
         };
@@ -1131,12 +1132,14 @@ impl Server {
             .store
             .messages(&session.id)
             .map_err(|e| ("failed", Some(format!("Couldn't read the session: {e}"))))?;
-        let rules = vec![
-            (harlo_engine::AGENT.to_owned(), agent.rules.clone()),
-            ("config".to_owned(), folder.config.permissions.clone()),
-            ("saved".to_owned(), self.saved_rules(&session.project_id)),
-            ("session".to_owned(), session.permissions.clone()),
-        ];
+        let rules = std::iter::once((harlo_engine::AGENT.to_owned(), agent.rules.clone()))
+            .chain(self.plugin_rules())
+            .chain([
+                ("config".to_owned(), folder.config.permissions.clone()),
+                ("saved".to_owned(), self.saved_rules(&session.project_id)),
+                ("session".to_owned(), session.permissions.clone()),
+            ])
+            .collect();
         Ok(Chosen {
             folder,
             agent,

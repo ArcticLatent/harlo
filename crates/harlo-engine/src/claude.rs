@@ -773,7 +773,8 @@ impl<S: Sink> Reading<'_, S> {
                 () = stop.cancelled() => Answer::Reject(None),
             };
             match answer {
-                Answer::Once => {}
+                // (It has no scripts: allowed for this one call.)
+                Answer::Once | Answer::Script => {}
                 Answer::Always => self.always.push((action, resource)),
                 Answer::Reject(said) => {
                     // Without a reason there's nothing to go on: the turn stops.

@@ -1149,9 +1149,14 @@ fn tool_head(t: &Tokens, entry: &Entry, gap: f32, asking: bool) -> TimelineRow {
             "todowrite" | "todoread" | "todo" | "execute"
         ));
     match failure {
+        // A script's says which of its calls, and what it was given.
         Some(Failure::Declined) => {
             head.label = "You declined".into();
-            head.detail = what().into();
+            head.detail = (script.as_deref())
+                .and_then(harlo_core::timeline::Script::declined_call)
+                .unwrap_or_else(what)
+                .into();
+            head.mono = true;
         }
         Some(Failure::Denied) => {
             head.label = "Not allowed".into();
@@ -1250,11 +1255,12 @@ fn tool_rows(
     let failed = *failure == Some(Failure::Tool);
     let short = failed && !view.whole;
     // A script's row says what it did; its source and its calls wait to be
-    // asked for, except while it waits to be allowed: then they're what the
-    // person decides on. One that failed offers them under its reason.
+    // asked for. While it waits to be allowed its calls show, being what
+    // the person decides on, and its source still waits to be asked for.
+    // One that failed offers them under its reason.
     let open = view.whole || asking;
-    if script.is_some() && !failed && !asking {
-        head.more = if open {
+    if script.is_some() && !failed {
+        head.more = if view.whole {
             "Hide the script"
         } else {
             "Show the script"
@@ -1263,10 +1269,7 @@ fn tool_rows(
     }
     let mut rows = vec![head];
     if let Some(script) = script {
-        if open {
-            rows.extend(script_rows(t, key, script, highlighter));
-        }
-        rows.extend(view_rows(key, script));
+        rows.extend(script_part(t, key, script, (open, view.whole), highlighter));
     }
     let why = reason_shown(*failure, error.as_deref());
     if let Some(why) = why {
@@ -1343,35 +1346,64 @@ fn tool_rows(
 /// whether the script does or not: a picture a call made is what the
 /// person wants to see.
 fn view_rows(key: &str, script: &harlo_core::timeline::Script) -> Vec<TimelineRow> {
-    let drawn = script
+    script
         .calls
         .iter()
         .enumerate()
-        .filter(|(_, call)| call.view.as_ref().is_some_and(|v| !v.view.is_empty()));
-    drawn
-        .map(|(index, call)| {
-            let mut row = blank(Shape::View, key, 6.0);
-            row.file = i32::try_from(index).unwrap_or(i32::MAX);
-            row.label = call.tool.as_str().into();
-            row
-        })
+        .filter_map(|(index, call)| view_row(key, index, call, 6.0))
         .collect()
 }
 
-/// A Code Mode script under its row, once asked for: the JavaScript, then
-/// each tool it called with how that went.
+/// The row of what a plugin drew of call `index`'s answer, `gap` below
+/// what's above it; none when nothing was drawn.
+fn view_row(
+    key: &str,
+    index: usize,
+    call: &harlo_core::server::ScriptCall,
+    gap: f32,
+) -> Option<TimelineRow> {
+    call.view.as_ref().filter(|v| !v.view.is_empty())?;
+    let mut row = blank(Shape::View, key, gap);
+    row.file = i32::try_from(index).unwrap_or(i32::MAX);
+    row.label = call.tool.as_str().into();
+    Some(row)
+}
+
+/// What shows of a script under its row, as `(open, whole)` say. Open,
+/// each call with what it drew hanging under it, and the code once whole;
+/// folded, only what its calls drew.
+fn script_part(
+    t: &Tokens,
+    key: &str,
+    script: &harlo_core::timeline::Script,
+    (open, whole): (bool, bool),
+    highlighter: &Highlighter,
+) -> Vec<TimelineRow> {
+    if open {
+        script_rows(t, key, script, whole.then_some(highlighter))
+    } else {
+        view_rows(key, script)
+    }
+}
+
+/// A Code Mode script under its row, once asked for: the JavaScript, when
+/// `code` is there to colour it, then each tool it called with how that
+/// went.
 fn script_rows(
     t: &Tokens,
     key: &str,
     script: &harlo_core::timeline::Script,
-    highlighter: &Highlighter,
+    code: Option<&Highlighter>,
 ) -> Vec<TimelineRow> {
-    let mut code = blank(Shape::Code, key, 6.0);
-    code.text = styled(&highlighter.markup("javascript", &script.code));
-    code.label = script.code.as_str().into();
-    // Told apart from the diffs, which count from 0.
-    code.file = -1;
-    let mut rows = vec![code];
+    let mut rows = Vec::new();
+    if let Some(highlighter) = code {
+        let mut code = blank(Shape::Code, key, 6.0);
+        code.text = styled(&highlighter.markup("javascript", &script.code));
+        code.label = script.code.as_str().into();
+        // Told apart from the diffs, which count from 0.
+        code.file = -1;
+        rows.push(code);
+    }
     for (index, call) in script.calls.iter().enumerate() {
         let (icon, tone, working) = match call.status {
             ToolStatus::Completed => (Icon::CircleCheck, t.icon_weak_base, false),
@@ -1396,6 +1428,11 @@ fn script_rows(
         // Each call is told apart by its place.
         row.file = -2 - i32::try_from(index).unwrap_or(i32::MAX - 2);
         rows.push(row);
+        // What a plugin drew of its answer hangs right under it.
+        if let Some(mut view) = view_row(key, index, call, 2.0) {
+            view.nested = true;
+            rows.push(view);
+        }
     }
     rows
 }
@@ -1708,6 +1745,54 @@ mod tests {
         let mut row = blank(Shape::Line, label, 0.0);
         row.label = label.into();
         built(row)
+    }
+
+    #[test]
+    fn an_open_scripts_views_hang_under_the_calls_that_drew_them() {
+        use harlo_core::server::{CallView, ScriptCall, View, ViewPart};
+        let t = harlo_core::theme::harlo(harlo_core::theme::Mode::Dark).tokens();
+        let highlighter = Highlighter::new(&t);
+        let call = |tool: &str, drawn: bool| ScriptCall {
+            tool: tool.into(),
+            status: ToolStatus::Completed,
+            input: serde_json::Value::Null,
+            progress: None,
+            view: drawn.then(|| CallView {
+                plugin: "comfyui".into(),
+                view: View {
+                    parts: vec![ViewPart::Badge {
+                        text: "Downloading".into(),
+                        tone: harlo_core::server::Tone::Accent,
+                    }],
+                },
+            }),
+        };
+        let script = harlo_core::timeline::Script {
+            code: "return 1".into(),
+            calls: vec![
+                call("a.first", true),
+                call("a.second", false),
+                call("a.third", true),
+            ],
+        };
+        let open: Vec<(Shape, i32, bool)> = script_rows(&t, "k", &script, Some(&highlighter))
+            .iter()
+            .map(|r| (r.shape, r.file, r.nested))
+            .collect();
+        assert_eq!(
+            open,
+            [
+                (Shape::Code, -1, false),
+                (Shape::Line, -2, true),
+                (Shape::View, 0, true),
+                (Shape::Line, -3, true),
+                (Shape::Line, -4, true),
+                (Shape::View, 2, true),
+            ]
+        );
+        // Folded, the views show alone.
+        let folded: Vec<i32> = view_rows("k", &script).iter().map(|r| r.file).collect();
+        assert_eq!(folded, [0, 2]);
     }
 
     #[test]

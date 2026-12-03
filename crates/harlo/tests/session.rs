@@ -13,7 +13,7 @@ use harlo::timeline::Event as TimelineEvent;
 use harlo::ui::{Shape, State};
 use harlo_core::approvals::Shield;
 use harlo_core::server::{
-    Answer, Choice, Delivery, Field, FieldKind, FileDiff, PermissionReply, Update,
+    Answer, CallFact, Choice, Delivery, Field, FieldKind, FileDiff, PermissionReply, Update,
 };
 use harlo_core::timeline::Entry;
 use harlo_core::workspace::ToolStatus;
@@ -1591,12 +1591,9 @@ fn a_plugin_tool_approval_says_what_it_would_do_apart_from_the_rule() {
             save: vec!["*".into()],
             wants: Some("download a model into ComfyUI".into()),
             facts: vec![
-                (
-                    "File".into(),
-                    "DreamShaperXL_Turbo_half_pruned_6.safetensors".into(),
-                ),
-                ("Into".into(), "ComfyUI models/checkpoints".into()),
-                ("Size".into(), "6.94 GB".into()),
+                CallFact::new("File", "DreamShaperXL_Turbo_half_pruned_6.safetensors"),
+                CallFact::new("Into", "ComfyUI models/checkpoints"),
+                CallFact::new("Size", "6.94 GB"),
             ],
             ..approval("per_1", "comfyui_download_model", &["*"])
         })),
@@ -1614,7 +1611,7 @@ fn a_plugin_tool_approval_says_what_it_would_do_apart_from_the_rule() {
     assert!(ui.shows("Allow once lets only this call run; the next one asks again."));
     // Why it asks, on its own line.
     assert!(ui.shows("Rule"));
-    assert!(ui.shows("the config rule \"* *\" says ask"));
+    assert!(ui.shows("Your harlo.jsonc says to ask before anything Build does."));
     // Answering is as before.
     ui.press("Allow once");
     assert!(
@@ -1633,11 +1630,191 @@ fn download_asked(id: &str, file: &str) -> EventKind {
         save: vec!["*".into()],
         wants: Some("download a model into ComfyUI".into()),
         facts: vec![
-            ("File".into(), file.into()),
-            ("Into".into(), "ComfyUI models/text_encoders".into()),
+            CallFact::new("File", file),
+            CallFact::new("Into", "ComfyUI models/text_encoders"),
         ],
         ..approval(id, "comfyui_download_model", &["*"])
     }))
+}
+
+#[test]
+fn a_scripts_ask_can_be_allowed_for_the_rest_of_the_script() {
+    let ui = chatting();
+    busy(&ui);
+    let downloads = script_call(
+        3,
+        &[
+            ("comfyui.download_model", ToolStatus::Completed),
+            ("comfyui.download_model", ToolStatus::Running),
+        ],
+    );
+    ui.send(Message::History(PI_UPDATE.into(), Ok(vec![downloads])));
+    let mut asked = download_asked("per_1", "flux2-vae.safetensors");
+    if let EventKind::PermissionAsked(permission) = &mut asked {
+        permission.call = Some(("msg_a".into(), "call_s".into()));
+    }
+    ui.send(event(asked, 1.0));
+    let card = ui.window.global::<State>().get_approval_card();
+    assert!(card.script, "a script asks");
+    assert_eq!(
+        card.position.as_str(),
+        "comfyui.download_model, call 2 in this script"
+    );
+    assert!(ui.shows("Allow for this script"));
+    assert!(
+        card.script_note.contains("until the script ends"),
+        "{}",
+        card.script_note
+    );
+    // Its calls show, being what's decided on; its code, when asked for.
+    let shapes = || {
+        let rows = ui.window.global::<State>().get_timeline();
+        (0..rows.row_count())
+            .filter_map(|i| rows.row_data(i))
+            .map(|row| (row.shape, row.nested))
+            .collect::<Vec<_>>()
+    };
+    assert!(shapes().contains(&(Shape::Line, true)), "its calls");
+    assert!(!shapes().iter().any(|(shape, _)| *shape == Shape::Code));
+    ui.press("Show the script");
+    assert!(shapes().iter().any(|(shape, _)| *shape == Shape::Code));
+    ui.press("Allow for this script");
+    assert!(
+        ui.messages().iter().any(|m| matches!(
+            m,
+            Message::Approve { request, reply: PermissionReply::Script } if request == "per_1"
+        )),
+        "allowed for the script"
+    );
+}
+
+#[test]
+fn a_shortened_fact_offers_its_whole_value_to_copy() {
+    let ui = chatting();
+    let url = "https://huggingface.co/a/b/resolve/main/c.safetensors";
+    ui.send(event(
+        EventKind::PermissionAsked(Box::new(Permission {
+            facts: vec![
+                CallFact::new("File", "c.safetensors"),
+                CallFact {
+                    full: Some(url.into()),
+                    ..CallFact::new("From", "Hugging Face · a/b · main")
+                },
+            ],
+            ..approval("per_1", "comfyui_download_model", &["*"])
+        })),
+        1.0,
+    ));
+    assert!(ui.shows("Hugging Face · a/b · main"));
+    assert!(ui.shows("Copy the whole From"), "beside the shortened one");
+    assert!(
+        !ui.shows("Copy the whole File"),
+        "not beside one shown whole"
+    );
+}
+
+#[test]
+fn a_declined_scripts_row_names_the_call_declined() {
+    let ui = chatting();
+    let mut declined = script_call(3, &[("comfyui.download_model", ToolStatus::Failed)]);
+    if let Entry::Tool {
+        status,
+        failure,
+        script: Some(script),
+        ..
+    } = &mut declined
+    {
+        *status = ToolStatus::Failed;
+        *failure = Some(harlo_core::workspace::Failure::Declined);
+        script.calls[0].input = json!({
+            "url": "https://huggingface.co/a/b/resolve/main/c.safetensors",
+            "filename": "c.safetensors",
+        });
+    }
+    ui.send(Message::History(PI_UPDATE.into(), Ok(vec![declined])));
+    assert!(ui.shows("You declined"));
+    assert!(ui.shows("comfyui.download_model · c.safetensors"));
+}
+
+#[test]
+fn the_working_line_says_what_a_file_tool_does() {
+    let ui = chatting();
+    busy(&ui);
+    let writing = Entry::Tool {
+        key: harlo_core::timeline::tool_key("msg_a", "call_w"),
+        name: "write".into(),
+        label: "Write".into(),
+        detail: "notes/plan.md".into(),
+        status: ToolStatus::Running,
+        took: None,
+        files: Vec::new(),
+        todos: None,
+        pictures: Vec::new(),
+        error: None,
+        script: None,
+        answers: Vec::new(),
+        failure: None,
+    };
+    ui.send(Message::History(PI_UPDATE.into(), Ok(vec![writing])));
+    assert!(ui.shows("Build is writing"), "not \"running Write\"");
+    assert!(ui.shows("notes/plan.md"));
+}
+
+#[test]
+fn the_rule_that_asks_is_said_in_plain_words() {
+    let ui = chatting();
+    let asks = |id: &str, why: &str| {
+        let mut asked = download_asked(id, "c.safetensors");
+        if let EventKind::PermissionAsked(permission) = &mut asked {
+            permission.message = Some(format!("Asks because {why}."));
+        }
+        asked
+    };
+    let rule = || ui.window.global::<State>().get_approval_card().rule;
+    let cases = [
+        (
+            r#"the config rule "comfyui_download_model *" says ask"#,
+            "Your harlo.jsonc says to ask each time Build would download a model into ComfyUI.",
+        ),
+        (
+            r#"the comfyui plugin rule "comfyui_download_model *" says ask"#,
+            "A setting of the comfyui plugin says to ask each time Build would download a model into ComfyUI.",
+        ),
+        (
+            r#"the session rule "shell git push *" says ask"#,
+            r#"This session's rules say to ask for shell on "git push *"."#,
+        ),
+        // One it can't read is shown as the server said it.
+        (
+            r#"the odd rule "x *" says ask"#,
+            r#"the odd rule "x *" says ask"#,
+        ),
+    ];
+    for (n, (why, shown)) in cases.into_iter().enumerate() {
+        let id = format!("per_{n}");
+        ui.send(event(
+            asks(&id, why),
+            1.0 + f64::from(u8::try_from(n).unwrap_or(0)),
+        ));
+        assert_eq!(rule().as_str(), shown);
+        ui.send(event(
+            EventKind::PermissionReplied {
+                session_id: PI_UPDATE.into(),
+                request_id: id,
+            },
+            2.0,
+        ));
+    }
+}
+
+#[test]
+fn a_call_of_its_own_isnt_offered_for_a_script() {
+    let ui = chatting();
+    ui.send(event(download_asked("per_1", "flux2-vae.safetensors"), 1.0));
+    let card = ui.window.global::<State>().get_approval_card();
+    assert!(!card.script);
+    assert!(card.position.is_empty());
+    assert!(!ui.shows("Allow for this script"));
 }
 
 #[test]

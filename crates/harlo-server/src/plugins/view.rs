@@ -233,6 +233,9 @@ const WANTS_LENGTH: usize = 100;
 const KEY_LENGTH: usize = 40;
 const VALUE_LENGTH: usize = 300;
 
+/// The longest whole value a plugin gives beside a shortened one, to copy.
+const FULL_LENGTH: usize = 2000;
+
 /// How long a card waits for its plugin's words; it shows the call's
 /// input instead after that, so a slow host never holds the question.
 const DESCRIBE_WAIT: core::time::Duration = core::time::Duration::from_secs(5);
@@ -260,7 +263,12 @@ fn described(said: &Value) -> Option<Value> {
                 Value::Number(n) => n.to_string(),
                 _ => return None,
             };
-            (!key.is_empty() && !value.is_empty()).then(|| json!({ "key": key, "value": value }))
+            // The whole value, when the shown one is shortened.
+            let full = (d["full"].as_str())
+                .map(|f| cut(f, FULL_LENGTH))
+                .filter(|f| !f.is_empty() && *f != value);
+            (!key.is_empty() && !value.is_empty())
+                .then(|| json!({ "key": key, "value": value, "full": full }))
         })
         .take(DETAILS)
         .collect();
@@ -635,6 +643,23 @@ fn picture(bytes: Vec<u8>, side: Option<u32>) -> Result<(Vec<u8>, String), Refus
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortened_value_keeps_its_whole_one_to_copy() {
+        let said = json!({ "wants": "download a model", "details": [
+            { "key": "From", "value": "Hugging Face · a/b · main",
+              "full": "https://huggingface.co/a/b/resolve/main/c.safetensors" },
+            { "key": "File", "value": "c.safetensors", "full": "c.safetensors" },
+            { "key": "Into", "value": "models", "full": 7 },
+        ] });
+        let details = described(&said).expect("described")["details"].clone();
+        assert_eq!(
+            details[0]["full"],
+            "https://huggingface.co/a/b/resolve/main/c.safetensors"
+        );
+        assert!(details[1]["full"].is_null(), "the same as shown");
+        assert!(details[2]["full"].is_null(), "not text");
+    }
 
     #[test]
     fn a_view_is_checked_before_its_drawn() {

@@ -962,6 +962,71 @@ async fn a_rule_on_a_servers_tool_holds_when_a_script_calls_it() {
     assert!(results(&sandbox).contains("echo: four"));
 }
 
+/// "Allow for this script" lets the rest of one script's calls of the
+/// tool run without asking, and no more: the next script asks again.
+#[tokio::test(flavor = "multi_thread")]
+async fn allowed_for_a_script_its_other_calls_of_the_tool_run_unasked() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let project = sandbox.project();
+    let folder = project.to_str().expect("utf-8").to_owned();
+    let echo = sandbox.dir.path().join("echo.py");
+    std::fs::write(&echo, ECHO).expect("echo.py");
+    let config = serde_json::json!({ "mcp": { "servers": {
+        "probe": { "type": "local", "command": ["python3", "-I", echo] },
+    } } });
+    std::fs::write(project.join("harlo.json"), config.to_string()).expect("config");
+    support::allow_project_settings(&client, &folder).await;
+    stands(&sandbox, &folder, "probe", |s| *s == McpStatus::Connected).await;
+    let session = client.create_session(&folder).await.expect("session");
+    let rules = [
+        Rule::any("execute", Effect::Allow),
+        Rule::any("probe_echo", Effect::Ask),
+    ];
+    client
+        .set_permissions(&session.id, &rules)
+        .await
+        .expect("rules");
+    let three = |tag: &str| {
+        let code = format!(
+            "const said = []; \
+             for (const n of [1, 2, 3]) said.push(await tools.probe.echo({{text: '{tag}' + n}})); \
+             return said"
+        );
+        format!(
+            "tool execute {} ;; say done",
+            serde_json::json!({ "code": code })
+        )
+    };
+
+    let asked = run_answering(
+        &sandbox,
+        &session.id,
+        &three("a"),
+        PermissionReply::Script,
+        None,
+    )
+    .await;
+    assert_eq!(asked, ["probe_echo"], "asked once for the script");
+    let seen = results(&sandbox);
+    for n in 1..=3 {
+        assert!(seen.contains(&format!("echo: a{n}")), "{seen}");
+    }
+
+    let asked = run_answering(
+        &sandbox,
+        &session.id,
+        &three("b"),
+        PermissionReply::Once,
+        None,
+    )
+    .await;
+    assert_eq!(
+        asked, ["probe_echo"; 3],
+        "the next script asks for each call again"
+    );
+}
+
 /// A stdio MCP server with one tool, `render`, that reports its progress,
 /// asks the person a question when the client can take one, and runs past
 /// a second while it still reports progress; and `stall`, which runs as

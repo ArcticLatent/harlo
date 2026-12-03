@@ -6,6 +6,7 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use harlo_core::approvals::{self, Draft};
@@ -170,10 +171,23 @@ fn approval_card(app: &App, asked: &Permission, count: usize) -> ApprovalCard {
     // The rule that decided is shown apart from what's asked.
     let said_why = asked.message.as_deref().unwrap_or_default();
     let (message, rule) = match said_why.strip_prefix("Asks because ") {
-        Some(rule) => ("", rule.trim_end_matches('.')),
-        None => (said_why, ""),
+        Some(rule) => {
+            let rule = rule.trim_end_matches('.');
+            let plain = plain_rule(rule, &agent, &said.wants);
+            ("", plain.map_or_else(|| Cow::Borrowed(rule), Cow::Owned))
+        }
+        None => (said_why, Cow::Borrowed("")),
     };
     let refusing = app.refusing.as_ref().filter(|(id, _)| *id == asked.id);
+    // Asked by a script: where it stands in it, and leave for the rest.
+    let script = app.script_call(asked);
+    let position = match &script {
+        Some((made, tool)) if *made > 1 => format!("{tool}, call {made} in this script"),
+        _ => String::new(),
+    };
+    let script_note = script.as_ref().map_or_else(String::new, |(_, tool)| {
+        format!("Allow for this script lets its next {tool} calls run without asking, until the script ends.")
+    });
     let files: Vec<CardFile> = asked
         .files
         .iter()
@@ -190,14 +204,17 @@ fn approval_card(app: &App, asked: &Permission, count: usize) -> ApprovalCard {
             SharedString::new()
         },
         files: model(files),
-        facts: model(asked.facts.iter().map(|(k, v)| fact(k, v)).collect()),
+        facts: model(asked.facts.iter().map(fact).collect()),
         once_note: if asked.facts.is_empty() {
             SharedString::new()
         } else {
             "Allow once lets only this call run; the next one asks again.".into()
         },
         message: message.into(),
-        rule: rule.into(),
+        rule: rule.as_ref().into(),
+        script: script.is_some(),
+        position: position.into(),
+        script_note: script_note.into(),
         always: "Always allow".into(),
         command: asked.action == "shell" && asked.files.is_empty(),
         // The scope in words, on a line of its own so it's never cut short.
@@ -217,14 +234,40 @@ fn approval_card(app: &App, asked: &Permission, count: usize) -> ApprovalCard {
     }
 }
 
-/// A name and value a call would act on; a file, path or address is set
-/// in the code font.
-fn fact(label: &str, value: &str) -> Fact {
+/// The rule that made a call ask, as the server says it (`the config rule
+/// "comfyui_download_model *" says ask`), in plain words: whose rule, and
+/// what it covers. None for a rule it can't read so.
+fn plain_rule(said: &str, agent: &str, wants: &str) -> Option<String> {
+    let (layer, rest) = said.strip_prefix("the ")?.split_once(" rule \"")?;
+    let (action, resource) = rest.strip_suffix("\" says ask")?.split_once(' ')?;
+    let (whose, says) = match layer {
+        "config" => ("Your harlo.jsonc".to_owned(), "says"),
+        "session" => ("This session's rules".to_owned(), "say"),
+        "saved" => ("Your saved approvals".to_owned(), "say"),
+        "agent" => (format!("{agent}'s rules"), "say"),
+        _ => (
+            format!("A setting of the {} plugin", layer.strip_suffix(" plugin")?),
+            "says",
+        ),
+    };
+    Some(match (action, resource) {
+        ("*", "*") => format!("{whose} {says} to ask before anything {agent} does."),
+        (_, "*") => format!("{whose} {says} to ask each time {agent} would {wants}."),
+        _ => format!("{whose} {says} to ask for {action} on \"{resource}\"."),
+    })
+}
+
+/// A name and value a call would act on, with the whole value to copy
+/// when its plugin shortened it; a file, path or address is set in the
+/// code font.
+fn fact(said: &harlo_core::server::CallFact) -> Fact {
+    let value = said.value.as_str();
     let code = !value.contains(char::is_whitespace) && value.contains(['/', '.', '_']);
     Fact {
-        label: label.into(),
+        label: said.label.as_str().into(),
         value: value.into(),
         kind: i32::from(code),
+        full: said.full.as_deref().unwrap_or_default().into(),
     }
 }
 

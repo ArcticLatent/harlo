@@ -83,10 +83,10 @@ pub use setup::{CommandSetup, Setup};
 pub use tool_host::{ToolHost, ToolOutcome, ToolRun, ToolSpec};
 #[doc(inline)]
 pub use types::{
-    About, Answer, Choice, Condition, Delivery, Effect, Failure, Field, FieldKind, FileDiff, Form,
-    Goal, GoalStatus, History, InboxItem, Message, ModelRef, PROJECT_COLORS, Part, Permission,
-    PermissionReply, Picture, Project, ProjectChange, Report, Revert, Rule, ScriptCall, ServerInfo,
-    Session, SessionContext, ShellRun, ShellStatus, Tokens, ToolCall, ToolStatus,
+    About, Answer, CallFact, Choice, Condition, Delivery, Effect, Failure, Field, FieldKind,
+    FileDiff, Form, Goal, GoalStatus, History, InboxItem, Message, ModelRef, PROJECT_COLORS, Part,
+    Permission, PermissionReply, Picture, Project, ProjectChange, Report, Revert, Rule, ScriptCall,
+    ServerInfo, Session, SessionContext, ShellRun, ShellStatus, Tokens, ToolCall, ToolStatus,
 };
 #[doc(inline)]
 pub use view::{

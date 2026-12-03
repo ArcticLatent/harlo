@@ -331,6 +331,9 @@ component LineRow inherits Rectangle {
             text: root.item.label;
             vertical-alignment: center;
             horizontal-stretch: root.item.detail == "" && root.item.action == "" ? 1 : 0;
+            // Before a detail the label is a few words (`You declined`): it
+            // keeps them, and the detail is the one that's cut.
+            min-width: root.item.detail != "" ? self.preferred-width : 0px;
             overflow: elide;
             font-size: root.item.nested ? Size.label : Size.small;
             color: root.item.nested ? Theme.text-base : Theme.text-weak;

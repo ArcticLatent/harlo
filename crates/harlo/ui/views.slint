@@ -301,10 +301,14 @@ export component ViewLine inherits VerticalLayout {
         item := HorizontalLayout {
             padding: Space.s;
             spacing: Space.m;
+            // (Its words may be narrower than a long name in them, such
+            // as a file's: it breaks, and the badge stays in sight.)
             VerticalLayout {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 alignment: center;
                 Text {
+                    min-width: 0px;
                     text: root.entry.text;
                     wrap: word-wrap;
                     font-size: Size.label;
@@ -312,6 +316,7 @@ export component ViewLine inherits VerticalLayout {
                     accessible-role: none;
                 }
                 if root.entry.detail != "": Text {
+                    min-width: 0px;
                     text: root.entry.detail;
                     wrap: word-wrap;
                     font-size: Size.small;

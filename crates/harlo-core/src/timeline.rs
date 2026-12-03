@@ -207,6 +207,18 @@ impl Script {
             .then_some((call.tool.as_str(), said))
     }
 
+    /// The call a person declined, which ended the script: its tool and
+    /// what it was given, such as `comfyui.download_model ·
+    /// DreamShaperXL.safetensors`.
+    #[must_use]
+    pub fn declined_call(&self) -> Option<String> {
+        let call = self.calls.last()?;
+        (call.status == ToolStatus::Failed).then(|| match call_detail(&call.input) {
+            detail if detail.is_empty() => call.tool.clone(),
+            detail => format!("{} · {detail}", call.tool),
+        })
+    }
+
     /// What the script's row says about it, given `detail`, the row's own words.
     ///
     /// A script that says what it's for in a comment keeps those words.
@@ -1300,16 +1312,19 @@ fn lower_first(text: &str) -> String {
 }
 
 /// What a script's call was given, in one short line: its main text
-/// argument, or its arguments as compact JSON.
+/// argument, or its arguments as compact JSON. A file's name comes before
+/// the address it's fetched from.
 #[must_use]
 pub fn call_detail(input: &Value) -> String {
     let text = match input {
         Value::Null => return String::new(),
         Value::String(text) => first_line(text).to_owned(),
-        Value::Object(fields) => ["path", "filePath", "command", "pattern", "url", "query"]
-            .into_iter()
-            .find_map(|key| fields.get(key).and_then(Value::as_str))
-            .map_or_else(|| input.to_string(), |text| first_line(text).to_owned()),
+        Value::Object(fields) => [
+            "path", "filePath", "filename", "command", "pattern", "url", "query",
+        ]
+        .into_iter()
+        .find_map(|key| fields.get(key).and_then(Value::as_str))
+        .map_or_else(|| input.to_string(), |text| first_line(text).to_owned()),
         other => other.to_string(),
     };
     shorten(&text)

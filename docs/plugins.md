@@ -22,7 +22,7 @@ A plugin is a git repository that adds to what Harlo's agents have: skills, comm
 - programs it runs to read their version, and its setup tasks, with the programs each runs;
 - shell lines in its commands;
 - rules that let its agents act without asking;
-- its code, and each thing the code may reach: every network host, the session's tools, running when a turn ends.
+- its code, and each thing the code may reach: every network host, the session's tools, its own MCP servers' tools, running when a turn ends.
 
 Nothing of the plugin is used until you allow these. An update that asks for something new waits again; one that doesn't stays in use.
 
@@ -90,6 +90,8 @@ Harlo fetches commits, so commit before you press Update.
 | `renders` | Tools of its own MCP servers whose answers its code draws, as `<server>.<tool>`: see [Panels and views](#panels-and-views). |
 | `permissions.network` | Hosts the code may ask: `api.example.com`, `*.example.com`, `localhost:8080`. |
 | `permissions.project` | The session's tools its tools may call: of `read`, `grep`, `glob`, `edit`, `write`, `shell`. |
+| `permissions.mcp` | Tools of its own MCP servers its code may call, as `<server>.<tool>`: `["comfyui.download"]`. |
+| `rules` | Rules for its own MCP servers' tools, added while its settings say: `[{ "action": "comfyui_download_model", "resource": "*", "effect": "ask", "when": { "askDownloads": true } }]`. A plugin's rule only asks or denies. It comes after Harlo's defaults and before a folder's `permissions`, saved approvals and a session's rules, which still decide over it. `when` names its settings as an MCP server's `when` does; a toggle is `true` or `false`. |
 
 Harlo refuses a plugin it can't run as written, when it's added or updated, and keeps the version in use: a tool with no code file, code outside the plugin's folder, a name that can't be one, a permission or event this Harlo doesn't know.
 
@@ -197,6 +199,7 @@ harlo.on("turn.ended", async (event, context) => { … });               // retu
 | `harlo.settings.get(key)` | What a person filled in, or its default, or `null`: a toggle as a boolean, a number as a number. |
 | `harlo.storage.get/set/delete(key)` | 256 KiB of JSON of the plugin's own, kept on the server, forgotten when the plugin is removed. |
 | `harlo.project.read(…)` and the others | The session's own tool, for those in `permissions.project`. The session's rules decide each call, and a person is asked where they say to, with the change shown. Only a tool an agent's script called has them; a command and an event don't. |
+| `harlo.mcp(tool, args)` | A tool of the plugin's own MCP server, for those in `permissions.mcp`, such as `harlo.mcp("comfyui.download", { action: "status", download_id })`. It goes to the server as it's connected for the folder of the session or panel; one no session has started yet answers that it isn't connected. No one is asked: a panel can show and stop what the plugin's own tools began. Gives the tool's answer. |
 | `harlo.plugin`, `harlo.session` | The plugin's name and version; the session's ID and folder. Also in `context`. |
 
 **How agents reach a tool.** From a script, as `tools.<plugin>.<tool>({…})`, where `<plugin>` is the plugin's name with anything but letters and digits turned into `_`. Scripts run through the `execute` tool, which a session's rules allow, ask about or deny like any other. Each call of a plugin's tool is decided by the rules too, under the name `<plugin>_<tool>`: a rule that denies `starter_count_words` or asks about it holds inside a script. The same goes for an MCP server's tools, as `<server>_<tool>`.
@@ -235,7 +238,7 @@ harlo.render("comfyui.run_workflow", async ({ tool, args, result }, context) => 
 
 **Views under calls.** A tool that returns exactly `{ result, view }` gives the script (and the model) `result`, and shows `view` under the call in the session, without the script open. A renderer draws a call of its plugin's own MCP server's tool the same way, given `{tool, args, result}`. Only a plugin whose server it is draws it: a server of the same name in your own config isn't the plugin's. A picture or video one call already showed in a turn doesn't show again under a later one, such as a call that saves what a job made: that call's record stays, with the rest of its view.
 
-**Saying what a call would do.** When a call of a tool in `renders` waits for permission, its plugin can put it into words for the card that asks: `harlo.describe("comfyui.download_model", async ({ tool, args }, context) => ({ wants: "download a model into ComfyUI", details: [{ key: "File", value: args.filename }, { key: "Size", value: "6.9 GB" }] }))`. `wants` completes "Allow the agent to …"; up to eight `details` show as names and values. The card shows the rule that asks apart from them. Without a description, the card lists the call's input.
+**Saying what a call would do.** When a call of a tool in `renders` waits for permission, its plugin can put it into words for the card that asks: `harlo.describe("comfyui.download_model", async ({ tool, args }, context) => ({ wants: "download a model into ComfyUI", details: [{ key: "File", value: args.filename }, { key: "Size", value: "6.9 GB" }] }))`. `wants` completes "Allow the agent to …"; up to eight `details` show as names and values. A detail shortened for the card, such as a long address, can give the whole value as `full`, which the card offers to copy beside it. The card shows the rule that asks apart from them. Without a description, the card lists the call's input.
 
 **Parts.** A view is a part, or a list of them, drawn one under another.
 
@@ -266,7 +269,7 @@ A `tone` is `muted`, `good`, `bad`, `warning` or `accent`. A view has 200 parts 
 
 **On the phone.** The iPhone app draws the same views: a plugin's panels are in the session's menu, and what it drew for a call shows under the call's card. Its buttons and forms run the plugin's actions on the server. The phone gets pictures fitted to its screen, and a video whole, half a megabyte at a time, before playing it with its own player (a video over 200 MB stays on the computer). A video that plays by itself is fetched at once; any other waits for its play button.
 
-Panels, actions and renderers need Harlo 2.2.0: give such a plugin `"minHarlo": "2.2.0"`. They run like its other code, after it's allowed: its page says what it draws.
+Panels, actions, renderers, `harlo.mcp`, `permissions.mcp` and `rules` need Harlo 2.2.0: give such a plugin `"minHarlo": "2.2.0"`. They run like its other code, after it's allowed: its page says what it draws.
 
 ## What it costs
 

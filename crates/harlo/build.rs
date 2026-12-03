@@ -86,6 +86,7 @@ const ICONS: &[(&str, Icon)] = &[
     ("paperclip", Icon::Paperclip),
     ("image", Icon::Image),
     ("eye", Icon::Eye),
+    ("copy", Icon::Copy),
     ("arrow-up", Icon::ArrowUp),
     ("arrow-down", Icon::ArrowDown),
     ("arrow-left", Icon::ArrowLeft),

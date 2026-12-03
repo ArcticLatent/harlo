@@ -1210,6 +1210,8 @@ pub struct PermissionRepliedData {
 pub enum PermissionReply {
     #[serde(rename = "once")]
     Once,
+    #[serde(rename = "script")]
+    Script,
     #[serde(rename = "always")]
     Always,
     #[serde(rename = "reject")]
@@ -1219,6 +1221,7 @@ impl ::std::fmt::Display for PermissionReply {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Once => f.write_str("once"),
+            Self::Script => f.write_str("script"),
             Self::Always => f.write_str("always"),
             Self::Reject => f.write_str("reject"),
         }
@@ -1229,6 +1232,7 @@ impl ::std::str::FromStr for PermissionReply {
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
             "once" => Ok(Self::Once),
+            "script" => Ok(Self::Script),
             "always" => Ok(Self::Always),
             "reject" => Ok(Self::Reject),
             _ => Err("invalid value".into()),

@@ -458,6 +458,8 @@ export struct Fact {
     value: string,
     /// 0 for words, 1 for a number, set in the code font, 2 for an agent.
     kind: int,
+    /// The whole value, to copy, when `value` is shortened; empty when not.
+    full: string,
 }
 
 /// An action the agent asks to take.
@@ -479,6 +481,13 @@ export struct ApprovalCard {
     message: string,
     /// The rule that made it ask, apart from what it asks to do.
     rule: string,
+    /// Whether a script asks, so it can be allowed for the rest of it.
+    script: bool,
+    /// Where the call stands in its script, from its second call of the
+    /// tool on: "comfyui.download_model, call 2 in this script".
+    position: string,
+    /// What "Allow for this script" lets happen.
+    script-note: string,
     /// The "Always allow" button's label.
     always: string,
     /// What "Always allow" covers, in words, and where to take it back.

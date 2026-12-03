@@ -123,6 +123,36 @@ impl App {
         })
     }
 
+    /// Where `asked` stands in the script that made it, when a script
+    /// made it: how many calls of its tool the script has made so far,
+    /// this one included, and the tool as scripts name it, such as
+    /// `comfyui.download_model`.
+    #[must_use]
+    pub fn script_call(&self, asked: &Permission) -> Option<(usize, String)> {
+        let (message, call) = asked.call.as_ref()?;
+        let key = harlo_core::timeline::tool_key(message, call);
+        let timeline = self.timelines.get(&asked.session_id)?;
+        let script = timeline.entries().rev().find_map(|entry| match entry {
+            harlo_core::timeline::Entry::Tool {
+                key: k,
+                script: Some(script),
+                ..
+            } if *k == key => Some(script),
+            _ => None,
+        })?;
+        // A script's calls ask as `<namespace>_<tool>`.
+        let made: Vec<&str> = script
+            .calls
+            .iter()
+            .map(|c| c.tool.as_str())
+            .filter(|tool| tool.replacen('.', "_", 1) == asked.action)
+            .collect();
+        let tool = made
+            .first()
+            .map_or_else(|| asked.action.clone(), |t| (*t).to_owned());
+        Some((made.len().max(1), tool))
+    }
+
     /// Returns the open session's requests waiting for approval, oldest first.
     #[must_use]
     pub fn waiting_approvals(&self) -> &[Permission] {

@@ -18,7 +18,8 @@ A plugin with no code can still start MCP servers (`mcp`), say which programs it
 - `title`: the name people see in Settings, such as `ComfyUI`; optional, `name` without it.
 - Every tool, command, event, setting and permission the code uses must be named in `plugin.json`. Code that registers something `plugin.json` doesn't name is never called; a name in `plugin.json` with no code fails when called.
 - Tool and setting names: letters, digits and `_`.
-- `permissions` has two keys, `network` (hosts) and `project` (of `read`, `grep`, `glob`, `edit`, `write`, `shell`). Any other key makes the plugin unusable.
+- `permissions` has three keys, `network` (hosts), `project` (of `read`, `grep`, `glob`, `edit`, `write`, `shell`) and `mcp` (tools of the plugin's own MCP servers its code calls with `harlo.mcp`, as `<server>.<tool>`). Any other key makes the plugin unusable.
+- `rules` adds `ask` or `deny` rules for its own MCP servers' tools (`<server>_<tool>`), each with a `when` on its settings, such as a toggle `"askDownloads"` the person turns on. It never allows.
 - `events` holds only `turn.ended`.
 - A setting's `type` is `text`, `select` (with `options` of `value` and `label`), `toggle`, `number` or `path`; a `default` must fit it.
 - Placeholders are `${plugin}`, `${data}`, `${home}`, `${settings.<key>}`, and in a task's steps `${input.<key>}`. One that names an unknown setting or input makes the plugin unusable.

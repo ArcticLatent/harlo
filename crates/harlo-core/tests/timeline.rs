@@ -1069,6 +1069,14 @@ fn a_script_shows_its_code_its_calls_and_what_it_changed() {
         harlo_core::timeline::call_detail(&json!({ "n": 1 })),
         "{\"n\":1}"
     );
+    // A download names its file, not the long address it comes from.
+    assert_eq!(
+        harlo_core::timeline::call_detail(&json!({
+            "url": "https://huggingface.co/a/b/resolve/main/c.safetensors",
+            "filename": "c.safetensors",
+        })),
+        "c.safetensors"
+    );
 }
 
 #[test]

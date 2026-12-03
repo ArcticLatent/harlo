@@ -1143,7 +1143,30 @@ pub struct Permission {
     pub wants: Option<String>,
     /// What the call would act on, as names and values: what its plugin
     /// said, or else the call's input.
-    pub facts: Vec<(String, String)>,
+    pub facts: Vec<CallFact>,
+}
+
+/// One thing a call would act on, as a [`Permission`] names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallFact {
+    /// Its name, such as `File`.
+    pub label: String,
+    /// Its value as shown, which its plugin may have shortened.
+    pub value: String,
+    /// The whole value, to copy, when its plugin shortened it.
+    pub full: Option<String>,
+}
+
+impl CallFact {
+    /// A fact named `label` with `value`, shown whole.
+    #[must_use]
+    pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+            full: None,
+        }
+    }
 }
 
 /// The most facts a request shows of a call's input.
@@ -1160,16 +1183,16 @@ fn asked_wants(metadata: &serde_json::Map<String, Value>) -> Option<String> {
 
 /// What a call would act on, from a request's metadata: the details its
 /// plugin gave, or else the call's input, a fact for each of its fields.
-fn asked_facts(metadata: &serde_json::Map<String, Value>) -> Vec<(String, String)> {
-    let said: Vec<(String, String)> = (metadata.get("described"))
+fn asked_facts(metadata: &serde_json::Map<String, Value>) -> Vec<CallFact> {
+    let said: Vec<CallFact> = (metadata.get("described"))
         .and_then(|d| d["details"].as_array())
         .into_iter()
         .flatten()
         .filter_map(|d| {
-            Some((
-                d["key"].as_str()?.to_owned(),
-                d["value"].as_str()?.to_owned(),
-            ))
+            Some(CallFact {
+                full: d["full"].as_str().map(str::to_owned),
+                ..CallFact::new(d["key"].as_str()?, d["value"].as_str()?)
+            })
         })
         .collect();
     if !said.is_empty() {
@@ -1191,7 +1214,7 @@ fn asked_facts(metadata: &serde_json::Map<String, Value>) -> Vec<(String, String
                 Some((at, _)) => format!("{}…", &text[..at]),
                 None => text,
             };
-            (key.replace('_', " "), text)
+            CallFact::new(key.replace('_', " "), text)
         })
         .collect()
 }
@@ -1294,6 +1317,9 @@ impl From<g::PermissionAskedData> for Permission {
 pub enum PermissionReply {
     /// Allow this request only.
     Once,
+    /// Allow it, and the same tool without asking for the rest of the
+    /// script that called it.
+    Script,
     /// Allow it and save the proposed patterns for the project.
     Always,
     /// Reject it, and every other pending request in the session.
@@ -1304,6 +1330,7 @@ impl PermissionReply {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Once => "once",
+            Self::Script => "script",
             Self::Always => "always",
             Self::Reject => "reject",
         }

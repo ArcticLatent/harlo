@@ -1221,6 +1221,21 @@ fn disabled(spec: &Value) -> bool {
 }
 
 impl Server {
+    /// Server `name` as `directory` names it, when it's already connected
+    /// there; none otherwise. Nothing is started: a plugin's panel asks
+    /// this every few seconds, and only a session starts a server.
+    pub(crate) fn mcp_connected(&self, directory: &str, name: &str) -> Option<Arc<Link>> {
+        if lock(&self.mcp.off).contains(name) {
+            return None;
+        }
+        let spec = self.mcp_entries(directory).remove(name)?;
+        let key = Key::new(directory, name, &spec);
+        let links = lock(&self.mcp.links);
+        let held = links.get(&key)?;
+        (held.folders.contains(directory) && held.link.status() == Status::Connected)
+            .then(|| Arc::clone(&held.link))
+    }
+
     /// The servers `directory`'s config names, with those added since.
     fn mcp_entries(&self, directory: &str) -> BTreeMap<String, Value> {
         let mut entries: BTreeMap<String, Value> = self

@@ -190,6 +190,23 @@ impl Rule {
     }
 }
 
+/// The rules that allow `action` for the rest of a script: every call of
+/// it, then again each rule of `layers` that denies it, so what was denied
+/// stays denied.
+pub(crate) fn for_a_script<'a>(
+    action: &str,
+    layers: impl IntoIterator<Item = &'a [Rule]>,
+) -> Vec<Rule> {
+    let denied = layers
+        .into_iter()
+        .flatten()
+        .filter(|rule| rule.effect == Effect::Deny && glob(&rule.action, action))
+        .cloned();
+    std::iter::once(Rule::any(action, Effect::Allow))
+        .chain(denied)
+        .collect()
+}
+
 /// The name of the layer that holds the agent's own rules. What it
 /// refuses, no later layer allows.
 pub const AGENT: &str = "agent";
@@ -420,6 +437,25 @@ pub(crate) fn glob(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allowed_for_a_script_what_a_rule_denies_stays_denied() {
+        let config = [
+            Rule::any("shell", Effect::Ask),
+            Rule {
+                action: "shell".to_owned(),
+                resource: "rm *".to_owned(),
+                effect: Effect::Deny,
+            },
+            Rule::any("edit", Effect::Deny),
+        ];
+        let script = for_a_script("shell", [config.as_slice()]);
+        let layers: Vec<(&str, &[Rule])> =
+            vec![("config", config.as_slice()), ("script", script.as_slice())];
+        assert_eq!(decide(&layers, "shell", "ls").effect, Effect::Allow);
+        assert_eq!(decide(&layers, "shell", "rm -rf x").effect, Effect::Deny);
+        assert_eq!(decide(&layers, "edit", "a.txt").effect, Effect::Deny);
+    }
 
     #[test]
     fn an_action_is_permitted_when_any_resource_gets_through() {

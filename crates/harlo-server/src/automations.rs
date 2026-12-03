@@ -357,11 +357,15 @@ impl Server {
             )));
         };
         let folder = self.folder(&session.location.directory);
-        let layers = [
-            ("config".to_owned(), folder.config.permissions.clone()),
-            ("saved".to_owned(), self.saved_rules(&session.project_id)),
-            ("session".to_owned(), session.permissions.clone()),
-        ];
+        let layers: Vec<(String, Vec<harlo_engine::Rule>)> = self
+            .plugin_rules()
+            .into_iter()
+            .chain([
+                ("config".to_owned(), folder.config.permissions.clone()),
+                ("saved".to_owned(), self.saved_rules(&session.project_id)),
+                ("session".to_owned(), session.permissions.clone()),
+            ])
+            .collect();
         let borrowed: Vec<(&str, &[harlo_engine::Rule])> = layers
             .iter()
             .map(|(n, r)| (n.as_str(), r.as_slice()))

@@ -279,6 +279,7 @@ impl Server {
     /// which service; keeps the answer.
     async fn ask_search_choice(&self, session: &str, directory: &str) -> Result<Choice, String> {
         let names: Vec<&str> = SERVICES.iter().map(|(_, name, _)| *name).collect();
+        let through = format!("Searches go through {}.", names.join(", "));
         let first = self
             .ask_one(
                 session,
@@ -288,9 +289,13 @@ impl Server {
                 "Allow Harlo to search the web \
                 for up-to-date information?",
                 &[
-                    ("allow", &format!("Allow search via {}", names.join(", "))),
-                    ("choose", "Choose another provider"),
-                    ("disable", "Disable web search"),
+                    ("allow", "Allow web search", Some(through.as_str())),
+                    ("choose", "Choose a provider", None),
+                    (
+                        "disable",
+                        "Not now",
+                        Some("Web search stays off. Turn it on in Settings → Tools."),
+                    ),
                 ],
             )
             .await?;
@@ -299,9 +304,9 @@ impl Server {
             "disable" => Choice::Off,
             _ => {
                 let offered = self.search_services();
-                let services: Vec<(&str, &str)> = offered
+                let services: Vec<(&str, &str, Option<&str>)> = offered
                     .iter()
-                    .map(|(id, name)| (id.as_str(), name.as_str()))
+                    .map(|(id, name)| (id.as_str(), name.as_str(), None))
                     .collect();
                 let id = self
                     .ask_one(
@@ -322,8 +327,8 @@ impl Server {
         Ok(choice)
     }
 
-    /// Asks one question with `options` (value, label) in a form titled
-    /// `title`, and waits for the value chosen.
+    /// Asks one question with `options` (value, label, what more it says)
+    /// in a form titled `title`, and waits for the value chosen.
     async fn ask_one(
         &self,
         session: &str,
@@ -331,12 +336,14 @@ impl Server {
         title: &str,
         key: &str,
         question: &str,
-        options: &[(&str, &str)],
+        options: &[(&str, &str, Option<&str>)],
     ) -> Result<String, String> {
         let id = harlo_engine::ascending_id("frm");
         let options: Vec<Value> = options
             .iter()
-            .map(|(value, label)| json!({ "value": value, "label": label }))
+            .map(|(value, label, description)| {
+                json!({ "value": value, "label": label, "description": description })
+            })
             .collect();
         let form = json!({
             "id": id, "sessionID": session, "title": title,

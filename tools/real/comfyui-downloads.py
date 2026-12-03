@@ -3,6 +3,7 @@
 
     tools/real/comfyui-downloads.py run ask        # the README's rule: Deny, then Allow once; then Klein and Wan
     tools/real/comfyui-downloads.py run default    # stock rules: what download_model does without a rule
+    tools/real/comfyui-downloads.py run switch     # the plugin's "Ask before each model download" switch on
     tools/real/comfyui-downloads.py down           # stops both tests' servers, windows and ComfyUIs
 
 Each test gets a profile of its own, made new for the run (~/scratch/harlo-dl-<test>: a new server
@@ -21,9 +22,14 @@ not running (~/scratch/harlo-plan included).
            while it waits, Deny is clicked; the same request again, Allow once, and the checkpoint must
            arrive in ComfyUI and be what the job loads. Then the e2e test's Klein edit and Wan video
            stages run against the same empty-models ComfyUI, so their downloads are asked for for real.
+           The Klein stage's first card is answered with Allow for this script: the rest of that
+           script's downloads must run without a card of their own, and only after it.
   default  harlo.jsonc names no permissions: the stock rules decide. What download_model does is
            recorded (a card, allowed at once, or refused), with any question the agent asks in chat
            (answered yes) apart from it.
+  switch   harlo.jsonc names no permissions; the plugin's "Ask before each model download" setting
+           is turned on through the server, as its page does. The download must ask on a card whose
+           rule line names the plugin, wait while it waits, and run after Allow once.
 
 Every model file that appears in the test's models folder (a .part file included) is noted with the
 time it appeared, against the times cards were shown and answered. Runs write
@@ -64,7 +70,7 @@ BENCH = SHOW.BENCH
 Failed = E.Failed
 
 PLAN = Path.home() / "scratch/harlo-plan"
-PROFILES = {test: Path.home() / f"scratch/harlo-dl-{test}" for test in ("ask", "default")}
+PROFILES = {test: Path.home() / f"scratch/harlo-dl-{test}" for test in ("ask", "default", "switch")}
 COMFIES = Path.home() / "scratch/comfyui-dl"
 RUNS = ROOT / "target/real/comfyui-downloads"
 PROMPT = ("Download the DreamShaper XL Turbo checkpoint and use it to generate a landscape image of a red cabin "
@@ -356,35 +362,47 @@ def download_calls(new):
     return calls
 
 
-def card_fields(run, words, folder):
-    """Whether a download card names the file, the folder, the size and the source, apart from its rule."""
+def card_fields(run, words, folder, metadata=None):
+    """Whether a download card names the file, the folder, the size and the source, apart from its rule.
+    The folder shows as ComfyUI's own (`ComfyUI models/checkpoints`) with a button that copies the whole
+    path, which the plugin gave the card (`metadata`, the request's)."""
     text = " | ".join(words)
     labels = {label: words[words.index(label) + 1] if label in words[:-1] else None
               for label in ("File", "Into", "Size", "From", "Rule")}
+    relative = str(folder).split("/ComfyUI/", 1)[-1]
+    details = ((metadata or {}).get("described") or {}).get("details") or []
+    full = {d.get("key"): d.get("full") for d in details}
     return {"title": next((w for w in words if w.startswith("Allow ") and w.endswith("?")), None),
             **{k.lower(): v for k, v in labels.items()},
-            "into_is_folder": bool(labels["Into"]) and str(folder) in labels["Into"],
+            "into_is_folder": bool(labels["Into"]) and labels["Into"] == f"ComfyUI {relative}",
+            "into_full": full.get("Into"), "from_full": full.get("From"),
+            "copies": [w for w in words if w.startswith("Copy the whole ")],
             "allow_once_note": any("Allow once lets only this call run" in w for w in words),
             "bare_star": "*" in words, "text": text[:1500]}
 
 
-def check_card(run, card, folder):
-    f = card_fields(run, card["card"], folder)
+def check_card(run, card, folder, whose="Your harlo.jsonc"):
+    """Checks a download card's words; `whose` is how its rule line must begin."""
+    f = card_fields(run, card["card"], folder, card.get("metadata"))
     # The plugin asks Hugging Face for a file's size; another source's size shows only if it says it.
-    size_known = "huggingface" in (f["from"] or "")
+    size_known = (f["from"] or "").startswith("Hugging Face")
     card["fields"] = f
     run.check("the card says it would download a model into ComfyUI",
               f["title"] == "Allow Build to download a model into ComfyUI?", f["title"])
     run.check("the card names the file", bool(f["file"]), f["text"][:600])
-    run.check(f"the card names the folder it goes into ({folder})", f["into_is_folder"], f["into"])
-    run.check("the card says where it comes from", bool(f["from"]), f["from"])
+    run.check(f"the card names ComfyUI's folder it goes into, with the whole path to copy ({folder})",
+              f["into_is_folder"] and f["into_full"] == str(folder) and "Copy the whole Into" in f["copies"],
+              {"into": f["into"], "full": f["into_full"], "copies": f["copies"]})
+    run.check("the card says where it comes from, short, with the whole address to copy",
+              bool(f["from"]) and bool(f["from_full"]) and len(f["from"]) < len(f["from_full"])
+              and "Copy the whole From" in f["copies"], {"from": f["from"], "full": f["from_full"]})
     if size_known:
         run.check("the card gives the size", bool(f["size"]) and re.search(r"\d", f["size"] or ""), f["size"])
     else:
         run.say(f"  size on the card: {f['size']!r} (where its source says it)")
-    run.check("the rule shows apart from what the call would do",
-              bool(f["rule"]) and "rule" in f["rule"] and not any(w.startswith("Asks because") for w in card["card"]),
-              f["rule"])
+    run.check(f"the rule shows in plain words, apart from what the call would do ({whose} …)",
+              (f["rule"] or "").startswith(whose) and "says to ask" in (f["rule"] or "")
+              and not any(w.startswith("Asks because") for w in card["card"]), f["rule"])
     run.check("the card says Allow once lets only this call run", f["allow_once_note"], f["text"][:600])
     return f
 
@@ -496,22 +514,70 @@ def multi_file(run, watch, stage):
     appeared = [e for e in watch.since(started) if e["what"] == "appeared"]
     r["files_appeared"] = appeared
     r["models_after"] = model_state(run, watch)
+    scripted = [c for c in cards if c.get("answer") == "script"]
     late = []
     for e in appeared:
         # A partial download is <file>.<mkstemp token>.part, or <file>.<tag>.<token>.part.
         base = re.sub(r"(\.[0-9a-f]+)?\.[A-Za-z0-9_]{8}\.part$", "", Path(e["file"]).name)
         card = next((c for c in cards if any(base in w for w in c.get("card", []))), None)
-        if not card or card["at"] > e["at"]:
+        # Allowed for a script: its later downloads have no card of their own.
+        script = next((c for c in scripted if c["at"] <= e["at"]), None)
+        if (not card or card["at"] > e["at"]) and not script:
             late.append({"file": e["file"], "card": bool(card)})
-    run.check("each file that appeared was allowed on its own card first", appeared and not late,
-              {"appeared": [e["file"] for e in appeared], "without a card first": late})
+    if stage in run.allow_for_script:
+        run.check("Allow for this script was offered and pressed on the first card", scripted,
+                  [c.get("answer") for c in cards])
+        r["cards_after_script_allowance"] = len(cards) - 1
+        run.say(f"  {len(appeared)} files appeared, {len(cards)} card(s) asked: Allow for this script on the first")
+        run.check("fewer cards than files: the script's other downloads ran without asking",
+                  scripted and len(cards) < len({re.sub(r"\..*$", "", Path(e['file']).name) for e in appeared}),
+                  {"cards": len(cards), "files": [e["file"] for e in appeared]})
+    run.check("each file that appeared was allowed first, on its own card or for its script",
+              appeared and not late, {"appeared": [e["file"] for e in appeared], "without leave first": late})
     for card in cards:
-        f = card_fields(run, card.get("card", []), folder)
+        f = card_fields(run, card.get("card", []), folder / Path(card_folder(card)), card.get("metadata"))
         card["fields"] = f
-    run.check("each card names the file, the folder, the size and the source",
-              cards and all(c["fields"]["file"] and c["fields"]["into"] and c["fields"]["size"] and c["fields"]["from"]
-                            for c in cards), [c["fields"]["text"][:300] for c in cards])
+    run.check("each card names the file, ComfyUI's folder, the size and the source",
+              cards and all(c["fields"]["file"] and c["fields"]["into_is_folder"] and c["fields"]["size"]
+                            and c["fields"]["from"] for c in cards), [c["fields"]["text"][:300] for c in cards])
     return passed
+
+
+def card_folder(card):
+    """The models folder a card's download goes into, relative to models/, from the request."""
+    rel = (((card.get("metadata") or {}).get("input")) or {}).get("relative_path") or "models"
+    return re.sub(r"^/*models/?", "", rel)
+
+
+def test_switch(run, watch):
+    """The plugin's switch: a card whose rule line names the plugin; Allow once lets the download run."""
+    run.stage_name = "image"
+    r = run.results["stages"].setdefault("image", {})
+    models = run.comfy.dir / "ComfyUI/models"
+    before = model_state(run, watch)
+    r["models_before"] = before
+    r["plugin_settings"] = next((p.get("settings") for p in run.stage.data("/harlo/plugins")
+                                 if p.get("name") == "comfyui"), None)
+    started = time.time()
+    new, events = drive(run, watch, PROMPT, lambda ask: "allow", limit=3600)
+    r["allow"] = {"events": events, "calls": download_calls(new), "said": E.text_of(new)[-1500:]}
+    cards = [e for e in events if e["kind"] == "permission card"]
+    run.check("with the switch on, the download asked on a permission card", cards, [e["kind"] for e in events])
+    if not cards:
+        return False
+    check_card(run, cards[0], models / "checkpoints", whose="A setting of the comfyui plugin")
+    held_off(run, cards[0])
+    allowed = cards[0]["at"]
+    appeared = [e for e in watch.since(started) if e["what"] == "appeared"]
+    r["allow"]["files"] = appeared
+    run.check("the download started only after Allow once", appeared and all(e["at"] >= allowed for e in appeared),
+              [(e["file"], round(e["at"] - allowed, 1)) for e in appeared])
+    after = model_state(run, watch)
+    r["models_after"] = after
+    listed = [m for m in after["comfyui"].get("checkpoints", []) if DREAMSHAPER.search(m)]
+    run.check("ComfyUI lists the downloaded checkpoint", listed, after["comfyui"].get("checkpoints"))
+    got = picture_of(run, "image", new)
+    return bool(got)
 
 
 def test_default(run, watch):
@@ -628,8 +694,13 @@ def run_test(test, args):
         run.setup()
         run.results["harlo_jsonc"] = (profile / "config/harlo/harlo.jsonc").read_text()
         run.results["saved_approvals_at_start"] = run.stage.data("/api/permission/saved")
+        if test == "switch":
+            # As the plugin's page does when the switch is flipped.
+            run.stage.call("PUT", "/harlo/plugins/comfyui/settings", {"askDownloads": "true"})
+        run.allow_for_script = {"edit"} if test == "ask" else set()
         watch.start()
-        stages = [("image", lambda: (test_ask if test == "ask" else test_default)(run, watch))]
+        first = {"ask": test_ask, "default": test_default, "switch": test_switch}[test]
+        stages = [("image", lambda: first(run, watch))]
         if test == "ask" and not args.image_only:
             stages += [("edit", lambda: multi_file(run, watch, "edit")),
                        ("video", lambda: multi_file(run, watch, "video"))]
@@ -679,7 +750,7 @@ def down():
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["run", "down"])
-    ap.add_argument("test", nargs="?", choices=["ask", "default"])
+    ap.add_argument("test", nargs="?", choices=["ask", "default", "switch"])
     ap.add_argument("--plugin", default=str(E.PLUGIN))
     ap.add_argument("--image-only", action="store_true", help="with ask: leave out the Klein and Wan stages")
     ap.add_argument("--keep", action="store_true", help="leave the server, the window and ComfyUI running")

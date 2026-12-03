@@ -201,9 +201,14 @@ pub(super) fn holds(
     when.is_none_or(|when| {
         when.iter().all(|(key, wanted)| {
             let have = settings.get(key).map(String::as_str);
+            // (A toggle is kept as `true` or `false`, and may be named so.)
+            let is = |w: &Value| match w {
+                Value::Bool(b) => have == Some(if *b { "true" } else { "false" }),
+                other => other.as_str() == have,
+            };
             match wanted {
-                Value::Array(any) => any.iter().any(|w| w.as_str() == have),
-                one => one.as_str() == have,
+                Value::Array(any) => any.iter().any(is),
+                one => is(one),
             }
         })
     })

@@ -12,7 +12,7 @@ use std::rc::Rc;
 use harlo_core::instructions::{self, Scope};
 use harlo_core::server::Tokens;
 use harlo_core::timeline::{Todo, TodoStatus, todo_counts, todo_progress};
-use slint::VecModel;
+use slint::{SharedString, VecModel};
 
 use harlo_core::sessions::{SessionSummary, compact_age};
 
@@ -278,6 +278,7 @@ fn usage(facts: &ContextFacts<'_>) -> Vec<Fact> {
         label: label.into(),
         value: value.into(),
         kind: 1,
+        full: SharedString::new(),
     };
     let mut rows = Vec::new();
     if let Some(model) = &facts.model {

@@ -285,7 +285,7 @@ fn activity_row(app: &App, activity: Activity) -> InboxRow {
         ),
         Activity::Running { label, detail, .. } => (
             Icon::LoaderCircle,
-            format!("{agent} is running {label}"),
+            format!("{agent} is {}", doing(&label)),
             detail,
         ),
     };
@@ -299,6 +299,21 @@ fn activity_row(app: &App, activity: Activity) -> InboxRow {
         action: if command.is_some() { "Background" } else { "" }.into(),
         id: command.unwrap_or_default().into(),
         ..InboxRow::default()
+    }
+}
+
+/// What running the tool people call `label` is, after "Build is": a
+/// verb for those that have one, such as `writing`, else `running Bash`.
+fn doing(label: &str) -> String {
+    match label {
+        "Write" => "writing".to_owned(),
+        "Edit" | "Patch" => "editing".to_owned(),
+        "Read" => "reading".to_owned(),
+        "Find files" => "finding files".to_owned(),
+        "Search in files" => "searching in files".to_owned(),
+        "Fetch" => "fetching".to_owned(),
+        "Search" => "searching the web for".to_owned(),
+        _ => format!("running {label}"),
     }
 }
 

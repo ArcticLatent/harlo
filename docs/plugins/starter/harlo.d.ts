@@ -77,7 +77,8 @@ interface HarloTurnEnded {
 /** What a call would do, said for the person asked to allow it. */
 interface HarloDescription {
   wants?: string;
-  details?: { key: string; value: string | number }[];
+  /** Names and values; `full` is the whole of a value shortened to show, which the card offers to copy. */
+  details?: { key: string; value: string | number; full?: string }[];
 }
 
 /** An answer to `harlo.fetch`. */
@@ -161,6 +162,13 @@ interface Harlo {
     write(args: { path: string; content: string }): Promise<string>;
     shell(args: { command: string; timeout?: number; background?: boolean }): Promise<string>;
   };
+
+  /**
+   * Calls a tool of the plugin's own MCP server that `permissions.mcp`
+   * names, as `<server>.<tool>`, on the server as it's connected for the
+   * session's or panel's folder. No one is asked. Gives the tool's answer.
+   */
+  mcp(tool: string, args?: Json): Promise<any>;
 
   plugin: HarloContext["plugin"];
   session: HarloContext["session"];

@@ -269,6 +269,10 @@ pub(super) struct Permissions {
     /// rules: of `read`, `grep`, `glob`, `edit`, `write` and `shell`.
     #[serde(default)]
     pub project: Vec<String>,
+    /// Tools of its own MCP servers its code may call, as
+    /// `<server>.<tool>`, such as `comfyui.download`.
+    #[serde(default)]
+    pub mcp: Vec<String>,
 }
 
 /// What a call is to.
@@ -334,6 +338,9 @@ pub(crate) struct Program {
     pub panels: Vec<PanelSpec>,
     /// The MCP tools whose calls it draws, as `<server>.<tool>`.
     renders: Vec<String>,
+    /// The tools of its own MCP servers its code may call, as
+    /// `<server>.<tool>`.
+    mcp: Vec<String>,
 }
 
 /// Whether `name` can name a tool: a JavaScript identifier, so a script
@@ -345,6 +352,21 @@ pub(super) fn tool_name(name: &str) -> bool {
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && name.len() <= NAME_LENGTH
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Why `tools`, the MCP tools a plugin's code asks to call, aren't all
+/// tools of `servers`, its own MCP servers; none when they are.
+pub(super) fn mcp_fault(tools: &[String], servers: &Map<String, Value>) -> Option<String> {
+    tools.iter().find_map(|named| {
+        let own = named
+            .split_once('.')
+            .is_some_and(|(server, tool)| servers.contains_key(server) && !tool.is_empty());
+        (!own).then(|| {
+            format!(
+                "\"{named}\" isn't a tool of its own MCP servers: permissions.mcp names them as <server>.<tool>."
+            )
+        })
+    })
 }
 
 /// Whether `name` can name a command: what's typed after `/`.
@@ -602,6 +624,16 @@ impl Declared<'_> {
                 listed.into_bytes(),
             ));
         }
+        if !self.permissions.mcp.is_empty() {
+            let mut tools = self.permissions.mcp.clone();
+            tools.sort();
+            tools.dedup();
+            let listed = tools.join(", ");
+            asks.push((
+                format!("Call its own MCP server's tools from its code, without asking: {listed}"),
+                format!("mcp {listed}").into_bytes(),
+            ));
+        }
         for host in &self.permissions.network {
             asks.push((
                 format!("Reach {host} over the network"),
@@ -648,13 +680,14 @@ impl Declared<'_> {
             settings: self.settings.to_vec(),
             panels: self.panels.to_vec(),
             renders: self.renders.to_vec(),
+            mcp: self.permissions.mcp.clone(),
         })
     }
 }
 
 /// What `plugin.js` starts with: `harlo`, on one line so the file's own
 /// lines keep their numbers but for one.
-const BEFORE: &str = r#"const __run = { tool: {}, command: {}, event: {}, panel: {}, action: {}, render: {}, describe: {} }; globalThis.harlo = { tool: (name, run) => { __run.tool[name] = run; }, command: (name, run) => { __run.command[name] = run; }, on: (name, run) => { __run.event[name] = run; }, panel: (name, run) => { __run.panel[name] = run; }, action: (name, run) => { __run.action[name] = run; }, render: (name, run) => { __run.render[name] = run; }, describe: (name, run) => { __run.describe[name] = run; }, settings: { get: (key) => tools.host.setting({ key }) }, project: Object.fromEntries(["read", "grep", "glob", "edit", "write", "shell"].map((tool) => [tool, (args) => tools.host.project({ tool, args: args || {} })])), fetch: async (url, init) => { const r = await tools.host.fetch({ ...(init || {}), url: String(url) }); return { ...r, text: () => r.body, json: () => JSON.parse(r.body) }; }, storage: { get: (key) => tools.host.get({ key }), set: (key, value) => tools.host.set({ key, value }), delete: (key) => tools.host.delete({ key }) }, plugin: input.context.plugin, session: input.context.session };"#;
+const BEFORE: &str = r#"const __run = { tool: {}, command: {}, event: {}, panel: {}, action: {}, render: {}, describe: {} }; globalThis.harlo = { tool: (name, run) => { __run.tool[name] = run; }, command: (name, run) => { __run.command[name] = run; }, on: (name, run) => { __run.event[name] = run; }, panel: (name, run) => { __run.panel[name] = run; }, action: (name, run) => { __run.action[name] = run; }, render: (name, run) => { __run.render[name] = run; }, describe: (name, run) => { __run.describe[name] = run; }, settings: { get: (key) => tools.host.setting({ key }) }, project: Object.fromEntries(["read", "grep", "glob", "edit", "write", "shell"].map((tool) => [tool, (args) => tools.host.project({ tool, args: args || {} })])), fetch: async (url, init) => { const r = await tools.host.fetch({ ...(init || {}), url: String(url) }); return { ...r, text: () => r.body, json: () => JSON.parse(r.body) }; }, storage: { get: (key) => tools.host.get({ key }), set: (key, value) => tools.host.set({ key, value }), delete: (key) => tools.host.delete({ key }) }, mcp: (tool, args) => tools.host.mcp({ tool: String(tool), args: args || {} }), plugin: input.context.plugin, session: input.context.session };"#;
 
 /// What follows `plugin.js`: the call itself.
 const AFTER: &str = r#"
@@ -794,6 +827,42 @@ impl Host<'_> {
         }))
     }
 
+    /// Calls a tool of one of the plugin's own MCP servers, as `harlo.mcp`
+    /// does: one its plugin.json names, on the server as it's connected
+    /// for the folder the call is made for.
+    async fn mcp(&self, args: Value) -> Result<Value, String> {
+        let named = args["tool"].as_str().unwrap_or_default();
+        if !self.program.mcp.iter().any(|t| t == named) {
+            return Err(format!(
+                "This plugin isn't allowed harlo.mcp(\"{named}\"); its plugin.json names the tools it may call under permissions.mcp."
+            ));
+        }
+        let Some((server, tool)) = named.split_once('.') else {
+            return Err(format!("\"{named}\" names no server's tool."));
+        };
+        let Some(directory) = self
+            .within
+            .session
+            .map(|(_, d)| d)
+            .or(self.within.directory)
+        else {
+            return Err(
+                "harlo.mcp needs a folder: it's called for a session or a panel.".to_owned(),
+            );
+        };
+        let Some(link) = self.server.mcp_connected(directory, server) else {
+            return Err(format!(
+                "The MCP server {server} isn't connected in this folder yet; a session starts it."
+            ));
+        };
+        let session = self.within.session.map(|(id, _)| id);
+        let answer =
+            crate::mcp::call_seen(&[link], server, tool, args["args"].clone(), session, None)
+                .await
+                .ok_or_else(|| format!("The MCP server {server} isn't connected."))?;
+        answer.map(|(value, _)| value)
+    }
+
     /// Reads or changes the plugin's storage, as `harlo.storage` does.
     fn storage(&self, tool: &str, args: &Value) -> Result<Value, String> {
         let key = args["key"].as_str().unwrap_or_default();
@@ -849,6 +918,7 @@ impl Catalog for Host<'_> {
                 (HOST, "get" | "set" | "delete") => self.storage(tool, &args),
                 (HOST, "setting") => self.setting(&args),
                 (HOST, "project") => self.project(args).await,
+                (HOST, "mcp") => self.mcp(args).await,
                 _ => Err(format!("A plugin's code has no tools.{namespace}.{tool}.")),
             }
         })
@@ -1138,6 +1208,21 @@ mod tests {
     }
 
     #[test]
+    fn code_calls_only_its_own_servers_tools() {
+        let servers: Map<String, Value> =
+            serde_json::from_value(json!({ "gen": { "type": "local" } })).expect("servers");
+        let tools = |named: &[&str]| named.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+        assert_eq!(mcp_fault(&tools(&["gen.render"]), &servers), None);
+        for bad in ["other.render", "gen.", "gen", ".render"] {
+            let why = mcp_fault(&tools(&[bad]), &servers).expect("refused");
+            assert!(
+                why.contains("isn't a tool of its own MCP servers"),
+                "{bad}: {why}"
+            );
+        }
+    }
+
+    #[test]
     fn names_are_checked_before_anything_runs() {
         assert!(tool_name("look_up2") && tool_name("_x"));
         assert!(!tool_name("look-up") && !tool_name("2x") && !tool_name(""));
@@ -1197,6 +1282,7 @@ mod tests {
             let permissions = Permissions {
                 network: Vec::new(),
                 project: project.iter().map(|t| (*t).to_owned()).collect(),
+                mcp: Vec::new(),
             };
             let events: Vec<String> = events.iter().map(|e| (*e).to_owned()).collect();
             Declared {

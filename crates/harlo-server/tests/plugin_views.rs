@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use harlo_client::{Delivery, Effect, Message, PermissionReply, Prompt, Rule};
+use harlo_client::{CallFact, Delivery, Effect, Message, PermissionReply, Prompt, Rule};
 use serde_json::{Value, json};
 use support::Sandbox;
 
@@ -32,6 +32,11 @@ harlo.action("add", async (args) => {
   return { type: "badge", text: `${n} waiting` };
 });
 harlo.action("quiet", async () => undefined);
+harlo.action("peek", async () => {
+  const seen = await harlo.mcp("gen.render", {});
+  return { type: "badge", text: `${seen.images.length} pictures` };
+});
+harlo.action("sneak", async () => harlo.mcp("gen.other", {}));
 harlo.tool("queue", async (args) => ({
   result: { queued: args.prompt },
   view: { type: "badge", text: "Queued" },
@@ -109,6 +114,9 @@ fn studio(sandbox: &Sandbox) -> std::path::PathBuf {
                     "parameters": { "type": "object", "properties": { "prompt": { "type": "string" } } } }],
         "panels": [{ "name": "queue", "title": "Queue", "icon": "image", "refresh": 2 }],
         "renders": ["gen.render"],
+        "permissions": { "mcp": ["gen.render"] },
+        "settings": [{ "key": "askRenders", "label": "Ask before each render", "type": "toggle", "default": false }],
+        "rules": [{ "action": "gen_render", "effect": "ask", "when": { "askRenders": true } }],
     });
     std::fs::write(repo.join("plugin.json"), manifest.to_string()).expect("the manifest");
     std::fs::write(repo.join("plugin.js"), STUDIO_JS).expect("the code");
@@ -459,8 +467,8 @@ async fn a_plugin_says_what_a_call_it_draws_would_do_while_its_asked() {
     assert_eq!(
         asked.facts,
         [
-            ("Prompt".to_owned(), "a lake".to_owned()),
-            ("Size".to_owned(), "512".to_owned())
+            CallFact::new("Prompt", "a lake"),
+            CallFact::new("Size", "512")
         ]
     );
     assert!(
@@ -519,5 +527,141 @@ async fn a_plugin_too_slow_to_say_leaves_the_card_with_the_calls_input() {
         started.elapsed()
     );
     assert_eq!(asked.wants, None);
-    assert_eq!(asked.facts, [("prompt".to_owned(), "slow".to_owned())]);
+    assert_eq!(asked.facts, [CallFact::new("prompt", "slow")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugins_code_calls_its_own_servers_tools_that_it_names() {
+    let sandbox = Sandbox::start().await;
+    let repo = studio(&sandbox);
+    let added = post(&sandbox, "/harlo/plugins", Some(json!({ "src": repo }))).await;
+    let asks = added["asks"].to_string();
+    assert!(
+        asks.contains("Call its own MCP server's tools from its code, without asking: gen.render"),
+        "{asks}"
+    );
+    post(&sandbox, "/harlo/plugins/studio/approve", None).await;
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    let place = json!({ "directory": folder });
+
+    // Its server isn't started for a panel: a session starts it.
+    let (status, answer) = call(
+        &sandbox,
+        reqwest::Method::POST,
+        "/harlo/plugins/studio/actions/peek",
+        Some(place.clone()),
+    )
+    .await;
+    assert_eq!(status, 400, "{answer}");
+    assert!(
+        answer
+            .to_string()
+            .contains("isn't connected in this folder yet"),
+        "{answer}"
+    );
+
+    // Once a session's script has used it, the plugin's code reaches it.
+    calls_of(&sandbox, "return await tools.gen.render({})").await;
+    let view = post(
+        &sandbox,
+        "/harlo/plugins/studio/actions/peek",
+        Some(place.clone()),
+    )
+    .await;
+    assert_eq!(view, json!({ "type": "badge", "text": "2 pictures" }));
+
+    // A tool its plugin.json doesn't name stays out of reach.
+    let (status, answer) = call(
+        &sandbox,
+        reqwest::Method::POST,
+        "/harlo/plugins/studio/actions/sneak",
+        Some(place),
+    )
+    .await;
+    assert_eq!(status, 400, "{answer}");
+    assert!(
+        answer.to_string().contains("isn't allowed harlo.mcp"),
+        "{answer}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugins_setting_turns_on_its_rule_and_the_rest_still_decide_over_it() {
+    let sandbox = Sandbox::start().await;
+    let repo = studio(&sandbox);
+    post(&sandbox, "/harlo/plugins", Some(json!({ "src": repo }))).await;
+    post(&sandbox, "/harlo/plugins/studio/approve", None).await;
+
+    // Off, as it starts: the default rules let the call run.
+    let calls = calls_of(&sandbox, "return await tools.gen.render({})").await;
+    assert_eq!(calls[0]["status"], "completed", "{calls:?}");
+
+    // On: the call asks, and the card says it's the plugin's rule.
+    let (status, filled) = call(
+        &sandbox,
+        reqwest::Method::PUT,
+        "/harlo/plugins/studio/settings",
+        Some(json!({ "askRenders": true })),
+    )
+    .await;
+    assert_eq!(status, 200, "{filled}");
+    let client = sandbox.client();
+    let session = client
+        .create_session(sandbox.project().to_str().expect("utf-8"))
+        .await
+        .expect("session");
+    let code = json!({ "code": "return await tools.gen.render({})" });
+    let script = format!("tool execute {code} ;; say Done.");
+    client
+        .prompt(&session.id, &Prompt::new(&script, Delivery::Queue))
+        .await
+        .expect("prompt");
+    let mut asked = None;
+    for _ in 0..600 {
+        let pending = client.permissions(&session.id).await.expect("permissions");
+        if let Some(first) = pending.into_iter().next() {
+            asked = Some(first);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let asked = asked.expect("the call asks");
+    assert_eq!(asked.action, "gen_render");
+    assert_eq!(
+        asked.message.as_deref(),
+        Some("Asks because the studio plugin rule \"gen_render *\" says ask."),
+    );
+    client
+        .reply_permission(&session.id, &asked.id, PermissionReply::Reject, None)
+        .await
+        .expect("reply");
+
+    // A session's own rule still has the last word.
+    let session = client
+        .create_session(sandbox.project().to_str().expect("utf-8"))
+        .await
+        .expect("session");
+    client
+        .set_permissions(&session.id, &[Rule::any("gen_render", Effect::Allow)])
+        .await
+        .expect("rules");
+    client
+        .prompt(&session.id, &Prompt::new(&script, Delivery::Queue))
+        .await
+        .expect("prompt");
+    for _ in 0..600 {
+        let messages = client.messages(&session.id).await.expect("messages");
+        if messages.iter().any(|m| matches!(m, Message::Idle { .. })) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        client
+            .permissions(&session.id)
+            .await
+            .expect("permissions")
+            .is_empty(),
+        "the session's allow decides"
+    );
 }

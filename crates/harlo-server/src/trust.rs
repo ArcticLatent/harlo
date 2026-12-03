@@ -276,7 +276,7 @@ impl Server {
             a = hooks.ask(ask) => a,
             () = stop.cancelled() => return false,
         };
-        let allowed = matches!(answer, Answer::Once | Answer::Always);
+        let allowed = matches!(answer, Answer::Once | Answer::Script | Answer::Always);
         lock(&self.trust).insert(held.key.clone(), allowed);
         allowed
     }

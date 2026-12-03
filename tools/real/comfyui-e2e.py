@@ -125,7 +125,7 @@ YES = {
 }
 # The approval card's fixture: a small file, removed after the card stage.
 FIXTURE = {"file": "e2e-approval-fixture.safetensors", "folder": "models/loras", "size": "454 KB",
-           "from": "huggingface.co/hf-internal-testing/tiny-random-gpt2"}
+           "from": "Hugging Face · hf-internal-testing/tiny-random-gpt2"}
 CLOCK = re.compile(r"(\d+):(\d\d) / (\d+):(\d\d)")
 # What each stage's model files are called, as ComfyUI lists them.
 MODEL_MARK = {
@@ -414,6 +414,10 @@ class Run:
         self.h = None
         self.session = None
         self.answerer = None
+        # The stages whose first download card is answered with Allow for this script.
+        self.allow_for_script = set()
+        # The stages the panel's Downloading section was shot in.
+        self.downloading_shot = set()
         self.log_at = 0
         self.shot_count = 0
         self.earlier = {}
@@ -572,6 +576,7 @@ class Run:
             waiting = [a for a in self.answerer.waiting.values() if a["sessionID"] == self.session]
             pending = {a["id"] for a in self.stage.data(f"/api/session/{self.session}/permission")}
             waiting = [a for a in waiting if a["id"] in pending]
+            self.shoot_downloading(stage)
             if waiting:
                 ask = waiting[0]
                 h.wait("Allow once", role="Button", timeout=60)
@@ -581,11 +586,17 @@ class Run:
                 path = self.shot("download-permission")
                 self.crop_chat(path, "approval")
                 card = self.card_words()
-                h.click("Allow once")
+                # Allowed for the rest of its script, where the stage says so, once.
+                script = (stage in self.allow_for_script
+                          and not any(a.get("answer") == "script" for a in approvals)
+                          and bool(h.find("Allow for this script", role="Button")))
+                h.click("Allow for this script" if script else "Allow once")
                 approvals.append({"kind": "permission card", "action": ask.get("action"),
-                                  "what": ask.get("resources"), "card": card, "first_read": first,
+                                  "what": ask.get("resources"), "metadata": ask.get("metadata"), "card": card,
+                                  "first_read": first, "answer": "script" if script else "once",
                                   "shot": str(path.relative_to(self.out)), "at": time.time()})
-                self.say(f"  allowed in the window: {ask.get('action')} {json.dumps(ask.get('resources'))[:300]}")
+                self.say(f"  allowed {'for the script' if script else 'once'} in the window: "
+                         f"{ask.get('action')} {json.dumps(ask.get('resources'))[:300]}")
                 self.answerer.waiting.pop(ask["id"], None)
                 continue
             new = self.messages()[mark:]
@@ -608,6 +619,22 @@ class Run:
             return new, approvals
         self.stage.call("POST", f"/api/session/{self.session}/interrupt")
         raise Failed(f"the {stage} stage didn't finish in {limit} s")
+
+    def shoot_downloading(self, stage):
+        """Shoots the panel once a stage, when its Downloading section shows a download under way."""
+        if stage in self.downloading_shot:
+            return
+        h = self.h
+        going = h.find(None, where=lambda e: e.x > h.size[0] * 0.55 and (e.label or "").startswith("Downloading "))
+        if not going:
+            return
+        self.downloading_shot.add(stage)
+        path = self.shot("panel-downloading")
+        x = min(e.x for e in going) - 24
+        self.crop(path, (max(x, 0), 0, h.size[0], h.size[1], "panel"))
+        self.results["stages"].setdefault(stage, {})["panel_downloading"] = {
+            "shot": str(path.relative_to(self.out)), "said": [e.label for e in going]}
+        self.say(f"  the panel shows: {[e.label for e in going]}")
 
     def card_words(self):
         """The words on the permission card the window shows: from its title down to Allow once."""
@@ -708,8 +735,9 @@ class Run:
         yes = re.compile(r"\b(yes|download|go ahead|approve|proceed|allow|continue)\b", re.I)
         no = re.compile(r"\b(no|don.t|do not|skip|cancel|disable|another|instead)\b", re.I)
         # An option's label is short and asks nothing; the question above them is a sentence.
+        # (Options are buttons; the question's title, a text, may say "download" too.)
         options = [e for e in shown if yes.search(e.label) and not no.search(e.label) and len(e.label) <= 60
-                   and "?" not in e.label and e.h < 60]
+                   and "?" not in e.label and e.h < 60 and e.role == "Button"]
         if options:
             h.call("click_element", elementHandle=options[0].handle, button="Left", action="SingleClick")
             chosen = options[0].label
@@ -839,8 +867,8 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def colour_share(path):
-    """How much of a picture is strong red and strong blue (warm red vs. saturated blue)."""
+def colour_masks(path):
+    """Where a picture is strong red and where strong blue (warm red vs. saturated blue), 256×256."""
     from PIL import Image
     import numpy as np
     with Image.open(path) as im:
@@ -848,7 +876,27 @@ def colour_share(path):
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
     red = (r > 120) & (r > g * 1.6) & (r > b * 1.6)
     blue = (b > 140) & (b > r * 1.5) & (b > g * 1.15) & ((b - r) > 70)
+    return red, blue
+
+
+def colour_share(path):
+    """How much of a picture is strong red and strong blue."""
+    red, blue = colour_masks(path)
     return float(red.mean()), float(blue.mean())
+
+
+def red_where_blue_came(before, after):
+    """The red share before and after inside the box around the blue that came: the recoloured
+    thing's own area, so a sunlit bank that stays warm doesn't count. (0, 0) when no blue came."""
+    import numpy as np
+    red0, blue0 = colour_masks(before)
+    red1, blue1 = colour_masks(after)
+    came = blue1 & ~blue0
+    ys, xs = np.nonzero(came)
+    if not len(ys):
+        return 0.0, 0.0
+    box = (slice(max(ys.min() - 4, 0), ys.max() + 5), slice(max(xs.min() - 4, 0), xs.max() + 5))
+    return float(red0[box].mean()), float(red1[box].mean())
 
 
 def likeness(a, b):
@@ -962,12 +1010,25 @@ def panel_order(run, stage):
     edge, right = run.panel_edge(), run.panel_right()
     side = lambda e: edge <= e.x < right
     expected = [pid for pid in reversed(run.run_jobs)]
-    listed = []
-    for pid in expected:
-        rows = h.find(f"Job {pid[:8]}", role="Button", visible=False, where=side)
-        if rows:
-            listed.append((rows[0].y, pid))
-    order = [pid for _, pid in sorted(listed)]
+    # The panel builds only the rows in sight: it's read a scroll at a time, from its top, each job
+    # placed by how far down it was found.
+    scrollers = [f for f in h.scrollers() if side(f) and f.h > 300]
+    scroller = max(scrollers, key=lambda f: f.w * f.h) if scrollers else None
+    if scroller:
+        for _ in range(20):
+            h.call("scroll_element", elementHandle=scroller.handle, deltaX=0, deltaY=-scroller.h)
+        h.settle(0.5)
+    found = {}
+    for step in range(30):
+        for pid in expected:
+            rows = h.find(f"Job {pid[:8]}", role="Button", visible=False, where=side)
+            if rows and pid not in found:
+                found[pid] = (step, rows[0].y)
+        if scroller is None or len(found) == len(expected):
+            break
+        h.call("scroll_element", elementHandle=scroller.handle, deltaX=0, deltaY=scroller.h * 0.5)
+        h.settle(0.25)
+    order = [pid for pid, _ in sorted(found.items(), key=lambda kv: kv[1])]
     run.results["stages"][stage]["panel_order"] = {"this_run_newest_first": expected, "listed": order}
     run.check("the panel lists this run's jobs newest first (earlier runs' jobs not counted)",
               order == [pid for pid in expected if pid in order] and len(order) == min(len(expected), 8),
@@ -1183,10 +1244,12 @@ def stage_edit(run):
     red0, blue0 = colour_share(red_picture)
     red1, blue1 = colour_share(blue_picture)
     alike = likeness(red_picture, blue_picture)
-    r["colour"] = {"before": {"red": red0, "blue": blue0}, "after": {"red": red1, "blue": blue1}, "likeness": alike}
+    there0, there1 = red_where_blue_came(red_picture, blue_picture)
+    r["colour"] = {"before": {"red": red0, "blue": blue0}, "after": {"red": red1, "blue": blue1},
+                   "red where blue came": {"before": there0, "after": there1}, "likeness": alike}
     run.say(f"  red {red0:.2%} → {red1:.2%}, blue {blue0:.2%} → {blue1:.2%}, layout likeness {alike:.2f}")
     run.check("the cabin turned blue: red went, blue came (also looked at by eye)",
-              red1 < red0 * 0.5 and blue1 > blue0, r["colour"])
+              blue1 > blue0 and there0 > 0 and there1 < there0 * 0.5, r["colour"])
     run.check("the scene stays recognisable (layout likeness ≥ 0.6)", alike >= 0.6, f"{alike:.2f}")
     side = side_by_side(red_picture, blue_picture, run.out / "shots" / "edit-side-by-side.png")
     r["side_by_side"] = str(side.relative_to(run.out))
@@ -1462,10 +1525,17 @@ def stage_card(run):
     expected = {
         "title": "Allow Build to download a model into ComfyUI?",
         "file": FIXTURE["file"],
-        "folder": f"{run.comfy.dir / 'ComfyUI' / FIXTURE['folder']}",
+        "folder": f"ComfyUI {FIXTURE['folder']}",
         "size": FIXTURE["size"],
         "from": FIXTURE["from"],
     }
+    details = ((cards[0].get("metadata") or {}).get("described") or {}).get("details") or []
+    full = {d.get("key"): d.get("full") for d in details}
+    r["full"] = full
+    run.check("the card's Into and From are short, and the whole of each is there to copy",
+              full.get("Into") == str(run.comfy.dir / "ComfyUI" / FIXTURE["folder"])
+              and (full.get("From") or "").startswith("https://huggingface.co/hf-internal-testing/tiny-random-gpt2/")
+              and {"Copy the whole Into", "Copy the whole From"} <= set(words), {"full": full, "words": words})
     run.check("the card says what Allow once would do: download a model into ComfyUI", expected["title"] in words,
               words[:6])
     run.check("the card names the file, the folder it goes into, its size and where it comes from",
@@ -1474,8 +1544,8 @@ def stage_card(run):
               and all(label in words for label in ("File", "Into", "Size", "From")), text[:900])
     rule = words[words.index("Rule") + 1] if "Rule" in words[:-1] else ""
     r["rule"] = rule
-    run.check("the rule that asks shows apart from what it would do",
-              "rule" in rule and not any(w.startswith("Asks because") for w in words), text[:900])
+    run.check("the rule that asks shows in plain words, apart from what it would do",
+              "says to ask" in rule and not any(w.startswith("Asks because") for w in words), text[:900])
     run.check("the card says Allow once lets only this call run",
               any("Allow once lets only this call run" in w for w in words), text[:900])
     run.check("no bare * stands for what's asked", "*" not in words, text[:900])

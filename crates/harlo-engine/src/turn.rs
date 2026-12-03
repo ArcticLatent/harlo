@@ -274,6 +274,9 @@ pub enum Answer {
     Once,
     /// Run it, and allow the same from now on in this session.
     Always,
+    /// Run it, and allow the same tool without asking until the call that
+    /// asked ends: the rest of a script, for a call a script made.
+    Script,
     /// Don't run it. With a message the model reads it and goes on;
     /// without one the turn stops.
     Reject(Option<String>),
@@ -1147,14 +1150,41 @@ async fn run_script(
     let project = crate::script_tools::WithProject::new(catalog.as_ref(), turn, gate, at, &own);
     let result = execute(&project, code, at.message, at.call, &own).await;
     let (changed, halted) = project.ended();
-    if halted {
-        let why = "The person declined a call this script made.".to_owned();
-        return Called::Halted(failed(input, "rejected", why));
+    // A script that failed or was declined keeps the calls it made, so its
+    // row can say which one it was.
+    let failed_with = |kind: &str, message: String, metadata: Map<String, Value>| {
+        let mut state = failed(input.clone(), kind, message);
+        if let ToolState::Error { metadata: kept, .. } = &mut state {
+            *kept = metadata;
+        }
+        state
+    };
+    match result {
+        _ if halted => {
+            let why = "The person declined a call this script made.".to_owned();
+            let metadata = match result {
+                Ok(out) => out.metadata,
+                Err(failure) => failure.metadata,
+            };
+            Called::Halted(failed_with("rejected", why, metadata))
+        }
+        Err(failure) => Called::Ran(
+            failed_with("tool", failure.why, failure.metadata),
+            Vec::new(),
+        ),
+        Ok(out) => match ran(input, Ok(out)) {
+            Called::Ran(state, _) => Called::Ran(state, changed),
+            other => other,
+        },
     }
-    match ran(input, result) {
-        Called::Ran(state, _) => Called::Ran(state, changed),
-        other => other,
-    }
+}
+
+/// Why a script failed, with the calls it made before it did.
+struct ScriptFailed {
+    /// Its error and logs, as text for the model.
+    why: String,
+    /// What it reports for people: the calls it made (`toolCalls`).
+    metadata: Map<String, Value>,
 }
 
 /// Runs Code Mode script `code` for call `call` of step `message`.
@@ -1164,21 +1194,25 @@ async fn execute(
     message: &str,
     call: &str,
     stop: &CancellationToken,
-) -> Result<tools::Output, String> {
+) -> Result<tools::Output, ScriptFailed> {
     let ran = crate::codemode::run(catalog, code, &json!({}), SCRIPT_LIMIT, stop, &|calls| {
         catalog.progress(message, call, calls);
     })
     .await;
     let (text, truncated) = ran.text();
+    let metadata = json!({ "toolCalls": ran.calls, "truncated": truncated })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     if ran.value.is_err() {
-        return Err(text);
+        return Err(ScriptFailed {
+            why: text,
+            metadata,
+        });
     }
     Ok(tools::Output {
         text,
-        metadata: json!({ "toolCalls": ran.calls, "truncated": truncated })
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
+        metadata,
         changed: Vec::new(),
         pictures: ran.pictures,
     })
@@ -1397,11 +1431,22 @@ async fn finish(
     // A script's calls are decided by the rules one by one, the turn's
     // own tools and those of a server or a plugin alike: they may ask,
     // and may change the rules, as the model's own calls do.
-    if let Plan::Execute { code } = &plan {
+    let called = if let Plan::Execute { code } = &plan {
         let at = CallOf { message, call };
-        return run_script(turn, code, input, at, gate, stop).await;
-    }
-    ran(input, run_noted(turn, plan, message, call, stop).await)
+        run_script(turn, code, input, at, gate, stop).await
+    } else {
+        ran(input, run_noted(turn, plan, message, call, stop).await)
+    };
+    // What was allowed for this call's script lasts as long as it.
+    let scoped = script_layer(call);
+    turn.rules.retain(|(name, _)| *name != scoped);
+    called
+}
+
+/// The name of the layer of rules a person allowed for the script of call
+/// `call`, which goes when the call ends.
+fn script_layer(call: &str) -> String {
+    format!("script {call}")
 }
 
 /// Decides `permission` by the turn's rules, asking the person where they
@@ -1462,6 +1507,14 @@ async fn permit(
             };
             match answer {
                 Answer::Once => Ok(()),
+                Answer::Script => {
+                    let rules = crate::rules::for_a_script(
+                        &permission.action,
+                        turn.rules.iter().map(|(_, r)| r.as_slice()),
+                    );
+                    turn.rules.push((script_layer(call), rules));
+                    Ok(())
+                }
                 Answer::Always => {
                     turn.rules.push((
                         "session".to_owned(),
@@ -1718,7 +1771,9 @@ async fn run_plan(
         }
         (Plan::Execute { code }, _) if turn.code.is_some() => {
             let catalog = turn.code.as_ref().ok_or_else(String::new)?;
-            execute(catalog.as_ref(), &code, message, call, stop).await
+            execute(catalog.as_ref(), &code, message, call, stop)
+                .await
+                .map_err(|failure| failure.why)
         }
         (Plan::Subagent { request }, _) => match &turn.subagents {
             Some(subagents) => subagents

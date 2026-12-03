@@ -138,6 +138,72 @@ struct Manifest {
     /// Its MCP servers' tools whose calls its code draws.
     #[serde(default)]
     renders: Vec<String>,
+    /// Rules it adds for its own MCP servers' tools while its settings
+    /// say: `ask` or `deny`, never `allow`.
+    #[serde(default)]
+    rules: Vec<RuleSpec>,
+}
+
+/// A rule a plugin adds, as `plugin.json` gives it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleSpec {
+    /// The permission action: one of its own MCP servers' tools, as
+    /// `<server>_<tool>`.
+    action: String,
+    /// The resources it covers; every one unless named.
+    #[serde(default = "every")]
+    resource: String,
+    /// `ask` or `deny`.
+    effect: String,
+    /// The settings under which it applies, as a server's `when`.
+    when: Option<Map<String, Value>>,
+}
+
+/// A rule's resource when none is named.
+fn every() -> String {
+    "*".to_owned()
+}
+
+/// The most rules a plugin adds.
+const RULES: usize = 16;
+
+/// Why `rules` aren't rules a plugin with MCP servers `servers` and
+/// settings `keys` may add; none when they are.
+fn rules_fault(rules: &[RuleSpec], servers: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+    if rules.len() > RULES {
+        return Some(format!("It adds more than {RULES} rules."));
+    }
+    rules.iter().find_map(|rule| {
+        let own = servers.keys().any(|server| {
+            rule.action
+                .strip_prefix(server.as_str())
+                .and_then(|rest| rest.strip_prefix('_'))
+                .is_some_and(|tool| !tool.is_empty())
+        });
+        if !own {
+            return Some(format!(
+                "Its rule for \"{}\" isn't for a tool of its own MCP servers, named <server>_<tool>.",
+                rule.action
+            ));
+        }
+        if !["ask", "deny"].contains(&rule.effect.as_str()) {
+            return Some(format!(
+                "Its rule for \"{}\" says \"{}\": a plugin's rule asks or denies, never allows.",
+                rule.action, rule.effect
+            ));
+        }
+        if rule.resource.trim().is_empty() {
+            return Some(format!("Its rule for \"{}\" covers nothing.", rule.action));
+        }
+        let unknown = rule.when.iter().flatten().map(|(k, _)| k.as_str()).find(|k| !keys.contains(k));
+        unknown.map(|key| {
+            format!(
+                "Its rule for \"{}\" depends on \"{key}\", which isn't one of its settings.",
+                rule.action
+            )
+        })
+    })
 }
 
 impl Manifest {
@@ -148,6 +214,8 @@ impl Manifest {
             .fault(root)
             .or_else(|| setup::fault(&self.requires, &self.tasks, &self.mcp, &keys))
             .or_else(|| view::fault(&self.panels, &self.renders, &self.mcp))
+            .or_else(|| code::mcp_fault(&self.permissions.mcp, &self.mcp))
+            .or_else(|| rules_fault(&self.rules, &self.mcp, &keys))
     }
 
     /// What it says of its code.
@@ -218,6 +286,9 @@ pub(crate) struct Loaded {
     pub agents: Vec<(String, Value)>,
     /// Its code, if it has any.
     pub code: Option<Arc<code::Program>>,
+    /// The rules it adds as its settings stand, as a layer named after
+    /// it: `comfyui plugin`.
+    pub rules: (String, Vec<harlo_engine::Rule>),
 }
 
 /// The plugins in use, as last worked out.
@@ -482,6 +553,25 @@ impl Server {
                         seen.manifest.version.as_deref(),
                     )
                     .map(Arc::new),
+                rules: {
+                    let settings = code::values(self, &seen.name, &seen.manifest.settings);
+                    let rules = seen
+                        .manifest
+                        .rules
+                        .iter()
+                        .filter(|rule| setup::holds(rule.when.as_ref(), &settings))
+                        .map(|rule| harlo_engine::Rule {
+                            action: rule.action.clone(),
+                            resource: rule.resource.clone(),
+                            effect: if rule.effect == "deny" {
+                                harlo_engine::Effect::Deny
+                            } else {
+                                harlo_engine::Effect::Ask
+                            },
+                        })
+                        .collect();
+                    (format!("{} plugin", seen.name), rules)
+                },
                 mcp: {
                     let settings = code::values(self, &seen.name, &seen.manifest.settings);
                     let data = self.plugin_data(&seen.name);
@@ -507,6 +597,17 @@ impl Server {
         let loaded = Arc::new(loaded);
         lock(&self.plugins).held = Some((stamp, Arc::clone(&loaded)));
         loaded
+    }
+
+    /// The rules the plugins in use add, as their settings stand, a
+    /// layer for each: asks and refusals for their own tools, which a
+    /// folder's config and saved approvals still decide over.
+    pub(crate) fn plugin_rules(&self) -> Vec<(String, Vec<harlo_engine::Rule>)> {
+        self.plugins_in_use()
+            .iter()
+            .filter(|plugin| !plugin.rules.1.is_empty())
+            .map(|plugin| plugin.rules.clone())
+            .collect()
     }
 
     /// The code of the plugin in use whose tools scripts reach under
@@ -987,6 +1088,48 @@ fn shown(seen: &Seen) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugins_rules_only_ask_or_deny_for_its_own_tools() {
+        let servers: Map<String, Value> =
+            serde_json::from_value(json!({ "comfyui": { "type": "local" } })).expect("servers");
+        let rule = |action: &str, effect: &str, when: Value| -> RuleSpec {
+            serde_json::from_value(json!({ "action": action, "effect": effect, "when": when }))
+                .expect("a rule")
+        };
+        let keys = ["askDownloads"];
+        let fine = rule(
+            "comfyui_download_model",
+            "ask",
+            json!({ "askDownloads": true }),
+        );
+        assert_eq!(fine.resource, "*");
+        assert_eq!(rules_fault(&[fine], &servers, &keys), None);
+        let refused = [
+            (
+                rule("comfyui_download_model", "allow", Value::Null),
+                "never allows",
+            ),
+            (rule("shell", "deny", Value::Null), "its own MCP servers"),
+            (rule("comfyui_", "ask", Value::Null), "its own MCP servers"),
+            (
+                rule("other_tool", "ask", Value::Null),
+                "its own MCP servers",
+            ),
+            (
+                rule("comfyui_download_model", "ask", json!({ "nope": true })),
+                "isn't one of its settings",
+            ),
+        ];
+        for (bad, why) in refused {
+            let said = rules_fault(&[bad], &servers, &keys).expect("refused");
+            assert!(said.contains(why), "{said}");
+        }
+        let many: Vec<RuleSpec> = (0..=RULES)
+            .map(|_| rule("comfyui_download_model", "ask", Value::Null))
+            .collect();
+        assert!(rules_fault(&many, &servers, &keys).is_some());
+    }
 
     #[test]
     fn names_are_folder_safe() {

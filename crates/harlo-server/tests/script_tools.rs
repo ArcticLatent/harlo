@@ -306,6 +306,16 @@ async fn a_refusal_without_a_reason_stops_the_script_and_the_turn() {
             .contains("declined a call this script made"),
         "{state}"
     );
+    // It keeps the calls it made, the declined one last, so its row can
+    // say which it was.
+    let calls = state["metadata"]["toolCalls"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let last = calls.last().expect("its calls kept");
+    assert_eq!(last["tool"], "project.edit", "{state}");
+    assert_eq!(last["input"]["path"], "a.txt", "{state}");
+    assert_eq!(last["status"], "error", "{state}");
     // Nothing after the refused call ran, and the model wasn't asked again.
     assert_eq!(held(&sandbox, "a.txt"), "old a\n");
     assert!(!sandbox.project().join("b.txt").exists());

@@ -1867,12 +1867,14 @@ fn in_session(app: &App, event: TimelineEvent) -> Option<Message> {
     app.active.clone().map(|id| Message::Timeline(id, event))
 }
 
-/// An approval's answer by the UI's number: allow once, always, or deny.
+/// An approval's answer by the UI's number: allow once, always, deny, or
+/// allow for the rest of the script.
 fn reply_of(number: i32) -> Option<PermissionReply> {
     match number {
         0 => Some(PermissionReply::Once),
         1 => Some(PermissionReply::Always),
         2 => Some(PermissionReply::Reject),
+        3 => Some(PermissionReply::Script),
         _ => None,
     }
 }

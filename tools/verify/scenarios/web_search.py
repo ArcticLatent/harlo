@@ -12,12 +12,12 @@ def run(h, s):
 
     s.step("the question card")
     h.wait_says(QUESTION, timeout=30)
-    s.expect(h.says("Disable web search"), "its choices", h.texts()[:30])
+    s.expect(h.says("Not now"), "its choices", h.texts()[:30])
     h.shot("asked")
 
     s.step("turned off")
     # (Turning it off sends nothing to a real service.)
-    h.click("Disable web search")
+    h.click("Not now")
     if h.find("Send answer", role="Button"):
         h.click("Send answer")
     h.wait_says("searched or not", timeout=30)
