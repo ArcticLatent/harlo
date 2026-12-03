@@ -128,6 +128,14 @@ fn the_bundled_themes_keep_their_ids_and_are_complete() {
     assert_eq!(bundled("nord-light").mode, Mode::Light);
     assert_eq!(theme::harlo(Mode::Dark).id, theme::HARLO_DARK);
     assert_eq!(theme::harlo(Mode::Light).id, theme::HARLO_LIGHT);
+    // The themes Harlo starts with are bundled, each in its own mode.
+    let has = |id: &str, mode: Mode| {
+        theme::bundled()
+            .iter()
+            .any(|t| t.id == id && t.mode == mode)
+    };
+    assert!(has(theme::DEFAULT_DARK, Mode::Dark));
+    assert!(has(theme::DEFAULT_LIGHT, Mode::Light));
 
     // The whole list: Harlo's two first, the rest by name, forty in all.
     let all = theme::bundled();

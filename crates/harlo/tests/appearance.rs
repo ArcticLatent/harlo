@@ -9,7 +9,9 @@ mod support;
 use harlo::app::{App, Message, Section, Setting, SettingChoice, SheetEvent};
 use harlo::ui::{Motion, Size, State, Theme, ThemeCard};
 use harlo_core::layout::{Appearance, ChatWidth, Preferences, Speed, TextSize};
-use harlo_core::theme::{Contrast, DiffColors, HARLO_DARK, HARLO_LIGHT, Look, Mode, Rgba, Tokens};
+use harlo_core::theme::{
+    Contrast, DEFAULT_DARK, DEFAULT_LIGHT, DiffColors, HARLO_DARK, Look, Mode, Rgba, Tokens,
+};
 use slint::ComponentHandle as _;
 use slint::Model as _;
 use support::{Ui, demo, ui};
@@ -58,7 +60,7 @@ fn pick(ui: &Ui, id: &str) {
 }
 
 #[test]
-fn only_the_windows_mode_shows_its_themes_with_harlos_chosen() {
+fn only_the_windows_mode_shows_its_themes_with_the_starting_one_chosen() {
     let ui = appearance(demo::app());
     assert!(ui.shows("Light or dark"));
     assert_eq!(
@@ -77,7 +79,12 @@ fn only_the_windows_mode_shows_its_themes_with_harlos_chosen() {
     }
     assert!(dark.iter().all(|n| !n.contains("Light")), "{dark:?}");
     assert_eq!(state.get_light_theme_cards().row_count(), 0);
-    assert_eq!(ui.button("Harlo Dark").accessible_checked(), Some(true));
+    // Kanagawa Dragon is the dark theme Harlo starts with.
+    assert_eq!(
+        ui.button("Kanagawa Dragon").accessible_checked(),
+        Some(true)
+    );
+    assert_eq!(ui.button("Harlo Dark").accessible_checked(), Some(false));
     assert_eq!(ui.button("Dracula").accessible_checked(), Some(false));
 
     // Light shows the light themes instead, at the top.
@@ -90,7 +97,9 @@ fn only_the_windows_mode_shows_its_themes_with_harlos_chosen() {
     for name in ["GitHub Light", "Solarized Light", "Catppuccin Latte"] {
         assert!(light.iter().any(|n| n == name), "{name} is light");
     }
-    assert_eq!(ui.button("Harlo Light").accessible_checked(), Some(true));
+    // GitHub Light is the light theme Harlo starts with.
+    assert_eq!(ui.button("GitHub Light").accessible_checked(), Some(true));
+    assert_eq!(ui.button("Harlo Light").accessible_checked(), Some(false));
     ui.press("Solarized Light");
     assert_eq!(ui.app().preferences.light_theme, "solarized-light");
     assert_eq!(chosen_light(&ui), ["Solarized Light"]);
@@ -102,7 +111,7 @@ fn choosing_a_theme_recolours_the_window_and_is_saved() {
     let before = background(&ui);
     ui.press("Dracula");
     assert_eq!(ui.app().preferences.dark_theme, "dracula");
-    assert_eq!(ui.app().preferences.light_theme, HARLO_LIGHT, "kept");
+    assert_eq!(ui.app().preferences.light_theme, DEFAULT_LIGHT, "kept");
     assert_eq!(ui.app().tokens, tokens("dracula"));
     assert_ne!(background(&ui), before, "the window takes its colours");
     assert_eq!(
@@ -110,12 +119,15 @@ fn choosing_a_theme_recolours_the_window_and_is_saved() {
         harlo::theme::color(tokens("dracula").background_base)
     );
     assert_eq!(ui.button("Dracula").accessible_checked(), Some(true));
-    assert_eq!(ui.button("Harlo Dark").accessible_checked(), Some(false));
+    assert_eq!(
+        ui.button("Kanagawa Dragon").accessible_checked(),
+        Some(false)
+    );
 
     // Light shows the light theme, and Dark brings Dracula back.
     ui.press("Light or dark: Light");
     assert_eq!(ui.app().preferences.appearance, Appearance::Light);
-    assert_eq!(ui.app().tokens, tokens(HARLO_LIGHT));
+    assert_eq!(ui.app().tokens, tokens(DEFAULT_LIGHT));
     ui.press("Light or dark: Dark");
     assert_eq!(ui.app().tokens, tokens("dracula"));
 }
@@ -170,8 +182,8 @@ fn a_saved_choice_comes_back_and_a_missing_theme_falls_back() {
         appearance: Appearance::Dark,
         ..Preferences::default()
     });
-    assert_eq!(gone.theme().id, HARLO_DARK);
-    assert_eq!(gone.tokens, tokens(HARLO_DARK));
+    assert_eq!(gone.theme().id, DEFAULT_DARK);
+    assert_eq!(gone.tokens, tokens(DEFAULT_DARK));
 
     // A light theme saved as the dark one doesn't turn the window light.
     let mixed = demo::app().with_preferences(Preferences {
@@ -179,7 +191,7 @@ fn a_saved_choice_comes_back_and_a_missing_theme_falls_back() {
         appearance: Appearance::Dark,
         ..Preferences::default()
     });
-    assert_eq!(mixed.theme().id, HARLO_DARK);
+    assert_eq!(mixed.theme().id, DEFAULT_DARK);
 }
 
 /// A theme chosen in an earlier version is found again: the forty themes
@@ -242,8 +254,11 @@ fn a_theme_gives_the_window_the_colours_it_names() {
     let dark = names(&state.get_dark_theme_cards());
     let offered = dark.iter().filter(|n| *n == "Catppuccin Mocha").count();
     assert_eq!(offered, 1, "offered once: {dark:?}");
-    assert_eq!(dark[0], "Harlo Dark", "Harlo's own stays first and chosen");
-    assert_eq!(ui.button("Harlo Dark").accessible_checked(), Some(true));
+    assert_eq!(dark[0], "Harlo Dark", "Harlo's own stays first");
+    assert_eq!(
+        ui.button("Kanagawa Dragon").accessible_checked(),
+        Some(true)
+    );
 
     pick(&ui, "catppuccin-mocha");
     assert_eq!(ui.app().preferences.dark_theme, "catppuccin-mocha");
@@ -360,7 +375,11 @@ fn an_imported_theme_saved_as_the_choice_shows_once_read() {
         dark_theme: "imported-mine-dark".into(),
         ..Preferences::default()
     });
-    assert_eq!(app.tokens, tokens(HARLO_DARK), "not read yet: Harlo's own");
+    assert_eq!(
+        app.tokens,
+        tokens(DEFAULT_DARK),
+        "not read yet: the one Harlo starts with"
+    );
     assert!(app.import_themes(folder.path()).is_empty());
     let page = Rgba::parse("#101820").expect("a colour");
     assert_eq!(app.tokens.background_base, page);
@@ -390,7 +409,7 @@ fn the_shade_behind_settings_is_fainter_on_a_light_theme() {
     let ui = appearance(demo::app());
     let scrim = |ui: &Ui| ui.window.global::<Theme>().get_scrim();
     let dark = scrim(&ui);
-    assert_eq!(dark, harlo::theme::color(tokens(HARLO_DARK).scrim));
+    assert_eq!(dark, harlo::theme::color(tokens(DEFAULT_DARK).scrim));
     ui.press("Light or dark: Light");
     let light = scrim(&ui);
     assert!(
@@ -424,9 +443,9 @@ fn each_surface_takes_its_own_colour_from_the_theme() {
         assert_eq!(g.get_card(), g.get_menu_fill(), "{id}");
         (g.get_shadow().alpha(), g.get_glass_fill())
     };
-    let (dark_shadow, dark_glass) = check(&ui, HARLO_DARK);
+    let (dark_shadow, dark_glass) = check(&ui, DEFAULT_DARK);
     ui.press("Light or dark: Light");
-    let (light_shadow, light_glass) = check(&ui, HARLO_LIGHT);
+    let (light_shadow, light_glass) = check(&ui, DEFAULT_LIGHT);
     assert!(
         light_shadow < dark_shadow,
         "a light window's shadow is fainter"

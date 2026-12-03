@@ -64,11 +64,17 @@ use serde::{Deserialize, Serialize};
 
 pub mod semantic;
 
-/// The id of Harlo's own dark theme, the default dark theme.
+/// The id of Harlo's own dark theme.
 pub const HARLO_DARK: &str = "harlo-dark";
 
-/// The id of Harlo's own light theme, the default light theme.
+/// The id of Harlo's own light theme.
 pub const HARLO_LIGHT: &str = "harlo-light";
+
+/// The id of the dark theme Harlo starts with: Kanagawa Dragon.
+pub const DEFAULT_DARK: &str = "kanagawa-dragon";
+
+/// The id of the light theme Harlo starts with: GitHub Light.
+pub const DEFAULT_LIGHT: &str = "github";
 
 /// How much lightness a well differs by when a theme read from another
 /// format gives none: lighter in a dark theme, darker in a light one.

@@ -50,7 +50,8 @@ impl App {
         self.theme_for(self.mode())
     }
 
-    /// The theme chosen for `mode`, or Harlo's own for it.
+    /// The theme chosen for `mode`; the one Harlo starts with when the
+    /// chosen one is gone, or Harlo's own as the last resort.
     ///
     /// # Panics
     ///
@@ -58,16 +59,15 @@ impl App {
     /// tests check they hold.
     #[must_use]
     pub fn theme_for(&self, mode: Mode) -> &Scheme {
-        let (chosen, fallback) = match mode {
-            Mode::Dark => (&self.preferences.dark_theme, harlo_core::theme::HARLO_DARK),
-            Mode::Light => (
-                &self.preferences.light_theme,
-                harlo_core::theme::HARLO_LIGHT,
-            ),
+        use harlo_core::theme::{DEFAULT_DARK, DEFAULT_LIGHT, HARLO_DARK, HARLO_LIGHT};
+        let (chosen, start, own) = match mode {
+            Mode::Dark => (&self.preferences.dark_theme, DEFAULT_DARK, HARLO_DARK),
+            Mode::Light => (&self.preferences.light_theme, DEFAULT_LIGHT, HARLO_LIGHT),
         };
         let pick = |id: &str| self.themes.iter().find(|t| t.id == id && t.mode == mode);
         pick(chosen)
-            .or_else(|| pick(fallback))
+            .or_else(|| pick(start))
+            .or_else(|| pick(own))
             .expect("Harlo's own themes are bundled")
     }
 
