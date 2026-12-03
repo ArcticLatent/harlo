@@ -1625,3 +1625,41 @@ fn a_plugin_tool_approval_says_what_it_would_do_apart_from_the_rule() {
         "allowed once"
     );
 }
+
+/// A plugin tool's approval asking to download `file`, with its facts.
+fn download_asked(id: &str, file: &str) -> EventKind {
+    EventKind::PermissionAsked(Box::new(Permission {
+        message: Some("Asks because the config rule \"comfyui_download_model *\" says ask.".into()),
+        save: vec!["*".into()],
+        wants: Some("download a model into ComfyUI".into()),
+        facts: vec![
+            ("File".into(), file.into()),
+            ("Into".into(), "ComfyUI models/text_encoders".into()),
+        ],
+        ..approval(id, "comfyui_download_model", &["*"])
+    }))
+}
+
+#[test]
+fn a_waiting_cards_facts_stay_while_more_asks_and_events_arrive() {
+    let ui = chatting();
+    ui.send(event(download_asked("per_1", "qwen_3_4b.safetensors"), 1.0));
+    let card = || ui.window.global::<State>().get_approval_card();
+    let facts = card().facts;
+    assert!(ui.shows("qwen_3_4b.safetensors"));
+    // Calls a script makes side by side ask one after another, and the
+    // session goes on: the card shown is still the first one's.
+    ui.send(event(download_asked("per_2", "flux2-vae.safetensors"), 2.0));
+    busy(&ui);
+    ui.send(Message::Tick(demo::now()));
+    assert_eq!(card().id.as_str(), "per_1");
+    assert_eq!(card().count, 2, "it says another waits");
+    // The rows it showed are kept, not made again with each update, so
+    // what reads the window (a screen reader, too) always finds them.
+    assert!(card().facts == facts, "the same list of facts");
+    assert!(ui.shows("qwen_3_4b.safetensors"));
+    assert!(
+        !ui.shows("flux2-vae.safetensors"),
+        "the next one waits its turn"
+    );
+}

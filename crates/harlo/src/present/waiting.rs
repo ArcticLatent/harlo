@@ -58,14 +58,18 @@ pub fn show(app: &App, state: &State<'_>, questions: &Rc<VecModel<Question>>) {
     {
         state.set_undo_card(undo);
     }
-    let approval = approval.unwrap_or_default();
+    // A list holding the same rows is kept, so the card isn't set again
+    // with each update while it waits, and the window keeps the rows it
+    // drew: its file lines, and what the call would act on.
+    let mut approval = approval.unwrap_or_default();
     let old = state.get_approval_card();
-    if (ApprovalCard {
-        files: old.files.clone(),
-        ..approval.clone()
-    }) != old
-        || !files_eq(&approval.files, &old.files)
-    {
+    if files_eq(&approval.files, &old.files) {
+        approval.files = old.files.clone();
+    }
+    if rows_eq(&approval.facts, &old.facts) {
+        approval.facts = old.facts.clone();
+    }
+    if approval != old {
         state.set_approval_card(approval);
     }
     if card != state.get_question_card() {
