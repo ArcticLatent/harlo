@@ -37,6 +37,9 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
+          # (The runner's libunwind-14-dev conflicts with the libunwind-dev
+          # GStreamer's headers need.)
+          sudo apt-get remove -y libunwind-14-dev || true
           # Building (whisper.cpp: cmake, clang; the window: fonts, sound,
           # the keyboard, GStreamer) and the bundle's tools.
           sudo apt-get install -y --no-install-recommends build-essential cmake clang libclang-dev pkg-config \
