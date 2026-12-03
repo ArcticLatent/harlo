@@ -4,6 +4,30 @@ What's new in each Harlo release, newest first. `packaging/release.sh`
 releases the version at the top: each section starts with `## <version>`,
 and its text becomes the release's notes.
 
+## 2.2.0
+
+- Plugins can draw what you see: a panel of their own beside sessions, and
+  a view under their tools' calls, made of rows, badges, lists, progress
+  bars, buttons, pictures and videos. Settings → Plugins is a page of its
+  own, with a plugin's setup, its permissions and whether the programs it
+  needs are installed.
+- Videos play in the window, with play, pause, seeking and sound, decoded
+  on the graphics card when it can and on the processor when it can't.
+- An approval card for a plugin's tool says what the call would do in the
+  plugin's words: a model download names the file, the folder it goes
+  into, its size and where it comes from, each whole value a click from
+  the clipboard. Allow for this script lets the rest of that script's
+  calls of the tool run, and denied calls stay denied. The rule that asked
+  is said in plain words.
+- A plugin can bring rules a setting of its own turns on, such as the
+  ComfyUI plugin's "Ask before each model download".
+- A declined script's row names the call that was declined.
+- New installs start on Kanagawa Dragon and GitHub Light. A theme you
+  chose stays.
+- The web search question offers "Allow web search" and "Not now".
+- The iPhone app shows plugin panels and call views, and plays their
+  videos.
+
 ## 2.1.0
 
 - Every control works from the keyboard. F6 and Shift+F6 go round the parts
