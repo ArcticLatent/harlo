@@ -231,7 +231,13 @@ class Harlo:
             # Cut each to the scroll views it's inside; the innermost (the
             # smallest) is the one to scroll.
             for f in self.scrollers():
-                for handle in self.query(f.handle, stack):
+                try:
+                    inside = self.query(f.handle, stack)
+                except Failed:
+                    # (Gone since it was listed: a streaming answer or a
+                    # panel drawing again replaces its scroll views.)
+                    continue
+                for handle in inside:
                     e = found.get((handle["index"], handle["generation"]))
                     if e is None:
                         continue
