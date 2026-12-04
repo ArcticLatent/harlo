@@ -5,7 +5,8 @@
 //! the person answers. What steers its turn reaches it as it works, a
 //! message that waited is the next turn's, and what it wrote is undone
 //! with its prompt. It's offered Harlo's own tools where it has none of its
-//! own for the same thing, and a call of one runs as Harlo's.
+//! own for the same thing, and a call of one runs as Harlo's. The context
+//! window it reports at the end of a turn goes into its model's entry.
 //!
 //! The stand-in sits in the scratch folder and is named by
 //! `HARLO_CLAUDE_PATH`; the real Claude Code is never run.
@@ -21,11 +22,15 @@ use harlo_client::{Delivery, Failure, Message, ModelRef, Part, PermissionReply, 
 use support::Sandbox;
 
 /// A stand-in Claude Code: it lists Opus and Sonnet, and for a message
-/// asks to run `ls`, then answers. Each run's arguments go to `args.log`.
+/// asks to run `ls`, then answers, with Opus's context window and a
+/// side call's on a smaller model. Each run's arguments go to `args.log`,
+/// and the auto-compact window it was given to `window.log`.
 const STAND_IN: &str = r#"#!/usr/bin/env python3
 import json, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 open(os.path.join(here, "args.log"), "a").write(json.dumps(sys.argv[1:]) + "\n")
+open(os.path.join(here, "window.log"), "a").write(
+    os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "-") + "\n")
 def say(v):
     print(json.dumps(v), flush=True)
 if "--permission-prompt-tool" not in sys.argv and "--no-session-persistence" in sys.argv:
@@ -60,9 +65,30 @@ for line in sys.stdin:
     say({"type": "assistant", "message": {"id": "m2", "content": [
         {"type": "text", "text": "You said: " + text}]}})
     say({"type": "result", "subtype": "success", "is_error": False, "session_id": "cc-1",
-         "result": "done"})
+         "result": "done", "modelUsage": {
+             "claude-haiku": {"inputTokens": 300, "contextWindow": 200000},
+             "claude-opus": {"inputTokens": 5, "cacheReadInputTokens": 9000,
+                             "contextWindow": 1000000}}})
     break
 "#;
+
+/// Opus's context window in `folder`'s model list, once it has one.
+async fn opus_window(client: &harlo_client::Client, folder: &str) -> Option<u64> {
+    for _ in 0..200 {
+        let window = client
+            .models(folder)
+            .await
+            .expect("models")
+            .into_iter()
+            .find(|m| m.provider_id == "claude-agent" && m.id == "opus")
+            .and_then(|m| m.context);
+        if window.is_some() {
+            return window;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
 
 /// Allows what session `id` asks until its messages hold `wanted`.
 async fn allow_until(sandbox: &Sandbox, id: &str, wanted: &str) {
@@ -148,6 +174,7 @@ async fn claude_code_runs_a_turn_that_asks_first_and_resumes() {
     }
     let opus = opus.expect("Claude Code's models are offered");
     assert_eq!(opus.variants, ["low", "medium", "high"]);
+    assert_eq!(opus.context, None, "its list doesn't say");
 
     let session = client.create_session(&folder).await.expect("session");
     let model = ModelRef {
@@ -184,6 +211,9 @@ async fn claude_code_runs_a_turn_that_asks_first_and_resumes() {
     let all = said(&sandbox, &session.id).await;
     assert!(all.contains("You said: hello"), "{all}");
     assert!(all.contains("status: Completed"), "the command ran: {all}");
+    // The window its turn reported is the conversation model's, not the
+    // side call's.
+    assert_eq!(opus_window(&client, &folder).await, Some(1_000_000));
     let messages = client.messages(&session.id).await.expect("messages");
     assert!(
         messages
@@ -216,6 +246,85 @@ async fn claude_code_runs_a_turn_that_asks_first_and_resumes() {
     assert!(!turns[0].contains("--resume"));
     assert!(turns[1].contains(r#""--resume", "cc-1""#), "{log}");
     summarized(&sandbox, &session.id, &args).await;
+}
+
+/// A model's auto-compact window, chosen through the API, is kept and
+/// listed, and Claude Code is handed it; given its default back, Claude
+/// Code's own setting stands. One too small is turned down.
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_code_compacts_at_the_window_chosen_for_its_model() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let claude = scratch.path().join("claude");
+    std::fs::write(&claude, STAND_IN).expect("stand-in");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let path = claude.to_str().expect("utf-8");
+    let sandbox = Sandbox::start_with_env(&[("HARLO_CLAUDE_PATH", path)]).await;
+    let client = sandbox.client();
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    client
+        .connect_external("claude-agent", "claude-login")
+        .await
+        .expect("connected");
+    assert!(
+        client
+            .set_compaction_window("claude-agent", "opus", Some(50_000))
+            .await
+            .is_err(),
+        "too small"
+    );
+    client
+        .set_compaction_window("claude-agent", "opus", Some(300_000))
+        .await
+        .expect("kept");
+    let kept = client.compaction_windows().await.expect("listed");
+    assert_eq!(
+        kept,
+        [harlo_client::CompactionWindow {
+            provider_id: "claude-agent".into(),
+            model_id: "opus".into(),
+            window: 300_000,
+        }]
+    );
+    opus_window(&client, &folder).await;
+
+    let session = client.create_session(&folder).await.expect("session");
+    let opus = ModelRef {
+        provider_id: "claude-agent".into(),
+        id: "opus".into(),
+        variant: None,
+    };
+    client.set_model(&session.id, &opus).await.expect("model");
+    let windows = || {
+        std::fs::read_to_string(scratch.path().join("window.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    client
+        .prompt(&session.id, &Prompt::new("hello", Delivery::Queue))
+        .await
+        .expect("prompt");
+    allow_until(&sandbox, &session.id, "You said: hello").await;
+    assert_eq!(windows().last().map(String::as_str), Some("300000"));
+
+    client
+        .set_compaction_window("claude-agent", "opus", None)
+        .await
+        .expect("default back");
+    assert!(
+        client
+            .compaction_windows()
+            .await
+            .expect("listed")
+            .is_empty()
+    );
+    client
+        .prompt(&session.id, &Prompt::new("again", Delivery::Queue))
+        .await
+        .expect("prompt");
+    allow_until(&sandbox, &session.id, "You said: again").await;
+    assert_eq!(windows().last().map(String::as_str), Some("-"));
 }
 
 /// Claude Code says only that a call failed. The session still records

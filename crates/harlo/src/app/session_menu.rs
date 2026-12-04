@@ -14,7 +14,6 @@ use harlo_core::timeline::Entry;
 use harlo_core::workspace::Session;
 
 use super::{App, Message, home_folder};
-use crate::model::Picker;
 use crate::task::Task;
 
 /// Something done from the open session's menu, or what came of it.
@@ -43,8 +42,6 @@ pub enum SessionAction {
     Archive,
     /// Ask before deleting the open session.
     AskDelete,
-    /// Delete the open session and its subagents' sessions for good.
-    Delete,
 }
 
 impl App {
@@ -83,8 +80,8 @@ impl App {
         if let SessionAction::Made(made, text) = action {
             return self.made(made, text);
         }
-        // Each choice closes the menu; deleting asks first, in its place.
-        self.picker = matches!(action, SessionAction::AskDelete).then_some(Picker::DeleteSession);
+        // Each choice closes the menu; deleting asks first, in a dialog.
+        self.picker = None;
         let (Some(client), Some(id)) = (self.client.clone(), self.active.clone()) else {
             return Task::none();
         };
@@ -124,17 +121,20 @@ impl App {
             SessionAction::Archive => {
                 self.act(|client, id| async move { client.set_archived(&id, true).await })
             }
-            SessionAction::AskDelete | SessionAction::Made(..) => Task::none(),
-            SessionAction::Delete => {
-                self.act(|client, id| async move { client.delete_session(&id).await })
-            }
+            SessionAction::AskDelete => self.ask(super::Asking::DeleteSession(id)),
+            SessionAction::Made(..) => Task::none(),
         }
     }
 }
 
 /// Forks session `id`, whole or before message `before`; the fork opens
 /// with `text` in its composer.
-fn fork(client: Client, id: String, before: Option<String>, text: Option<String>) -> Task<Message> {
+pub(super) fn fork(
+    client: Client,
+    id: String,
+    before: Option<String>,
+    text: Option<String>,
+) -> Task<Message> {
     Task::perform(
         async move {
             let made = client.fork_session(&id, before.as_deref()).await;

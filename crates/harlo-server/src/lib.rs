@@ -15,6 +15,7 @@ mod checkpoint;
 mod claude;
 mod code;
 mod commands;
+mod compaction;
 mod credentials;
 mod folder;
 mod forms;

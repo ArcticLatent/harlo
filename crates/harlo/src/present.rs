@@ -30,18 +30,20 @@ use std::rc::Rc;
 use harlo_core::approvals::Shield;
 use harlo_core::composer::Choice;
 use harlo_core::server::Location;
-use harlo_core::sessions::{SessionSummary, VISIBLE_SESSIONS, compact_age, ending, visible};
+use harlo_core::sessions::{
+    SessionSummary, VISIBLE_SESSIONS, compact_age, ending, folder_name, visible,
+};
 use harlo_core::theme::{Rgba, Tokens};
 use lucide_icons::Icon;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use crate::app::{App, Document, FileBody, Listening, Panel, Status};
+use crate::app::{App, Asking, Document, FileBody, Listening, Panel, Status};
 use crate::file_icons::{self, Flavor};
 use crate::model::{self, Picker, READ_ONLY, Variant};
 use crate::theme::color;
 use crate::ui::{
-    AppWindow, AttachedChip, Chip, Content, InboxRow, LocationRow, MenuItem, Question, RowKind,
-    SidebarRow, State, Tab, UpdateCard,
+    AppWindow, AttachedChip, Chip, Content, DialogView, InboxRow, LocationRow, MenuItem, Question,
+    RowKind, SidebarRow, State, Tab, UpdateCard,
 };
 
 /// The models the window's lists show, kept for the window's lifetime.
@@ -276,10 +278,14 @@ impl Presenter {
         };
         state.set_sidebar_notice(notice.into());
         state.set_update_card(update_card(app));
+        state.set_dialog(dialog_view(app));
         let rows = sidebar_rows(app, &self.marks);
         // Where the keyboard starts in the list: the open session's row.
         let selected = rows.iter().position(|row| row.selected).unwrap_or(0);
         state.set_sidebar_selected(i32::try_from(selected).unwrap_or(0));
+        state.set_sidebar_drop(
+            drop_row(app, &rows).map_or(-1, |row| i32::try_from(row).unwrap_or(-1)),
+        );
         sync(&self.sidebar, rows);
     }
 
@@ -426,6 +432,7 @@ impl Presenter {
         state.set_shield_glyph(glyph(shield));
         state.set_shield_color(color(shield_color));
         state.set_shield_label(shield_label.into());
+        state.set_context_strip(panels::context_strip(app));
         state.set_avatar(i32::try_from(app.avatar()).unwrap_or(0));
         // Pausing means something only once a phone can be told.
         state.set_phone_paired(app.preferences.phone && !app.phone.devices.is_empty());
@@ -555,51 +562,76 @@ impl Presenter {
         );
         state.set_menu_highlight(offset(app.picker_index));
         state.set_menu_filter(app.picker_filter.as_str().into());
-        let note = match picker {
-            Picker::Agent => app
-                .agent_choices()
-                .into_iter()
-                .nth(app.picker_index)
-                .and_then(|agent| agent.description)
-                .unwrap_or_default(),
-            Picker::DefaultModel => {
-                "Sets the server's default, for new sessions in every project.".to_owned()
-            }
-            Picker::ProjectModel => {
-                "For new sessions in this project, from Harlo on this computer.".to_owned()
-            }
-            Picker::CommitModel => {
-                "Writes commit messages in the Changes panel, from Harlo on this computer."
-                    .to_owned()
-            }
-            Picker::Provider => "Signing in stores the credential on Harlo's server.".to_owned(),
-            Picker::ScheduleSession => {
-                "Each run sends the prompt to this session, as if typed there.".to_owned()
-            }
-            Picker::Variant => "How much reasoning the model uses before it answers.".to_owned(),
-            Picker::DeleteSession => "Its subagents' sessions are deleted with it.".to_owned(),
-            Picker::SessionMenu => "These change the session on the server.".to_owned(),
-            Picker::Finder if app.picker_filter.trim().is_empty() => {
-                "Type a few letters of a name. Start with > to leave sessions out.".to_owned()
-            }
-            Picker::InterfaceFont | Picker::CodeFont if app.system_fonts.is_none() => {
-                "Looking for this computer's fonts…".to_owned()
-            }
-            Picker::Microphone => {
-                "The system's default is the one its sound settings pick.".to_owned()
-            }
-            // Each mode says what it means on its own row.
-            Picker::InterfaceFont
-            | Picker::CodeFont
-            | Picker::Finder
-            | Picker::Shield
-            | Picker::Folder
-            | Picker::Model
-            | Picker::ScheduleFolder
-            | Picker::VoiceLanguage
-            | Picker::Sound(_) => String::new(),
-        };
-        state.set_menu_note(note.into());
+        state.set_menu_note(menu_note(app, picker).into());
+    }
+}
+
+/// The context bar's menu's note: what the choice changes, or why it
+/// can't be made.
+fn window_note(app: &App) -> String {
+    use crate::app::Load;
+    let model = app
+        .current_model_choice()
+        .map_or_else(|| "this model".to_owned(), |m| m.name);
+    match &app.windows.kept {
+        Load::Failed(_) => "This server can't keep windows. Update it to choose one.".to_owned(),
+        Load::Idle | Load::Loading => "Loading…".to_owned(),
+        Load::Loaded(_) => match &app.windows.error {
+            Some(why) => format!("Not kept: {why}"),
+            None => format!(
+                "Summarize {model}'s sessions as their context nears this size. \
+                 Kept on the server, for every session and app on it."
+            ),
+        },
+    }
+}
+
+/// The note under `picker`'s open menu, saying what its choices change;
+/// empty for a menu whose rows say it themselves.
+fn menu_note(app: &App, picker: Picker) -> String {
+    match picker {
+        Picker::Agent => app
+            .agent_choices()
+            .into_iter()
+            .nth(app.picker_index)
+            .and_then(|agent| agent.description)
+            .unwrap_or_default(),
+        Picker::DefaultModel => {
+            "Sets the server's default, for new sessions in every project.".to_owned()
+        }
+        Picker::ProjectModel => {
+            "For new sessions in this project, from Harlo on this computer.".to_owned()
+        }
+        Picker::CommitModel => {
+            "Writes commit messages in the Changes panel, from Harlo on this computer.".to_owned()
+        }
+        Picker::Provider => "Signing in stores the credential on Harlo's server.".to_owned(),
+        Picker::ScheduleSession => {
+            "Each run sends the prompt to this session, as if typed there.".to_owned()
+        }
+        Picker::Variant => "How much reasoning the model uses before it answers.".to_owned(),
+        Picker::ProjectLook => "Kept on the server, so every app shows it.".to_owned(),
+        Picker::Context => window_note(app),
+        Picker::SessionMenu => "These change the session on the server.".to_owned(),
+        Picker::Finder if app.picker_filter.trim().is_empty() => {
+            "Type a few letters of a name. Start with > to leave sessions out.".to_owned()
+        }
+        Picker::InterfaceFont | Picker::CodeFont if app.system_fonts.is_none() => {
+            "Looking for this computer's fonts…".to_owned()
+        }
+        Picker::Microphone => "The system's default is the one its sound settings pick.".to_owned(),
+        // Each mode says what it means on its own row.
+        Picker::InterfaceFont
+        | Picker::CodeFont
+        | Picker::Finder
+        | Picker::ProjectMenu
+        | Picker::SessionRowMenu
+        | Picker::Shield
+        | Picker::Folder
+        | Picker::Model
+        | Picker::ScheduleFolder
+        | Picker::VoiceLanguage
+        | Picker::Sound(_) => String::new(),
     }
 }
 
@@ -722,6 +754,109 @@ fn empty_text(status: &Status, location: &Location) -> String {
 
 /// The sidebar's rows: each project's heading, then its sessions and its
 /// worktrees', newest first.
+/// The row above which the line showing where a dragged project would go
+/// is drawn, `rows.len()` for after the last; `None` while none is dragged
+/// somewhere it would move.
+fn drop_row(app: &App, rows: &[SidebarRow]) -> Option<usize> {
+    let place = app.drop.as_ref()?;
+    let heading = |row: &SidebarRow, folder: &str| row.kind == RowKind::Project && row.id == folder;
+    Some(match place.landing.before() {
+        Some(folder) => rows.iter().position(|row| heading(row, folder))?,
+        // At the end: above the group of sessions without a project, which
+        // stays last.
+        None => rows
+            .iter()
+            .position(|row| row.kind == RowKind::Project && row.other)
+            .unwrap_or(rows.len()),
+    })
+}
+
+/// What the dialog that renames or deletes shows, as it stands.
+fn dialog_view(app: &App) -> DialogView {
+    let Some(dialog) = &app.dialog else {
+        return DialogView::default();
+    };
+    let session_title = |id: &str| {
+        app.projects
+            .iter()
+            .flat_map(|p| {
+                p.sessions
+                    .iter()
+                    .chain(p.worktrees.iter().flat_map(|w| &w.sessions))
+            })
+            .find(|s| s.id == id)
+            .map(|s| s.title.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "Untitled session".to_owned())
+    };
+    let project_name = |folder: &str| {
+        app.projects
+            .iter()
+            .find(|p| p.directory == folder)
+            .map_or_else(|| folder_name(folder).to_owned(), |p| p.name.clone())
+    };
+    let deleting = |title: String, check: &str, text: &str| DialogView {
+        shown: true,
+        title: format!("Delete \u{201c}{title}\u{201d}?").into(),
+        text: text.into(),
+        check: check.into(),
+        checked: dialog.for_good,
+        confirm: if dialog.for_good {
+            "Delete for good"
+        } else {
+            "Remove"
+        }
+        .into(),
+        risky: dialog.for_good,
+        ready: true,
+        ..DialogView::default()
+    };
+    let renaming = |title: &str, text: &str, placeholder: &str| DialogView {
+        shown: true,
+        title: title.into(),
+        text: text.into(),
+        field: true,
+        name: dialog.name.as_str().into(),
+        placeholder: placeholder.into(),
+        confirm: "Rename".into(),
+        ready: dialog.ready(),
+        ..DialogView::default()
+    };
+    match &dialog.asking {
+        Asking::RenameProject(folder) => renaming(
+            "Rename project",
+            "Only the name Harlo shows changes; the folder keeps its own. Every app on \
+             this server shows it.",
+            folder_name(folder),
+        ),
+        Asking::RenameSession(_) => renaming(
+            "Rename session",
+            "Every app on this server shows the new name.",
+            "Untitled session",
+        ),
+        Asking::DeleteProject(folder) => deleting(
+            project_name(folder),
+            "Also delete its sessions from the server",
+            if dialog.for_good {
+                "Its sessions, archived ones too, are deleted from the server for good. \
+                 The folder and its files stay."
+            } else {
+                "It leaves the sidebar; the folder, its files and its sessions stay. \
+                 +\u{a0}Project brings it back."
+            },
+        ),
+        Asking::DeleteSession(id) => deleting(
+            session_title(id),
+            "Also delete it from the server",
+            if dialog.for_good {
+                "It's deleted from the server for good, with its subagents' sessions."
+            } else {
+                "It leaves the lists and stays on the server, archived."
+            },
+        ),
+    }
+}
+
 fn sidebar_rows(app: &App, marks: &marks::Marks) -> Vec<SidebarRow> {
     let filtering = !app.filter.trim().is_empty();
     let mut rows = Vec::new();

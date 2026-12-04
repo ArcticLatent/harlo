@@ -86,6 +86,9 @@ pub struct ClaudeTurn {
     /// Claude Code is offered where it has none of its own for the same
     /// thing; `None` offers none.
     pub own: Option<Turn>,
+    /// The context size, in tokens, Claude Code compacts its conversation
+    /// at; `None` leaves it to Claude Code's own setting.
+    pub compact_at: Option<u64>,
 }
 
 /// How a Claude Code turn went.
@@ -99,6 +102,9 @@ pub struct Ran {
     pub took_prompt: bool,
     /// The IDs of the steering messages it hadn't taken in when it ended.
     pub unheard: Vec<String>,
+    /// The model's context window in tokens, as Claude Code reported it
+    /// when the turn ended; `None` when it didn't.
+    pub window: Option<u64>,
 }
 
 /// How often what steers the turn is looked for while Claude Code works.
@@ -157,6 +163,10 @@ fn command(turn: &ClaudeTurn, own: Option<&Own>) -> Command {
         if own.runs_background() {
             command.env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
         }
+    }
+    // (Over its own settings, where its `/autocompact` keeps a window.)
+    if let Some(window) = turn.compact_at {
+        command.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", window.to_string());
     }
     command
         .current_dir(&turn.cwd)
@@ -372,6 +382,8 @@ struct Reading<'a, S: Sink> {
     /// Since when it's waited on to begin a turn for a late steering
     /// message.
     waiting: Option<tokio::time::Instant>,
+    /// The model's context window, from the last result.
+    window: Option<u64>,
 }
 
 impl<S: Sink> Reading<'_, S> {
@@ -1001,6 +1013,7 @@ impl<S: Sink> Reading<'_, S> {
                 if let Some(session) = event["session_id"].as_str() {
                     self.session = Some(session.to_owned());
                 }
+                self.window = context_window(&event["modelUsage"]).or(self.window);
                 let error = event["is_error"].as_bool() == Some(true)
                     || event["subtype"].as_str().is_some_and(|s| s != "success");
                 if error {
@@ -1304,6 +1317,7 @@ pub async fn run(
         session,
         took_prompt: false,
         unheard: Vec::new(),
+        window: None,
     };
     let mut turn = turn;
     let own = turn.own.take().and_then(Own::new);
@@ -1341,6 +1355,7 @@ pub async fn run(
         took_prompt: false,
         steers: VecDeque::new(),
         waiting: None,
+        window: None,
     };
     let mut lines = BufReader::new(stdout).lines();
     let mut look = tokio::time::interval(STEER_EVERY);
@@ -1395,7 +1410,30 @@ pub async fn run(
         session: reading.session,
         took_prompt: reading.took_prompt,
         unheard,
+        window: reading.window,
     }
+}
+
+/// The context window of the model that held the conversation, from a
+/// result's `modelUsage`: the model that read the most, since a turn can
+/// also call a smaller one for side work.
+fn context_window(usage: &Value) -> Option<u64> {
+    let read = |m: &Value| {
+        [
+            "inputTokens",
+            "cacheReadInputTokens",
+            "cacheCreationInputTokens",
+        ]
+        .iter()
+        .filter_map(|k| m[k].as_u64())
+        .sum::<u64>()
+    };
+    usage
+        .as_object()?
+        .values()
+        .filter(|m| m["contextWindow"].as_u64().is_some_and(|w| w > 0))
+        .max_by_key(|m| read(m))?["contextWindow"]
+        .as_u64()
 }
 
 /// Everything Claude Code writes on `stderr`, until it closes it.
@@ -1525,6 +1563,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_context_window_is_the_conversations_models() {
+        let usage = json!({
+            "claude-haiku": { "inputTokens": 900, "cacheReadInputTokens": 0,
+                              "contextWindow": 200_000 },
+            "claude-opus": { "inputTokens": 12, "cacheReadInputTokens": 41_000,
+                             "cacheCreationInputTokens": 800, "contextWindow": 1_000_000 },
+        });
+        assert_eq!(context_window(&usage), Some(1_000_000));
+        assert_eq!(context_window(&json!({ "m": { "inputTokens": 5 } })), None);
+        assert_eq!(context_window(&Value::Null), None);
+    }
+
+    #[test]
     fn requests_read_as_actions() {
         let cwd = std::path::Path::new("/p");
         assert_eq!(
@@ -1647,6 +1698,7 @@ mod tests {
             shadow: None,
             system: "Review, don't change.".into(),
             own: None,
+            compact_at: None,
         };
         let command = command(&turn, None);
         let args: Vec<_> = command
@@ -1668,6 +1720,20 @@ mod tests {
             .expect("its prompt");
         assert_eq!(args[at + 1], "Review, don't change.");
         assert!(!args.iter().any(|a| a == "--mcp-config"), "{args:?}");
+        // Its own compaction setting stands, unless the model has a window.
+        let window = |turn: &ClaudeTurn| {
+            super::command(turn, None)
+                .as_std()
+                .get_envs()
+                .find(|(k, _)| *k == "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(window(&turn), None);
+        let turn = ClaudeTurn {
+            compact_at: Some(300_000),
+            ..turn
+        };
+        assert_eq!(window(&turn).as_deref(), Some("300000"));
     }
 
     #[test]

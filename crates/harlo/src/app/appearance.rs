@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use harlo_core::layout::{Appearance, ChatWidth, Speed, TextSize, TrayIcon};
-use harlo_core::theme::semantic::{self, IMPORTED_PREFIX};
+use harlo_core::theme::semantic;
 use harlo_core::theme::{Contrast, DiffColors, Look, Mode, Scheme, Tokens};
 use harlo_core::voice::{LANGUAGE_CODES, Model};
 
@@ -19,7 +19,7 @@ use crate::task::Task;
 /// it starts; an imported file is copied there.
 pub const THEMES_FOLDER: &str = "themes";
 
-/// Something about importing or exporting a theme file.
+/// Something about importing a theme file.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThemeFileEvent {
     /// Choose a theme file to import.
@@ -30,24 +30,15 @@ pub enum ThemeFileEvent {
     /// The themes the file chosen holds, once copied beside the config, or
     /// why it couldn't be imported.
     Imported(Result<Vec<Scheme>, String>),
-    /// Save the theme showing to a file.
-    Export,
-    /// Where the theme was saved, or why it couldn't be; `None` when the
-    /// dialog was cancelled.
-    Exported(Option<Result<PathBuf, String>>),
 }
 
-/// What the last theme import or export did, for Settings → Appearance.
+/// What the last theme import did, for Settings → Appearance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThemeFileNote {
     /// These themes were imported, by name; the first is in use.
     Imported(Vec<String>),
-    /// The theme showing was saved to this file.
-    Exported(PathBuf),
     /// Importing failed, and why.
     NotImported(String),
-    /// Saving failed, and why.
-    NotExported(String),
 }
 
 /// Each choice's values, in the order of its options.
@@ -288,22 +279,7 @@ impl App {
                 self.sheets.theme_file = Some(ThemeFileNote::NotImported(why));
                 Task::none()
             }
-            ThemeFileEvent::Export => {
-                let theme = self.theme();
-                let id = theme.id.strip_prefix(IMPORTED_PREFIX).unwrap_or(&theme.id);
-                let (name, text) = (format!("{id}.json"), theme.file());
-                Task::perform(save_theme_file(name, text), |saved| {
-                    file_event(ThemeFileEvent::Exported(saved))
-                })
-            }
-            ThemeFileEvent::Exported(Some(saved)) => {
-                self.sheets.theme_file = Some(match saved {
-                    Ok(path) => ThemeFileNote::Exported(path),
-                    Err(why) => ThemeFileNote::NotExported(why),
-                });
-                Task::none()
-            }
-            ThemeFileEvent::Chosen(None) | ThemeFileEvent::Exported(None) => Task::none(),
+            ThemeFileEvent::Chosen(None) => Task::none(),
         }
     }
 
@@ -382,24 +358,6 @@ async fn choose_theme_file() -> Option<PathBuf> {
         .pick_file()
         .await
         .map(|file| file.path().to_path_buf())
-}
-
-/// Asks where to save the theme file `text`, offering `name`, and saves
-/// it there; `None` when the dialog is cancelled.
-async fn save_theme_file(name: String, text: String) -> Option<Result<PathBuf, String>> {
-    let file = rfd::AsyncFileDialog::new()
-        .set_title("Export this theme")
-        .set_file_name(name)
-        .add_filter("Theme", &["json"])
-        .save_file()
-        .await?;
-    let path = file.path().to_path_buf();
-    Some(
-        tokio::fs::write(&path, text)
-            .await
-            .map(|()| path)
-            .map_err(|e| e.to_string()),
-    )
 }
 
 /// Reads the themes in `file` and copies it into `folder`, where Harlo

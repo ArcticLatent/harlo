@@ -32,6 +32,7 @@ mod asides;
 mod changes;
 mod claude;
 mod commit_message;
+mod compaction;
 mod computers;
 mod context;
 mod experimental;
@@ -56,6 +57,7 @@ mod providers;
 mod schedules;
 mod session_menu;
 mod sheets;
+mod sidebar_menu;
 mod subagents;
 mod terminal;
 mod todos;
@@ -74,6 +76,7 @@ pub use changes::{
 };
 pub use claude::{Action as ClaudeAction, Claude, Event as ClaudeEvent};
 pub use commit_message::{clean_message, commit_prompt};
+pub use compaction::{CompactionEvent, Windows, window_label, window_steps};
 pub use computers::{ComputerEvent, ServerInstall};
 pub use context::{
     ContextView, Event as ContextEvent, Facts as ContextFacts, Loaded as ContextLoaded,
@@ -105,6 +108,10 @@ pub use session_menu::SessionAction;
 pub use sheets::{
     Autostart, Event as SheetEvent, Field, Load, Range, Section, SetUp, Setting, SettingChoice,
     Sheet, Sheets, Step,
+};
+pub use sidebar_menu::{
+    Asking, Dialog, DialogEvent, DragEvent, DropPlace, Landing, RowAt, RowEvent, Shift,
+    project_look_items, project_menu_items, session_row_items,
 };
 pub use subagents::Child;
 pub use terminal::{Event as TerminalEvent, Shell, Terminals};
@@ -359,6 +366,8 @@ pub enum Message {
     Update(UpdateEvent),
     /// Something happened in Settings → Memory.
     Memory(MemoryEvent),
+    /// Something happened to Settings → Models' auto-compact windows.
+    Compaction(CompactionEvent),
     /// Something happened in Settings → Plugins.
     Plugins(PluginEvent),
     /// Something happened to pictures: a thumbnail, the viewer, the grid.
@@ -373,6 +382,12 @@ pub enum Message {
     Job(JobEvent),
     /// Something done from the open session's menu, or what came of it.
     SessionMenu(SessionAction),
+    /// Something done from a sidebar row's right-click menu.
+    Row(RowEvent),
+    /// Something done in the dialog that renames or deletes.
+    Dialog(DialogEvent),
+    /// A project dragged in the sidebar moved or was dropped.
+    Drag(DragEvent),
     /// The composer was edited.
     Compose(Edit),
     /// Open or close the location picker.
@@ -743,6 +758,13 @@ pub struct App {
     pub picker: Option<Picker>,
     /// The open menu's filter text.
     pub picker_filter: String,
+    /// What the sidebar's right-click menu is for: a project's folder or a
+    /// session's ID, as the open picker says.
+    pub menu_for: Option<String>,
+    /// The dialog asking to rename or delete something, if one is open.
+    pub dialog: Option<Dialog>,
+    /// Where a project dragged in the sidebar would go, while one is.
+    pub drop: Option<DropPlace>,
     /// The computer's font families, once looked for (when a font menu
     /// first opens).
     pub system_fonts: Option<harlo_core::fonts::SystemFonts>,
@@ -770,6 +792,8 @@ pub struct App {
     pub notes: Notes,
     /// The Context panel's view of the open session.
     pub context: ContextView,
+    /// The auto-compact windows the server keeps for models.
+    pub windows: Windows,
     /// When to show desktop notifications.
     notices: notices::Notices,
     /// The last notification Harlo meant to show, whether or not it could.
@@ -888,6 +912,9 @@ impl App {
             models_for: None,
             picker: None,
             picker_filter: String::new(),
+            menu_for: None,
+            dialog: None,
+            drop: None,
             system_fonts: None,
             unread: HashSet::new(),
             followed: 0,
@@ -903,6 +930,7 @@ impl App {
             fs: Files::default(),
             notes: Notes::default(),
             context: ContextView::default(),
+            windows: Windows::default(),
             notices: notices::Notices::new(false),
             last_notice: None,
             last_sound: None,
@@ -1037,6 +1065,7 @@ impl App {
             self.follow_changes(),
             self.follow_changed(),
             self.follow_context(),
+            self.follow_windows(),
             self.follow_files(),
             self.follow_notes(),
             self.follow_phone(),
@@ -1079,6 +1108,7 @@ impl App {
             Message::Local(event) => self.local_event(event),
             Message::Phone(event) => self.phone_event(event),
             Message::Memory(event) => self.memory_event(event),
+            Message::Compaction(event) => self.compaction_event(event),
             Message::Plugins(event) => self.plugin_event(event),
             Message::Pictures(event) => self.pictures_event(event),
             Message::Views(event) => self.view_event(event),
@@ -1112,6 +1142,9 @@ impl App {
             Message::Aside(event) => return self.aside_event(event),
             Message::Job(event) => return self.job_event(event),
             Message::SessionMenu(action) => return self.session_menu(action),
+            Message::Row(event) => return self.row_event(event),
+            Message::Dialog(event) => return self.dialog_event(event),
+            Message::Drag(event) => return self.drag_event(event),
             Message::Goal(event) => return self.goal_event(event),
             message @ (Message::Claude(_)
             | Message::Meter(_)
@@ -1119,6 +1152,7 @@ impl App {
             | Message::Local(_)
             | Message::Phone(_)
             | Message::Memory(_)
+            | Message::Compaction(_)
             | Message::Plugins(_)
             | Message::Pictures(_)
             | Message::Views(_)
@@ -1515,8 +1549,10 @@ impl App {
                     self.plugins_follow(&event.kind),
                 ]);
                 if matches!(event.kind, EventKind::CatalogChanged) {
-                    // Reloaded for the current folder once this update ends.
+                    // Reloaded for the current folder once this update ends,
+                    // and the windows with them.
                     self.catalogs.clear();
+                    self.windows.stale = true;
                 }
                 let resources = self.resources_event(&event.kind);
                 let mut reload = Task::none();
@@ -1995,7 +2031,19 @@ impl App {
         F: FnOnce(Client, String) -> Fut,
         Fut: Future<Output = Result<(), server::Error>> + Send + 'static,
     {
-        let (Some(client), Some(id)) = (self.client.clone(), self.active.clone()) else {
+        match self.active.clone() {
+            Some(id) => self.act_on(id, action),
+            None => Task::none(),
+        }
+    }
+
+    /// Runs `action` on the server for session `id`, reporting a failure.
+    fn act_on<F, Fut>(&self, id: String, action: F) -> Task<Message>
+    where
+        F: FnOnce(Client, String) -> Fut,
+        Fut: Future<Output = Result<(), server::Error>> + Send + 'static,
+    {
+        let Some(client) = self.client.clone() else {
             return Task::none();
         };
         let future = action(client, id);
@@ -2417,6 +2465,17 @@ impl App {
             })
             .unwrap_or_default();
         self.models = models;
+    }
+
+    /// The context window, in tokens, of model `id` of provider
+    /// `provider`, as the model list's catalog says it.
+    #[must_use]
+    pub fn model_context(&self, provider: &str, id: &str) -> Option<u64> {
+        self.models_for
+            .as_ref()
+            .and_then(|folder| self.catalogs.get(folder))?
+            .model(provider, id)?
+            .context
     }
 
     /// Returns the models their providers have retired, or say they will,

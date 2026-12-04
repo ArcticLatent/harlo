@@ -213,18 +213,18 @@ impl App {
                 self.maximized = None;
                 self.terminals.shown = true;
                 if self.terminals.shells.is_empty() {
-                    return self.new_terminal();
+                    return self.new_terminal(None);
                 }
                 return Task::effect(Effect::Focus(VIEW));
             }
-            Event::Toggle if self.terminals.shells.is_empty() => return self.new_terminal(),
+            Event::Toggle if self.terminals.shells.is_empty() => return self.new_terminal(None),
             Event::Toggle => {
                 self.terminals.shown = !self.terminals.shown;
                 if self.terminals.shown {
                     return Task::effect(Effect::Focus(VIEW));
                 }
             }
-            Event::New => return self.new_terminal(),
+            Event::New => return self.new_terminal(None),
             Event::Select(id) if self.terminals.get(id).is_some() => {
                 self.terminals.active = Some(id);
                 return Task::effect(Effect::Focus(VIEW));
@@ -311,11 +311,11 @@ impl App {
             .unwrap_or_else(super::home_folder)
     }
 
-    /// Starts a shell in a new terminal and shows it: here, or on the
-    /// server when it runs elsewhere.
-    fn new_terminal(&mut self) -> Task<Message> {
+    /// Starts a shell in a new terminal and shows it, in `folder` or the
+    /// open session's: here, or on the server when it runs elsewhere.
+    pub(super) fn new_terminal(&mut self, folder: Option<String>) -> Task<Message> {
         if self.terminals.on_server || !self.location.is_local() {
-            return self.new_remote_terminal();
+            return self.new_remote_terminal(folder);
         }
         let program = match &self.terminals.instead {
             Some((program, _)) => program.clone(),
@@ -324,7 +324,7 @@ impl App {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| FALLBACK_SHELL.to_owned()),
         };
-        let folder = self.terminal_folder();
+        let folder = folder.unwrap_or_else(|| self.terminal_folder());
         let id = self.terminals.next;
         let (screen, receiver) = match Screen::local(&program, Vec::new(), &folder, id) {
             Ok(started) => started,
@@ -377,14 +377,14 @@ impl App {
         Task::batch([signals(id, receiver), Task::effect(Effect::Focus(VIEW))])
     }
 
-    /// Asks the server for a shell in the current folder, and opens its
-    /// terminal, which connects once the shell has started.
-    fn new_remote_terminal(&mut self) -> Task<Message> {
+    /// Asks the server for a shell in `folder` or the current one, and
+    /// opens its terminal, which connects once the shell has started.
+    fn new_remote_terminal(&mut self, folder: Option<String>) -> Task<Message> {
         let Some(client) = self.client.clone() else {
             self.send_error = Some("Couldn't start a terminal: not connected.".to_owned());
             return Task::none();
         };
-        let directory = self.folder();
+        let directory = folder.unwrap_or_else(|| self.folder());
         let program = self.terminals.instead.as_ref().map(|(p, _)| p.clone());
         let id = self.terminals.next;
         self.terminals.next += 1;

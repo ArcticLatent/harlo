@@ -21,9 +21,9 @@ use slint::winit_030::{EventResult, WinitWindowAccessor as _, winit::event::Wind
 
 use crate::app::Load;
 use crate::app::{
-    self, App, ChangesEvent, ContextEvent, Edge, FilesEvent, Message, NotesEvent, Panel,
-    ProjectEvent, ProviderEvent, ScheduleEvent, SchedulePage, SheetEvent, TerminalEvent,
-    UpdateEvent,
+    self, App, ChangesEvent, ContextEvent, DialogEvent, DragEvent, Edge, FilesEvent, Message,
+    NotesEvent, Panel, ProjectEvent, ProviderEvent, RowAt, RowEvent, ScheduleEvent, SchedulePage,
+    SheetEvent, TerminalEvent, UpdateEvent,
 };
 use crate::keys::KeyPress;
 use crate::model::{self, Picker};
@@ -34,7 +34,7 @@ use crate::task::{Action, Effect};
 use crate::term::{self, Key, Mods};
 use crate::text::Edit;
 use crate::timeline::Event as TimelineEvent;
-use crate::ui::{AppWindow, Logic, Requests};
+use crate::ui::{AppWindow, Logic, Requests, RowKind};
 
 /// Why the window couldn't run.
 #[derive(Debug)]
@@ -211,6 +211,10 @@ fn perform(window: &AppWindow, effect: Effect) {
             if let Some(folder) = path.parent() {
                 let _ = open::that_detached(folder);
             }
+        }
+        Effect::OpenFolder(folder) => {
+            // A folder that can't be opened leaves nothing to show.
+            let _ = open::that_detached(folder);
         }
         Effect::Quit => {
             // Fails only once the event loop has ended, which is the aim.
@@ -878,9 +882,6 @@ pub const RESTART_SERVER: i32 = 91;
 /// Settings → Appearance: import a theme file.
 pub const IMPORT_THEME: i32 = 119;
 
-/// Settings → Appearance: save the theme showing to a file.
-pub const EXPORT_THEME: i32 = 120;
-
 /// The first number of Settings → Models' switches: the one for the model
 /// at place `n` of [`App::models`] is numbered this plus `n`.
 pub const MODEL_SWITCHES: i32 = 10_000;
@@ -1082,9 +1083,6 @@ fn look_action(number: i32, item: i32) -> Option<Message> {
         THEME_LICENCE => Some(Message::Sheet(SheetEvent::ThemeLicence)),
         IMPORT_THEME => Some(Message::Sheet(SheetEvent::ThemeFile(
             app::ThemeFileEvent::Import,
-        ))),
-        EXPORT_THEME => Some(Message::Sheet(SheetEvent::ThemeFile(
-            app::ThemeFileEvent::Export,
         ))),
         TEMPLATE_WORDS => Some(Message::Sheet(SheetEvent::TemplateWords)),
         SOUND_LICENCE => Some(Message::Sheet(SheetEvent::SoundLicence)),
@@ -1568,6 +1566,42 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         folder.to_string()
     ));
     send!(on_open_session, |id| Message::OpenSession(id.to_string()));
+    send!(on_project_menu, |folder| Message::Row(
+        RowEvent::ProjectMenu(folder.to_string())
+    ));
+    send!(on_session_row_menu, |id| Message::Row(
+        RowEvent::SessionMenu(id.to_string())
+    ));
+    logic.on_drag_data(|folder| slint::SharedString::from(format!("{DRAGGED}{folder}")).into());
+    logic.on_dragged_folder(|data| {
+        data.plain_text()
+            .ok()
+            .and_then(|text| text.strip_prefix(DRAGGED).map(Into::into))
+            .unwrap_or_default()
+    });
+    send_with!(on_drag_over, |_app, folder, row, kind, id, upper| {
+        let row = usize::try_from(row).ok()?;
+        Some(Message::Drag(DragEvent::Over {
+            folder: folder.to_string(),
+            row,
+            at: row_at(kind, &id, upper),
+        }))
+    });
+    send_with!(on_drag_left, |_app, row| usize::try_from(row)
+        .ok()
+        .map(|row| Message::Drag(DragEvent::Left(row))));
+    send!(on_drop_project, |folder, kind, id, upper| Message::Drag(
+        DragEvent::Dropped {
+            folder: folder.to_string(),
+            at: row_at(kind, &id, upper),
+        }
+    ));
+    send!(on_dialog_name, |name| Message::Dialog(DialogEvent::Name(
+        name.to_string()
+    )));
+    send!(on_dialog_for_good, || Message::Dialog(DialogEvent::ForGood));
+    send!(on_dialog_confirm, || Message::Dialog(DialogEvent::Confirm));
+    send!(on_dialog_cancel, || Message::Dialog(DialogEvent::Cancel));
 
     send_with!(on_tab_selected, |app, index| document(app, index)
         .map(Message::ShowDocument));
@@ -1830,12 +1864,33 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
     });
 }
 
+/// What a dragged project carries before its folder, so a drag from
+/// another program is told apart.
+const DRAGGED: &str = "harlo-project:";
+
+/// What a sidebar row showing `kind` `id` is, to a drag over it; `upper`
+/// while over its top half.
+fn row_at(kind: RowKind, id: &str, upper: bool) -> RowAt {
+    match kind {
+        RowKind::Project => RowAt::Project {
+            folder: id.to_owned(),
+            upper,
+        },
+        RowKind::Session => RowAt::Session(id.to_owned()),
+        RowKind::More => RowAt::More(id.to_owned()),
+    }
+}
+
 /// What a key press means anywhere in the window: closing or moving
 /// through an open menu, restoring a maximized panel, the documentation,
 /// saving the file in the editor, or a shortcut.
 #[must_use]
 pub fn window_key(app: &App, press: &KeyPress) -> Option<Message> {
     use crate::keys::Key;
+    // The dialog waits for an answer; Escape is "Cancel".
+    if app.dialog.is_some() && press.key == Key::Escape {
+        return Some(Message::Dialog(app::DialogEvent::Cancel));
+    }
     // A menu over a sheet closes before the sheet.
     if app.picker.is_some() && press.key == Key::Escape {
         return Some(Message::ClosePicker);

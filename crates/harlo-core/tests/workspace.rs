@@ -794,3 +794,19 @@ fn sessions_that_answered_since_a_time_are_told_apart() {
     assert_eq!(ws.last_ended(), 3_000);
     assert_eq!(Workspace::default().last_ended(), 0);
 }
+
+#[test]
+fn a_project_moves_before_another_or_to_the_end() {
+    let mut ws = Workspace::new(vec!["/a".into(), "/b".into(), "/c".into()]);
+    ws.move_project("/c", Some("/a"));
+    assert_eq!(ws.order(), ["/c", "/a", "/b"]);
+    ws.move_project("/c", None);
+    assert_eq!(ws.order(), ["/a", "/b", "/c"]);
+    ws.move_project("/a", Some("/c"));
+    assert_eq!(ws.order(), ["/b", "/a", "/c"]);
+    // Before itself, it stays; an unlisted folder isn't added.
+    ws.move_project("/a", Some("/a"));
+    assert_eq!(ws.order(), ["/b", "/a", "/c"]);
+    ws.move_project("/z", Some("/b"));
+    assert_eq!(ws.order(), ["/b", "/a", "/c"]);
+}

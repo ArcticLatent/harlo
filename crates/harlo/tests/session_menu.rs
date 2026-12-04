@@ -12,7 +12,7 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use harlo::app::{Message, SessionAction};
+use harlo::app::{DialogEvent, Message, SessionAction};
 use harlo::model::Picker;
 use harlo_core::server::{Client, Connected, Delivery, Prompt, Update};
 use harlo_core::timeline::Entry;
@@ -172,17 +172,19 @@ fn the_session_menu_exports_deletes_imports_archives_and_moves_it() {
         serde_json::from_slice(&std::fs::read(&file).expect("read")).expect("JSON");
     assert_eq!(saved["info"]["id"], id.as_str());
 
-    // Delete asks first; keeping it closes the menu.
+    // Delete asks first, in a dialog; Cancel keeps it.
     ui.press("Session actions");
     ui.press("Delete…");
-    assert_eq!(ui.app().picker, Some(Picker::DeleteSession));
-    assert!(ui.shows("Gone from the server for good."));
-    assert!(ui.shows("Its subagents' sessions are deleted with it."));
-    ui.press("Keep it");
     assert_eq!(ui.app().picker, None);
+    assert!(ui.shows("Delete \u{201c}Lexer\u{201d}?"));
+    ui.press("Cancel");
+    assert_eq!(ui.app().dialog, None);
     assert!(tasks.block_on(client.session(&id)).is_ok(), "kept");
+    // Its box ticked, it goes for good, with its subagents' sessions.
     ui.press("Session actions");
     ui.press("Delete…");
+    ui.send(Message::Dialog(DialogEvent::ForGood));
+    assert!(ui.shows("It's deleted from the server for good, with its subagents' sessions."));
     ui.press("Delete for good");
     on_server(&mut tasks, &ui, |tasks| {
         tasks.block_on(client.session(&id)).is_err().then_some(())

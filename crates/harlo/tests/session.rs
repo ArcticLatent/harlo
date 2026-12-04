@@ -1689,6 +1689,43 @@ fn a_scripts_ask_can_be_allowed_for_the_rest_of_the_script() {
 }
 
 #[test]
+fn a_narrow_cards_answers_wrap_inside_it() {
+    let mut app = demo::app();
+    let _ = app.update(Message::OpenSession(PI_UPDATE.into()));
+    let _ = app.update(Message::History(PI_UPDATE.into(), Ok(Vec::new())));
+    // As narrow as a conversation with a panel open beside it.
+    let ui = ui_at(app, (900.0, 900.0));
+    busy(&ui);
+    let downloads = script_call(3, &[("comfyui.download_model", ToolStatus::Running)]);
+    ui.send(Message::History(PI_UPDATE.into(), Ok(vec![downloads])));
+    let mut asked = download_asked("per_1", "4x-UltraSharp.pth");
+    if let EventKind::PermissionAsked(permission) = &mut asked {
+        permission.call = Some(("msg_a".into(), "call_s".into()));
+    }
+    ui.send(event(asked, 1.0));
+    assert!(ui.shows("Allow for this script"), "all five answers");
+
+    let first = ui.button("Allow once");
+    let last = ui.button("Deny with a reason…");
+    // A note as wide as the card's inside.
+    let note = ui
+        .find("Allow once lets only this call run; the next one asks again.")
+        .into_iter()
+        .next()
+        .expect("the note under the facts");
+    let card_end = note.absolute_position().x + note.size().width;
+    assert!(
+        last.absolute_position().y > first.absolute_position().y,
+        "the last answer goes to a second line"
+    );
+    assert!(
+        last.absolute_position().x + last.size().width <= card_end + 0.5,
+        "the last answer ends inside the card: {} > {card_end}",
+        last.absolute_position().x + last.size().width
+    );
+}
+
+#[test]
 fn a_shortened_fact_offers_its_whole_value_to_copy() {
     let ui = chatting();
     let url = "https://huggingface.co/a/b/resolve/main/c.safetensors";

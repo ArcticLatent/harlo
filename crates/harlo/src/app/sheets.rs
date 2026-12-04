@@ -617,7 +617,7 @@ pub enum Event {
     Switch(Setting),
     /// Use the theme with this id while the window is in its mode.
     Theme(String),
-    /// Something about importing or exporting a theme file.
+    /// Something about importing a theme file.
     ThemeFile(super::ThemeFileEvent),
     /// Take option `.1` (counted from 0) of a choice.
     Choose(SettingChoice, usize),

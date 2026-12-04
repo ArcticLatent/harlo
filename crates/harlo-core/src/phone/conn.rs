@@ -207,6 +207,8 @@ enum Later {
     Reloaded(String, Vec<Message>),
     /// An event that took a while to put together.
     Event(Value),
+    /// How full a session's context is, looked up again.
+    Context(String, ContextFill),
 }
 
 /// The session a phone has open.
@@ -580,6 +582,18 @@ impl Conn {
         out
     }
 
+    /// Looks up how full the open session's context is again, off the loop.
+    fn refill(&self) {
+        let (Some(open), Some(server)) = (&self.open, self.hub.current()) else {
+            return;
+        };
+        let (key, later) = (open.key.clone(), self.later_tx.clone());
+        tokio::spawn(async move {
+            let fill = context_fill(&server, &key).await;
+            let _ = later.send(Later::Context(key, fill));
+        });
+    }
+
     /// Loads the open session's messages again, off the loop.
     fn reload(&mut self) {
         let (Some(open), Some(server)) = (&mut self.open, self.hub.current()) else {
@@ -610,6 +624,18 @@ impl Conn {
                 }
                 Vec::new()
             }
+            Later::Context(key, fill) => {
+                let (Some(open), Some(server)) = (&mut self.open, self.hub.current()) else {
+                    return Vec::new();
+                };
+                if open.key != key
+                    || (open.context.window, open.context.tokens) == (fill.window, fill.tokens)
+                {
+                    return Vec::new();
+                }
+                open.context = fill;
+                vec![meta(&server, &key, fill)]
+            }
             // (Only for the session still open.)
             Later::Event(event) => match &self.open {
                 Some(open) if event["key"] == open.key.as_str() => vec![event],
@@ -623,6 +649,12 @@ impl Conn {
         let Some(open) = &mut self.open else {
             return Vec::new();
         };
+        // A model's entry can change while a session is open, such as when
+        // a model's context window becomes known at the end of a turn.
+        if matches!(event.kind, EventKind::CatalogChanged) {
+            self.refill();
+            return Vec::new();
+        }
         if event.kind.session_id() != Some(open.key.as_str()) {
             return Vec::new();
         }

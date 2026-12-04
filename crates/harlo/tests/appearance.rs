@@ -483,32 +483,6 @@ fn a_file_that_is_no_theme_is_not_imported_and_says_why() {
 }
 
 #[test]
-fn the_theme_showing_is_exported_as_its_file() {
-    let ui = appearance_found(demo::app(), "export");
-    assert!(ui.shows("Kanagawa Dragon, as a file to share or to change in the builder."));
-    ui.press("Export…");
-    assert!(ui.messages().iter().any(|m| matches!(
-        m,
-        Message::Sheet(SheetEvent::ThemeFile(ThemeFileEvent::Export))
-    )));
-    ui.send(Message::Sheet(SheetEvent::ThemeFile(
-        ThemeFileEvent::Exported(Some(Ok("/somewhere/kanagawa-dragon.json".into()))),
-    )));
-    assert!(ui.shows("/somewhere/kanagawa-dragon.json"));
-    ui.send(Message::Sheet(SheetEvent::ThemeFile(
-        ThemeFileEvent::Exported(Some(Err("Permission denied".into()))),
-    )));
-    assert!(ui.shows("Not exported"));
-    assert!(ui.shows("Permission denied"));
-    // Opening Appearance again starts clean.
-    ui.send(Message::Sheet(SheetEvent::Section(Section::General)));
-    ui.send(Message::Sheet(SheetEvent::Section(Section::Appearance)));
-    ui.send(Message::Sheet(SheetEvent::Query("export".into())));
-    assert!(ui.shows("Export this theme"));
-    assert!(!ui.shows("Not exported"));
-}
-
-#[test]
 fn the_theme_builder_opens_on_the_website() {
     let ui = appearance_found(demo::app(), "builder");
     assert!(ui.shows("Theme builder"));

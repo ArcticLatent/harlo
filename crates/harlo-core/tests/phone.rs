@@ -1069,3 +1069,95 @@ async fn a_phone_draws_a_plugins_panel_with_its_pictures_and_videos() {
         "{done}"
     );
 }
+
+/// A stand-in Claude Code: it lists Opus, and answers a message at once,
+/// saying at the end of the turn how large Opus's context window is.
+const CLAUDE_TURN: &str = r#"#!/usr/bin/env python3
+import json, sys
+def say(v):
+    print(json.dumps(v), flush=True)
+if "--no-session-persistence" in sys.argv:
+    sys.stdin.read()
+    say({"type": "result", "subtype": "success", "is_error": False, "result": "A Name"})
+    sys.exit(0)
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "control_request":
+        say({"type": "control_response", "response": {"subtype": "success",
+             "request_id": msg["request_id"], "response": {"models": [
+                 {"value": "opus", "displayName": "Opus", "supportedEffortLevels": []}]}}})
+        continue
+    if msg.get("type") != "user":
+        continue
+    say({"type": "system", "subtype": "init", "session_id": "cc-1"})
+    say({"type": "assistant", "message": {"id": "m1", "content": [
+        {"type": "text", "text": "hello"}],
+        "usage": {"input_tokens": 40, "cache_read_input_tokens": 900, "output_tokens": 2}}})
+    say({"type": "result", "subtype": "success", "is_error": False, "session_id": "cc-1",
+         "result": "done", "modelUsage": {"claude-opus": {"inputTokens": 40,
+             "cacheReadInputTokens": 900, "contextWindow": 1000000}}})
+    break
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_sessions_context_bar_gets_the_window_its_turn_reports() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = tempfile::tempdir().expect("scratch");
+    let claude = scratch.path().join("claude");
+    std::fs::write(&claude, CLAUDE_TURN).expect("stand-in");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let sandbox = Sandbox::start_with_env(vec![(
+        "HARLO_CLAUDE_PATH".to_owned(),
+        claude.to_string_lossy().into_owned(),
+    )])
+    .await;
+    let client = sandbox.client();
+    let project = sandbox.project_str();
+    client
+        .connect_external("claude-agent", "claude-login")
+        .await
+        .expect("connected");
+    let mut offered = false;
+    for _ in 0..200 {
+        let models = client.models(&project).await.expect("models");
+        offered = models.iter().any(|m| m.provider_id == "claude-agent");
+        if offered {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(offered, "Claude Code's models are offered");
+    let session = client.create_session(&project).await.expect("session");
+    let opus = harlo_client::ModelRef {
+        provider_id: "claude-agent".into(),
+        id: "opus".into(),
+        variant: None,
+    };
+    client.set_model(&session.id, &opus).await.expect("model");
+
+    // Opened before any turn: Claude Code hasn't said how large Opus's
+    // window is, so there's no bar yet.
+    let folder = tempfile::tempdir().expect("scratch folder");
+    let (_phone, mut p) = paired(&sandbox, folder.path()).await;
+    listed(&mut p, &session.id).await;
+    p.call(json!({ "op": "open", "key": session.id })).await;
+    let first = p
+        .until("its numbers", |_, m| (m["ev"] == "meta").then(|| m.clone()))
+        .await;
+    assert_eq!(first["contextWindow"], 0);
+
+    // Its turn ends saying, and the open session's bar gets it.
+    let sent = p
+        .call(json!({ "op": "send", "key": session.id, "text": "hi" }))
+        .await;
+    assert_eq!(sent["ok"], true, "{sent}");
+    let filled = p
+        .until("the window", |_, m| {
+            (m["ev"] == "meta" && m["contextWindow"] == 1_000_000).then(|| m.clone())
+        })
+        .await;
+    assert!(
+        filled["contextTokens"].as_u64().unwrap_or(0) > 0,
+        "{filled}"
+    );
+}

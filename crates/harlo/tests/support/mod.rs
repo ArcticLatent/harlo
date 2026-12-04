@@ -224,6 +224,82 @@ impl Ui {
         }
     }
 
+    /// Presses the right mouse button on the middle of the element showing
+    /// `text`, and lets go, as for its menu.
+    ///
+    /// # Panics
+    ///
+    /// Panics if nothing shows it.
+    pub fn right_click(&self, text: &str) {
+        let position = self.middle(text);
+        let window = self.window.window();
+        let button = PointerEventButton::Right;
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    /// Drags the element showing `from` with the left button onto the
+    /// element showing `onto`, over its top edge when `upper`, else just
+    /// below its bottom edge, moving in steps as a hand does; and lets go
+    /// there when `drop`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if nothing shows either.
+    pub fn drag_onto(&self, from: &str, onto: &str, upper: bool, drop: bool) {
+        let start = self.middle(from);
+        let target = self
+            .find(onto)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("nothing shows {onto:?}"));
+        let at = target.absolute_position();
+        let size = target.size();
+        let end = LogicalPosition::new(
+            at.x + size.width / 2.0,
+            if upper {
+                at.y + 1.0
+            } else {
+                at.y + size.height + 4.0
+            },
+        );
+        let window = self.window.window();
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerMoved { position: start });
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: start,
+            button,
+        });
+        for step in 1..=8_u8 {
+            let along = f32::from(step) / 8.0;
+            let position = LogicalPosition::new(
+                start.x + (end.x - start.x) * along,
+                start.y + (end.y - start.y) * along,
+            );
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            self.turn();
+        }
+        if drop {
+            window.dispatch_event(WindowEvent::PointerReleased {
+                position: end,
+                button,
+            });
+        }
+    }
+
+    /// The middle of the element showing `text`, in the window.
+    fn middle(&self, text: &str) -> LogicalPosition {
+        let handle = self
+            .find(text)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("nothing shows {text:?}"));
+        let at = handle.absolute_position();
+        let size = handle.size();
+        LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0)
+    }
+
     /// Moves the pointer onto the middle of the element showing `text`.
     ///
     /// # Panics

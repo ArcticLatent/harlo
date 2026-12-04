@@ -1220,6 +1220,10 @@ impl Server {
             system = format!("{own}\n\n{system}");
         }
         let skills = self.skills_for(&session.location.directory).await;
+        // The window chosen for the model comes before the folder's.
+        let cap = self
+            .compaction_window(&model.provider, &model.model)
+            .or(folder.config.compact_at);
         Turn {
             cwd: PathBuf::from(&directory),
             agent: agent.id.clone(),
@@ -1257,7 +1261,7 @@ impl Server {
             compact_at: Some(harlo_engine::compaction::threshold(
                 spec.context,
                 spec.output,
-                folder.config.compact_at,
+                cap,
             )),
             sandbox: self.sandbox(&skills),
             skills,

@@ -29,6 +29,12 @@ fn resume_key(session: &str) -> String {
     format!("claude/{session}")
 }
 
+/// The setting that keeps a Claude Code model's context window, which
+/// Claude Code says only at the end of a turn, not in its list of models.
+fn window_key(model: &str) -> String {
+    format!("claude-window/{model}")
+}
+
 /// The pictures and files sent with what [`prompt`] says is new, as Claude
 /// Code reads them.
 fn attached(history: &[Message], told: &[String]) -> Vec<serde_json::Value> {
@@ -197,6 +203,7 @@ impl Server {
                     let models = listed
                         .into_iter()
                         .map(|(id, name, efforts)| ModelSpec {
+                            context: server.window(&id),
                             id,
                             name,
                             variants: efforts
@@ -218,6 +225,35 @@ impl Server {
                 }
             }
         });
+    }
+
+    /// Model `model`'s context window, as a turn on it last reported it.
+    fn window(&self, model: &str) -> Option<u64> {
+        self.store
+            .setting(&window_key(model))
+            .ok()
+            .flatten()
+            .and_then(|w| w.parse().ok())
+    }
+
+    /// Keeps `window` as model `model`'s context window, and tells the
+    /// clients when the catalog's entry for it changes.
+    fn keep_window(&self, model: &str, window: u64) {
+        if self.window(model) != Some(window) {
+            let _ = self
+                .store
+                .put_setting(&window_key(model), &window.to_string());
+        }
+        let mut changed = false;
+        for spec in lock(&self.claude_models)
+            .iter_mut()
+            .filter(|m| m.id == model)
+        {
+            changed |= spec.context.replace(window) != Some(window);
+        }
+        if changed {
+            self.emit("provider.updated", serde_json::json!({}), None, None);
+        }
     }
 
     /// Claude Code's own session for session `session`, to continue; none
@@ -324,6 +360,7 @@ impl Server {
             .and_then(|list| serde_json::from_str(&list).ok())
             .unwrap_or_default();
         told.extend(delivered.iter().cloned());
+        let model = own.model.model.clone();
         let turn = ClaudeTurn {
             program: program(),
             cwd: own.cwd.clone(),
@@ -336,12 +373,16 @@ impl Server {
             steering: own.steering.clone(),
             shadow: own.shadow.clone(),
             system,
+            compact_at: self.compaction_window(PROVIDER, &model),
             own: Some(own),
         };
         let hooks = crate::server::Hooks::new(self, &session.id, &session.location.directory);
         let ran = harlo_engine::claude::run(turn, &hooks, &hooks, stop).await;
         if let Some(claude) = &ran.session {
             let _ = self.store.put_setting(&key, claude);
+        }
+        if let Some(window) = ran.window {
+            self.keep_window(&model, window);
         }
         let mut left = ran.unheard;
         if !ran.took_prompt {

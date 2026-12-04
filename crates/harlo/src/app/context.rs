@@ -175,14 +175,14 @@ impl App {
         }
     }
 
-    /// Loads the panel when it's on screen and out of date.
+    /// Loads the open session's context when it's out of date, for the
+    /// panel and the context bar.
     pub(super) fn follow_context(&mut self) -> Task<Message> {
         let visible = self.panel_shown(Panel::Context);
         let opened = visible && !self.context.visible;
         self.context.visible = visible;
-        if !visible {
-            return Task::none();
-        }
+        // Loaded with the panel closed too: the context bar over the
+        // composer shows how full the session is.
         let Some(session) = self.active.clone() else {
             self.context = ContextView {
                 visible,

@@ -13,18 +13,7 @@ use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 /// know.
 #[must_use]
 pub fn project_color(name: &str) -> Option<Color> {
-    let [r, g, b] = match name {
-        "orange" => [0xf9, 0x73, 0x16],
-        "yellow" => [0xea, 0xb3, 0x08],
-        "cyan" => [0x06, 0xb6, 0xd4],
-        "green" => [0x22, 0xc5, 0x5e],
-        "red" => [0xef, 0x44, 0x44],
-        "pink" => [0xec, 0x48, 0x99],
-        "blue" => [0x3b, 0x82, 0xf6],
-        "purple" => [0xa8, 0x55, 0xf7],
-        "gray" => [0x8b, 0x8b, 0x94],
-        _ => return None,
-    };
+    let [r, g, b] = crate::model::project_rgb(name)?;
     Some(Color::from_rgb_u8(r, g, b))
 }
 

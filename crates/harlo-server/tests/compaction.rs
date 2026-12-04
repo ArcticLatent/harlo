@@ -171,3 +171,65 @@ async fn a_session_taken_up_cold_has_its_old_tool_results_cleared() {
     assert!(third.len() > second.len());
     assert_eq!(&third[..second.len()], &**second);
 }
+
+/// A model given an auto-compact window has its sessions summarized as
+/// their context nears it, sooner than the default would.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_summarized_at_the_window_chosen_for_its_model() {
+    let sandbox = Sandbox::start().await;
+    // A model with a million tokens of context, each step using 150,000:
+    // under the 200,000 a session is summarized at by default.
+    let path = sandbox.dir.path().join("config/harlo/harlo.json");
+    let config = std::fs::read_to_string(&path).expect("config");
+    let mut config: serde_json::Value = serde_json::from_str(&config).expect("json");
+    config["providers"]["fake"]["models"]["fake-big"] = serde_json::json!({
+        "name": "Fake Big", "limit": { "context": 1_000_000, "output": 8192 }
+    });
+    std::fs::write(&path, config.to_string()).expect("config");
+    std::fs::write(
+        sandbox.dir.path().join("scripts.json"),
+        r#"{"<prompt_tokens>": 150000}"#,
+    )
+    .expect("scripts");
+    let client = sandbox.client();
+    let directory = sandbox.project().to_str().expect("utf-8").to_owned();
+    let mut events = client.events().await.expect("events");
+    let session = client.create_session(&directory).await.expect("session");
+    let big = harlo_client::ModelRef {
+        provider_id: "fake".into(),
+        id: "fake-big".into(),
+        variant: None,
+    };
+    client.set_model(&session.id, &big).await.expect("model");
+    let mut turn = async |script: &str| {
+        client
+            .prompt(&session.id, &Prompt::new(script, Delivery::Queue))
+            .await
+            .expect("prompt");
+        until(&mut events, |kind| match kind {
+            EventKind::Done { .. } => Some(()),
+            _ => None,
+        })
+        .await;
+    };
+    let summaries = async || {
+        client
+            .messages(&session.id)
+            .await
+            .expect("messages")
+            .iter()
+            .filter(|m| matches!(m, Message::Compaction { .. }))
+            .count()
+    };
+
+    turn("say First answer.").await;
+    turn("say Second answer.").await;
+    assert_eq!(summaries().await, 0, "under the default");
+
+    client
+        .set_compaction_window("fake", "fake-big", Some(100_000))
+        .await
+        .expect("window");
+    turn("say Third answer.").await;
+    assert_eq!(summaries().await, 1, "over the window chosen");
+}

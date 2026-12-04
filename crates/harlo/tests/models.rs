@@ -12,7 +12,7 @@ use harlo::app::{Message, Section, SheetEvent};
 use harlo::model::Picker;
 use harlo_core::server::{Catalog, Model};
 use i_slint_backend_testing::AccessibleRole;
-use support::{Ui, demo, ui};
+use support::{Ui, demo};
 
 /// "pi update" in the demo data.
 const PI_UPDATE: &str = "ses_demo_03";
@@ -72,7 +72,7 @@ fn offering(models: Vec<Model>) -> Ui {
         ..Catalog::default()
     };
     let _ = app.update(Message::Catalog(folder(), Ok(Box::new(catalog))));
-    ui(app)
+    support::ui(app)
 }
 
 /// Whether the model menu offers `name`.
@@ -169,4 +169,33 @@ fn models_their_provider_retired_wait_in_settings_until_switched_on() {
     assert!(!ui.find("Retired Model").is_empty(), "listed once switched");
     ui.send(Message::Sheet(SheetEvent::Close));
     assert!(offered(&ui, "Retired Model"), "shown by choice");
+}
+
+/// The windows the context bar's menu offers a model, by the steps it's
+/// built from.
+#[test]
+fn a_models_window_steps_stop_at_its_own_window() {
+    use harlo::app::{window_label, window_steps};
+    let labels = |context, kept| -> Vec<String> {
+        window_steps(context, kept)
+            .into_iter()
+            .map(window_label)
+            .collect()
+    };
+    assert_eq!(
+        labels(Some(400_000), None),
+        ["Auto", "100k", "200k", "300k", "400k"]
+    );
+    assert_eq!(
+        labels(None, None),
+        ["Auto", "100k", "200k", "300k", "400k", "500k", "750k", "1M"],
+        "wider steps above 500k, so they fit a line"
+    );
+    assert_eq!(labels(None, None).last().map(String::as_str), Some("1M"));
+    assert_eq!(
+        labels(Some(400_000), Some(250_000)),
+        ["Auto", "100k", "200k", "250k", "300k", "400k"],
+        "one kept between steps is offered too"
+    );
+    assert_eq!(labels(Some(64_000), None), ["Auto"], "too small for any");
 }

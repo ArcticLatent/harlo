@@ -2,14 +2,90 @@
 // sessions in one virtualized list.
 
 import { ListView } from "std-widgets.slint";
-import { Theme, Size, Fonts, Elevation } from "theme.slint";
+import { Theme, Size, Space, Fonts, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, SidebarRow, RowKind, Keyboard } from "data.slint";
+import { State, Logic, SidebarRow, RowKind, Keyboard, Requests } from "data.slint";
 import { Icon, Press, Dot, Breathing, Spinner, Field, VLine, ProjectMark, QuietBar, Makers, NameInk, Region, Regions, ListKeys, FocusTrap } from "widgets.slint";
 
 /// Space between the sidebar's edge and its content.
 global Inset {
     out property <length> side: 14px;
+    /// A project row's height, without the gap above it.
+    out property <length> project: 36px;
+}
+
+/// The project being dragged, drawn lifted above the list where the
+/// pointer is until it's dropped.
+global Lift {
+    in-out property <bool> on;
+    in-out property <SidebarRow> entry;
+    /// The pointer's height in the window.
+    in-out property <length> y;
+    /// Where in the row it was grabbed, from the row's top.
+    in-out property <length> grab;
+}
+
+/// A project's mark, name and session count, as its row shows them.
+component ProjectLabel inherits HorizontalLayout {
+    in property <SidebarRow> entry;
+    spacing: 9px;
+    VerticalLayout {
+        alignment: center;
+        if !entry.other: ProjectMark {
+            picture: entry.picture;
+            colored: entry.colored;
+            tint: entry.tone;
+        }
+        // Sessions started without a project: not a folder.
+        if entry.other: Icon {
+            width: 16px;
+            height: 16px;
+            text: Icons.message-square;
+            font-size: 14px;
+            color: Theme.brand-ink;
+        }
+    }
+    Text {
+        text: entry.title;
+        horizontal-stretch: 1;
+        overflow: elide;
+        vertical-alignment: center;
+        font-size: Size.label;
+        color: Theme.brand-ink.mix(Theme.text-base, 0.55);
+    }
+    // Its count stays still while a session works: the session's own row
+    // says so.
+    Text {
+        text: entry.detail;
+        vertical-alignment: center;
+        font-size: Size.small;
+        color: Theme.text-weaker;
+    }
+}
+
+/// The dragged project, lifted off the list: a card under the pointer
+/// that moves up and down with it.
+component Lifted inherits Rectangle {
+    height: Inset.project;
+    border-radius: Size.radius;
+    background: Theme.card;
+    border-width: Size.hairline;
+    border-color: Theme.menu-edge;
+    drop-shadow-color: Theme.shadow;
+    drop-shadow-offset-y: Elevation.raised-offset;
+    drop-shadow-blur: Elevation.raised-blur;
+    ProjectLabel {
+        entry: Lift.entry;
+        padding-left: Space.xs;
+        padding-right: Space.m;
+    }
+}
+
+/// Where the list's row with the keyboard on it is, in the list's own
+/// coordinates, for the menu the keyboard opens there.
+global KeyedRow {
+    in-out property <length> y;
+    in-out property <length> height;
 }
 
 /// The tile showing who made a session's model: the maker's logo, or a
@@ -81,181 +157,241 @@ component Item inherits Rectangle {
     in property <SidebarRow> entry;
     /// Whether the keyboard is on this row of the list.
     in property <bool> keyed;
+    /// Its place in the list, which a drag names it by.
+    in property <int> index;
+    /// Whether it's the list's last row.
+    in property <bool> last;
+
+    /// Opens the row's right-click menu at `x`, `y` in the window.
+    function menu(x: length, y: length) {
+        Requests.anchor-x = x;
+        Requests.anchor-y = y;
+        Requests.anchor-height = 0;
+        if entry.kind == RowKind.session {
+            Logic.session-row-menu(entry.id);
+        } else if entry.kind == RowKind.project && !entry.other {
+            Logic.project-menu(entry.id);
+        }
+    }
+
+    function keep-place() {
+        if root.keyed {
+            KeyedRow.y = root.y;
+            KeyedRow.height = root.height;
+        }
+    }
+    init => { root.keep-place(); }
+    changed keyed => { root.keep-place(); }
 
     height: entry.kind == RowKind.project ? 36px + (entry.gap ? 13px : 0)
         : entry.kind == RowKind.session ? 42px + (entry.gap ? 13px : 0)
         : 30px + (entry.gap ? 13px : 0);
 
-    VerticalLayout {
-        padding-left: Inset.side;
-        padding-right: Inset.side;
-        alignment: start;
-
-        // Hovering the row shows its settings button.
-        if entry.kind == RowKind.project: project-hover := TouchArea {
-            height: 36px;
-            HorizontalLayout {
-                height: 36px;
-                padding-left: 4px;
-                padding-right: 4px;
-                spacing: 9px;
-                VerticalLayout {
-                    alignment: center;
-                    if !entry.other: ProjectMark {
-                        picture: entry.picture;
-                        colored: entry.colored;
-                        tint: entry.tone;
-                    }
-                    // Sessions started without a project: not a folder.
-                    if entry.other: Icon {
-                        width: 16px;
-                        height: 16px;
-                        text: Icons.message-square;
-                        font-size: 14px;
-                        color: Theme.brand-ink;
-                    }
-                }
-                Text {
-                    text: entry.title;
-                    horizontal-stretch: 1;
-                    overflow: elide;
-                    vertical-alignment: center;
-                    font-size: Size.label;
-                    color: Theme.brand-ink.mix(Theme.text-base, 0.55);
-                }
-                // Its count stays still while a session works: the
-                // session's own row says so.
-                Text {
-                    text: entry.detail;
-                    vertical-alignment: center;
-                    font-size: Size.small;
-                    color: Theme.text-weaker;
-                }
-                // Shown while the pointer is over the row; the group of
-                // sessions without a project has no settings.
-                if !entry.other: Press {
-                    width: 22px;
-                    label: "Settings for " + entry.title;
-                    tab-stop: false;
-                    opacity: project-hover.has-hover || root.keyed ? 1 : 0;
-                    clicked => { Logic.project-settings(entry.id); }
-                    Icon {
-                        text: Icons.settings;
-                        font-size: 13px;
-                        color: Theme.icon-quiet;
-                    }
-                }
-                Press {
-                    width: 22px;
-                    label: entry.other ? "New session without a project" : "New session in " + entry.title;
-                    tab-stop: false;
-                    ringed: root.keyed;
-                    clicked => { Logic.new-session(entry.id); }
-                    Icon {
-                        text: Icons.plus;
-                        font-size: 15px;
-                    }
-                }
+    // A project dragged over the row says where it would go, and goes
+    // there when dropped. Anything else dragged here is turned away.
+    drop := DropArea {
+        width: 100%;
+        height: 100%;
+        can-drop(event) => {
+            Lift.y = self.absolute-position.y + event.position.y;
+            Logic.drag-over(Logic.dragged-folder(event.data), root.index, entry.kind,
+                entry.id, event.position.y < root.height / 2);
+            Logic.dragged-folder(event.data) == "" ? DragAction.none : DragAction.move
+        }
+        dropped(event) => {
+            Lift.on = false;
+            Logic.drop-project(Logic.dragged-folder(event.data), entry.kind, entry.id,
+                event.position.y < root.height / 2);
+            Logic.dragged-folder(event.data) == "" ? DragAction.none : DragAction.move
+        }
+        changed has-drag => {
+            if !self.has-drag {
+                Logic.drag-left(root.index);
             }
         }
 
-        if entry.kind == RowKind.session: session-row := Press {
-            // Muted text is resolved on the sidebar as it is; on the row
-            // under the pointer or selected it takes the secondary colour.
-            property <color> muted: entry.selected || self.hovered ? Theme.text-weak
-                : Theme.text-weaker;
-            height: 42px;
-            label: entry.title;
-            selected: entry.selected;
-            lit: Theme.selected-tint;
-            tab-stop: false;
-            ringed: root.keyed;
-            clicked => { Logic.open-session(entry.id); }
-            if entry.selected: SelectedBar {
-                height: parent.height - 16px;
-            }
-            HorizontalLayout {
-                padding-left: 4px;
-                padding-right: 4px;
-                spacing: 10px;
-                alignment: stretch;
-                VerticalLayout {
-                    alignment: center;
-                    Maker {
-                        maker: entry.maker;
-                        tone: entry.tone;
-                        waiting: entry.waiting;
-                        unread: entry.unread;
-                        behind: Theme.background-stronger;
-                    }
-                }
-                // Holds the name's room and reads it out; `NameInk` draws it.
-                Text {
-                    // An answer not looked at yet stands out, as unread mail
-                    // does; the open session's name is a step heavier than the rest.
-                    property <int> weight: entry.unread ? 600 : entry.selected ? 500 : 400;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    text: entry.title;
-                    overflow: elide;
-                    vertical-alignment: center;
-                    font-size: Size.label;
-                    font-weight: self.weight;
-                    color: transparent;
-                    NameInk {
-                        text: entry.title;
-                        head: entry.head;
-                        tail: entry.tail;
-                        weight: parent.weight;
-                        ink: entry.untitled ? session-row.muted
-                            : entry.selected || entry.unread ? Theme.text-strong : Theme.text-weak;
-                    }
-                }
-                // Runs without asking: marked beside what it's doing.
-                if entry.trusted: Icon {
-                    text: Icons.shield-off;
-                    color: Theme.icon-warning-base;
-                    accessible-role: image;
-                    accessible-label: "Don't ask";
-                }
-                if entry.waiting: Icon {
-                    text: entry.asking ? Icons.circle-question : Icons.shield-alert;
-                    color: !entry.asking ? Theme.icon-warning-base
-                        : entry.selected ? Theme.selected-ink : Theme.accent-ink;
-                    accessible-role: image;
-                    accessible-label: entry.asking ? "Asks a question" : "Waits for approval";
-                }
-                if entry.busy && !entry.waiting: Working { }
-                if !entry.busy && !entry.waiting: Text {
-                    text: entry.detail;
-                    vertical-alignment: center;
-                    font-size: Size.small * 0.92;
-                    color: session-row.muted;
-                }
-            }
-        }
-
-        if entry.kind == RowKind.more: HorizontalLayout {
-            height: 30px;
-            padding-left: 16px;
+        VerticalLayout {
+            padding-left: Inset.side;
+            padding-right: Inset.side;
             alignment: start;
-            Press {
+
+            // Hovering the row shows its settings button. Dragged, a project
+            // moves in the list.
+            if entry.kind == RowKind.project: DragArea {
+                height: Inset.project;
+                enabled: !entry.other;
+                allow-move: true;
+                data: Logic.drag-data(entry.id);
+                // The row being moved stays in its place, dimmed, while a
+                // lifted copy of it follows the pointer.
+                opacity: self.dragging ? 0.45 : 1;
+                changed dragging => {
+                    if self.dragging {
+                        Lift.entry = entry;
+                        Lift.grab = project-hover.pressed-y;
+                        Lift.y = self.absolute-position.y + project-hover.pressed-y;
+                    }
+                    Lift.on = self.dragging;
+                }
+                project-hover := TouchArea {
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                            root.menu(self.absolute-position.x + self.mouse-x,
+                                self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                    HorizontalLayout {
+                        height: Inset.project;
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 9px;
+                        ProjectLabel {
+                            entry: entry;
+                            horizontal-stretch: 1;
+                        }
+                        // Shown while the pointer is over the row; the group of
+                        // sessions without a project has no settings.
+                        if !entry.other: Press {
+                            width: 22px;
+                            label: "Settings for " + entry.title;
+                            tab-stop: false;
+                            opacity: project-hover.has-hover || root.keyed ? 1 : 0;
+                            clicked => { Logic.project-settings(entry.id); }
+                            Icon {
+                                text: Icons.settings;
+                                font-size: 13px;
+                                color: Theme.icon-quiet;
+                            }
+                        }
+                        Press {
+                            width: 22px;
+                            label: entry.other ? "New session without a project" : "New session in " + entry.title;
+                            tab-stop: false;
+                            ringed: root.keyed;
+                            clicked => { Logic.new-session(entry.id); }
+                            Icon {
+                                text: Icons.plus;
+                                font-size: 15px;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if entry.kind == RowKind.session: session-row := Press {
+                // Muted text is resolved on the sidebar as it is; on the row
+                // under the pointer or selected it takes the secondary colour.
+                property <color> muted: entry.selected || self.hovered ? Theme.text-weak
+                    : Theme.text-weaker;
+                height: 42px;
                 label: entry.title;
+                selected: entry.selected;
+                lit: Theme.selected-tint;
                 tab-stop: false;
                 ringed: root.keyed;
-                clicked => { Logic.toggle-more(entry.id); }
+                clicked => { Logic.open-session(entry.id); }
+                right-clicked => {
+                    root.menu(self.absolute-position.x + self.pointer-x,
+                        self.absolute-position.y + self.pointer-y);
+                }
+                if entry.selected: SelectedBar {
+                    height: parent.height - 16px;
+                }
                 HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: 10px;
+                    alignment: stretch;
+                    VerticalLayout {
+                        alignment: center;
+                        Maker {
+                            maker: entry.maker;
+                            tone: entry.tone;
+                            waiting: entry.waiting;
+                            unread: entry.unread;
+                            behind: Theme.background-stronger;
+                        }
+                    }
+                    // Holds the name's room and reads it out; `NameInk` draws it.
                     Text {
+                        // An answer not looked at yet stands out, as unread mail
+                        // does; the open session's name is a step heavier than the rest.
+                        property <int> weight: entry.unread ? 600 : entry.selected ? 500 : 400;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         text: entry.title;
+                        overflow: elide;
                         vertical-alignment: center;
-                        font-size: Size.small;
-                        color: Theme.text-weak;
+                        font-size: Size.label;
+                        font-weight: self.weight;
+                        color: transparent;
+                        NameInk {
+                            text: entry.title;
+                            head: entry.head;
+                            tail: entry.tail;
+                            weight: parent.weight;
+                            ink: entry.untitled ? session-row.muted
+                                : entry.selected || entry.unread ? Theme.text-strong : Theme.text-weak;
+                        }
+                    }
+                    // Runs without asking: marked beside what it's doing.
+                    if entry.trusted: Icon {
+                        text: Icons.shield-off;
+                        color: Theme.icon-warning-base;
+                        accessible-role: image;
+                        accessible-label: "Don't ask";
+                    }
+                    if entry.waiting: Icon {
+                        text: entry.asking ? Icons.circle-question : Icons.shield-alert;
+                        color: !entry.asking ? Theme.icon-warning-base
+                            : entry.selected ? Theme.selected-ink : Theme.accent-ink;
+                        accessible-role: image;
+                        accessible-label: entry.asking ? "Asks a question" : "Waits for approval";
+                    }
+                    if entry.busy && !entry.waiting: Working { }
+                    if !entry.busy && !entry.waiting: Text {
+                        text: entry.detail;
+                        vertical-alignment: center;
+                        font-size: Size.small * 0.92;
+                        color: session-row.muted;
+                    }
+                }
+            }
+
+            if entry.kind == RowKind.more: HorizontalLayout {
+                height: 30px;
+                padding-left: 16px;
+                alignment: start;
+                Press {
+                    label: entry.title;
+                    tab-stop: false;
+                    ringed: root.keyed;
+                    clicked => { Logic.toggle-more(entry.id); }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: entry.title;
+                            vertical-alignment: center;
+                            font-size: Size.small;
+                            color: Theme.text-weak;
+                        }
                     }
                 }
             }
         }
+    }
+
+    // Where the dragged project would go: in the space above this row, or
+    // below the last.
+    if State.sidebar-drop == root.index || (root.last && State.sidebar-drop == root.index + 1): Rectangle {
+        x: Inset.side;
+        y: State.sidebar-drop != root.index ? root.height - Space.m
+            : root.index == 0 ? 0 : -Space.m;
+        width: root.width - 2 * Inset.side;
+        height: Size.focus-ring;
+        border-radius: Size.focus-ring / 2;
+        background: Theme.accent-ink;
     }
 }
 
@@ -473,6 +609,22 @@ export component Sidebar inherits Rectangle {
                             Logic.toggle-more(self.under.id);
                         }
                     }
+                    // The Menu key, or Shift+F10, opens the row's menu below it.
+                    menu(at) => {
+                        if self.under.kind == RowKind.more || self.under.other {
+                            return false;
+                        }
+                        Requests.anchor-x = sessions.absolute-position.x + Inset.side + Space.xxl;
+                        Requests.anchor-y = sessions.absolute-position.y + sessions.content-y
+                            + KeyedRow.y;
+                        Requests.anchor-height = KeyedRow.height;
+                        if self.under.kind == RowKind.session {
+                            Logic.session-row-menu(self.under.id);
+                        } else {
+                            Logic.project-menu(self.under.id);
+                        }
+                        true
+                    }
                     side(at, by) => {
                         if by < 0 || self.under.kind != RowKind.project || self.under.other {
                             return false;
@@ -486,6 +638,8 @@ export component Sidebar inherits Rectangle {
                         vertical-scrollbar-policy: always-off;
                         for row[index] in State.sidebar-rows: Item {
                             entry: row;
+                            index: index;
+                            last: index == State.sidebar-rows.length - 1;
                             keyed: list.has-focus && index == list.at;
                         }
                     }
@@ -495,6 +649,15 @@ export component Sidebar inherits Rectangle {
                         content-y <=> sessions.content-y;
                         content-height: sessions.content-height;
                         visible-height: sessions.visible-height;
+                    }
+                    // Kept inside the list, wherever the pointer goes; set
+                    // in a little, so the line saying where it lands shows
+                    // beside it.
+                    if Lift.on: Lifted {
+                        x: Inset.side + Space.l;
+                        y: max(0, min(parent.height - self.height,
+                            Lift.y - Lift.grab - parent.absolute-position.y));
+                        width: parent.width - 2 * Inset.side - Space.l;
                     }
                 }
             }

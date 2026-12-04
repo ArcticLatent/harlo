@@ -98,6 +98,29 @@ export struct SidebarRow {
     other: bool,
 }
 
+/// The dialog that renames or deletes something from the sidebar.
+export struct DialogView {
+    /// Whether it shows.
+    shown: bool,
+    title: string,
+    /// What confirming does.
+    text: string,
+    /// Whether it asks for a name, the name it starts with, and what an
+    /// empty one stands for.
+    field: bool,
+    name: string,
+    placeholder: string,
+    /// The box that makes deleting go as far as the server, if it has one,
+    /// and whether it's ticked.
+    check: string,
+    checked: bool,
+    /// The main button's label; whether it deletes for good; whether it
+    /// can be pressed yet.
+    confirm: string,
+    risky: bool,
+    ready: bool,
+}
+
 /// A location in the location picker.
 export struct LocationRow {
     label: string,
@@ -583,6 +606,24 @@ export struct ContextCard {
     files-note: string,
 }
 
+/// The context bar over the composer: how full the open session's
+/// context is, and where it's summarized.
+export struct ContextStrip {
+    /// Whether it shows: a session is open on a model.
+    shown: bool,
+    /// How full, from 0 to 1 of the model's window.
+    fill: float,
+    /// Where it's summarized, from 0 to 1 of the window; 0 when that's
+    /// the model's default.
+    mark: float,
+    /// How near that is: 0 far, 1 getting near, 2 nearly there.
+    tone: int,
+    /// The tokens in it, short, with the share: "8.2k (1%)".
+    text: string,
+    /// All of that in words, for the hover tip and screen readers.
+    label: string,
+}
+
 /// One of the agent's todos: what it is, and where it stands (0 not
 /// started, 1 being worked on, 2 done, 3 dropped).
 export struct TodoRow {
@@ -1035,6 +1076,7 @@ export global State {
 
     // The tool panels.
     in property <ContextCard> context-card;
+    in property <ContextStrip> context-strip;
     in property <[Fact]> context-facts;
     in property <[InstructionFile]> context-files;
     in property <TodosCard> todos-card;
@@ -1114,6 +1156,12 @@ export global State {
     in property <int> sidebar-selected;
     /// What the list says when it has nothing to show.
     in property <string> sidebar-notice;
+    /// While a project is dragged, the row above which the line showing
+    /// where it would go is drawn; the row count for after the last row,
+    /// and -1 for no line.
+    in property <int> sidebar-drop: -1;
+    /// The dialog that renames or deletes.
+    in property <DialogView> dialog;
     /// The card about a new Harlo, in the window's corner.
     in property <UpdateCard> update-card;
 
@@ -1365,6 +1413,26 @@ export global Logic {
     callback filter-edited(string);
     callback toggle-more(string);
     callback open-session(string);
+    /// Open the right-click menu of a project, by its folder, or of a
+    /// session, by its ID, at `Requests`' anchor.
+    callback project-menu(string);
+    callback session-row-menu(string);
+    /// A project being dragged: its folder as the drag carries it, and
+    /// back. Anything else dragged carries no folder.
+    pure callback drag-data(string) -> data-transfer;
+    pure callback dragged-folder(data-transfer) -> string;
+    /// The project in `folder` is dragged over row `row`, which shows
+    /// `kind` `id`, in its upper half when `upper`; or dropped there.
+    callback drag-over(folder: string, row: int, kind: RowKind, id: string, upper: bool);
+    callback drop-project(folder: string, kind: RowKind, id: string, upper: bool);
+    /// The drag left row `row`.
+    callback drag-left(row: int);
+    /// The dialog that renames or deletes: its name typed, its box ticked
+    /// or cleared, its main button pressed, or put away.
+    callback dialog-name(string);
+    callback dialog-for-good();
+    callback dialog-confirm();
+    callback dialog-cancel();
 
     /// A center tab, by key, was clicked or closed.
     callback tab-selected(int);

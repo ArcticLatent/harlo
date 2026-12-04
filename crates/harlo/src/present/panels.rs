@@ -22,7 +22,8 @@ use crate::markdown;
 use crate::model::{TODO_SETTING, compact, dollars};
 use crate::theme::color;
 use crate::ui::{
-    AsideRow, ContextCard, Fact, InstructionFile, State, SubagentRow, TodoRow, TodosCard,
+    AsideRow, ContextCard, ContextStrip, Fact, InstructionFile, State, SubagentRow, TodoRow,
+    TodosCard,
 };
 
 /// How full the window gets before its bar warns, from 0 to 1.
@@ -210,6 +211,60 @@ fn subagent_row(app: &App, child: &SessionSummary) -> SubagentRow {
         asking: child.asking,
         detail: compact_age(child.age).into(),
     }
+}
+
+/// The context bar over the composer, for the open session: how full its
+/// context is, and where the model's sessions are summarized when a
+/// window was chosen for it.
+pub(super) fn context_strip(app: &App) -> ContextStrip {
+    let Some(facts) = app.context_facts() else {
+        return ContextStrip::default();
+    };
+    if app.current_model_choice().is_none() {
+        return ContextStrip::default();
+    }
+    let used = facts
+        .context
+        .and_then(|c| c.last_step)
+        .map_or(0, Tokens::total);
+    // Measured against the model the next prompt uses: its window is the
+    // one the menu sets, and where the session is summarized next.
+    let limit = app.next_model_context().or(facts.limit).filter(|&l| l > 0);
+    let window = app.next_window();
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a share of the window needs no more than f32's precision"
+    )]
+    let share = |n: u64, of: u64| (n as f32 / of as f32).min(1.0);
+    let mut strip = ContextStrip {
+        shown: true,
+        text: compact(used).into(),
+        ..ContextStrip::default()
+    };
+    let mut label = format!("Context: {}", compact(used));
+    if let Some(limit) = limit {
+        let percent = used.saturating_mul(100) / limit;
+        strip.fill = share(used, limit);
+        strip.text = format!("{} ({percent}%)", compact(used)).into();
+        label = format!("{label} of {} ({percent}%)", compact(limit));
+    }
+    // How near it is to being summarized: to the window chosen, or to the
+    // end of the model's own.
+    let until = match (window, limit) {
+        (Some(w), Some(l)) if w < l => {
+            strip.mark = share(w, l);
+            Some(w)
+        }
+        (Some(w), None) => Some(w),
+        (_, limit) => limit,
+    };
+    if let Some(w) = window {
+        label = format!("{label}. Summarized at {}", compact(w));
+    }
+    let way = until.map_or(0.0, |u| share(used, u));
+    strip.tone = if way > 0.85 { 2 } else { i32::from(way > 0.6) };
+    strip.label = format!("{label}. Choose when it's summarized").into();
+    strip
 }
 
 /// How full the context window is, when it's known.

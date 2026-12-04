@@ -137,7 +137,7 @@
 <h2>The window</h2>
 <dl class="terms">
   <dt>Sidebar</dt>
-  <dd>Your projects and their sessions. The menu at its top switches between servers, when you follow more than one. <span class="ui">Filter sessions</span> narrows the list as you type.</dd>
+  <dd>Your projects and their sessions. The menu at its top switches between servers, when you follow more than one. <span class="ui">Filter sessions</span> narrows the list as you type. Right-click a project for a new session in it, its settings, a name or colour of its own, its folder, a terminal there, or to delete it; right-click a session to rename, fork, archive or delete it. Deleting asks first, and a box in that question deletes the sessions from the server for good too. Drag a project by its name to change the order.</dd>
   <dt>Tabs</dt>
   <dd>Each session, file and picture you open gets a tab. <kbd>Ctrl</kbd>+<kbd>Tab</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> move between them; <kbd>Ctrl</kbd>+<kbd>W</kbd> closes one.</dd>
   <dt>The conversation</dt>
@@ -485,7 +485,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <li>Nobody reviews the published list. Read a plugin before you add it.</li>
 </ul>
 <p>A plugin can set itself up and show what it does. Its page lists the programs it needs on the server’s computer, with buttons that install them, and its settings. It can add panels to the right rail, and show pictures and videos under the calls of its tools, drawn in Harlo’s own controls, on the iPhone too. Videos play on the graphics card where it has a decoder for them.</p>
-<p>The <a href="https://github.com/ArcticLatent/harlo-comfyui">ComfyUI plugin</a> lets agents make pictures, videos and sound with ComfyUI on your computer or on Comfy Cloud, and installs ComfyUI for you. It’s listed under <span class="ui">Harlo Official Plugins</span> at the top of Settings → Plugins, off until you turn its switch on. That fetches it, and its page shows what it asks for, waiting for your yes.</p>
+<p>The <a href="https://github.com/ArcticLatent/harlo-comfyui">ComfyUI plugin</a> lets agents make pictures, videos and sound with ComfyUI on your computer or on Comfy Cloud, and installs ComfyUI for you. It’s listed under <span class="ui">Harlo Official Plugins</span> at the top of Settings → Plugins, off until you turn its switch on. That fetches it, and its page shows what it asks for, waiting for your yes. The <a href="/plugins/comfyui">ComfyUI plugin's page</a> shows how to set it up and what to ask for.</p>
 <p>To write one, see the <a href="https://github.com/ArcticLatent/harlo/blob/main/docs/plugins.md">plugin guide</a>, which has a starter to copy.</p>
 </section>
 
@@ -544,7 +544,7 @@ what it is for, how it is used, and what to read next.</code></pre>
 <table>
   <tr><th>Page</th><th>What is there</th></tr>
   <tr><td>General</td><td>The model for new sessions, reopen the tabs from last time, start at login, keep running in the tray, the tray icon in Harlo’s colours or in white or black to match a panel of plain icons, the setup guide, and updates.</td></tr>
-  <tr><td>Appearance</td><td>Light, dark or the system’s; a colour theme for each, from the 40 that come with Harlo or your own, made in the <a href="/theme-builder">theme builder</a> and imported (<span class="ui">Export</span> saves the theme showing, to share it or change it there); contrast; diff colours; translucent menus; the interface and code fonts and their sizes; the chat’s width; animation.</td></tr>
+  <tr><td>Appearance</td><td>Light, dark or the system’s; a colour theme for each, from the 40 that come with Harlo or your own, made in the <a href="/theme-builder">theme builder</a> and imported; contrast; diff colours; translucent menus; the interface and code fonts and their sizes; the chat’s width; animation.</td></tr>
   <tr><td>Notifications</td><td>Which events notify you (a run finished or failed, an approval, a question), a sound for each, quiet hours that can still let questions through, your own wording for each notification, and a test.</td></tr>
   <tr><td>Shortcuts</td><td>Every key, by where it works.</td></tr>
   <tr><td>Voice</td><td>The speech model, language and microphone for dictation.</td></tr>
@@ -663,7 +663,7 @@ what it is for, how it is used, and what to read next.</code></pre>
 
 <section id="themes">
 <h2>Theme files</h2>
-<p>A theme is one JSON file; comments and trailing commas are allowed. The <a href="/theme-builder">theme builder</a> writes one for you and shows the window in it as you go. <span class="ui">Settings → Appearance → Import…</span> copies the file into <code>~/.config/harlo/themes/</code>, so it is there each time Harlo starts, and puts it to use; <span class="ui">Export…</span> saves the theme showing as a file.</p>
+<p>A theme is one JSON file; comments and trailing commas are allowed. The <a href="/theme-builder">theme builder</a> writes one for you and shows the window in it as you go. <span class="ui">Settings → Appearance → Import…</span> copies the file into <code>~/.config/harlo/themes/</code>, so it is there each time Harlo starts, and puts it to use.</p>
 <pre><code>{
   "name": "Harbour Night",
   "author": "Your name",
@@ -733,6 +733,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td><kbd>Enter</kbd>, <kbd>Space</kbd></td><td>Press what the keyboard is on</td></tr>
   <tr><td><kbd>Page Up</kbd>, <kbd>Page Down</kbd></td><td>Scroll the conversation or a list the keyboard is on</td></tr>
   <tr><td><kbd>Delete</kbd></td><td>Close the tab the keyboard is on</td></tr>
+  <tr><td><kbd>Menu</kbd>, <kbd>Shift</kbd>+<kbd>F10</kbd></td><td>Open the menu of the project or session the keyboard is on</td></tr>
   <tr><th>Message</th><th></th></tr>
   <tr><td><kbd>Enter</kbd></td><td>Send, or queue while the session works</td></tr>
   <tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>New line</td></tr>

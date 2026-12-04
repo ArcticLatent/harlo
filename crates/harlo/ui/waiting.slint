@@ -368,8 +368,10 @@ component ApprovalView inherits Card {
             color: Theme.text-weak;
         }
     }
-    if !State.approval-card.refusing: HorizontalLayout {
+    // The answers wrap onto a second line where the card is narrow.
+    if !State.approval-card.refusing: FlexboxLayout {
         alignment: start;
+        cross-axis-alignment: center;
         spacing: 8px;
         CardButton {
             text: "Allow once";

@@ -47,10 +47,10 @@ pub use catalog::{Agent, Command, FileMatch, McpResource, Model, Skill};
 pub use client::{Client, Events, Piece, Streamed};
 #[doc(inline)]
 pub use daemon::{
-    AvatarPick, Note, NoteScope, NoteSource, OfficialPlugin, PhoneDevice, PhoneRelay, PhoneState,
-    PhoneWanted, Plugin, PluginOption, PluginPanel, PluginRequirement, PluginSetting,
-    PluginSettingKind, PluginState, PluginTask, PluginTaskRun, Proposal, ProposalKind,
-    ProviderUsage, PublishedPlugin, UsageAmount, UsageLimit,
+    AvatarPick, CompactionWindow, Note, NoteScope, NoteSource, OfficialPlugin, PhoneDevice,
+    PhoneRelay, PhoneState, PhoneWanted, Plugin, PluginOption, PluginPanel, PluginRequirement,
+    PluginSetting, PluginSettingKind, PluginState, PluginTask, PluginTaskRun, Proposal,
+    ProposalKind, ProviderUsage, PublishedPlugin, UsageAmount, UsageLimit,
 };
 #[doc(inline)]
 pub use endpoint::{Endpoint, SharedService, parse_registration, read_registration};

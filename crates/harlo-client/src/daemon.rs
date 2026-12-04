@@ -1,6 +1,6 @@
 //! What Harlo's own server adds to the API: phone access hosted by the
 //! server, so phones keep working while no desktop is open, notes kept
-//! between sessions, and plugins.
+//! between sessions, plugins, and each model's auto-compact window.
 //!
 //! A server from before 2.0 doesn't have these routes;
 //! [`Client::hosts_phone`] and [`Client::keeps_notes`] say whether the
@@ -13,6 +13,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{Client, Error};
+
+/// The context size, in tokens, sessions on a model are summarized at,
+/// chosen for that model; a model without one keeps its default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionWindow {
+    /// The model's provider.
+    #[serde(rename = "providerID")]
+    pub provider_id: String,
+    /// The model.
+    #[serde(rename = "modelID")]
+    pub model_id: String,
+    /// Its window.
+    pub window: u64,
+}
 
 /// How the desktop wants the server's phone access.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -819,6 +833,39 @@ impl Client {
     pub async fn notes_on(&self) -> Result<bool, Error> {
         let v = Self::json(self.request(Method::GET, "/harlo/memory")).await?;
         Ok(v["enabled"].as_bool() == Some(true))
+    }
+
+    /// The models given an auto-compact window, each with its window.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server can't be reached, or is from before the
+    /// windows were kept.
+    pub async fn compaction_windows(&self) -> Result<Vec<CompactionWindow>, Error> {
+        let v = Self::json(self.request(Method::GET, "/harlo/compaction")).await?;
+        Ok(serde_json::from_value(v["data"].clone())?)
+    }
+
+    /// Gives model `model_id` of provider `provider_id` the auto-compact
+    /// window `window`, in tokens, or its default back for `None`, for
+    /// every session on the server.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server can't be reached, or turns the window down
+    /// (under 100,000 tokens).
+    pub async fn set_compaction_window(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        window: Option<u64>,
+    ) -> Result<(), Error> {
+        let request = self
+            .request(Method::PUT, "/harlo/compaction")
+            .json(&serde_json::json!({
+                "providerID": provider_id, "modelID": model_id, "window": window,
+            }));
+        Self::json(request).await.map(drop)
     }
 
     /// Turns notes on or off, for every session on the server.

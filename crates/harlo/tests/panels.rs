@@ -11,10 +11,11 @@ mod support;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use harlo::app::{ContextEvent, ContextLoaded, Message};
+use harlo::app::{CompactionEvent, ContextEvent, ContextLoaded, Message};
+use harlo::model::Picker;
 use harlo::model::TODO_SETTING;
 use harlo_core::instructions::{File, Scope};
-use harlo_core::server::{Catalog, Model, SessionContext, Tokens, Update};
+use harlo_core::server::{Catalog, CompactionWindow, Model, SessionContext, Tokens, Update};
 use harlo_core::timeline::{Entry, Todo, TodoStatus};
 use harlo_core::workspace::{Event, EventKind, ModelRef, ToolStatus};
 use i_slint_backend_testing::AccessibleRole;
@@ -111,6 +112,106 @@ fn context(found: ContextLoaded) -> Ui {
     ui.open("Context");
     ui.send(Message::Context(ContextEvent::Loaded(1, Box::new(found))));
     ui
+}
+
+/// The context bar over the composer, with the session's context loaded
+/// as `found` and the server keeping `kept` windows.
+fn bar(found: SessionContext, kept: Vec<CompactionWindow>) -> Ui {
+    let ui = open(Vec::new(), deep());
+    // The next prompt goes to the model the step ran on.
+    ui.send(event(EventKind::ModelSelected {
+        session_id: PI_UPDATE.into(),
+        model: ModelRef {
+            provider_id: "fake".into(),
+            id: "deep".into(),
+            variant: None,
+        },
+    }));
+    ui.send(Message::Context(ContextEvent::Loaded(
+        1,
+        Box::new(loaded(found, Some(Vec::new()))),
+    )));
+    ui.send(Message::Compaction(CompactionEvent::Loaded(Ok(kept))));
+    ui
+}
+
+fn strip(ui: &Ui) -> harlo::ui::ContextStrip {
+    use slint::ComponentHandle as _;
+    ui.window.global::<harlo::ui::State>().get_context_strip()
+}
+
+#[test]
+fn the_context_bar_shows_how_full_the_session_is_with_the_panel_closed() {
+    let ui = bar(seen(), Vec::new());
+    assert!(!ui.app().panel_shown(harlo::app::Panel::Context));
+    let shown = strip(&ui);
+    assert!(shown.shown);
+    assert_eq!(
+        shown.text, "30k (15%)",
+        "the latest step, of the model's 200k"
+    );
+    assert!((shown.fill - 0.15).abs() < 0.001);
+    assert!(shown.mark.abs() < f32::EPSILON, "no window chosen: no mark");
+    assert_eq!(shown.tone, 0);
+    ui.button("Context: 30k of 200k (15%). Choose when it's summarized");
+}
+
+#[test]
+fn the_context_bar_offers_the_models_windows_and_keeps_the_one_chosen() {
+    let ui = bar(seen(), Vec::new());
+    ui.press("Context: 30k of 200k (15%). Choose when it's summarized");
+    assert_eq!(ui.app().picker, Some(Picker::Context));
+    assert!(ui.shows("Auto"));
+    assert!(ui.shows("200k"), "up to the model's own window");
+    assert!(!ui.shows("300k"));
+    assert!(ui.shows(
+        "Summarize Deep Model's sessions as their context nears this size. \
+         Kept on the server, for every session and app on it."
+    ));
+
+    drop(ui.driver.take_tasks());
+    ui.press("100k");
+    assert_eq!(ui.app().picker, None, "the menu closes");
+    assert_eq!(ui.app().next_window(), Some(100_000), "shown at once");
+    assert_eq!(ui.driver.take_tasks().len(), 1, "and sent to the server");
+    let marked = strip(&ui);
+    assert!((marked.mark - 0.5).abs() < 0.001, "marked at 100k of 200k");
+    assert!(
+        marked.label.contains("Summarized at 100k"),
+        "{}",
+        marked.label
+    );
+}
+
+#[test]
+fn the_context_bar_turns_amber_then_red_as_it_nears_the_window() {
+    let tone = |used: u64, kept: Vec<CompactionWindow>| {
+        let mut found = seen();
+        found.last_step = Some(tokens(used, 0));
+        strip(&bar(found, kept)).tone
+    };
+    let at = |window: u64| {
+        vec![CompactionWindow {
+            provider_id: "fake".into(),
+            model_id: "deep".into(),
+            window,
+        }]
+    };
+    assert_eq!(tone(100_000, Vec::new()), 0, "half the model's window");
+    assert_eq!(tone(140_000, Vec::new()), 1);
+    assert_eq!(tone(180_000, Vec::new()), 2);
+    assert_eq!(tone(90_000, at(100_000)), 2, "nearly at the window chosen");
+}
+
+#[test]
+fn a_server_that_cant_keep_windows_says_so_in_the_bars_menu() {
+    let ui = open(Vec::new(), deep());
+    ui.send(Message::Compaction(CompactionEvent::Loaded(Err(
+        "404".into()
+    ))));
+    ui.send(Message::TogglePicker(Picker::Context));
+    assert!(ui.shows("This server can't keep windows. Update it to choose one."));
+    assert!(!ui.shows("100k"));
 }
 
 #[test]

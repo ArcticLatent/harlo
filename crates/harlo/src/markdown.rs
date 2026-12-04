@@ -11,6 +11,8 @@
 
 // Rust guideline compliant 2026-10-09
 
+use core::ops::Range;
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use std::str::FromStr as _;
@@ -74,6 +76,7 @@ const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TAB
 /// closing fence yet) holds everything after its opening fence.
 #[must_use]
 pub fn blocks(markdown: &str) -> Vec<Block> {
+    let markdown = &*pictures_as_links(markdown);
     let mut out = Vec::new();
     let mut depth = 0_usize;
     let mut start = 0;
@@ -139,6 +142,61 @@ pub fn blocks(markdown: &str) -> Vec<Block> {
         });
     }
     out
+}
+
+/// `markdown` with each picture (`![words](path)`) written as a link to it.
+///
+/// The window draws no pictures inside text, so a picture would show as its
+/// raw Markdown. As a link it reads as its words, or its file's name when it
+/// has none, and opens the file when pressed. Pictures in code are left as
+/// they are written.
+fn pictures_as_links(markdown: &str) -> Cow<'_, str> {
+    let mut pictures: Vec<(Range<usize>, String)> = Vec::new();
+    let mut open: Option<(Range<usize>, String, String)> = None;
+    for (event, range) in Parser::new_ext(markdown, OPTIONS).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Image { dest_url, .. }) if open.is_none() => {
+                open = Some((range, dest_url.into_string(), String::new()));
+            }
+            Event::Text(text) | Event::Code(text) => {
+                if let Some((_, _, words)) = &mut open {
+                    words.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::Image) => {
+                if let Some((range, path, words)) = open.take() {
+                    pictures.push((range, link_to(&path, &words)));
+                }
+            }
+            _ => {}
+        }
+    }
+    if pictures.is_empty() {
+        return Cow::Borrowed(markdown);
+    }
+    let mut out = markdown.to_owned();
+    // From the end, so the places still ahead stay right.
+    for (range, link) in pictures.into_iter().rev() {
+        out.replace_range(range, &link);
+    }
+    Cow::Owned(out)
+}
+
+/// A Markdown link to `path` reading `words`, or the file's name without them.
+fn link_to(path: &str, words: &str) -> String {
+    let words = match words.trim() {
+        "" => path
+            .rsplit('/')
+            .find(|part| !part.is_empty())
+            .unwrap_or(path),
+        words => words,
+    };
+    let words = words.replace('[', "\\[").replace(']', "\\]");
+    if path.contains([' ', '(', ')']) {
+        format!("[{words}](<{path}>)")
+    } else {
+        format!("[{words}]({path})")
+    }
 }
 
 /// A table's cells, row by row, as it's read.
@@ -817,6 +875,22 @@ mod tests {
         assert_eq!(
             aligned(&[vec!["a".into(), "bb".into()], vec!["1".into(), "2".into()]]),
             "a  bb\n─────\n1  2"
+        );
+    }
+
+    #[test]
+    fn a_picture_in_an_answer_reads_as_a_link_to_its_file() {
+        let text = "![A blue cabin](generated/a.png)\n\nSaved as ![](<out/b c.png>).\n\n```md\n![kept](x.png)\n```\n";
+        assert_eq!(
+            blocks(text),
+            vec![
+                Block::Text("[A blue cabin](generated/a.png)".into()),
+                Block::Text("Saved as [b c.png](<out/b c.png>).".into()),
+                Block::Code {
+                    language: "md".into(),
+                    text: "![kept](x.png)".into()
+                },
+            ]
         );
     }
 

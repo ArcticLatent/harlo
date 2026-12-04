@@ -598,11 +598,11 @@ fn appearance_rows(app: &App) -> Vec<SheetRow> {
     rows
 }
 
-/// Themes of the user's own: the builder on the website, importing a file
-/// and exporting the theme showing, and what the last of those did.
+/// Themes of the user's own: the builder on the website, importing a file,
+/// and what the last import did.
 fn own_theme_rows(app: &App, rows: &mut Vec<SheetRow>) {
     use crate::app::ThemeFileNote as Note;
-    use crate::window::{EXPORT_THEME, IMPORT_THEME};
+    use crate::window::IMPORT_THEME;
     let with = |mut row: SheetRow, action: &str, step: i32| {
         row.action = action.into();
         row.setting = step;
@@ -626,18 +626,6 @@ fn own_theme_rows(app: &App, rows: &mut Vec<SheetRow>) {
             "Import…",
             IMPORT_THEME,
         ),
-        with(
-            pair(
-                "Export this theme",
-                &format!(
-                    "{}, as a file to share or to change in the builder.",
-                    app.theme().name
-                ),
-                0,
-            ),
-            "Export…",
-            EXPORT_THEME,
-        ),
     ]);
     let said = match &app.sheets.theme_file {
         None => return,
@@ -650,9 +638,7 @@ fn own_theme_rows(app: &App, rows: &mut Vec<SheetRow>) {
             ),
             [] => return,
         },
-        Some(Note::Exported(path)) => pair("Exported", &path.display().to_string(), 1),
         Some(Note::NotImported(why)) => pair("Not imported", why, 2),
-        Some(Note::NotExported(why)) => pair("Not exported", why, 2),
     };
     rows.push(said);
 }

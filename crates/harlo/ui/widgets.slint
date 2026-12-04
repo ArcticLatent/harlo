@@ -312,6 +312,9 @@ export component ListKeys inherits FocusScope {
     /// Left (`by` -1) or Right (1) was pressed on row `at`; true when the
     /// row had a use for it.
     callback side(at: int, by: int) -> bool;
+    /// The Menu key, or Shift+F10, was pressed on row `at`; true when the
+    /// row has a menu.
+    callback menu(at: int) -> bool;
 
     function move(to: int) {
         self.cursor = clamp(to, 0, max(0, self.count - 1));
@@ -341,6 +344,9 @@ export component ListKeys inherits FocusScope {
     key-pressed(event) => {
         if event.modifiers.control || event.modifiers.alt || event.modifiers.meta || self.count == 0 {
             return reject;
+        }
+        if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+            return self.menu(self.at) ? accept : reject;
         }
         if event.text == Key.UpArrow {
             self.move(self.at - 1);
@@ -474,6 +480,9 @@ export component Press inherits Rectangle {
     in property <bool> outlined;
     out property <bool> hovered: touch.has-hover;
     out property <bool> pressed: touch.pressed;
+    /// Where the pointer is over it, as for a menu its right button opens.
+    out property <length> pointer-x: touch.mouse-x;
+    out property <length> pointer-y: touch.mouse-y;
     /// Whether Tab stops here.
     in property <bool> tab-stop: true;
     /// In a group: counts up when the group moves the keyboard to its

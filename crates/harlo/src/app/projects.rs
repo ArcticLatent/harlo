@@ -13,6 +13,10 @@ use super::{App, Message};
 use crate::model::ModelChoice;
 use crate::task::Task;
 
+/// Why a project's settings can't be saved yet.
+pub(super) const UNKNOWN_PROJECT: &str =
+    "Harlo's server doesn't know this project until it has a session.";
+
 /// The side, in pixels, a project's icon image is kept at.
 const ICON_SIDE: u32 = 64;
 
@@ -155,23 +159,40 @@ impl App {
 
     /// Saves `change` to the shown project, on the server.
     fn change_project(&mut self, change: ProjectChange) -> Task<Message> {
-        let (Some(client), Some(id)) = (self.client.clone(), self.shown_project_id()) else {
-            self.sheets.projects.error =
-                Some("Harlo's server doesn't know this project until it has a session.".to_owned());
+        let saving = self
+            .sheets
+            .projects
+            .shown
+            .as_deref()
+            .and_then(|folder| self.save_project(folder, change));
+        let Some(saving) = saving else {
+            self.sheets.projects.error = Some(UNKNOWN_PROJECT.to_owned());
             return Task::none();
         };
         self.sheets.projects.error = None;
-        // The server announces the change, which reloads the projects.
-        Task::perform(
-            async move {
-                client
-                    .update_project(&id, &change)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| format!("Couldn't save it: {e}"))
-            },
-            |result| Message::Sheet(SheetEvent::Project(ProjectEvent::Saved(result))),
-        )
+        Task::perform(saving, |result| {
+            Message::Sheet(SheetEvent::Project(ProjectEvent::Saved(result)))
+        })
+    }
+
+    /// Saves `change` to the project in `folder`, on the server; `None` when
+    /// there's no server or it doesn't know the project yet.
+    ///
+    /// The server announces the change, which reloads the projects.
+    pub(super) fn save_project(
+        &self,
+        folder: &str,
+        change: ProjectChange,
+    ) -> Option<impl Future<Output = Result<(), String>> + Send + 'static> {
+        let client = self.client.clone()?;
+        let id = self.workspace.project(folder)?.id.clone();
+        Some(async move {
+            client
+                .update_project(&id, &change)
+                .await
+                .map(|_| ())
+                .map_err(|e| format!("Couldn't save it: {e}"))
+        })
     }
 
     /// Saves the shown project's name, or its worktree command, as typed.
@@ -275,10 +296,22 @@ impl App {
             .map_or_else(Task::none, |id| self.fetch(vec![Fetch::Worktrees(id)]))
     }
 
+    /// Takes the project in `folder` out of the sidebar, and out of
+    /// Settings if it shows there; its folder, files and sessions stay.
+    pub(super) fn hide_folder(&mut self, folder: &str) -> Task<Message> {
+        self.workspace.hide_project(folder);
+        self.preferences.project_models.remove(folder);
+        if self.sheets.projects.shown.as_deref() == Some(folder) {
+            self.show_project(None);
+        }
+        self.refresh();
+        self.save_preferences()
+    }
+
     /// Takes the shown project out of the sidebar, archiving its sessions
     /// when asked; its folder and files stay.
     fn hide_project(&mut self) -> Task<Message> {
-        let Some(folder) = self.sheets.projects.shown.take() else {
+        let Some(folder) = self.sheets.projects.shown.clone() else {
             return Task::none();
         };
         let archive: Vec<String> = if self.sheets.projects.archive {
@@ -295,11 +328,7 @@ impl App {
         } else {
             Vec::new()
         };
-        self.workspace.hide_project(&folder);
-        self.preferences.project_models.remove(&folder);
-        self.show_project(None);
-        self.refresh();
-        let saved = self.save_preferences();
+        let saved = self.hide_folder(&folder);
         let Some(client) = self.client.clone().filter(|_| !archive.is_empty()) else {
             return saved;
         };
@@ -387,7 +416,7 @@ impl App {
 
 /// Asks for an image file and reads it as a small PNG `data:` URL;
 /// `None` when none was chosen.
-async fn choose_icon() -> Option<Result<String, String>> {
+pub(super) async fn choose_icon() -> Option<Result<String, String>> {
     let file = rfd::AsyncFileDialog::new()
         .set_title("Project icon")
         .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "svg"])

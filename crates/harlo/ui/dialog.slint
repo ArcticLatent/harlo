@@ -1,0 +1,199 @@
+// The dialog that renames or deletes something from the sidebar: a card
+// in the middle of the dimmed window. Cancel, Escape or a click outside
+// puts it away; the main button, or Enter in its name field, does it.
+
+import { Theme, Size, Space, Elevation, Motion, Curves } from "theme.slint";
+import { Icons } from "icons.slint";
+import { State, Logic, Keyboard } from "data.slint";
+import { Icon, Field, FocusTrap, FocusRing, Pulse } from "widgets.slint";
+import { CardButton } from "waiting.slint";
+
+/// A box to tick, with its label beside it; the whole row ticks it.
+component Check inherits Rectangle {
+    in property <bool> checked;
+    in property <string> text;
+    callback toggled();
+
+    height: max(row.preferred-height, Space.xxl);
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-label: root.text;
+    accessible-action-default => { root.toggled(); }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-gained => { Keyboard.on = root.text; }
+        focus-lost(reason) => {
+            if Keyboard.on == root.text {
+                Keyboard.on = "";
+            }
+            Keyboard.held = false;
+            if reason != FocusReason.window-activation {
+                Keyboard.lost += 1;
+            }
+        }
+        key-pressed(event) => {
+            if event.text == " " && !event.modifiers.control && !event.modifiers.alt
+                    && !event.modifiers.meta {
+                root.toggled();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.toggled(); }
+    }
+
+    row := HorizontalLayout {
+        spacing: Space.m;
+        VerticalLayout {
+            alignment: center;
+            box := Rectangle {
+                width: Size.check;
+                height: Size.check;
+                border-radius: Size.radius-small;
+                background: root.checked ? Theme.surface-brand-base : Theme.control-fill;
+                border-width: root.checked ? 0 : Size.hairline;
+                border-color: Theme.control-edge-hover;
+                animate background { duration: Motion.appear; easing: Curves.settle; }
+                if root.checked: Icon {
+                    text: Icons.check;
+                    font-size: Size.check - Space.xs;
+                    color: Theme.text-on-brand-base;
+                }
+            }
+        }
+        Text {
+            text: root.text;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            font-size: Size.label;
+            color: Theme.text-strong;
+            accessible-role: none;
+        }
+    }
+
+    if scope.has-focus: FocusRing {
+        x: -Space.xs;
+        y: -Space.xs;
+        width: parent.width + 2 * Space.xs;
+        height: parent.height + 2 * Space.xs;
+        border-radius: Size.radius;
+    }
+    if scope.has-focus: Pulse { }
+}
+
+/// The dialog, over the whole window. It rises into place as it shows.
+export component Dialog inherits Rectangle {
+    property <float> shown: 0;
+    animate shown {
+        duration: Motion.appear;
+        easing: Curves.settle;
+    }
+    init => {
+        root.shown = 1;
+        // Renaming starts in the name; deleting, on Cancel.
+        if !State.dialog.field {
+            cancel.take-focus();
+        }
+    }
+
+    // The window behind, dimmed; a click there cancels.
+    Rectangle {
+        background: Theme.scrim;
+        opacity: root.shown;
+    }
+    TouchArea {
+        clicked => { Logic.dialog-cancel(); }
+    }
+
+    card := Rectangle {
+        width: min(Size.dialog, root.width - 2 * Space.xl);
+        height: body.preferred-height;
+        x: (root.width - self.width) / 2;
+        y: max(Space.xl, root.height * 22%) + (1 - root.shown) * Motion.rise;
+        opacity: root.shown;
+        background: Theme.card;
+        backdrop-blur: Theme.card-blur;
+        border-radius: Size.composer-radius;
+        border-width: Size.hairline;
+        border-color: Theme.menu-edge;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-offset-y: Elevation.overlay-offset;
+        drop-shadow-blur: Elevation.overlay-blur;
+
+        // Clicks on the card stay on it.
+        TouchArea { }
+
+        FocusTrap {
+            label: State.dialog.title;
+            radius: card.border-radius;
+            body := VerticalLayout {
+                padding: Space.xl;
+                padding-top: Space.l + Space.xs;
+                spacing: Space.l;
+
+                VerticalLayout {
+                    spacing: Space.s;
+                    Text {
+                        text: State.dialog.title;
+                        wrap: word-wrap;
+                        font-size: Size.title;
+                        font-weight: 600;
+                        color: Theme.text-strong;
+                        accessible-role: none;
+                    }
+                    Text {
+                        text: State.dialog.text;
+                        wrap: word-wrap;
+                        font-size: Size.label;
+                        color: Theme.text-weak;
+                        // Two lines kept for it while its box can change
+                        // it, so the buttons stay put.
+                        min-height: State.dialog.check != "" ? 2 * Size.label * 1.3 : 0;
+                        vertical-alignment: top;
+                    }
+                }
+
+                if State.dialog.field: Field {
+                    label: "Name";
+                    placeholder: State.dialog.placeholder;
+                    init => {
+                        self.text = State.dialog.name;
+                        self.focus();
+                    }
+                    edited(text) => { Logic.dialog-name(text); }
+                    accepted => { Logic.dialog-confirm(); }
+                }
+
+                if State.dialog.check != "": Check {
+                    text: State.dialog.check;
+                    checked: State.dialog.checked;
+                    toggled => { Logic.dialog-for-good(); }
+                }
+
+                HorizontalLayout {
+                    padding-top: Space.xs;
+                    spacing: Space.s;
+                    alignment: end;
+                    cancel := CardButton {
+                        text: "Cancel";
+                        clicked => { Logic.dialog-cancel(); }
+                    }
+                    CardButton {
+                        text: State.dialog.confirm;
+                        main: !State.dialog.risky;
+                        risky: State.dialog.risky;
+                        enabled: State.dialog.ready;
+                        clicked => { Logic.dialog-confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}

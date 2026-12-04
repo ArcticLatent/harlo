@@ -2,9 +2,9 @@
 // and menus that choose a session's folder, agent, model and shield.
 
 import { ListView } from "std-widgets.slint";
-import { Theme, Size, Fonts, Motion, Curves, Elevation } from "theme.slint";
+import { Theme, Size, Space, Fonts, Motion, Curves, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, Requests, Chip, MenuItem, AttachedChip } from "data.slint";
+import { State, Logic, Requests, Chip, MenuItem, AttachedChip, ContextStrip } from "data.slint";
 import { Icon, FileIcon, IconButton, Press, Dot, Breathing, Spinner, Field, HoverTip, QuietBar, Region, Regions } from "widgets.slint";
 import { PictureThumb } from "pictures.slint";
 
@@ -30,12 +30,17 @@ export global Pickers {
     out property <int> microphone: 99;
     /// Menus from 5 on open from Settings, so they show above it.
     out property <int> first-in-settings: 5;
-    /// The open session's menu, and its delete confirmation: the window's
-    /// again.
+    /// The open session's menu: the window's again.
     out property <int> session-menu: 100;
-    out property <int> delete-session: 101;
     /// The finder, which shows over everything, in the middle.
     out property <int> finder: 102;
+    /// The sidebar's right-click menus: a project's, a session's, and a
+    /// project's colours and icon.
+    out property <int> project-menu: 103;
+    out property <int> session-row-menu: 104;
+    out property <int> project-look: 105;
+    /// The context bar's menu: the auto-compact window.
+    out property <int> context: 106;
 }
 
 /// An attached file or image, with a button to remove it. A new one
@@ -241,6 +246,97 @@ component ShieldButton inherits Press {
             vertical-alignment: center;
             font-size: Size.small;
             color: State.shield-color;
+        }
+    }
+}
+
+/// How full the open session's context is: a slim bar the composer's
+/// width, green, then amber and red as it nears where the session is
+/// summarized, with that place marked and the stretch past it shaded when
+/// a window was chosen; the count beside it. The count is the button: a
+/// click offers the windows for the model the next prompt uses.
+export component ContextBar inherits Rectangle {
+    property <ContextStrip> strip: State.context-strip;
+    property <color> tint: strip.tone == 2 ? Theme.icon-critical-base
+        : strip.tone == 1 ? Theme.icon-warning-base : Theme.icon-success-base;
+    property <color> ink: count.hovered || count.selected ? Theme.text-base : Theme.text-weak;
+
+    height: Size.context-bar;
+
+    HorizontalLayout {
+        padding-left: Space.m + Space.xxs;
+        spacing: Space.s;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Rectangle {
+                height: Size.meter;
+                border-radius: Size.meter / 2;
+                background: Theme.border-weak-base;
+                // Past where it's summarized.
+                if strip.mark > 0: Rectangle {
+                    x: parent.width * strip.mark;
+                    width: parent.width * (1 - strip.mark);
+                    border-radius: parent.border-radius;
+                    background: Theme.border-base;
+                }
+                // Even a sliver shows, so a little reads as more than none.
+                if strip.fill > 0: Rectangle {
+                    x: 0;
+                    width: max(parent.height, parent.width * strip.fill);
+                    border-radius: parent.border-radius;
+                    background: root.tint;
+                }
+                if strip.mark > 0: Rectangle {
+                    x: parent.width * strip.mark - Space.xxs / 2;
+                    y: -Space.xxs;
+                    width: Space.xxs;
+                    height: parent.height + 2 * Space.xxs;
+                    border-radius: Space.xxs / 2;
+                    background: Theme.text-weak;
+                }
+            }
+        }
+        count := Press {
+            label: strip.label;
+            hover: Theme.chip-hover;
+            lit: Theme.chip-hover;
+            selected: State.picker == Pickers.context;
+            clicked => {
+                // The menu lines up with the count's right end.
+                Requests.anchor-x = self.absolute-position.x + self.width - Size.context-menu;
+                Requests.anchor-y = self.absolute-position.y;
+                Requests.anchor-height = self.height;
+                Logic.toggle-picker(Pickers.context);
+            }
+            HoverTip {
+                text: strip.label;
+                above: true;
+                hovered: count.hovered || count.focused;
+                pressed: count.pressed;
+                button-x: count.absolute-position.x;
+                button-y: count.absolute-position.y;
+                button-width: count.width;
+                button-height: count.height;
+            }
+            HorizontalLayout {
+                padding-left: Space.s;
+                padding-right: Space.s;
+                spacing: Space.xs;
+                Text {
+                    text: strip.text;
+                    vertical-alignment: center;
+                    font-family: Fonts.mono;
+                    font-size: Size.small;
+                    color: strip.tone > 0 ? root.tint : root.ink;
+                    accessible-role: none;
+                }
+                Icon {
+                    text: Icons.chevron-down;
+                    font-size: Size.tiny;
+                    color: root.ink;
+                }
+            }
         }
     }
 }
@@ -666,16 +762,20 @@ export component Composer inherits Rectangle {
 export component PickerMenu inherits Rectangle {
     /// The finder: a wide card in the middle, over a dimmed window.
     property <bool> finding: State.picker == Pickers.finder;
+    /// A sidebar row's right-click menu, which shows all it has.
+    property <bool> row-menu: State.picker >= Pickers.project-menu
+        && State.picker <= Pickers.project-look;
     /// The rows shown before the list scrolls.
-    property <int> shown: min(State.menu-items.length, root.finding ? 10 : 8);
+    property <int> shown: min(State.menu-items.length, root.finding ? 10 : root.row-menu ? 12 : 8);
     property <length> step: (State.picker == Pickers.shield
-        || State.picker == Pickers.delete-session
         ? Size.menu-row + Size.two-line-extra : Size.menu-row) + 2px;
     property <length> card-width: State.picker == Pickers.variant
         || State.picker == Pickers.voice-language
         || (State.picker >= Pickers.first-sound && State.picker < Pickers.microphone) ? 200px
         : State.picker == Pickers.agent || State.picker == Pickers.folder
         || State.picker == Pickers.session-menu ? 260px
+        : State.picker == Pickers.context ? Size.context-menu
+        : root.row-menu ? Size.row-menu
         : root.finding ? min(620px, root.width - 40px) : 320px;
 
     if root.finding: Rectangle {

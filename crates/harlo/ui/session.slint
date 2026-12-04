@@ -6,7 +6,7 @@ import { Theme, Size } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Requests, InboxRow } from "data.slint";
 import { Icon, Press, HLine, Breathing, Spinner, ErrorLine, Region, Regions, FocusRing } from "widgets.slint";
-import { Composer, PickerChip, Pickers } from "composer.slint";
+import { Composer, ContextBar, PickerChip, Pickers } from "composer.slint";
 import { Timeline, TimelineScrollbar, PromptRail } from "timeline.slint";
 import { WaitingCards } from "waiting.slint";
 import { PictureViewer, PictureGrid } from "pictures.slint";
@@ -310,8 +310,7 @@ component Header inherits Rectangle {
                     text: "";
                     label: "Session actions";
                     glyph: Icons.more;
-                    selected: State.picker == Pickers.session-menu
-                        || State.picker == Pickers.delete-session;
+                    selected: State.picker == Pickers.session-menu;
                     clicked => {
                         Requests.anchor-x = self.absolute-position.x;
                         Requests.anchor-y = self.absolute-position.y;
@@ -466,7 +465,8 @@ export component SessionView inherits Rectangle {
                 for row in State.inbox: InboxLine {
                     item: row;
                 }
-                Rectangle { height: 4px; }
+                if State.context-strip.shown: ContextBar { }
+                if !State.context-strip.shown: Rectangle { height: 4px; }
                 composer := Composer {
                     placeholder: State.session-placeholder;
                     busy: State.session-busy;

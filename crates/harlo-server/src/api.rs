@@ -66,6 +66,10 @@ fn file_and_harlo_routes() -> Router<Arc<Server>> {
             post(watch_file).delete(unwatch_file),
         )
         .route("/harlo/memory", get(memory).put(set_memory))
+        .route(
+            "/harlo/compaction",
+            get(compaction_windows).put(set_compaction_window),
+        )
         .route("/harlo/notes", get(notes))
         .route("/harlo/notes/{id}", patch(correct_note).delete(forget_note))
         .route("/harlo/proposals", get(proposals))
@@ -1571,6 +1575,29 @@ async fn unwatch_file(
 #[derive(Debug, serde::Deserialize)]
 struct MemorySwitch {
     enabled: bool,
+}
+
+/// A model's auto-compact window to keep; `None` gives it its default back.
+#[derive(Debug, serde::Deserialize)]
+struct CompactionWindow {
+    #[serde(rename = "providerID")]
+    provider: String,
+    #[serde(rename = "modelID")]
+    model: String,
+    #[serde(default)]
+    window: Option<u64>,
+}
+
+async fn compaction_windows(State(server): Shared) -> Answer {
+    ok(json!({ "data": server.compaction_windows() }))
+}
+
+async fn set_compaction_window(
+    State(server): Shared,
+    axum::Json(chosen): axum::Json<CompactionWindow>,
+) -> Answer {
+    server.set_compaction_window(&chosen.provider, &chosen.model, chosen.window)?;
+    ok(json!({ "data": server.compaction_windows() }))
 }
 
 async fn memory(State(server): Shared) -> Answer {

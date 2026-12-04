@@ -387,6 +387,24 @@ impl Workspace {
         self.order.retain(|d| d != directory);
     }
 
+    /// Moves project folder `directory` in the sidebar to just before
+    /// `before`, or to the end of the list when `before` is `None` or isn't
+    /// listed. A folder that isn't listed stays out; one moved before itself
+    /// stays where it is.
+    pub fn move_project(&mut self, directory: &str, before: Option<&str>) {
+        if before == Some(directory) {
+            return;
+        }
+        let Some(from) = self.order.iter().position(|d| d == directory) else {
+            return;
+        };
+        let moved = self.order.remove(from);
+        let to = before
+            .and_then(|b| self.order.iter().position(|d| d == b))
+            .unwrap_or(self.order.len());
+        self.order.insert(to, moved);
+    }
+
     /// Removes a project folder from the sidebar for good: unlike
     /// [`Workspace::remove_project`], its sessions don't bring it back. Only
     /// adding it again does.

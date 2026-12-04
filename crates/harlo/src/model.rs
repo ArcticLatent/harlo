@@ -27,6 +27,10 @@ pub const MENU_ROWS: usize = 8;
 /// read rather than picked from, so it shows a little more.
 pub const FINDER_ROWS: usize = 10;
 
+/// Rows a sidebar row's right-click menu shows: all it has, so none of it
+/// hides below the fold.
+pub const ROW_MENU_ROWS: usize = 12;
+
 /// The height of one menu row.
 pub const MENU_ROW: f32 = 32.0;
 
@@ -88,10 +92,17 @@ pub enum Picker {
     Sound(Kind),
     /// What can be done to the open session: fork, move, export, delete.
     SessionMenu,
-    /// Whether to delete the open session for good.
-    DeleteSession,
+    /// A project's right-click menu in the sidebar.
+    ProjectMenu,
+    /// A session's right-click menu in the sidebar.
+    SessionRowMenu,
+    /// The colours and icon a project can take, from its right-click menu.
+    ProjectLook,
     /// The finder: sessions, Settings' pages and what Harlo does, by name.
     Finder,
+    /// The context bar's menu: the auto-compact window of the model the
+    /// next prompt uses.
+    Context,
 }
 
 impl Picker {
@@ -116,8 +127,11 @@ impl Picker {
             Self::Sound(kind) => 14 + kind_number(kind),
             Self::Microphone => MICROPHONE,
             Self::SessionMenu => SESSION_MENU,
-            Self::DeleteSession => DELETE_SESSION,
+            Self::ProjectMenu => PROJECT_MENU,
+            Self::SessionRowMenu => SESSION_ROW_MENU,
+            Self::ProjectLook => PROJECT_LOOK,
             Self::Finder => FINDER,
+            Self::Context => CONTEXT_MENU,
         }
     }
 
@@ -135,10 +149,10 @@ impl Picker {
     /// How many rows its menu shows before it scrolls.
     #[must_use]
     pub fn rows(self) -> usize {
-        if self == Self::Finder {
-            FINDER_ROWS
-        } else {
-            MENU_ROWS
+        match self {
+            Self::Finder => FINDER_ROWS,
+            Self::ProjectMenu | Self::SessionRowMenu | Self::ProjectLook => ROW_MENU_ROWS,
+            _ => MENU_ROWS,
         }
     }
 
@@ -171,8 +185,11 @@ impl Picker {
             13 => Self::CodeFont,
             MICROPHONE => Self::Microphone,
             SESSION_MENU => Self::SessionMenu,
-            DELETE_SESSION => Self::DeleteSession,
+            PROJECT_MENU => Self::ProjectMenu,
+            SESSION_ROW_MENU => Self::SessionRowMenu,
+            PROJECT_LOOK => Self::ProjectLook,
             FINDER => Self::Finder,
+            CONTEXT_MENU => Self::Context,
             14.. => Self::Sound(*Kind::ALL.get(usize::try_from(index - 14).ok()?)?),
             _ => return None,
         })
@@ -281,16 +298,61 @@ fn shield_items(app: &App) -> Vec<Item> {
         .collect()
 }
 
+/// The auto-compact windows the model the next prompt uses can be given.
+fn window_items(app: &App) -> Vec<Item> {
+    // (A server from before windows were kept offers none.)
+    if !matches!(app.windows.kept, crate::app::Load::Loaded(_)) {
+        return Vec::new();
+    }
+    let kept = app.next_window();
+    app.next_window_steps()
+        .into_iter()
+        .map(|window| Item {
+            selected: window == kept,
+            label: crate::app::window_label(window),
+            detail: window.is_none().then(|| "The model's default".to_owned()),
+            below: None,
+            dot: None,
+            glyph: None,
+            message: Message::Compaction(crate::app::CompactionEvent::Choose(window)),
+        })
+        .collect()
+}
+
 /// The microphones' menu's number in the UI: the last one that shows over
 /// Settings, after the sounds' menus.
 const MICROPHONE: i32 = 99;
 /// The open session's menu's number in the UI; the window's own menus
 /// from here on show over the session, not Settings.
 const SESSION_MENU: i32 = 100;
-/// The delete confirmation's number in the UI.
-const DELETE_SESSION: i32 = SESSION_MENU + 1;
 /// The finder's number in the UI; it shows over everything.
 const FINDER: i32 = SESSION_MENU + 2;
+/// The sidebar's right-click menus' numbers in the UI: a project's, a
+/// session's, and a project's colours and icon.
+const PROJECT_MENU: i32 = SESSION_MENU + 3;
+const SESSION_ROW_MENU: i32 = SESSION_MENU + 4;
+const PROJECT_LOOK: i32 = SESSION_MENU + 5;
+/// The context bar's menu's number in the UI.
+const CONTEXT_MENU: i32 = SESSION_MENU + 6;
+
+/// The colour Harlo draws the server's project colour `name` in, as red,
+/// green and blue; one tone that reads on light and dark backgrounds.
+/// `None` for a name it doesn't know.
+#[must_use]
+pub fn project_rgb(name: &str) -> Option<[u8; 3]> {
+    Some(match name {
+        "orange" => [0xf9, 0x73, 0x16],
+        "yellow" => [0xea, 0xb3, 0x08],
+        "cyan" => [0x06, 0xb6, 0xd4],
+        "green" => [0x22, 0xc5, 0x5e],
+        "red" => [0xef, 0x44, 0x44],
+        "pink" => [0xec, 0x48, 0x99],
+        "blue" => [0x3b, 0x82, 0xf6],
+        "purple" => [0xa8, 0x55, 0xf7],
+        "gray" => [0x8b, 0x8b, 0x94],
+        _ => return None,
+    })
+}
 
 /// What can be done to the open session.
 fn session_menu_items(app: &App) -> Vec<Item> {
@@ -348,32 +410,9 @@ fn session_menu_items(app: &App) -> Vec<Item> {
     items
 }
 
-/// The choices when deleting the open session.
-fn delete_items() -> Vec<Item> {
-    vec![
-        Item {
-            label: "Delete for good".to_owned(),
-            detail: None,
-            below: Some("Gone from the server for good.".to_owned()),
-            dot: None,
-            glyph: Some(Icon::Trash2),
-            selected: false,
-            message: Message::SessionMenu(SessionAction::Delete),
-        },
-        Item {
-            label: "Keep it".to_owned(),
-            detail: None,
-            below: None,
-            dot: None,
-            glyph: None,
-            selected: true,
-            message: Message::ClosePicker,
-        },
-    ]
-}
-
 /// `text` with its first letter a capital, as a menu lists a choice.
-fn capitalised(text: &str) -> String {
+#[must_use]
+pub fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()
@@ -448,7 +487,9 @@ pub fn items(app: &App, picker: Picker) -> Vec<Item> {
             .into_iter()
             .map(|row| row.item)
             .collect(),
-        Picker::DeleteSession => delete_items(),
+        Picker::ProjectMenu => crate::app::project_menu_items(app),
+        Picker::SessionRowMenu => crate::app::session_row_items(app),
+        Picker::ProjectLook => crate::app::project_look_items(app),
         Picker::VoiceLanguage => language_items(app),
         Picker::Microphone => microphone_items(app),
         Picker::Sound(kind) => sound_items(app, kind),
@@ -474,6 +515,7 @@ pub fn items(app: &App, picker: Picker) -> Vec<Item> {
         }
         Picker::Variant => variant_items(app),
         Picker::Shield => shield_items(app),
+        Picker::Context => window_items(app),
         Picker::Model | Picker::DefaultModel | Picker::ProjectModel | Picker::CommitModel => {
             let current = match picker {
                 Picker::DefaultModel => app.default_model_choice(),

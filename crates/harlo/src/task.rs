@@ -34,6 +34,8 @@ pub enum Effect {
     Raise,
     /// Open the folder holding this file in the desktop's file manager.
     ShowInFolder(std::path::PathBuf),
+    /// Open this folder in the desktop's file manager.
+    OpenFolder(std::path::PathBuf),
     /// Quit Harlo, even while the tray keeps it running.
     Quit,
     /// Play the event sound with this id, from

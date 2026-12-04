@@ -18,6 +18,7 @@ import { PickerMenu, Pickers } from "composer.slint";
 import { SessionView } from "session.slint";
 import { Column } from "timeline.slint";
 import { UpdateCard } from "update.slint";
+import { Dialog } from "dialog.slint";
 
 export { Theme, Size, Fonts, Motion, Icons, State, Logic, Requests, Tips, Keyboard }
 
@@ -399,6 +400,8 @@ export component AppWindow inherits Window {
             && State.picker < Pickers.session-menu: PickerMenu { }
         // The finder opens from anywhere, so over everything.
         if State.picker == Pickers.finder: PickerMenu { }
+        // Renaming or deleting from the sidebar waits for an answer.
+        if State.dialog.shown: Dialog { }
         // A rail button's name, over everything.
         if Tips.text != "": RailTip { room: root.width; }
     }

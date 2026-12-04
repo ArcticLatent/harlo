@@ -933,7 +933,7 @@
       return;
     }
     if (theme && Array.isArray(theme.themes)) {
-      say(`${name} is a family of Zed themes. Import it in Harlo (Settings → Appearance → Import), then Export there to change it here.`, true);
+      say(`${name} is a family of Zed themes, which the builder can't open. Harlo uses it as it is: Settings → Appearance → Import….`, true);
       return;
     }
     if (!theme || typeof theme.colors !== "object" || !theme.name) {
