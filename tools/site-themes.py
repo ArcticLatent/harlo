@@ -45,12 +45,18 @@ def strip_jsonc(text: str) -> str:
 
 
 def keys() -> list[list]:
-    """The keys of `colors`, in Harlo's order, each with whether it's required."""
+    """The keys of `colors`, in Harlo's order, each with whether it's required
+    and the names of the colours it sets (site/theme-harlo.js reads them)."""
     source = SEMANTIC.read_text()
+    constants = dict(re.findall(r'const ([A-Z_]+): &str = "([a-z-]+)";', source))
     block = source[source.index("const KEYS: &[Key] = &[") :]
     block = block[: block.index("\n];")]
-    found = re.findall(r'\(\s*"([a-z.]+)",\s*&\[[^\]]*\],\s*(true|false),?\s*\)', block)
-    return [[name, required == "true"] for name, required in found]
+    found = re.findall(r'\(\s*"([a-z.]+)",\s*&\[([^\]]*)\],\s*(true|false),?\s*\)', block)
+    token = lambda t: t.strip('"') if t.startswith('"') else constants[t]
+    return [
+        [name, required == "true", [token(t.strip()) for t in tokens.split(",") if t.strip()]]
+        for name, tokens, required in found
+    ]
 
 
 def build() -> str:

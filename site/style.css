@@ -440,6 +440,10 @@ footer.foot .foot-end p { font-size: 15px; }
   nav.links { gap: 26px; }
   .nav-cta { padding: 9px 22px; }
 }
+/* The menu's last links wait for room beside the wordmark. */
+@media (max-width: 1100px) {
+  nav.links .hide-mid { display: none; }
+}
 @media (max-width: 900px) {
   .docs > .wrap { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "toc" "body"; }
   .docs .toc { position: static; max-height: none; margin-top: 22px; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 14px; background: var(--card); }

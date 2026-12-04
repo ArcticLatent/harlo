@@ -340,7 +340,9 @@ fn a_complete_theme_gives_every_colour() {
 }
 
 /// What is moved to read is text, icons, the focus outline and a control's
-/// boundary. Surfaces, code and the terminal are the theme's.
+/// boundary. Surfaces are the theme's; code and terminal colours it leaves
+/// out are made from the text and status colours as moved, so they read
+/// where those do.
 #[test]
 fn only_what_must_read_is_ever_moved() {
     let faint = one(
@@ -355,16 +357,9 @@ fn only_what_must_read_is_ever_moved() {
         assert!(names.contains(&expected), "{expected}: {names:?}");
     }
     for (name, before, after) in moved {
-        let kept = [
-            "background-",
-            "syntax-",
-            "terminal-",
-            "diff-",
-            "shadow-",
-            "scrim",
-        ]
-        .iter()
-        .any(|kind| name.starts_with(kind))
+        let kept = ["background-", "diff-", "shadow-", "scrim"]
+            .iter()
+            .any(|kind| name.starts_with(kind))
             || (name.starts_with("surface-")
                 && !name.contains("brand")
                 && !name.contains("interactive")
@@ -372,6 +367,15 @@ fn only_what_must_read_is_ever_moved() {
         assert!(!kept, "{name} moved from {before} to {after}");
     }
     let t = faint.tokens();
+    assert_eq!(t.syntax_keyword, t.text_base, "code in the text as moved");
+    assert_eq!(
+        t.syntax_comment, t.text_weaker,
+        "comments in faint text as moved"
+    );
+    assert_eq!(
+        t.terminal_red, t.icon_critical_base,
+        "the terminal's red, the error's"
+    );
     assert!(lowest(t.text_weak, t.surface_base_hover, &t.surfaces()) >= 4.5);
     assert!(lowest(t.text_weaker, CLEAR, &t.surfaces()) >= 4.5);
     assert!(lowest(t.border_input, CLEAR, &t.surfaces()) >= 3.0);
@@ -504,7 +508,10 @@ fn a_missing_colour_comes_from_the_nearest_one_given() {
     let t = theme.tokens();
     assert_eq!(t.diff_removed, rgb("#d73a49"), "a deleted line's");
     assert_eq!(t.diff_added, rgb("#28a745"), "a created line's");
-    assert_eq!(t.terminal_red, rgb("#d73a49"), "the terminal's from those");
+    assert_eq!(
+        t.terminal_red, t.icon_critical_base,
+        "the terminal's from those, as drawn"
+    );
     assert_eq!(t.terminal_yellow, rgb("#bfa76b"), "but its own where given");
     // A theme with nearly nothing still resolves, from neutral colours of
     // its appearance.
@@ -932,4 +939,34 @@ fn every_bundled_themes_surfaces_and_outlines_show() {
             );
         }
     }
+}
+
+/// Code a theme leaves out reads wherever its text does: a file whose text
+/// is too dark for its workspace gets code and terminal colours made from
+/// the text as Harlo moves it, not as written.
+#[test]
+fn made_code_reads_where_moved_text_does() {
+    let file = r##"{"name": "Dim", "appearance": "dark",
+        "colors": {"workspace": "#202020", "text": "#2a2a2a", "text.muted": "#252525"}}"##;
+    let theme = semantic::parse(file).expect("a theme").remove(0);
+    for contrast in [Contrast::Standard, Contrast::More] {
+        let t = theme.tokens_with(Look {
+            contrast,
+            ..Look::default()
+        });
+        for code in [t.syntax_keyword, t.syntax_variable, t.terminal_white] {
+            assert_eq!(code, t.text_base, "{contrast:?}");
+            assert!(code.contrast(t.surface_inset_base) >= 4.5, "{contrast:?}");
+        }
+        assert!(
+            t.syntax_comment.contrast(t.surface_inset_base) >= 4.5,
+            "{contrast:?}"
+        );
+    }
+    // What a theme gives stays its own.
+    let given = r##"{"name": "Dim", "appearance": "dark",
+        "colors": {"workspace": "#202020", "text": "#2a2a2a"},
+        "syntax": {"keyword": "#303030"}}"##;
+    let t = semantic::parse(given).expect("a theme").remove(0).tokens();
+    assert_eq!(t.syntax_keyword, rgb("#303030"));
 }

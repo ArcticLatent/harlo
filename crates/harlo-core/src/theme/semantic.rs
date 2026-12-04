@@ -78,7 +78,9 @@
 //!    thinned, its colour kept. [`corrections`] lists what was moved.
 //!
 //! Surfaces, code and the terminal are never moved; with more contrast only
-//! code comments are.
+//! code comments are. The code and terminal colours Harlo makes for a theme
+//! that leaves them out are made last, from the text and status colours as
+//! moved, so they read wherever those do.
 //!
 //! A translucent surface in another editor's file is laid over what is
 //! under it and kept opaque; a state's wash stays translucent, and the
@@ -976,7 +978,7 @@ fn slug(name: &str) -> String {
 /// and what must read is moved only where it doesn't.
 pub(super) fn resolve(style: &Style, mode: Mode, look: Look) -> Tokens {
     let mut tokens = given(style, mode, look);
-    sharpen(&mut tokens, look.contrast, mode);
+    sharpen(&mut tokens, style, look.contrast, mode);
     tokens
 }
 
@@ -1092,24 +1094,13 @@ fn given(style: &Style, mode: Mode, look: Look) -> Tokens {
         })
     };
 
-    // Code and the terminal: the theme's own, never made from each other.
-    let code = |kind: &str| e(&format!("syntax-{kind}")).unwrap_or(text);
-    let ansi = |name: &str, made: Rgba| e(&format!("terminal-{name}")).unwrap_or(made);
-    let (black, white) = if dark { (fill, text) } else { (text, fill) };
-    let red = ansi("red", error);
-    let green = ansi("green", success);
-    let yellow = ansi("yellow", warning);
-    let blue = ansi("blue", info);
-    let magenta = ansi("magenta", agent);
-    let cyan = ansi("cyan", info);
-    let extreme = if dark { Rgba::WHITE } else { page };
     let shade = if dark {
         Rgba::BLACK
     } else {
         Rgba::BLACK.over(text, LIGHT_SHADE)
     };
 
-    Tokens {
+    let mut tokens = Tokens {
         background_base: page,
         background_stronger: side,
         surface_inset_base: well,
@@ -1181,34 +1172,93 @@ fn given(style: &Style, mode: Mode, look: Look) -> Tokens {
         markdown_code: e("markdown-code").unwrap_or(agent),
         markdown_quote: e("markdown-quote").unwrap_or(muted),
         markdown_link: e("markdown-link").unwrap_or(accent_text),
-        syntax_comment: e("syntax-comment").unwrap_or(faint),
-        syntax_keyword: code("keyword"),
-        syntax_string: code("string"),
-        syntax_function: code("function"),
-        syntax_property: code("property"),
-        syntax_type: code("type"),
-        syntax_constant: code("constant"),
-        syntax_operator: code("operator"),
-        syntax_punctuation: code("punctuation"),
-        syntax_variable: code("variable"),
-        terminal_black: ansi("black", black),
-        terminal_red: red,
-        terminal_green: green,
-        terminal_yellow: yellow,
-        terminal_blue: blue,
-        terminal_magenta: magenta,
-        terminal_cyan: cyan,
-        terminal_white: ansi("white", white),
-        terminal_bright_black: ansi("bright-black", if dark { faint } else { muted }),
-        terminal_bright_red: ansi("bright-red", red),
-        terminal_bright_green: ansi("bright-green", green),
-        terminal_bright_yellow: ansi("bright-yellow", yellow),
-        terminal_bright_blue: ansi("bright-blue", blue),
-        terminal_bright_magenta: ansi("bright-magenta", magenta),
-        terminal_bright_cyan: ansi("bright-cyan", cyan),
-        terminal_bright_white: ansi("bright-white", extreme),
+        // Code and the terminal: set by `made_code` below.
+        syntax_comment: text,
+        syntax_keyword: text,
+        syntax_string: text,
+        syntax_function: text,
+        syntax_property: text,
+        syntax_type: text,
+        syntax_constant: text,
+        syntax_operator: text,
+        syntax_punctuation: text,
+        syntax_variable: text,
+        terminal_black: text,
+        terminal_red: text,
+        terminal_green: text,
+        terminal_yellow: text,
+        terminal_blue: text,
+        terminal_magenta: text,
+        terminal_cyan: text,
+        terminal_white: text,
+        terminal_bright_black: text,
+        terminal_bright_red: text,
+        terminal_bright_green: text,
+        terminal_bright_yellow: text,
+        terminal_bright_blue: text,
+        terminal_bright_magenta: text,
+        terminal_bright_cyan: text,
+        terminal_bright_white: text,
         contrast: look.contrast,
-    }
+    };
+    made_code(style, mode, &mut tokens);
+    tokens
+}
+
+/// Sets the code and terminal colours of `t` the theme gives, and makes the
+/// ones it leaves out from `t`'s text and status colours.
+///
+/// Each is the theme's own or made, never one made from another theme
+/// colour of code: code is in the text's colour and comments in faint
+/// text's; the terminal's colours are the status colours, its black and
+/// white the chip's fill and the text, and its bright ones the same again.
+fn made_code(style: &Style, mode: Mode, t: &mut Tokens) {
+    let e = |token: &str| style.get(token);
+    let dark = mode == Mode::Dark;
+    let text = t.text_base;
+    let code = |kind: &str| e(&format!("syntax-{kind}")).unwrap_or(text);
+    let ansi = |name: &str, made: Rgba| e(&format!("terminal-{name}")).unwrap_or(made);
+    let (black, white) = if dark {
+        (t.surface_raised_strong, text)
+    } else {
+        (text, t.surface_raised_strong)
+    };
+    let red = ansi("red", t.icon_critical_base);
+    let green = ansi("green", t.icon_success_base);
+    let yellow = ansi("yellow", t.icon_warning_base);
+    let blue = ansi("blue", t.icon_info_base);
+    let magenta = ansi("magenta", t.text_accent);
+    let cyan = ansi("cyan", t.icon_info_base);
+    let extreme = if dark { Rgba::WHITE } else { t.background_base };
+    t.syntax_comment = e("syntax-comment").unwrap_or(t.text_weaker);
+    t.syntax_keyword = code("keyword");
+    t.syntax_string = code("string");
+    t.syntax_function = code("function");
+    t.syntax_property = code("property");
+    t.syntax_type = code("type");
+    t.syntax_constant = code("constant");
+    t.syntax_operator = code("operator");
+    t.syntax_punctuation = code("punctuation");
+    t.syntax_variable = code("variable");
+    t.terminal_black = ansi("black", black);
+    t.terminal_red = red;
+    t.terminal_green = green;
+    t.terminal_yellow = yellow;
+    t.terminal_blue = blue;
+    t.terminal_magenta = magenta;
+    t.terminal_cyan = cyan;
+    t.terminal_white = ansi("white", white);
+    t.terminal_bright_black = ansi(
+        "bright-black",
+        if dark { t.text_weaker } else { t.text_weak },
+    );
+    t.terminal_bright_red = ansi("bright-red", red);
+    t.terminal_bright_green = ansi("bright-green", green);
+    t.terminal_bright_yellow = ansi("bright-yellow", yellow);
+    t.terminal_bright_blue = ansi("bright-blue", blue);
+    t.terminal_bright_magenta = ansi("bright-magenta", magenta);
+    t.terminal_bright_cyan = ansi("bright-cyan", cyan);
+    t.terminal_bright_white = ansi("bright-white", extreme);
 }
 
 /// Moves what must read in `t` until each reaches what `contrast` asks on
@@ -1219,14 +1269,17 @@ fn given(style: &Style, mode: Mode, look: Look) -> Tokens {
 /// that towards black or white; an accent or a status colour keeps its hue
 /// and changes its lightness, and so does a fill no text would read on. A
 /// field's outline, a control's and a switch's track are moved until they
-/// show. With more contrast code comments are moved too. Surfaces, the
-/// rest of code and the terminal are left alone.
-fn sharpen(t: &mut Tokens, contrast: Contrast, mode: Mode) {
+/// show. The code and terminal colours `style` leaves out are then made
+/// again from the moved text and status colours. With more contrast code
+/// comments are moved too. Surfaces, the rest of code and the terminal are
+/// left alone.
+fn sharpen(t: &mut Tokens, style: &Style, contrast: Contrast, mode: Mode) {
     let needs = contrast.needs();
     thin_washes(t);
     sharpen_text(t, needs, mode);
     sharpen_controls(t, needs);
     sharpen_fills(t, needs, mode);
+    made_code(style, mode, t);
     if contrast == Contrast::More {
         t.syntax_comment = kept_or(
             t.syntax_comment,

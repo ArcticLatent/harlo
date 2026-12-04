@@ -26,9 +26,10 @@
       <a class="hide-small" href="/#iphone">iPhone</a>
       <a href="/docs">Docs</a>
       <a class="hide-mid" href="/docs#plugins">Plugins</a>
+      <a class="hide-mid" href="/theme-builder" aria-current="page">Themes</a>
     </nav>
     <div class="top-end">
-      <a class="nav-cta" href="/download">Download</a>
+      <a class="nav-cta" href="/download">Get Harlo</a>
       <button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Switch between light and dark" title="Light or dark"><svg class="only-dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="only-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg></button>
     </div>
   </div>
@@ -37,9 +38,10 @@
 <main class="builder" id="main">
   <div class="intro">
     <h1>Theme builder</h1>
-    <p>Start from one of Harlo’s themes, change any colour and watch the window take it. Then download the file and import it in Harlo, in Settings → Appearance. Your work stays in this browser until you start another.</p>
+    <p>Start from one of Harlo’s themes, change any colour and watch the window take it.<span class="intro-more"> Then download the file and import it in Harlo, in Settings → Appearance.</span> Your work stays in this browser until you start another. <a href="/docs#themes">How a theme file works</a>.</p>
   </div>
 
+  <div class="dock" id="dock">
   <div class="bar" role="toolbar" aria-label="The theme">
     <div class="bar-group">
       <label class="field-label" for="start">Start from</label>
@@ -48,51 +50,71 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
         Open a file…
       </button>
+      <button class="btn small quiet" type="button" id="again" title="Drop your changes and start again from the theme chosen" hidden>Start again</button>
       <input type="file" id="file" accept=".json,application/json" hidden>
     </div>
-    <div class="bar-group grow">
-      <label class="field-label" for="name">Name</label>
-      <input id="name" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="My theme">
-      <label class="field-label" for="author">By</label>
-      <input id="author" class="input narrow-input" type="text" autocomplete="off" spellcheck="false" placeholder="Your name">
-      <div class="segmented" role="radiogroup" aria-label="Dark or light">
-        <button type="button" role="radio" data-appearance="dark">Dark</button>
-        <button type="button" role="radio" data-appearance="light">Light</button>
-      </div>
-    </div>
-    <div class="bar-group">
+    <div class="bar-group actions">
+      <span class="kept" title="Your work, and Undo, stay in this browser until you start another">Kept in this browser</span>
       <button class="icon-btn" type="button" id="undo" aria-label="Undo" title="Undo (Ctrl+Z)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
       <button class="icon-btn" type="button" id="redo" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
-      <button class="btn small" type="button" id="copy">Copy</button>
-      <button class="btn small primary" type="button" id="download">
+      <button class="btn small" type="button" id="copy" title="Copy the theme file's JSON, to paste into a .json file">Copy JSON</button>
+      <button class="btn small primary" type="button" id="download" title="Download the theme file (Ctrl+S)" aria-keyshortcuts="Control+S">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
-        Download
+        Download theme <kbd class="keys" id="save-keys" aria-hidden="true">Ctrl S</kbd>
       </button>
+    </div>
+    <button class="btn small details-toggle" type="button" id="details-toggle" aria-expanded="false" aria-controls="theme-details"><span class="details-label">Theme details</span> <span class="details-sum" id="details-sum"></span></button>
+    <div class="bar-group grow" id="theme-details">
+      <span class="pair name-pair">
+        <label class="field-label" for="name">Name</label>
+        <input id="name" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="My theme">
+      </span>
+      <span class="pair">
+        <label class="field-label" for="author">Author</label>
+        <input id="author" class="input narrow-input" type="text" autocomplete="off" spellcheck="false" placeholder="Your name">
+      </span>
+      <span class="pair">
+        <label class="field-label" for="appearance">Made for</label>
+        <select id="appearance" class="input" aria-describedby="appearance-help">
+          <option value="dark">A dark window</option>
+          <option value="light">A light window</option>
+        </select>
+        <span class="field-help" id="appearance-help">Harlo fills in missing colours, and adjusts any too faint to read, to suit it.</span>
+      </span>
     </div>
   </div>
   <p class="said" id="said" role="status" aria-live="polite"></p>
+  </div>
 
   <div class="work">
-    <section class="editor" id="editor" aria-label="Colours">
-      <div class="find">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <input id="find" type="search" class="input" placeholder="Find a colour" aria-label="Find a colour" autocomplete="off" spellcheck="false">
-      </div>
-      <div class="checks" id="checks"></div>
-      <div id="groups"></div>
-      <datalist id="refs"></datalist>
-    </section>
-
     <section class="stage" aria-label="Preview">
       <div class="stage-bar">
         <p class="hint">Press any part of the window to find its colour.</p>
-        <div class="segmented small" role="radiogroup" aria-label="Diff colours">
+        <button class="btn small quiet actual" id="actual" type="button" aria-pressed="false" aria-controls="fit" title="Draw the window at the size Harlo draws it, to judge faint text">Actual size</button>
+        <button class="btn small quiet below" id="below" type="button" aria-controls="fit">Settings dialog <span aria-hidden="true">↓</span></button>
+        <button class="btn small quiet view" type="button" id="view" aria-expanded="false" aria-controls="stage-toggles">View</button>
+        <button class="btn small quiet fold" type="button" id="fold" aria-expanded="true" aria-controls="fit">Hide picture</button>
+        <div class="stage-toggles" id="stage-toggles">
+        <div class="toggle">
+        <span class="toggle-label" id="drawn-label">Colours</span>
+        <div class="segmented small" role="radiogroup" aria-labelledby="drawn-label">
+          <button type="button" role="radio" data-drawn="harlo" aria-checked="true" title="Every colour as Harlo draws it: filled in where the theme leaves it out, adjusted where it's too faint to read">As Harlo draws it</button>
+          <button type="button" role="radio" data-drawn="written" aria-checked="false" title="Every colour as the theme writes it, before Harlo adjusts any to read">As written</button>
+        </div>
+        </div>
+        <div class="toggle">
+        <span class="toggle-label" id="diff-label">Diffs</span>
+        <div class="segmented small" role="radiogroup" aria-labelledby="diff-label">
           <button type="button" role="radio" data-diff="first" aria-checked="true">Green and red</button>
           <button type="button" role="radio" data-diff="alt" aria-checked="false">Blue and orange</button>
         </div>
+        </div>
+        <p class="caption" id="caption" aria-live="polite">Colours the theme leaves out are filled in, and any too faint to read are adjusted.</p>
+        </div>
       </div>
-      <div class="fit">
-      <div class="preview" id="preview">
+      <p class="vh">A picture of Harlo’s window in the theme’s colours, for the eye; the list of colours holds every colour it shows.</p>
+      <div class="fit" id="fit" role="region" aria-label="The picture of Harlo’s window; it scrolls down to the Settings dialog">
+      <div class="preview" id="preview" aria-hidden="true">
         <div class="hw" data-k="workspace">
           <div class="rail" data-k="sidebar">
             <span class="ri on" data-k="item.selected"><svg viewBox="0 0 24 24" data-k="icon.selected"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
@@ -126,7 +148,7 @@
 <span data-k="syntax.keyword">pub fn</span> <span data-k="syntax.function">file</span><span data-k="syntax.punctuation">(</span><span data-k="syntax.operator">&amp;</span><span data-k="syntax.variable">self</span><span data-k="syntax.punctuation">)</span> <span data-k="syntax.operator">-&gt;</span> <span data-k="syntax.type">String</span> <span data-k="syntax.punctuation">{</span>
     <span data-k="syntax.variable">self</span><span data-k="syntax.punctuation">.</span><span data-k="syntax.property">file</span><span data-k="syntax.punctuation">.</span><span data-k="syntax.function">unwrap_or</span><span data-k="syntax.punctuation">(</span><span data-k="syntax.string">"{}"</span><span data-k="syntax.punctuation">,</span> <span data-k="syntax.constant">MAX</span><span data-k="syntax.punctuation">)</span>
 <span data-k="syntax.punctuation">}</span></pre>
-              <div class="tool" data-k="card">
+              <div class="tool" data-k="card" data-shadow="shadow.subtle">
                 <div class="tool-head" data-k="border"><span data-k="text.strong">Edited</span> <span class="mono muted" data-k="text.muted">appearance.rs</span><span class="counts"><span data-k="text.added">+12</span> <span data-k="text.removed">−3</span></span></div>
                 <div class="dl add" data-k="diff.added"><span class="sign">+</span>    self.add_theme(theme);</div>
                 <div class="dl del" data-k="diff.removed"><span class="sign">−</span>    self.themes.push(theme);</div>
@@ -139,11 +161,16 @@
                 <span data-k="info"><i></i>Indexed</span>
               </div>
             </div>
-            <div class="composer" data-k="composer">
+            <div class="composer" data-k="composer" data-shadow="shadow.subtle">
+              <div class="menu" data-k="menu" data-shadow="shadow">
+                <div class="mrow hov" data-k="item.hover"><span data-k="text">GPT-6.2</span><svg viewBox="0 0 24 24" data-k="icon.selected"><path d="m5 12 5 5 9-10"/></svg></div>
+                <div class="mrow"><span data-k="text">Claude Opus 5.5</span></div>
+                <div class="mrow"><span class="muted" data-k="text.muted">All models…</span></div>
+              </div>
               <p class="ph" data-k="text.faint">Ask Harlo, or type / for commands</p>
               <div class="cbar">
-                <span class="chip" data-k="chip"><span data-k="text.muted">GPT-6.2</span></span>
                 <span class="chip quiet" data-k="icon.muted">Ask first</span>
+                <span class="chip model" data-k="chip"><span data-k="text.muted">GPT-6.2</span></span>
                 <span class="send" data-k="primary"><svg viewBox="0 0 24 24" data-k="primary.foreground"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span>
               </div>
             </div>
@@ -156,12 +183,7 @@
 
         <div class="hw settings" data-k="workspace">
           <div class="scrim" data-k="scrim"></div>
-          <div class="menu" data-k="menu">
-            <div class="mrow hov" data-k="item.hover"><span data-k="text">GPT-6.2</span><svg viewBox="0 0 24 24" data-k="icon.selected"><path d="m5 12 5 5 9-10"/></svg></div>
-            <div class="mrow"><span data-k="text">Claude Opus 5.5</span></div>
-            <div class="mrow"><span class="muted" data-k="text.muted">All models…</span></div>
-          </div>
-          <div class="dialog" data-k="dialog">
+          <div class="dialog" data-k="dialog" data-shadow="shadow">
             <p class="dt" data-k="text.strong">Appearance</p>
             <div class="drow">
               <span><span data-k="text">Glass</span><span class="sub" data-k="text.muted">Translucent menus and dialogs.</span></span>
@@ -176,7 +198,7 @@
               <span class="choices" data-k="border.control"><span class="choice on" data-k="accent.subtle">Standard</span><span class="choice" data-k="text.muted">More</span></span>
             </div>
             <div class="drow">
-              <span class="input-mock" data-k="field"><span data-k="text">Kanagawa Dragon</span></span>
+              <span class="input-mock" data-k="field" data-edge="border.field"><span data-k="text">Kanagawa Dragon</span></span>
               <span class="input-mock focus" data-k="focus"><span data-k="text.faint">Search</span></span>
             </div>
             <div class="drow buttons">
@@ -198,6 +220,23 @@
       </div>
       <div class="tip" id="tip" hidden></div>
     </section>
+
+    <section class="editor" id="editor" aria-label="Colours">
+      <div class="find">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="find" type="search" class="input" placeholder="Find a colour" aria-label="Find a colour" title="Find a colour (/)" aria-keyshortcuts="/" autocomplete="off" spellcheck="false">
+        <kbd class="keys find-key" aria-hidden="true">/</kbd>
+      </div>
+      <div class="checks" id="checks"></div>
+      <p class="vh" id="checks-said" aria-live="polite"></p>
+      <div id="groups"></div>
+      <datalist id="refs"></datalist>
+    </section>
+  </div>
+  <div class="quickbar" id="quickbar" role="toolbar" aria-label="The theme, while you scroll" hidden>
+    <button class="icon-btn" type="button" data-proxy="undo" aria-label="Undo" title="Undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+    <button class="icon-btn" type="button" data-proxy="redo" aria-label="Redo" title="Redo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+    <button class="btn small primary" type="button" data-proxy="download">Download theme</button>
   </div>
 </main>
 
@@ -223,6 +262,7 @@
 </footer>
 
 <script src="/builder-themes.js"></script>
+<script src="/theme-harlo.js"></script>
 <script src="/theme-builder.js"></script>
 </body>
 </html>

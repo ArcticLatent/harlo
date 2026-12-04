@@ -31,6 +31,7 @@
       <a class="hide-small" href="/#iphone">iPhone</a>
       <a href="/docs" aria-current="page">Docs</a>
       <a class="hide-mid" href="/docs#plugins">Plugins</a>
+      <a class="hide-mid" href="/theme-builder">Themes</a>
     </nav>
     <div class="top-end">
       <a class="nav-cta" href="/download">Download</a>
@@ -81,6 +82,7 @@
   <ol>
     <li><a href="#settings">Settings, page by page</a></li>
     <li><a href="#config">The config file</a></li>
+    <li><a href="#themes">Theme files</a></li>
     <li><a href="#shortcuts">Keyboard shortcuts</a></li>
     <li><a href="#cli">Command line</a></li>
     <li><a href="#help">Help</a></li>
@@ -657,6 +659,56 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td><code>HARLO_DISABLE_CLAUDE_MD=1</code></td><td>Skips every <code>CLAUDE.md</code>.</td></tr>
 </table>
 </div>
+</section>
+
+<section id="themes">
+<h2>Theme files</h2>
+<p>A theme is one JSON file; comments and trailing commas are allowed. The <a href="/theme-builder">theme builder</a> writes one for you and shows the window in it as you go. <span class="ui">Settings → Appearance → Import…</span> copies the file into <code>~/.config/harlo/themes/</code>, so it is there each time Harlo starts, and puts it to use; <span class="ui">Export…</span> saves the theme showing as a file.</p>
+<pre><code>{
+  "name": "Harbour Night",
+  "author": "Your name",
+  "appearance": "dark",
+
+  // Colours said once, then used by name.
+  "palette": {
+    "ink": "#14161b",
+    "sand": "#e8e0d0",
+    "sea": "#5aa1c8"
+  },
+
+  // What each part of the window is drawn in.
+  "colors": {
+    "workspace": "$ink",
+    "text": "$sand",
+    "accent": "$sea",
+    "item.selected": "$sea/14"
+  },
+  "syntax": { "keyword": "$sea", "comment": "#7d8590" },
+  "terminal": { "blue": "$sea", "bright_white": "#ffffff" }
+}</code></pre>
+
+<div class="scroll">
+<table>
+  <tr><th>Key</th><th>What it holds</th></tr>
+  <tr><td><code>name</code>, <code>author</code></td><td>What Settings lists the theme as, and who made it. A theme named like one Harlo already has is listed with “(imported)” after its name.</td></tr>
+  <tr><td><code>id</code></td><td>Optional. The name in lower case with hyphens when left out. Importing a file with the id of one imported before replaces it.</td></tr>
+  <tr><td><code>appearance</code></td><td><code>"dark"</code> or <code>"light"</code>: whether Settings offers it as a dark or a light theme.</td></tr>
+  <tr><td><code>palette</code></td><td>Your own names for colours, each a hex colour.</td></tr>
+  <tr><td><code>colors</code></td><td>The parts of the window, by what they are for. The builder lists every key with what it colours: surfaces (<code>workspace</code>, <code>sidebar</code>, <code>well</code>, <code>card</code>, <code>chip</code>, <code>composer</code>, <code>dialog</code>, <code>menu</code>, …), an item’s states (<code>item.hover</code>, <code>item.pressed</code>, <code>item.selected</code>), actions (<code>primary</code>, <code>accent</code> and their <code>.hover</code> and <code>.foreground</code>), outlines (<code>border</code>, <code>border.field</code>, <code>focus</code>, …), text (<code>text.strong</code>, <code>text</code>, <code>text.muted</code>, <code>text.faint</code>, <code>text.accent</code>, <code>text.agent</code>, …), status and diffs (<code>success</code>, <code>warning</code>, <code>error</code>, <code>info</code>, <code>diff.added</code>, <code>diff.alt.added</code>, …) and a reply’s marked-up text (<code>markdown.heading</code>, <code>markdown.code</code>, <code>markdown.link</code>, …).</td></tr>
+  <tr><td><code>syntax</code></td><td>Code: <code>comment</code>, <code>keyword</code>, <code>string</code>, <code>function</code>, <code>property</code>, <code>type</code>, <code>constant</code>, <code>operator</code>, <code>punctuation</code>, <code>variable</code>.</td></tr>
+  <tr><td><code>terminal</code></td><td>The terminal’s sixteen colours: <code>black</code>, <code>red</code>, <code>green</code>, <code>yellow</code>, <code>blue</code>, <code>magenta</code>, <code>cyan</code>, <code>white</code>, and each again as <code>bright_black</code> to <code>bright_white</code>.</td></tr>
+</table>
+</div>
+
+<h3 id="theme-values">Writing a colour</h3>
+<p>A colour is <code>#rrggbb</code>, <code>#rgb</code>, or either with two (or one) more digits for its opacity, such as <code>#5aa1c824</code>. <code>$name</code> uses a colour of the palette, and <code>$name/40</code> uses it at 40% opacity, from <code>/0</code> to <code>/100</code>. States such as <code>item.hover</code> and <code>item.selected</code> are laid over whatever they cover, so they are usually translucent.</p>
+<p>Harlo reads a file whole or not at all. A value that isn’t a colour, a <code>$name</code> the palette doesn’t have, or a key Harlo doesn’t know stops the import, and Harlo says which one and where. The builder marks these before you download.</p>
+
+<h3 id="theme-made">What Harlo makes for you</h3>
+<p>Leave a colour out and Harlo makes it from the others: a card a step lighter or darker than the workspace, muted text from the text over the workspace, outlines from the text, a hovered button from its fill. A theme can give only a few colours and still look whole. The builder shows each colour Harlo would make, as <span class="ui">Made: #…</span> in the empty field.</p>
+
+<h3 id="theme-moved">Colours Harlo moves</h3>
+<p>Every colour that must be read is checked against what it is drawn on: text needs a contrast of at least 4.5:1, icons, outlines and the focus ring 3:1, and more with <span class="ui">Settings → Appearance → Contrast → More</span>. A colour that falls short is made lighter or darker, its hue kept, just far enough to read; a hover or selection wash that would hide the text is made fainter. Colours that already read are drawn exactly as written. Code and terminal colours a theme gives are left as they are, except that More contrast lifts code comments; the ones Harlo makes follow the text and status colours as moved, so they read where those do. In the builder, <span class="ui">As Harlo draws it</span> shows the window with these changes and <span class="ui">As written</span> without them, and each colour Harlo moves says what it becomes.</p>
 </section>
 
 <section id="shortcuts">

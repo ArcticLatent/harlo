@@ -27,10 +27,13 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
   its left side. In dark, the page is black like the painting's own background, and the scene is
   blended so it only lightens the page.
 - The theme builder (`theme-builder.html`, `.css`, `.js`) edits a Harlo theme colour by colour on a
-  picture of the window drawn in HTML, marks colours that fall short of the contrast Harlo needs,
-  and downloads the file Settings → Appearance imports. Its themes and keys are in
-  `builder-themes.js`, which `tools/site-themes.py` writes from the bundled themes; harlo-core's
-  tests fail while it is out of date. Work in progress is kept in the browser's local storage.
+  picture of the window drawn in HTML, and downloads the file Settings → Appearance imports. Its
+  themes and keys are in `builder-themes.js`, which `tools/site-themes.py` writes from the bundled
+  themes; harlo-core's tests fail while it is out of date. `theme-harlo.js` is Harlo's colour
+  rules, step for step: how it makes the colours a theme leaves out and moves the ones that don't
+  read. harlo-core's `theme_website` test runs it with node on every bundled theme and compares
+  each colour, so change it with harlo-core's theme code. Work in progress is kept in the
+  browser's local storage.
 - Pictures keep their names when they are taken again, and browsers keep them for a week
   (`_headers`). The pages name them with a version, such as `?v=2`: raise a picture's version in
   every page when it changes, or returning visitors see the earlier one.
