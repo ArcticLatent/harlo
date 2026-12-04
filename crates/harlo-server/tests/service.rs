@@ -121,8 +121,10 @@ fn starts_asked_for_at_once_bring_up_one_service() {
         .into_iter()
         .map(|start| start.join().expect("a start"))
         .collect();
-    // (Whatever was started is stopped before anything is judged.)
+    // (Whatever was started is stopped before anything is judged; what it
+    // registered is read first, as a server that stops takes it away.)
     let running = servers(home);
+    let registered = registration(home);
     for pid in &running {
         let _ = Command::new("kill").arg(pid.to_string()).status();
     }
@@ -133,7 +135,7 @@ fn starts_asked_for_at_once_bring_up_one_service() {
             String::from_utf8_lossy(&output.stdout).into_owned()
         })
         .collect();
-    let pid = registration(home).expect("registered")["pid"]
+    let pid = registered.expect("registered")["pid"]
         .as_u64()
         .expect("pid");
     assert_eq!(running, [u32::try_from(pid).expect("a pid")], "one service");
