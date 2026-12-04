@@ -326,7 +326,6 @@ main > #features { scroll-margin-top: 80px; }
 .frame figcaption { padding: 9px 14px; border-bottom: 1px solid var(--rule); font: 12px/1.4 "Maple Mono", ui-monospace, monospace; color: var(--faint); }
 .frame picture { display: block; }
 .frame picture img { width: 100%; }
-.frame video { display: block; width: 100%; height: auto; }
 
 /* Text pages (privacy, support, download). The text has the page's own
    colour behind it, with a soft edge, so the scene shows beside the words
