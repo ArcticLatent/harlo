@@ -4,6 +4,22 @@ What's new in each Harlo release, newest first. `packaging/release.sh`
 releases the version at the top: each section starts with `## <version>`,
 and its text becomes the release's notes.
 
+## 2.3.0
+
+- Settings → Plugins starts with Harlo Official Plugins. ComfyUI is listed
+  there from the first start, off: its switch fetches it to the server and
+  opens its page to allow what it asks, and turns it off again, keeping its
+  settings.
+- When a new Harlo is out, a card in the window's bottom right says so,
+  with What's new and Update. It follows the update through downloading
+  and installing to Restart, and Not now keeps it away until a newer
+  release.
+- Settings → Appearance gains Your own themes: Import… a theme made with
+  the theme builder on harlo.run, or a family of Zed themes, and Export…
+  the theme showing.
+- Code and terminal colours that Harlo makes for a theme that leaves them
+  out follow its text colours as adjusted, so they read wherever those do.
+
 ## 2.2.0
 
 - Plugins can draw what you see: a panel of their own beside sessions, and
