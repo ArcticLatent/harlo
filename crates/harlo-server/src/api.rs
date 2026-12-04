@@ -73,6 +73,7 @@ fn file_and_harlo_routes() -> Router<Arc<Server>> {
         .route("/harlo/proposals/{id}/accept", post(accept_proposal))
         .route("/harlo/plugins", get(plugins).post(add_plugin))
         .route("/harlo/plugin-gallery", get(plugin_gallery))
+        .route("/harlo/official-plugins", get(official_plugins))
         .route(
             "/harlo/plugins/{name}",
             patch(switch_plugin).delete(remove_plugin),
@@ -1644,6 +1645,11 @@ async fn plugins(State(server): Shared) -> Answer {
 /// The plugins people have published, asked of GitHub.
 async fn plugin_gallery(State(server): Shared) -> Answer {
     ok(json!({ "data": server.plugin_gallery().await? }))
+}
+
+/// Harlo's official plugins, whether added or not.
+async fn official_plugins(State(server): Shared) -> Answer {
+    ok(json!({ "data": server.official_plugins() }))
 }
 
 /// A plugin to add: where it comes from, and the tag, branch or commit.

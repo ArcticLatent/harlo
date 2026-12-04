@@ -94,7 +94,7 @@ pub use notes::{Note, NoteKey, Notes, NotesEvent};
 pub use notices::Notice;
 pub use phone::{Host as PhoneHost, Paired, PhoneEvent, PhoneState, Shown};
 pub use pictures::{PictureEvent, PicturesState, Pixels, Sent, Thumb, Viewing};
-pub use plugins::{PluginEvent, PluginTab, Plugins, SaidAt, typed_inputs};
+pub use plugins::{Flip, PluginEvent, PluginTab, Plugins, SaidAt, same_source, typed_inputs};
 pub use projects::{ProjectEvent, Projects, icon_url};
 pub use providers::{Attempt as SignInAttempt, FORM_FIELDS, ProviderEvent, Providers};
 pub use schedules::{

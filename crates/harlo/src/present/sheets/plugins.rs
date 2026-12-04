@@ -15,7 +15,7 @@ use lucide_icons::Icon;
 use slint::{ModelRc, SharedString, VecModel};
 
 use super::{PROJECT, choice, code_pair, field, glyph, heading, int, live_field, note, pair};
-use crate::app::{App, Field, Load, PluginTab, SaidAt, SettingChoice, typed_inputs};
+use crate::app::{App, Field, Load, PluginTab, SaidAt, SettingChoice, same_source, typed_inputs};
 use crate::ui::SheetRow;
 use crate::window;
 
@@ -205,36 +205,46 @@ fn server_rows(app: &App, plugin: &Plugin, rows: &mut Vec<SheetRow>) {
     ));
 }
 
-/// The plugins, each opening its page, and the field that adds one.
+/// Harlo's official plugins, each with its switch and, once added, the
+/// row that opens its page; then the others, each opening its page, and
+/// the field that adds one.
 pub(super) fn list_rows(app: &App, rows: &mut Vec<SheetRow>) {
     let page = &app.sheets.plugins;
+    official_rows(app, rows);
     rows.push(heading("Your plugins"));
     rows.push(note(
         "Packages of skills, commands, agents, MCP servers and tools, for every session on this \
          server.",
     ));
-    outcome(app, rows);
+    // (What an official plugin's switch did shows under the switches.)
+    if !page.by_switch {
+        outcome(app, rows);
+    }
     match &page.list {
         Load::Idle | Load::Loading => rows.push(note("Loading…")),
         Load::Failed(why) => rows.push(failed("Couldn't list the server's plugins", why)),
-        Load::Loaded(list) if list.is_empty() => rows.push(note("None yet.")),
         Load::Loaded(list) => {
-            for (index, plugin) in list.iter().enumerate() {
-                rows.push(SheetRow {
-                    kind: PROJECT,
-                    name: plugin.called().into(),
-                    value: listed_words(plugin).into(),
-                    glyph: glyph(Icon::Package),
-                    setting: window::OPEN_PLUGIN,
-                    choice: int(index),
-                    ..SheetRow::default()
-                });
+            // (The official ones are listed under their switches.)
+            let mut own = list
+                .iter()
+                .enumerate()
+                .filter(|(_, plugin)| !page.is_official(plugin))
+                .peekable();
+            if own.peek().is_none() {
+                rows.push(note("None yet."));
             }
+            rows.extend(own.map(|(index, plugin)| plugin_row(index, plugin)));
         }
     }
     if matches!(page.list, Load::Loaded(_)) {
         let mut add = field(Field::PluginSource, "Plugin", "", SOURCE_HINT);
-        add.action = if page.busy { "Fetching…" } else { "Add" }.into();
+        // (Only its own step fetches: a switch's isn't said here.)
+        add.action = if page.busy && !page.by_switch {
+            "Fetching…"
+        } else {
+            "Add"
+        }
+        .into();
         add.saves = false;
         rows.push(add);
         rows.push(note(
@@ -242,6 +252,69 @@ pub(super) fn list_rows(app: &App, rows: &mut Vec<SheetRow>) {
              and commands it runs, what its agents may do unasked) waits for your yes.",
         ));
         published_rows(app, rows);
+    }
+}
+
+/// The row of the server's plugin `plugin`, at place `index` in its list,
+/// that opens its page.
+fn plugin_row(index: usize, plugin: &Plugin) -> SheetRow {
+    SheetRow {
+        kind: PROJECT,
+        name: plugin.called().into(),
+        value: listed_words(plugin).into(),
+        glyph: glyph(Icon::Package),
+        setting: window::OPEN_PLUGIN,
+        choice: int(index),
+        ..SheetRow::default()
+    }
+}
+
+/// Harlo's official plugins: a switch each, off until it's turned on,
+/// and once one's added, the row that opens its page. None show from a
+/// server from before it listed them.
+fn official_rows(app: &App, rows: &mut Vec<SheetRow>) {
+    let page = &app.sheets.plugins;
+    let Load::Loaded(official) = &page.official else {
+        return;
+    };
+    if official.is_empty() {
+        return;
+    }
+    rows.push(heading("Harlo Official Plugins"));
+    rows.push(note(
+        "Made and kept by Harlo. Each is off until you turn it on: that fetches it to the \
+         server, and what it would do for you waits for your yes.",
+    ));
+    for (at, plugin) in official.iter().enumerate() {
+        let added = page.added(plugin);
+        let flip = page
+            .flip
+            .as_ref()
+            .filter(|flip| same_source(&flip.src, &plugin.src));
+        let fetching = added.is_none() && flip.is_some_and(|flip| flip.adding);
+        let about = if fetching {
+            "Fetching it to the server…"
+        } else {
+            plugin.description.as_deref().unwrap_or_default()
+        };
+        rows.push(SheetRow {
+            kind: 3,
+            name: plugin.title.as_str().into(),
+            value: about.into(),
+            on: flip.map_or_else(|| added.is_some_and(|(_, p)| p.enabled), |flip| flip.on),
+            setting: window::OFFICIAL_PLUGIN_SWITCHES + int(at),
+            ..SheetRow::default()
+        });
+        if let Some((index, plugin)) = added {
+            rows.push(plugin_row(index, plugin));
+        }
+    }
+    // A switch shows what it did itself, and its plugin's row how it
+    // stands: only a failure is said, under them.
+    if page.by_switch
+        && let Some(why) = &page.error
+    {
+        rows.push(toned(note(why), 2));
     }
 }
 
@@ -338,15 +411,7 @@ fn browse_failed_rows(why: &str, detail: bool, rows: &mut Vec<SheetRow>) {
 /// its repository, what it's for, and the button that adds it unless it's
 /// among those `added`.
 fn published_row(at: usize, plugin: &PublishedPlugin, added: &[Plugin]) -> SheetRow {
-    let same = |src: &str| {
-        let plain = |s: &str| {
-            s.trim_end_matches('/')
-                .trim_end_matches(".git")
-                .to_lowercase()
-        };
-        plain(src) == plain(&plugin.src)
-    };
-    let is_added = added.iter().any(|a| same(&a.src));
+    let is_added = added.iter().any(|a| same_source(&a.src, &plugin.src));
     let stars = match plugin.stars {
         0 => String::new(),
         1 => "1 star".to_owned(),

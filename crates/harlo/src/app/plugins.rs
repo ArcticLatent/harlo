@@ -5,6 +5,9 @@
 //! asks for waits there for a yes. A change reaches every client of the
 //! server.
 //!
+//! Harlo's official plugins are listed from the start, each with a switch:
+//! off until it's turned on, which adds it like any other.
+//!
 //! The plugins people have published are listed only once Browse is
 //! pressed: the server asks GitHub then, and not before.
 //!
@@ -17,7 +20,8 @@
 use std::collections::{HashMap, HashSet};
 
 use harlo_core::server::{
-    Client, Error, Plugin, PluginSetting, PluginSettingKind, PluginState, PublishedPlugin,
+    Client, Error, OfficialPlugin, Plugin, PluginSetting, PluginSettingKind, PluginState,
+    PublishedPlugin,
 };
 
 use super::sheets::Load;
@@ -35,6 +39,14 @@ pub struct Plugins {
     pub list: Load<Vec<Plugin>>,
     /// The plugins people have published; idle until they're asked for.
     pub published: Load<Vec<PublishedPlugin>>,
+    /// Harlo's official plugins, whether added or not.
+    pub official: Load<Vec<OfficialPlugin>>,
+    /// Whether the last step was taken by an official plugin's switch, so
+    /// a failure shows under the switches.
+    pub by_switch: bool,
+    /// The official plugin's switch that was turned and waits for the
+    /// server; it shows as turned at once.
+    pub flip: Option<Flip>,
     /// The plugin whose page shows, by name; none shows the list.
     pub shown: Option<String>,
     /// Whether a step is on its way.
@@ -64,6 +76,21 @@ pub struct Plugins {
     /// times it has: each time, the window scrolls to it.
     pub reveal: Option<usize>,
     pub reveals: i32,
+}
+
+/// An official plugin's switch, turned, waiting for the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Flip {
+    /// The plugin's address.
+    pub src: String,
+    /// Whether it was turned on.
+    pub on: bool,
+    /// Whether it's being added, and its page shows once it's listed:
+    /// what it asks for waits there.
+    pub adding: bool,
+    /// Whether it was pressed again while its step was on its way: what
+    /// it shows then is taken once the step ends.
+    pub again: bool,
 }
 
 /// The row of a plugin's page a step was taken from, where its outcome
@@ -123,7 +150,50 @@ impl PluginTab {
     pub const ALL: [Self; 3] = [Self::Setup, Self::Permissions, Self::About];
 }
 
+/// Whether `a` and `b` are the same plugin's address, written either way.
+#[must_use]
+pub fn same_source(a: &str, b: &str) -> bool {
+    let plain = |s: &str| {
+        s.trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_lowercase()
+    };
+    plain(a) == plain(b)
+}
+
 impl Plugins {
+    /// The official plugin `official` as the server lists it, with its
+    /// place in the list, once it's been added: from its address, or under
+    /// its name from another, such as a copy of its repository (the
+    /// server keeps one plugin of a name).
+    #[must_use]
+    pub fn added(&self, official: &OfficialPlugin) -> Option<(usize, &Plugin)> {
+        let Load::Loaded(list) = &self.list else {
+            return None;
+        };
+        list.iter()
+            .enumerate()
+            .find(|(_, plugin)| same_source(&plugin.src, &official.src))
+            .or_else(|| {
+                list.iter()
+                    .enumerate()
+                    .find(|(_, plugin)| plugin.name == official.name)
+            })
+    }
+
+    /// Whether `plugin` is one of Harlo's official plugins, listed under
+    /// its switch.
+    #[must_use]
+    pub fn is_official(&self, plugin: &Plugin) -> bool {
+        match &self.official {
+            Load::Loaded(list) => list.iter().any(|official| {
+                self.added(official)
+                    .is_some_and(|(_, added)| added.name == plugin.name)
+            }),
+            _ => false,
+        }
+    }
+
     /// Takes an event that changes only what the page shows.
     fn view_event(&mut self, event: &PluginEvent) {
         match event {
@@ -209,6 +279,11 @@ pub enum PluginEvent {
     Published(Result<Vec<PublishedPlugin>, String>),
     /// Add the published plugin at this place in their list.
     AddPublished(usize),
+    /// Harlo's official plugins came, or couldn't.
+    Official(Result<Vec<OfficialPlugin>, String>),
+    /// Turn the official plugin at this place in their list over: add it
+    /// the first time.
+    SwitchOfficial(usize),
     /// Pick the option at this place for the shown plugin's setting at
     /// this place.
     Choose(usize, usize),
@@ -250,17 +325,15 @@ impl App {
     pub(super) fn plugin_event(&mut self, event: PluginEvent) -> Task<Message> {
         let page = &mut self.sheets.plugins;
         match event {
-            PluginEvent::Loaded(result) => {
-                page.list = match result {
+            PluginEvent::Loaded(result) => self.plugins_loaded(result),
+            PluginEvent::Official(result) => {
+                page.official = match result {
                     Ok(list) => Load::Loaded(list),
                     Err(why) => Load::Failed(why),
                 };
-                // A plugin removed from another client has no page.
-                if page.shown.is_some() && page.plugin().is_none() {
-                    page.shown = None;
-                }
                 Task::none()
             }
+            PluginEvent::SwitchOfficial(at) => self.switch_official(at),
             PluginEvent::Add(src) => self.add_plugin(&src),
             PluginEvent::Browse => self.browse_plugins(),
             PluginEvent::Published(result) => {
@@ -342,6 +415,7 @@ impl App {
                     Err(why) => {
                         page.error = Some(why);
                         page.done = None;
+                        page.flip = None;
                     }
                 }
                 // What a plugin brings shows in the menus and the server's
@@ -349,6 +423,47 @@ impl App {
                 Task::batch([self.load_plugins(), self.load_setup()])
             }
         }
+    }
+
+    /// Takes the server's plugins as listed, or why they couldn't be.
+    fn plugins_loaded(&mut self, result: Result<Vec<Plugin>, String>) -> Task<Message> {
+        let page = &mut self.sheets.plugins;
+        page.list = match result {
+            Ok(list) => Load::Loaded(list),
+            Err(why) => Load::Failed(why),
+        };
+        // A plugin removed from another client has no page.
+        if page.shown.is_some() && page.plugin().is_none() {
+            page.shown = None;
+        }
+        // A switch shows as it was turned until the list after its step
+        // comes, and then as the server has it.
+        let Some(flip) = page.flip.take_if(|_| !page.busy) else {
+            return Task::none();
+        };
+        let Load::Loaded(list) = &page.list else {
+            return Task::none();
+        };
+        if flip.adding {
+            // Just added, its page shows, where what it asks for waits.
+            return list
+                .iter()
+                .position(|p| same_source(&p.src, &flip.src))
+                .map_or_else(Task::none, |at| self.plugin_event(PluginEvent::Show(at)));
+        }
+        // Pressed again meanwhile: that's taken now.
+        let differs = match &page.official {
+            Load::Loaded(official) => official
+                .iter()
+                .find(|o| same_source(&o.src, &flip.src))
+                .and_then(|o| page.added(o))
+                .is_some_and(|(_, plugin)| plugin.enabled != flip.on),
+            _ => false,
+        };
+        if flip.again && differs {
+            return self.flip_official(&flip.src, flip.on);
+        }
+        Task::none()
     }
 
     /// Adds the plugin at `src`, an address or a folder on the server's
@@ -363,6 +478,86 @@ impl App {
             // (Its row says whether it waits for you.)
             Ok(format!("Added {}.", plugin.called()))
         })
+    }
+
+    /// Turns the official plugin at place `at` over: on adds it the first
+    /// time, and its page then shows; after that it's turned on or off.
+    fn switch_official(&mut self, at: usize) -> Task<Message> {
+        let page = &mut self.sheets.plugins;
+        let Load::Loaded(official) = &page.official else {
+            return Task::none();
+        };
+        let Some(official) = official.get(at).cloned() else {
+            return Task::none();
+        };
+        // Pressed again while its step is on its way: the switch follows,
+        // and the last press is taken once the step ends.
+        if page.busy {
+            if let Some(flip) = &mut page.flip
+                && same_source(&flip.src, &official.src)
+                && !flip.adding
+            {
+                flip.on = !flip.on;
+                flip.again = true;
+            }
+            return Task::none();
+        }
+        if let Some((_, plugin)) = page.added(&official) {
+            let on = !plugin.enabled;
+            return self.flip_official(&official.src, on);
+        }
+        let src = official.src.clone();
+        let step = self.plugin_step(move |client| async move {
+            let plugin = client.add_plugin(&official.src, None).await?;
+            Ok(format!("Added {}.", plugin.called()))
+        });
+        // (Only a step that started opens the page.)
+        let page = &mut self.sheets.plugins;
+        if page.busy {
+            page.by_switch = true;
+            page.flip = Some(Flip {
+                src,
+                on: true,
+                adding: true,
+                again: false,
+            });
+        }
+        step
+    }
+
+    /// Turns the added official plugin from `src` on (`on`) or off; its
+    /// switch shows it so until the server's list comes again.
+    fn flip_official(&mut self, src: &str, on: bool) -> Task<Message> {
+        let page = &self.sheets.plugins;
+        let Load::Loaded(official) = &page.official else {
+            return Task::none();
+        };
+        let Some((name, called)) = official
+            .iter()
+            .find(|o| same_source(&o.src, src))
+            .and_then(|o| page.added(o))
+            .map(|(_, plugin)| (plugin.name.clone(), plugin.called().to_owned()))
+        else {
+            return Task::none();
+        };
+        let step = self.plugin_step(move |client| async move {
+            client.set_plugin_enabled(&name, on).await?;
+            Ok(format!(
+                "Turned {called} {}.",
+                if on { "on" } else { "off" }
+            ))
+        });
+        let page = &mut self.sheets.plugins;
+        if page.busy {
+            page.by_switch = true;
+            page.flip = Some(Flip {
+                src: src.to_owned(),
+                on,
+                adding: false,
+                again: false,
+            });
+        }
+        step
     }
 
     /// Asks the server for the plugins people have published.
@@ -643,10 +838,23 @@ impl App {
         if !matches!(self.sheets.plugins.list, Load::Loaded(_)) {
             self.sheets.plugins.list = Load::Loading;
         }
-        Task::perform(
-            async move { client.plugins().await.map_err(|e| e.to_string()) },
-            |result| Message::Plugins(PluginEvent::Loaded(result)),
-        )
+        let list = {
+            let client = client.clone();
+            Task::perform(
+                async move { client.plugins().await.map_err(|e| e.to_string()) },
+                |result| Message::Plugins(PluginEvent::Loaded(result)),
+            )
+        };
+        // The official ones don't change while the server runs: asked until
+        // they come.
+        if matches!(self.sheets.plugins.official, Load::Loaded(_)) {
+            return list;
+        }
+        let official = Task::perform(
+            async move { client.official_plugins().await.map_err(|e| said(&e)) },
+            |result| Message::Plugins(PluginEvent::Official(result)),
+        );
+        Task::batch([list, official])
     }
 
     /// Takes a step on the shown plugin, unless one is on its way.
@@ -688,6 +896,7 @@ impl App {
         page.done = None;
         page.error = None;
         page.said_at = None;
+        page.by_switch = false;
         Task::perform(
             async move { make(client).await.map_err(|e| said(&e)) },
             |result| Message::Plugins(PluginEvent::Done(result)),

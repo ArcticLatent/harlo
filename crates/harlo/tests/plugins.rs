@@ -17,7 +17,9 @@ use i_slint_backend_testing::AccessibleRole;
 
 use harlo::app::{FilesEvent, Load, Message, PluginEvent, PluginTab, SettingChoice, SheetEvent};
 use harlo::ui::{State, VideoScreen};
-use harlo_core::server::{Connected, Delivery, PluginState, Prompt, PublishedPlugin, Update};
+use harlo_core::server::{
+    Connected, Delivery, OfficialPlugin, PluginState, Prompt, PublishedPlugin, Update,
+};
 use server::{Sandbox, WAIT};
 use slint::{ComponentHandle as _, Model as _};
 use support::tasks::Tasks;
@@ -414,6 +416,123 @@ fn a_published_plugin_is_added_from_the_list_once_its_asked_for() {
     // Added, it's marked and can't be added twice.
     assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Added")));
     assert!(ui.find("Add: someone/helper").is_empty());
+}
+
+/// The switch of the official plugin called `title`, and whether it's on.
+fn official_switch(ui: &Ui, title: &str) -> (i_slint_backend_testing::ElementHandle, bool) {
+    let switch = ui
+        .find(title)
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
+        .expect("its switch");
+    let on = switch.accessible_checked() == Some(true);
+    (switch, on)
+}
+
+#[test]
+fn an_official_plugin_shows_off_and_is_turned_on_and_off_by_its_switch() {
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let repo = repository(&sandbox);
+    let ui = window(&sandbox);
+
+    ui.press("Settings");
+    ui.press("Plugins");
+    // The server lists its official plugins from the start, asking no one.
+    assert!(
+        tasks.until(&ui, WAIT, |ui| ui.shows("Harlo Official Plugins")),
+        "the official plugins show before anything is added: {:?} {:?}",
+        ui.app().sheets.plugins.official,
+        ui.app().sheets.plugins.list
+    );
+    assert!(ui.shows("ComfyUI"));
+    assert!(!official_switch(&ui, "ComfyUI").1, "off until turned on");
+
+    // The same list, with the scratch repository for an address.
+    ui.send(Message::Plugins(PluginEvent::Official(Ok(vec![
+        OfficialPlugin {
+            name: "helper".to_owned(),
+            title: "Helper".to_owned(),
+            src: repo.to_string_lossy().into_owned(),
+            description: Some("Helps with releases.".to_owned()),
+        },
+    ]))));
+    assert!(ui.shows("Helper") && ui.shows("Helps with releases."));
+    assert!(!official_switch(&ui, "Helper").1);
+    official_switch(&ui, "Helper")
+        .0
+        .invoke_accessible_default_action();
+    // Added, its page shows what it asks for, waiting for a yes.
+    assert!(
+        tasks.until(&ui, WAIT, |ui| state(ui, "helper")
+            == Some(PluginState::Waiting)
+            && ui.app().sheets.plugins.shown.as_deref() == Some("helper")),
+        "turning it on adds it and opens its page"
+    );
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Before you allow it")));
+    ui.press("Allow");
+    assert!(tasks.until(&ui, WAIT, |ui| state(ui, "helper")
+        == Some(PluginState::Active)));
+
+    // Back on the list, it's under its switch, which is on, and not among
+    // the others.
+    ui.press("All plugins");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Harlo Official Plugins")));
+    assert!(official_switch(&ui, "Helper").1);
+    assert!(ui.shows("None yet."), "it's not listed twice");
+    official_switch(&ui, "Helper")
+        .0
+        .invoke_accessible_default_action();
+    // The switch shows it off at once, and nothing comes and goes under it
+    // while the server turns it off.
+    assert!(!official_switch(&ui, "Helper").1, "off at once");
+    assert!(!ui.shows("Working…") && !ui.shows("Fetching it to the server…"));
+    assert!(
+        tasks.until(&ui, WAIT, |ui| state(ui, "helper")
+            == Some(PluginState::Off)
+            && !ui.app().sheets.plugins.busy),
+        "turned off, it stays added"
+    );
+    assert!(!official_switch(&ui, "Helper").1);
+    assert!(ui.app().sheets.plugins.shown.is_none(), "the list stays");
+    assert!(!ui.shows("Turned helper off."), "the switch says it");
+    // Flipped again and again, it follows each press and ends as pressed.
+    for on in [true, false, true] {
+        official_switch(&ui, "Helper")
+            .0
+            .invoke_accessible_default_action();
+        assert_eq!(official_switch(&ui, "Helper").1, on);
+        assert!(!ui.shows("Working…") && !ui.shows("Fetching it to the server…"));
+        assert!(
+            ui.shows("Add Plugin") && !ui.shows("Fetching… Plugin"),
+            "the field's Add button stays as it is"
+        );
+        let want = if on {
+            PluginState::Active
+        } else {
+            PluginState::Off
+        };
+        assert!(
+            tasks.until(&ui, WAIT, |ui| state(ui, "helper") == Some(want)
+                && !ui.app().sheets.plugins.busy)
+        );
+        assert_eq!(official_switch(&ui, "Helper").1, on);
+    }
+    // Pressed three times before the server answers the first: the switch
+    // follows each press, and the last one is what the server ends with.
+    for _ in 0..3 {
+        official_switch(&ui, "Helper")
+            .0
+            .invoke_accessible_default_action();
+    }
+    assert!(!official_switch(&ui, "Helper").1, "off, as last pressed");
+    assert!(
+        tasks.until(&ui, WAIT, |ui| !ui.app().sheets.plugins.busy
+            && ui.app().sheets.plugins.flip.is_none()),
+        "both steps ended"
+    );
+    assert_eq!(state(&ui, "helper"), Some(PluginState::Off));
+    assert!(!official_switch(&ui, "Helper").1);
 }
 
 /// A plugin that needs a program of its own, with a setup task that

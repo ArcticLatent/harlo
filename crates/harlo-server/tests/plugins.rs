@@ -813,3 +813,33 @@ async fn a_task_stops(sandbox: &Sandbox) {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn official_plugins_are_listed_from_the_start_and_none_is_added() {
+    let sandbox = Sandbox::start().await;
+    let (status, list) = call(
+        &sandbox,
+        reqwest::Method::GET,
+        "/harlo/official-plugins",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{list}");
+    let comfyui = list["data"]
+        .as_array()
+        .and_then(|list| list.iter().find(|p| p["name"] == "comfyui"))
+        .unwrap_or_else(|| panic!("ComfyUI is listed: {list}"));
+    assert_eq!(comfyui["title"], "ComfyUI");
+    assert_eq!(
+        comfyui["src"],
+        "https://github.com/ArcticLatent/harlo-comfyui"
+    );
+    assert!(
+        comfyui["description"]
+            .as_str()
+            .is_some_and(|d| !d.is_empty())
+    );
+    // Listing it adds nothing: it's off until a person turns it on.
+    let (_, added) = call(&sandbox, reqwest::Method::GET, "/harlo/plugins", None).await;
+    assert_eq!(added["data"], json!([]), "{added}");
+}

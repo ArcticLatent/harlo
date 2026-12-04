@@ -33,14 +33,14 @@ pub use harlo_client::{
     Goal, GoalStatus, Integration, Job, JobKind, JobStatus, LocalComputer, LocalEngine,
     LocalInstalled, LocalJob, LocalJobKind, LocalModel, LocalModelState, LocalModels, LocalRelease,
     LocalServer, LocalServerState, McpResource, McpServer, McpStatus, Mention, Model, ModelUsage,
-    NewAction, NewAutomation, Note, NoteScope, NoteSource, OAuthAttempt, PROJECT_COLORS,
-    PermissionReply, PhoneDevice, PhoneRelay, PhoneState as ServerPhone, PhoneWanted, Picture,
-    Plugin, PluginOption, PluginPanel, PluginRequirement, PluginSetting, PluginSettingKind,
-    PluginState, PluginTask, PluginTaskRun, ProjectChange, Prompt, Proposal, ProposalKind,
-    Provider, ProviderUsage, Pty, PtyInput, PtyOutput, PublishedPlugin, Rule, SavedApproval,
-    ScriptCall, SessionContext, ShellRun, ShellStatus, SignInMethod, Skill, Stats, Streamed,
-    Tokens, Tone, UsageAmount, UsageLimit, View, ViewAction, ViewField, ViewFieldKind, ViewItem,
-    ViewPart, ViewPicture, ViewVideo, WebSearch, message_id,
+    NewAction, NewAutomation, Note, NoteScope, NoteSource, OAuthAttempt, OfficialPlugin,
+    PROJECT_COLORS, PermissionReply, PhoneDevice, PhoneRelay, PhoneState as ServerPhone,
+    PhoneWanted, Picture, Plugin, PluginOption, PluginPanel, PluginRequirement, PluginSetting,
+    PluginSettingKind, PluginState, PluginTask, PluginTaskRun, ProjectChange, Prompt, Proposal,
+    ProposalKind, Provider, ProviderUsage, Pty, PtyInput, PtyOutput, PublishedPlugin, Rule,
+    SavedApproval, ScriptCall, SessionContext, ShellRun, ShellStatus, SignInMethod, Skill, Stats,
+    Streamed, Tokens, Tone, UsageAmount, UsageLimit, View, ViewAction, ViewField, ViewFieldKind,
+    ViewItem, ViewPart, ViewPicture, ViewVideo, WebSearch, message_id,
 };
 
 /// The longest wait between reconnection attempts.

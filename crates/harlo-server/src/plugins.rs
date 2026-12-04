@@ -40,6 +40,7 @@ use crate::server::{Refusal, Server, lock};
 pub(crate) mod code;
 mod fetch;
 mod gallery;
+mod official;
 pub(crate) mod setup;
 pub(crate) mod view;
 

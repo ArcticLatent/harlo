@@ -829,6 +829,10 @@ pub const SHOW_BROWSE_DETAIL: i32 = 118;
 /// setting's place.
 pub const PLUGIN_SWITCHES: i32 = 20_000;
 
+/// The switches of Harlo's official plugins: this, plus the plugin's
+/// place in their list.
+pub const OFFICIAL_PLUGIN_SWITCHES: i32 = 22_000;
+
 /// The choices of the shown plugin's settings, this plus the setting's
 /// place, and of its tasks' inputs, [`PLUGIN_INPUTS`] plus the task's
 /// place times [`INPUTS_PER_TASK`] plus the input's.
@@ -1448,6 +1452,11 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         .checked_sub(MODEL_SWITCHES)
         .and_then(|n| usize::try_from(n).ok())
     {
+        _ if (OFFICIAL_PLUGIN_SWITCHES..OFFICIAL_PLUGIN_SWITCHES + 64).contains(&number) => {
+            usize::try_from(number - OFFICIAL_PLUGIN_SWITCHES)
+                .ok()
+                .map(|at| Message::Plugins(app::PluginEvent::SwitchOfficial(at)))
+        }
         _ if (PLUGIN_SWITCHES..PLUGIN_SWITCHES + 64).contains(&number) => {
             usize::try_from(number - PLUGIN_SWITCHES)
                 .ok()

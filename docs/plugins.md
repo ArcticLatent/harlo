@@ -28,6 +28,8 @@ Nothing of the plugin is used until you allow these. An update that asks for som
 
 **Yours win.** Your own skills, commands, agents and MCP servers win over a plugin's of the same name.
 
+**Official plugins.** "Harlo Official Plugins", at the top of Settings → Plugins, lists the plugins Harlo's makers publish and keep, ComfyUI for now. Each is off until you turn its switch on: that fetches it to the server, and its page shows what it asks for, waiting for your yes. Turned off again, it stays added, with its settings, until you remove it.
+
 **Browse.** "Published plugins" lists the GitHub repositories tagged `harlo-plugin`. The list is fetched only when you press Browse. Nobody reviews it: read a plugin before you add it.
 
 **Where things are kept.** The list of plugins is `plugins.json` in `~/.config/harlo`, with the commit of each, so the file can bring the same plugins to another computer. The files are under `~/.local/share/harlo/plugins`. What you allowed, and what you filled in, stay on that computer.

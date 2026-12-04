@@ -267,6 +267,21 @@ pub struct PublishedPlugin {
     pub updated: Option<String>,
 }
 
+/// One of Harlo's official plugins, as the server lists them whether
+/// they're added or not.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OfficialPlugin {
+    /// The name it's listed under once added.
+    pub name: String,
+    /// What it's called where people read it.
+    pub title: String,
+    /// The address it's added from.
+    pub src: String,
+    /// What it's for.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
 /// Something a person fills in for a plugin, such as a token, or picks
 /// before one of its tasks runs.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -545,6 +560,20 @@ impl Client {
     pub async fn published_plugins(&self) -> Result<Vec<PublishedPlugin>, Error> {
         let v = Self::json(self.request(Method::GET, "/harlo/plugin-gallery")).await?;
         Ok(serde_json::from_value(v["data"].clone())?)
+    }
+
+    /// Harlo's official plugins, whether added or not; none from a server
+    /// from before it listed them.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server can't be reached.
+    pub async fn official_plugins(&self) -> Result<Vec<OfficialPlugin>, Error> {
+        match Self::json(self.request(Method::GET, "/harlo/official-plugins")).await {
+            Ok(v) => Ok(serde_json::from_value(v["data"].clone())?),
+            Err(error) if error.is_not_found() => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
     }
 
     /// Allows what plugin `name` asks for now.
