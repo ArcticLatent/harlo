@@ -34,6 +34,11 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
   read. harlo-core's `theme_website` test runs it with node on every bundled theme and compares
   each colour, so change it with harlo-core's theme code. Work in progress is kept in the
   browser's local storage.
+- The ComfyUI plugin's page (`plugins/comfyui.html`, at `/plugins/comfyui`) is laid out like the
+  documentation. Its pictures (`assets/comfyui-*.webp`) and video (`assets/comfyui-cabin.mp4`) come
+  from one real conversation with GPT-6.2 Sol and a scratch ComfyUI, shown in a dark and a light
+  window at once: `tools/real/comfyui-docs.py` (`up`, `talk`, `shoot`, `cut`). Its "You write"
+  boxes are the prompts that conversation typed.
 - Pictures keep their names when they are taken again, and browsers keep them for a week
   (`_headers`). The pages name them with a version, such as `?v=2`: raise a picture's version in
   every page when it changes, or returning visitors see the earlier one.

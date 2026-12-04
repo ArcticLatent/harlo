@@ -14,4 +14,6 @@
 /ios  /#iphone  302
 /app  /#iphone  302
 /themes  /theme-builder  302
+/plugins/comfyui.html  /plugins/comfyui  301
+/comfyui  /plugins/comfyui  302
 /theme  /theme-builder  302

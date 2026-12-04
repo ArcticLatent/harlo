@@ -326,6 +326,7 @@ main > #features { scroll-margin-top: 80px; }
 .frame figcaption { padding: 9px 14px; border-bottom: 1px solid var(--rule); font: 12px/1.4 "Maple Mono", ui-monospace, monospace; color: var(--faint); }
 .frame picture { display: block; }
 .frame picture img { width: 100%; }
+.frame video { display: block; width: 100%; height: auto; }
 
 /* Text pages (privacy, support, download). The text has the page's own
    colour behind it, with a soft edge, so the scene shows beside the words
@@ -404,6 +405,10 @@ b, strong { font-weight: 600; }
 .docs [id] { scroll-margin-top: 104px; }
 .docs h3 { margin-top: 30px; }
 .docs figure.frame { margin: 22px 0 26px; }
+/* What a person types to an agent, as an example to copy. */
+.docs .ask { margin: 18px 0 22px; padding: 12px 16px 14px; border: 1px solid var(--rule); border-radius: 12px; background: var(--card); }
+.docs .ask p { margin: 0; color: var(--fg); }
+.docs .ask p:first-child { margin-bottom: 4px; font: 12px/1.4 "Maple Mono", ui-monospace, monospace; color: var(--faint); }
 .docs pre { font-size: 13.5px; line-height: 1.55; }
 .docs kbd { display: inline-block; font-size: 0.8em; line-height: 1.5; color: var(--fg); background: var(--card); border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 6px; padding: 0 6px; white-space: nowrap; }
 .docs i { color: var(--muted); }
