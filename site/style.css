@@ -286,6 +286,8 @@ main > #features { scroll-margin-top: 80px; }
 .feature .side { justify-self: center; width: 100%; max-width: 310px; margin: 0; border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; background: var(--bg); box-shadow: var(--shadow); }
 .feature .side img { width: 100%; }
 .feature.flip > .side { order: -1; }
+/* A tall picture in the text's own column, between the words and the button. */
+.feature > div > .side { justify-self: auto; margin: 0 0 28px; }
 /* Two pictures side by side: the two halves of the Models card's headline. */
 .feature .shots { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .feature .shots .shot { grid-column: auto; }
