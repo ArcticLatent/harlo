@@ -457,8 +457,11 @@ async fn vllm_is_installed_given_a_model_and_answers_as_a_provider() {
         .expect_err("not offered");
     assert!(unknown.is_not_found(), "{unknown}");
 
-    let offers = client.local_offers("vllm", "").await.expect("its models");
-    local.get("vllm", &offers[0].id).await;
+    // A model offered by an earlier list can still be got after a search
+    // that didn't find it: lists can end in another order than asked.
+    let none = client.local_offers("vllm", "nothing like it").await;
+    assert_eq!(none.expect("a search").len(), 0);
+    local.get("vllm", standins::VLLM_REPO).await;
     let folder = local.root().join("data/harlo/models/Qwen__Qwen3-8B");
     assert!(folder.join("model-00002-of-00002.safetensors").is_file());
     assert!(!folder.join("onnx").exists());

@@ -206,8 +206,13 @@ struct Known {
     record: Record,
     /// The models its server lists.
     models: Vec<Served>,
-    /// The models last offered for it, and the search that found them.
-    offered: (String, Vec<Offer>),
+    /// Every model it has been offered, by any search, each as it was
+    /// last listed.
+    ///
+    /// Not the last list alone: two lists asked for one after the other
+    /// can end in the other order, and a model shown from the first must
+    /// still be one that can be got.
+    offered: Vec<Offer>,
     /// The models Ollama has, by name.
     pulled: Vec<String>,
     /// How many jobs on it have ended: a client that listed its models
@@ -952,16 +957,20 @@ impl Server {
                 })
             })
             .collect();
-        known.offered = (search.to_owned(), listed);
+        for offer in listed {
+            match known.offered.iter_mut().find(|had| had.id == offer.id) {
+                Some(had) => *had = offer,
+                None => known.offered.push(offer),
+            }
+        }
         Ok(Value::Array(rows))
     }
 
-    /// The offer `model` among those last listed for `engine`.
+    /// The offer `model` among those listed for `engine`.
     fn local_offer(&self, engine: Engine, model: &str) -> Result<Offer, Refusal> {
         lock(&self.local.state)
             .of(engine)
             .offered
-            .1
             .iter()
             .find(|offer| offer.id == model)
             .cloned()
