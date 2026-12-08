@@ -13,12 +13,21 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt;
 use harlo_core::download::Download;
 use harlo_core::local_models::{
-    Build, Card, Computer, Engine, Engines, Install, Installed, Launch, ModelFiles, Offer, Served,
-    Serving, Sources, Suit, answers, fetch_all, free_port, log_status, ninfer_build_serves, offers,
-    served, stop_group,
+    Build, Card, Computer, Engine, Engines, Install, Installed, Launch, ModelFiles, Offer,
+    Platform, Served, Serving, Sources, Suit, answers, fetch_all, free_port, log_status,
+    ninfer_build_serves, offers, served, stop_group,
 };
 use serde_json::Value;
 use standins::World;
+
+/// A Linux computer with this one's kind of processor: the engines
+/// installed here are Linux ones' stand-ins, whatever runs the tests.
+fn linux() -> Platform {
+    Platform {
+        mac: false,
+        ..Platform::this()
+    }
+}
 
 /// A computer with the card `name` of `vram` GB and `ram` GB of memory.
 fn computer(name: &str, vram: f64, compute: &str, ram: f64) -> Computer {
@@ -41,7 +50,7 @@ fn big() -> Computer {
 /// Installs `engine`'s newest release from `world` into `folder`; gives
 /// the steps it went through.
 async fn install(world: &World, folder: &Path, engine: Engine) -> (Vec<Install>, Installed) {
-    let engines = Engines::new(folder, Sources::at(&world.base));
+    let engines = Engines::new(folder, Sources::at(&world.base)).on(linux());
     let release = engines
         .latest(engine, Build::Cuda { cuda13: true })
         .await
@@ -123,7 +132,7 @@ async fn started_as(port: u16) -> Value {
 async fn each_engines_newest_release_is_read_from_where_it_comes() {
     let world = World::start();
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let engines = Engines::new(scratch.path(), Sources::at(&world.base));
+    let engines = Engines::new(scratch.path(), Sources::at(&world.base)).on(linux());
     let build = Build::Cuda { cuda13: true };
 
     // vLLM's version is PyPI's; what downloads is `uv`, checked.
@@ -177,7 +186,7 @@ async fn vllm_installs_with_uv_into_a_python_of_its_own() {
         ]
     );
     // It's found again as installed, and the download is gone.
-    let engines = Engines::new(scratch.path(), Sources::at(&world.base));
+    let engines = Engines::new(scratch.path(), Sources::at(&world.base)).on(linux());
     assert_eq!(engines.own(Engine::Vllm), Some(installed));
     assert!(!scratch.path().join("vllm/downloads").exists());
     assert!(!scratch.path().join("vllm/cache").exists());
@@ -195,7 +204,7 @@ async fn strata_installs_with_its_own_installer_into_the_home_folder() {
         scratch.path().join("home/.local/bin/strata")
     );
     assert_eq!(named(&steps), ["Running Strata's installer"]);
-    let engines = Engines::new(scratch.path(), Sources::at(&world.base));
+    let engines = Engines::new(scratch.path(), Sources::at(&world.base)).on(linux());
     assert_eq!(engines.own(Engine::Strata), Some(installed));
 }
 
@@ -203,7 +212,7 @@ async fn strata_installs_with_its_own_installer_into_the_home_folder() {
 async fn an_installer_that_isnt_the_one_listed_is_refused() {
     let world = World::start();
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let engines = Engines::new(scratch.path(), Sources::at(&world.base));
+    let engines = Engines::new(scratch.path(), Sources::at(&world.base)).on(linux());
     let mut release = engines
         .latest(Engine::Strata, Build::Cpu)
         .await
@@ -756,6 +765,44 @@ async fn strata_starts_its_server_apart_and_stops_it_with_its_own_command() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// A Mac with an Apple processor and `ram` GB of memory, whatever
+/// computer this runs on.
+fn mac(ram: f64) -> Computer {
+    use llmfit_core::hardware::{GpuBackend, SystemSpecs};
+
+    let mut specs = SystemSpecs::detect()
+        .with_ram_override(ram)
+        .with_gpu_memory_override(ram);
+    specs.has_gpu = true;
+    specs.gpu_name = Some("Apple M4 Max".to_owned());
+    specs.backend = GpuBackend::Metal;
+    let mut computer = Computer::from_specs(specs, None);
+    computer.mac = true;
+    computer.arm = true;
+    computer
+}
+
+#[test]
+fn a_mac_runs_the_engines_that_have_a_build_for_it() {
+    let mac = mac(64.0);
+    assert_eq!(mac.build, Build::Metal);
+    assert_eq!(
+        mac.gpu_words(),
+        "Apple M4 Max · shares the computer's memory"
+    );
+    assert_eq!(Engine::Ollama.suits(&mac), Suit::Yes);
+    assert_eq!(Engine::LlamaCpp.suits(&mac), Suit::Yes);
+    // The others aren't listed there: Harlo sets them up on PCs.
+    let listed: Vec<Engine> = Engine::ALL
+        .into_iter()
+        .filter(|engine| engine.listed(mac.mac))
+        .collect();
+    assert_eq!(listed, [Engine::Ollama, Engine::LlamaCpp]);
+    assert!(Engine::ALL.into_iter().all(|engine| engine.listed(false)));
+    let strata = Engine::Strata.suits(&mac);
+    assert_eq!(strata.why(), "Harlo doesn't set Strata up on a Mac.");
 }
 
 #[test]

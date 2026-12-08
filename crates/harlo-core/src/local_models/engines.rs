@@ -72,6 +72,26 @@ impl Sources {
     }
 }
 
+/// The system and processor a release's files are picked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Platform {
+    /// Whether it's a Mac; otherwise Linux.
+    pub mac: bool,
+    /// Whether its processor is an ARM one; otherwise x86-64.
+    pub arm: bool,
+}
+
+impl Platform {
+    /// The one this program was built for.
+    #[must_use]
+    pub fn this() -> Self {
+        Self {
+            mac: cfg!(target_os = "macos"),
+            arm: cfg!(target_arch = "aarch64"),
+        }
+    }
+}
+
 /// The engines Harlo installed, and where their releases come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Engines {
@@ -83,6 +103,8 @@ pub struct Engines {
     system: bool,
     /// The home folder Strata's installer installs into.
     home: PathBuf,
+    /// What their releases' files are picked for.
+    platform: Platform,
 }
 
 /// An installed engine.
@@ -163,7 +185,16 @@ impl Engines {
             folder,
             sources,
             system: false,
+            platform: Platform::this(),
         }
+    }
+
+    /// The same, with releases picked for `platform` in place of this
+    /// computer's: for trying what another computer would get.
+    #[must_use]
+    pub fn on(mut self, platform: Platform) -> Self {
+        self.platform = platform;
+        self
     }
 
     /// Where their releases and models come from.
@@ -250,11 +281,12 @@ impl Engines {
     pub async fn latest(&self, engine: Engine, build: Build) -> Result<Release, String> {
         let github = &self.sources.github;
         let repo = engine.repo();
-        let arm = cfg!(target_arch = "aarch64");
+        let platform = self.platform;
+        let arm = platform.arm;
         match engine {
             Engine::Ollama => {
                 let release = ask(&format!("{github}/repos/{repo}/releases/latest")).await?;
-                choose(engine, &release, build, arm)
+                choose(engine, &release, build, platform)
             }
             Engine::LlamaCpp => {
                 // Its builds are prereleases, newest first.
@@ -266,7 +298,10 @@ impl Engines {
                             .find(|r| r["tag_name"].as_str().is_some_and(|t| t.starts_with('b')))
                     })
                     .ok_or("GitHub listed no llama.cpp builds.")?;
-                choose(engine, release, build, arm)
+                choose(engine, release, build, platform)
+            }
+            Engine::Vllm if platform.mac => {
+                Err("vLLM needs an NVIDIA card, which a Mac doesn't have.".to_owned())
             }
             Engine::Vllm => {
                 // `uv` delivers it, so the version is the one PyPI has.
@@ -462,14 +497,30 @@ fn listed_sum(sums: &str, name: &str) -> Option<String> {
 
 /// Picks the files `build` needs from GitHub's `release` of Ollama or
 /// llama.cpp.
-fn choose(engine: Engine, release: &Value, build: Build, arm: bool) -> Result<Release, String> {
+fn choose(
+    engine: Engine,
+    release: &Value,
+    build: Build,
+    platform: Platform,
+) -> Result<Release, String> {
+    let Platform { mac, arm } = platform;
     let tag = release["tag_name"]
         .as_str()
         .ok_or("A release has no tag.")?;
     let assets = assets(release);
     let named = |test: &dyn Fn(&str) -> bool| assets.iter().find(|a| test(&a.name)).cloned();
     let cpu = if arm { "arm64" } else { "x64" };
-    let wanted: Vec<Option<Asset>> = if engine == Engine::Ollama {
+    let wanted: Vec<Option<Asset>> = if mac {
+        if engine == Engine::Ollama {
+            // One archive for both kinds of Mac.
+            vec![named(&|n| n == "ollama-darwin.tgz")]
+        } else {
+            // Its Mac build uses Metal where the processor is Apple's.
+            vec![named(&|n| {
+                n == format!("llama-{tag}-bin-macos-{cpu}.tar.gz")
+            })]
+        }
+    } else if engine == Engine::Ollama {
         let base = if arm {
             "ollama-linux-arm64"
         } else {
@@ -499,7 +550,7 @@ fn choose(engine: Engine, release: &Value, build: Build, arm: bool) -> Result<Re
             }
             Build::Rocm => vec![named(&|n| kind(n, "rocm"))],
             Build::Vulkan => vec![named(&|n| kind(n, "vulkan"))],
-            Build::Cpu => vec![named(&|n| {
+            Build::Metal | Build::Cpu => vec![named(&|n| {
                 n == format!("llama-{tag}-bin-ubuntu-{cpu}.tar.gz")
             })],
         }

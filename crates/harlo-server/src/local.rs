@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt;
 use harlo_core::download::Download;
 use harlo_core::local_models::{
-    Card, Computer, Engine, Engines, Install, Installed, Launch, ModelFiles, Offer, Release,
-    Served, Serving, Steady, Suit, answers, base_url, fetch_all, free_port, log_status, log_tail,
-    ninfer_build_serves, offers, ollama_models, ollama_pull, served, stop_group,
+    Card, Computer, Engine, Engines, Install, Installed, Launch, ModelFiles, Offer, Platform,
+    Release, Served, Serving, Steady, Suit, answers, base_url, fetch_all, free_port, log_status,
+    log_tail, ninfer_build_serves, offers, ollama_models, ollama_pull, served, stop_group,
 };
 use harlo_engine::{ModelSpec, ProviderSpec};
 use serde_json::{Value, json};
@@ -38,8 +38,8 @@ const RECORDS: &str = "servers.json";
 
 /// The environment variable that names a computer to offer engines and
 /// models for in place of this one, as JSON, for tests: an NVIDIA `card`
-/// (`name`, `vramGb`, `compute`) or none, `ramGb` and the `driver`'s major
-/// version.
+/// (`name`, `vramGb`, `compute`) or none, `ramGb`, the `driver`'s major
+/// version, and whether it's a `mac`.
 const COMPUTER_ENV: &str = "HARLO_LOCAL_COMPUTER";
 
 /// The environment variable that names the first of the ports model
@@ -349,6 +349,7 @@ fn stand_in_computer() -> Option<Computer> {
         driver.unwrap_or(0),
     );
     computer.disk_free_gb = v["diskGb"].as_f64();
+    computer.mac = v["mac"].as_bool().unwrap_or(false);
     Some(computer)
 }
 
@@ -448,6 +449,14 @@ impl Server {
                 let mut state = lock(&server.local.state);
                 state.looking = false;
                 if let Ok((computer, suits)) = looked {
+                    // Releases are picked for the computer looked at: a
+                    // stand-in is a PC, whatever this one is. The
+                    // processor stays this one's, which runs them.
+                    let platform = Platform {
+                        mac: computer.mac,
+                        ..Platform::this()
+                    };
+                    state.engines = state.engines.take().map(|engines| engines.on(platform));
                     state.computer = Some(computer);
                     for (engine, suit) in suits {
                         state.of(engine).suit = Some(suit);
@@ -655,8 +664,15 @@ impl Server {
                 .display()
                 .to_string()
         });
+        // Only the engines Harlo sets up on the computer's system: before
+        // it's looked at, a stand-in's, or else this program's.
+        let mac = state.computer.as_ref().map_or_else(
+            || stand_in_computer().map_or(cfg!(target_os = "macos"), |computer| computer.mac),
+            |computer| computer.mac,
+        );
         let engines: Vec<Value> = Engine::ALL
             .into_iter()
+            .filter(|engine| engine.listed(mac))
             .map(|engine| {
                 let port = state.port(engine);
                 let known = state.of(engine);

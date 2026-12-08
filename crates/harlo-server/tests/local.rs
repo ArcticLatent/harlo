@@ -313,6 +313,25 @@ async fn a_computer_without_a_card_is_offered_only_what_runs_on_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_mac_is_shown_only_the_engines_harlo_sets_up_there() {
+    let local = Local::start(&standins::mac_computer()).await;
+    let state = local.wait("the state", |state| Some(state.clone())).await;
+    let listed: Vec<&str> = state.engines.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(listed, ["ollama", "llamacpp"]);
+    assert!(state.engines.iter().all(|e| e.suits), "{:?}", state.engines);
+    // The others can't be installed by asking for them either.
+    for engine in ["vllm", "strata", "basalt", "ninfer"] {
+        let refused = local
+            .client
+            .local_install(engine)
+            .await
+            .expect_err("it isn't set up on a Mac");
+        let why = refused.server_message().unwrap_or_default().to_owned();
+        assert!(why.contains("on a Mac"), "{engine}: {why}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn vllm_is_installed_given_a_model_and_answers_as_a_provider() {
     let local = Local::start(&standins::big_computer()).await;
     let client = &local.client;

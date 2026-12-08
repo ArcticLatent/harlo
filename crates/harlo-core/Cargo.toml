@@ -61,6 +61,9 @@ harlo-update-signing = { workspace = true }
 transcribe-rs = { workspace = true, features = ["whisper-cpp"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Dictation on the graphics of Apple's processors (Metal): several times
+# quicker than on the processor alone.
+transcribe-rs = { workspace = true, features = ["whisper-metal"] }
 # The launchd agent that starts Harlo at login (autostart).
 plist = { workspace = true, features = ["serde"] }
 

@@ -771,6 +771,12 @@ pub fn plain_computer() -> String {
     json!({ "card": null, "ramGb": 16.0, "driver": 0, "diskGb": 100.0 }).to_string()
 }
 
+/// A Mac, where Harlo sets up Ollama and llama.cpp alone.
+#[must_use]
+pub fn mac_computer() -> String {
+    json!({ "card": null, "ramGb": 64.0, "driver": 0, "diskGb": 500.0, "mac": true }).to_string()
+}
+
 /// Seven ports in a row that nothing listens on, for a server's model
 /// servers; the first of them.
 ///
@@ -804,6 +810,29 @@ pub fn free_ports() -> u16 {
 /// line, so nothing outside the test is touched.
 pub fn stop_all_in(home: &Path) {
     let wanted = format!("HOME={}", home.display());
+    // A Mac has no `/proc`: its `ps` prints the environment of this
+    // person's processes after their command lines.
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(listed) = std::process::Command::new("/bin/ps")
+            .args(["-E", "-ax", "-ww", "-o", "pid=,command="])
+            .output()
+        else {
+            return;
+        };
+        let own = std::process::id().to_string();
+        for line in String::from_utf8_lossy(&listed.stdout).lines() {
+            let mut words = line.split_whitespace();
+            let Some(pid) = words.next().filter(|pid| *pid != own) else {
+                continue;
+            };
+            if words.any(|word| word == wanted) {
+                let _ = std::process::Command::new("/bin/kill")
+                    .args(["-KILL", pid])
+                    .status();
+            }
+        }
+    }
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return;
     };

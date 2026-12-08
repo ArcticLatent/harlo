@@ -13,8 +13,8 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use harlo_core::download::Download;
 use harlo_core::local_models::{
-    Build, Engine, Engines, Fit, Install, ModelFiles, Sources, Suggestion, driver_major, newer,
-    ollama_models, ollama_pull, suggest,
+    Build, Engine, Engines, Fit, Install, ModelFiles, Platform, Sources, Suggestion, driver_major,
+    newer, ollama_models, ollama_pull, suggest,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -106,6 +106,8 @@ fn llama_assets(tag: &str) -> Vec<String> {
         "llama-{t}-bin-ubuntu-vulkan-x64.tar.gz",
         "llama-{t}-bin-ubuntu-vulkan-arm64.tar.gz",
         "llama-{t}-bin-ubuntu-x64.tar.gz",
+        "llama-{t}-bin-macos-arm64.tar.gz",
+        "llama-{t}-bin-macos-x64.tar.gz",
         "llama-{t}-bin-win-cpu-x64.zip",
     ]
     .iter()
@@ -113,8 +115,10 @@ fn llama_assets(tag: &str) -> Vec<String> {
     .collect()
 }
 
-#[tokio::test]
-async fn the_right_build_is_chosen_for_each_computer() {
+/// A stand-in for GitHub with a build of llama.cpp and a release of
+/// Ollama, each with the files for every kind of computer; where it
+/// answers.
+fn release_sites() -> String {
     let mut files = Files::new();
     let base_holder = std::sync::OnceLock::<String>::new();
     let _ = base_holder;
@@ -136,14 +140,26 @@ async fn the_right_build_is_chosen_for_each_computer() {
         asset(&base, "ollama-linux-amd64.tar.zst", b"x", None),
         asset(&base, "ollama-linux-amd64-rocm.tar.zst", b"x", None),
         asset(&base, "ollama-linux-arm64.tar.zst", b"x", None),
+        asset(&base, "ollama-darwin.tgz", b"x", None),
+        asset(&base, "Ollama-darwin.zip", b"x", None),
     ]});
     files.insert(
         "/repos/ollama/ollama/releases/latest".into(),
         ("application/json", ollama.to_string().into_bytes()),
     );
-    let api = serve(files);
+    serve(files)
+}
+
+#[tokio::test]
+async fn the_right_build_is_chosen_for_each_computer() {
+    let api = release_sites();
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let engines = Engines::new(scratch.path(), sources(&api));
+    // Whatever computer this runs on: a Linux PC first.
+    let linux = Platform {
+        mac: false,
+        arm: false,
+    };
+    let engines = Engines::new(scratch.path(), sources(&api)).on(linux);
     let names = |release: harlo_core::local_models::Release| -> Vec<String> {
         release.assets.into_iter().map(|a| a.name).collect()
     };
@@ -201,6 +217,36 @@ async fn the_right_build_is_chosen_for_each_computer() {
             "ollama-linux-amd64-rocm.tar.zst"
         ]
     );
+}
+
+#[tokio::test]
+async fn a_mac_gets_the_builds_made_for_it() {
+    let api = release_sites();
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let names = |release: harlo_core::local_models::Release| -> Vec<String> {
+        release.assets.into_iter().map(|a| a.name).collect()
+    };
+    // llama.cpp's for its processor (with Metal on Apple's), and Ollama's
+    // one archive for both.
+    for (arm, build, llama) in [
+        (true, Build::Metal, "llama-b200-bin-macos-arm64.tar.gz"),
+        (false, Build::Cpu, "llama-b200-bin-macos-x64.tar.gz"),
+    ] {
+        let mac = Engines::new(scratch.path(), sources(&api)).on(Platform { mac: true, arm });
+        let release = mac
+            .latest(Engine::LlamaCpp, build)
+            .await
+            .expect("a release");
+        assert_eq!(names(release), [llama]);
+        let ollama = mac.latest(Engine::Ollama, build).await.expect("a release");
+        assert_eq!(names(ollama), ["ollama-darwin.tgz"]);
+        // vLLM is for NVIDIA cards, and says so.
+        let why = mac
+            .latest(Engine::Vllm, build)
+            .await
+            .expect_err("no vLLM on a Mac");
+        assert!(why.contains("NVIDIA"), "{why}");
+    }
 }
 
 /// Installs `version` of llama.cpp from an archive served with `digest`.

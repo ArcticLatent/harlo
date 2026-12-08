@@ -25,7 +25,7 @@ mod engines;
 mod models;
 mod server;
 
-pub use engines::{Asset, Engines, Install, Installed, Release, Sources, newer};
+pub use engines::{Asset, Engines, Install, Installed, Platform, Release, Sources, newer};
 pub use models::{
     Fit, ModelFiles, Offer, STRATA_QWEN, Suggestion, fetch_all, ninfer_build_serves, offers,
     ollama_models, ollama_pull, suggest, vllm_parsers,
@@ -205,6 +205,18 @@ impl Engine {
         }
     }
 
+    /// Whether Harlo sets it up on a computer with this system: on a Mac
+    /// (`mac`), Ollama and llama.cpp alone.
+    ///
+    /// vLLM as it is installed here, Basalt and `NInfer` are made for
+    /// NVIDIA cards and have no version for a Mac. Strata has one, with
+    /// models and needs of its own that Harlo doesn't know yet. An engine
+    /// that isn't set up on a system isn't listed there.
+    #[must_use]
+    pub fn listed(self, mac: bool) -> bool {
+        !mac || matches!(self, Self::Ollama | Self::LlamaCpp)
+    }
+
     /// Whether one of its servers answers on a port by a path only it has,
     /// so a server started outside Harlo is known for what it is.
     #[must_use]
@@ -238,6 +250,9 @@ impl Engine {
     /// just, or why it can't.
     #[must_use]
     pub fn suits(self, computer: &Computer) -> Suit {
+        if !self.listed(computer.mac) {
+            return Suit::No(format!("Harlo doesn't set {} up on a Mac.", self.name()));
+        }
         let total = computer.vram_gb.unwrap_or(0.0) + computer.ram_gb;
         let vram = computer.vram_gb.unwrap_or(0.0);
         match self {
@@ -336,6 +351,9 @@ pub enum Maker {
     Amd,
     /// Intel.
     Intel,
+    /// Apple: the graphics of its own processors, which share the
+    /// computer's memory.
+    Apple,
     /// There's no card for models.
     None,
 }
@@ -376,6 +394,8 @@ pub struct Computer {
     pub cards: Vec<Card>,
     /// Whether its processor is an ARM one.
     pub arm: bool,
+    /// Whether it is a Mac.
+    pub mac: bool,
     /// The space free where engines and models go, in GB, when known.
     pub disk_free_gb: Option<f64>,
     /// What llmfit measured, for fitting models.
@@ -394,6 +414,8 @@ pub enum Build {
     Rocm,
     /// Vulkan, for other graphics cards.
     Vulkan,
+    /// Apple's Metal, on a Mac with an Apple processor.
+    Metal,
     /// The processor alone.
     Cpu,
 }
@@ -422,9 +444,8 @@ impl Computer {
             },
             GpuBackend::Rocm => Build::Rocm,
             GpuBackend::Vulkan | GpuBackend::Sycl => Build::Vulkan,
-            GpuBackend::Metal | GpuBackend::CpuArm | GpuBackend::CpuX86 | GpuBackend::Ascend => {
-                Build::Cpu
-            }
+            GpuBackend::Metal => Build::Metal,
+            GpuBackend::CpuArm | GpuBackend::CpuX86 | GpuBackend::Ascend => Build::Cpu,
         };
         let gpu = specs.gpu_name.clone().filter(|_| specs.has_gpu);
         let intel = gpu.as_deref().is_some_and(|name| name.contains("Intel"));
@@ -434,9 +455,8 @@ impl Computer {
             GpuBackend::Sycl => Maker::Intel,
             GpuBackend::Vulkan if intel => Maker::Intel,
             GpuBackend::Rocm | GpuBackend::Vulkan => Maker::Amd,
-            GpuBackend::Metal | GpuBackend::CpuArm | GpuBackend::CpuX86 | GpuBackend::Ascend => {
-                Maker::None
-            }
+            GpuBackend::Metal => Maker::Apple,
+            GpuBackend::CpuArm | GpuBackend::CpuX86 | GpuBackend::Ascend => Maker::None,
         };
         Self {
             gpu,
@@ -446,6 +466,7 @@ impl Computer {
             maker,
             cards: Vec::new(),
             arm: cfg!(target_arch = "aarch64"),
+            mac: cfg!(target_os = "macos"),
             disk_free_gb: None,
             specs,
         }
@@ -473,6 +494,7 @@ impl Computer {
         }
         let mut computer = Self::from_specs(specs, Some(driver));
         computer.arm = false;
+        computer.mac = false;
         computer.cards = card.into_iter().collect();
         computer
     }
@@ -481,6 +503,10 @@ impl Computer {
     #[must_use]
     pub fn gpu_words(&self) -> String {
         match (&self.gpu, self.vram_gb) {
+            // An Apple processor's graphics have no memory of their own.
+            (Some(gpu), _) if self.maker == Maker::Apple => {
+                format!("{gpu} · shares the computer's memory")
+            }
             (Some(gpu), Some(vram)) => format!("{gpu} · {vram:.0} GB"),
             (Some(gpu), None) => gpu.clone(),
             (None, _) => "None for models: they run on the processor".to_owned(),
