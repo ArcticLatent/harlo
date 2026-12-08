@@ -152,7 +152,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Bundle (the app, the disk image)
-        run: packaging/macos/bundle.sh
+        run: packaging/macos/bundle.sh 2>&1 | tee "$RUNNER_TEMP/bundle.log"
+
+      # What stopped it, on the run's own page: its errors and its last lines.
+      - name: Why the bundle failed
+        if: failure()
+        run: |
+          said="$( (grep -n -A 12 -E '^(error|bundle\.sh|gstreamer\.py|Traceback)' "$RUNNER_TEMP/bundle.log" | head -n 60
+                    echo ...
+                    tail -n 25 "$RUNNER_TEMP/bundle.log") | cut -c1-300)"
+          said="${said//'%'/%25}"
+          said="${said//$'\r'/}"
+          said="${said//$'\n'/%0A}"
+          echo "::error title=The Mac bundle failed::$said"
 
       - name: Runs (from the app, with nothing of Homebrew's)
         run: |
