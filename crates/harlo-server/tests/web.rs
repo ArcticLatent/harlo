@@ -127,6 +127,11 @@ fn results(sandbox: &Sandbox) -> String {
 }
 
 /// Sends `script` and waits until a tool result holds `wanted`.
+///
+/// A search is sent with this, or followed by a wait for its form, and
+/// never by another prompt straight away: two prompts that arrive before
+/// the run takes the first are delivered in one turn, and the stand-in
+/// model answers only the later one.
 async fn run_until(sandbox: &Sandbox, session: &str, script: &str, wanted: &str) {
     sandbox
         .client()
@@ -335,8 +340,7 @@ async fn a_named_service_that_is_limited_hands_the_search_on() {
     let folder = project.to_str().expect("utf-8").to_owned();
     let session = client.create_session(&folder).await.expect("session");
 
-    send(&sandbox, &session.id, SEARCH).await;
-    run_until(&sandbox, &session.id, "say waited", "Version 9 via ").await;
+    run_until(&sandbox, &session.id, SEARCH, "Version 9 via ").await;
     assert!(
         client.forms(&session.id).await.expect("forms").is_empty(),
         "a named service asks nothing"
@@ -387,11 +391,10 @@ async fn every_service_limited_says_so() {
     let folder = project.to_str().expect("utf-8").to_owned();
     let session = client.create_session(&folder).await.expect("session");
 
-    send(&sandbox, &session.id, SEARCH).await;
     run_until(
         &sandbox,
         &session.id,
-        "say waited",
+        SEARCH,
         "Every search service is limited for now; try again in a minute.",
     )
     .await;
