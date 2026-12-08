@@ -92,6 +92,19 @@ impl Platform {
     }
 }
 
+/// The repository of vLLM itself.
+const VLLM_REPO: &str = "vllm-project/vllm";
+
+/// The repository of the vLLM made for Apple's processors.
+const VLLM_MAC_REPO: &str = "vllm-project/vllm-metal";
+
+/// The file in which a release of it names the vLLM it's made for.
+const VLLM_MAC_PIN: &str = ".github/vllm-release-tag.commit";
+
+/// The Python its builds are picked for, as their names say it: the one
+/// vLLM is installed into.
+const VLLM_MAC_PYTHON_TAG: &str = "312";
+
 /// The engines Harlo installed, and where their releases come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Engines {
@@ -189,6 +202,87 @@ impl Engines {
         }
     }
 
+    /// MLX's newest release: `uv` for a Mac, and the version `PyPI` has
+    /// of its package, which `uv` delivers.
+    async fn mlx_for_a_mac(&self) -> Result<Release, String> {
+        if !(self.platform.mac && self.platform.arm) {
+            return Err("MLX needs a Mac with an Apple processor.".to_owned());
+        }
+        let uv = ask(&format!(
+            "{}/repos/{}/releases/latest",
+            self.sources.github,
+            Engine::Mlx.repo()
+        ))
+        .await?;
+        let name = "uv-aarch64-apple-darwin.tar.gz";
+        let asset = assets(&uv)
+            .into_iter()
+            .find(|a| a.name == name && a.sha256.is_some())
+            .ok_or_else(|| format!("uv's release has no {name} with a checksum."))?;
+        let pypi = ask(&format!(
+            "{}/pypi/{}/json",
+            self.sources.pypi,
+            build::MLX_PACKAGE
+        ))
+        .await?;
+        let version = pypi["info"]["version"]
+            .as_str()
+            .ok_or("PyPI doesn't say MLX's version.")?;
+        Ok(Release {
+            version: version.to_owned(),
+            assets: vec![asset],
+        })
+    }
+
+    /// vLLM's newest release for a Mac: `uv`, the version of vLLM made for
+    /// Apple's processors, and the vLLM that version names as its own.
+    ///
+    /// Its version is the Mac version's, which is what updates.
+    async fn vllm_for_a_mac(&self) -> Result<Release, String> {
+        if !self.platform.arm {
+            return Err("vLLM on a Mac needs an Apple processor.".to_owned());
+        }
+        let github = &self.sources.github;
+        let checked = |listed: Vec<Asset>, what: &str, test: &dyn Fn(&str) -> bool| {
+            listed
+                .into_iter()
+                .find(|a| test(&a.name) && a.sha256.is_some())
+                .ok_or_else(|| format!("{what} has no build for this Mac with a checksum."))
+        };
+        let uv = ask(&format!(
+            "{github}/repos/{}/releases/latest",
+            Engine::Vllm.repo()
+        ))
+        .await?;
+        let uv = checked(assets(&uv), "uv's release", &|n| {
+            n == "uv-aarch64-apple-darwin.tar.gz"
+        })?;
+        let metal = ask(&format!("{github}/repos/{VLLM_MAC_REPO}/releases/latest")).await?;
+        let version = tag(&metal)?;
+        let wheel = format!("-cp{VLLM_MAC_PYTHON_TAG}-cp{VLLM_MAC_PYTHON_TAG}-");
+        let metal_wheel = checked(assets(&metal), "vLLM's Mac release", &|n| {
+            n.starts_with("vllm_metal-") && n.contains(&wheel) && n.ends_with("_arm64.whl")
+        })?;
+        // The release says which vLLM it's made for, in a file of its own.
+        let pin = ask(&format!(
+            "{github}/repos/{VLLM_MAC_REPO}/contents/{VLLM_MAC_PIN}?ref=v{version}"
+        ))
+        .await?;
+        let pinned =
+            pinned_tag(&pin).ok_or("vLLM's Mac release doesn't say which vLLM it needs.")?;
+        let core = ask(&format!(
+            "{github}/repos/{VLLM_REPO}/releases/tags/{pinned}"
+        ))
+        .await?;
+        let core_wheel = checked(assets(&core), &format!("vLLM {pinned}"), &|n| {
+            n.starts_with("vllm-") && n.contains("+cpu-") && n.ends_with("_arm64.whl")
+        })?;
+        Ok(Release {
+            version,
+            assets: vec![uv, core_wheel, metal_wheel],
+        })
+    }
+
     /// The same, with releases picked for `platform` in place of this
     /// computer's: for trying what another computer would get.
     #[must_use]
@@ -250,6 +344,11 @@ impl Engines {
                 let program = home.join("env").join("bin").join("vllm");
                 (vllm_version(&program).unwrap_or_default(), program)
             }
+            Engine::Mlx => {
+                let program = home.join("env").join("bin").join(engine.program());
+                let version = package_version(&program, "mlx_lm").unwrap_or_default();
+                (version, program)
+            }
             Engine::Strata => (current(&home)?, self.strata_program()),
             Engine::Ollama | Engine::LlamaCpp | Engine::Basalt | Engine::Ninfer => {
                 let version = current(&home)?;
@@ -300,9 +399,8 @@ impl Engines {
                     .ok_or("GitHub listed no llama.cpp builds.")?;
                 choose(engine, release, build, platform)
             }
-            Engine::Vllm if platform.mac => {
-                Err("vLLM needs an NVIDIA card, which a Mac doesn't have.".to_owned())
-            }
+            Engine::Vllm if platform.mac => self.vllm_for_a_mac().await,
+            Engine::Mlx => self.mlx_for_a_mac().await,
             Engine::Vllm => {
                 // `uv` delivers it, so the version is the one PyPI has.
                 let uv = ask(&format!("{github}/repos/{repo}/releases/latest")).await?;
@@ -455,6 +553,28 @@ async fn text(url: &str) -> Result<String, String> {
         .text()
         .await
         .map_err(|e| format!("The release's checksums didn't read: {e}"))
+}
+
+/// The tag of vLLM in `pin`, GitHub's answer about the file a Mac release
+/// names it in: `v` and a version's numbers, nothing else.
+fn pinned_tag(pin: &Value) -> Option<String> {
+    use base64::Engine as _;
+
+    let packed: String = pin["content"]
+        .as_str()?
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(packed)
+        .ok()?;
+    let tag = String::from_utf8(bytes).ok()?.trim().to_owned();
+    let numbers = tag.strip_prefix('v')?;
+    let plain = !numbers.is_empty()
+        && numbers
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.');
+    plain.then_some(tag)
 }
 
 /// The version GitHub's `release` is tagged with, without a leading `v`.
@@ -628,6 +748,7 @@ async fn install(
                 .map_err(|e| format!("Unpacking stopped: {e}"))?
         }
         Engine::Vllm => build::vllm(&home, &archives, &tell).await,
+        Engine::Mlx => build::mlx(&home, &archives, &version, &tell).await,
         Engine::Strata => build::strata(&home, &engines.home, &version, &archives, &tell).await,
         Engine::Basalt | Engine::Ninfer => {
             build::from_source(&home, engine, &version, &archives, &tell).await
@@ -740,19 +861,26 @@ pub(super) fn below(folder: &Path, path: &Path) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// The version of the vLLM that `program` runs, from its environment's
-/// `site-packages/vllm-<version>.dist-info`.
+/// The version of the vLLM that `program` runs: on a Mac that of its
+/// version for Apple's processors, which is installed beside vLLM's.
 ///
 /// Asking the program would start Python with `PyTorch`, seconds each time.
 fn vllm_version(program: &Path) -> Option<String> {
+    package_version(program, "vllm_metal").or_else(|| package_version(program, "vllm"))
+}
+
+/// The version of the Python package `package` in the environment
+/// `program` is in, from its `site-packages/<package>-<version>.dist-info`.
+fn package_version(program: &Path, package: &str) -> Option<String> {
     let lib = program.parent()?.parent()?.join("lib");
+    let prefix = format!("{package}-");
     std::fs::read_dir(lib).ok()?.flatten().find_map(|python| {
         std::fs::read_dir(python.path().join("site-packages"))
             .ok()?
             .flatten()
             .find_map(|entry| {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                name.strip_prefix("vllm-")?
+                name.strip_prefix(&prefix)?
                     .strip_suffix(".dist-info")
                     .map(str::to_owned)
             })

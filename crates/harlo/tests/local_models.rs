@@ -274,7 +274,7 @@ fn vllm_is_installed_and_its_models_are_searched() {
     page.shows("Qwen3-8B");
     assert!(
         page.ui
-            .shows("The most downloaded that fit the card; search for any other.")
+            .shows("The most downloaded that fit this computer; search for any other.")
     );
     assert!(!page.ui.shows("Tiny-Chat"));
     // A search finds what isn't offered by itself.

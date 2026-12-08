@@ -23,9 +23,10 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt;
 use harlo_core::download::Download;
 use harlo_core::local_models::{
-    Card, Computer, Engine, Engines, Install, Installed, Launch, ModelFiles, Offer, Platform,
-    Release, Served, Serving, Steady, Suit, answers, base_url, fetch_all, free_port, log_status,
-    log_tail, ninfer_build_serves, offers, ollama_models, ollama_pull, served, stop_group,
+    Build, Card, Computer, Engine, Engines, Install, Installed, Launch, Maker, ModelFiles, Offer,
+    Platform, Release, Served, Serving, Steady, Suit, answers, base_url, fetch_all, free_port,
+    log_status, log_tail, ninfer_build_serves, offers, ollama_models, ollama_pull, served,
+    stop_group,
 };
 use harlo_engine::{ModelSpec, ProviderSpec};
 use serde_json::{Value, json};
@@ -52,7 +53,7 @@ const PORTS_ENV: &str = "HARLO_LOCAL_PORT_BASE";
 const fn start_wait(engine: Engine) -> Duration {
     match engine {
         Engine::Ollama | Engine::LlamaCpp => Duration::from_mins(3),
-        Engine::Vllm | Engine::Basalt | Engine::Ninfer => Duration::from_mins(20),
+        Engine::Vllm | Engine::Basalt | Engine::Ninfer | Engine::Mlx => Duration::from_mins(20),
         // It downloads its model, tens of GB, the first time.
         Engine::Strata => Duration::from_hours(12),
     }
@@ -349,7 +350,15 @@ fn stand_in_computer() -> Option<Computer> {
         driver.unwrap_or(0),
     );
     computer.disk_free_gb = v["diskGb"].as_f64();
-    computer.mac = v["mac"].as_bool().unwrap_or(false);
+    if v["mac"].as_bool() == Some(true) {
+        // A Mac with an Apple processor, whose graphics share its memory.
+        computer.mac = true;
+        computer.arm = true;
+        computer.maker = Maker::Apple;
+        computer.build = Build::Metal;
+        computer.gpu = Some("Apple M4 Max".to_owned());
+        computer.vram_gb = Some(computer.ram_gb);
+    }
     Some(computer)
 }
 
@@ -450,11 +459,15 @@ impl Server {
                 state.looking = false;
                 if let Ok((computer, suits)) = looked {
                     // Releases are picked for the computer looked at: a
-                    // stand-in is a PC, whatever this one is. The
-                    // processor stays this one's, which runs them.
+                    // stand-in is a PC or a Mac, whatever this one is. A
+                    // PC's processor stays this one's, which runs them.
                     let platform = Platform {
                         mac: computer.mac,
-                        ..Platform::this()
+                        arm: if computer.mac {
+                            computer.arm
+                        } else {
+                            Platform::this().arm
+                        },
                     };
                     state.engines = state.engines.take().map(|engines| engines.on(platform));
                     state.computer = Some(computer);
@@ -721,7 +734,7 @@ impl Server {
                     },
                     "contexts": engine.contexts(),
                     "context": known.record.context.unwrap_or_else(|| engine.context()),
-                    "searches": engine == Engine::Vllm,
+                    "searches": matches!(engine, Engine::Vllm | Engine::Mlx),
                     "ended": known.ended,
                 })
             })

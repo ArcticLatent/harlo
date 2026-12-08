@@ -372,7 +372,7 @@ fn model_rows(app: &App, engine: &LocalEngine, rows: &mut Vec<SheetRow>) {
     }
     rows.push(note(match engine.id.as_str() {
         "strata" => "It downloads a model itself the first time it starts with it.",
-        "vllm" => "The most downloaded that fit the card; search for any other.",
+        "vllm" | "mlx" => "The most downloaded that fit this computer; search for any other.",
         "basalt" | "ninfer" => "Each is tens of GB to download.",
         _ => "Most capable first, each in the largest size that fits.",
     }));

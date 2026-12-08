@@ -52,6 +52,9 @@ pub enum Engine {
     Basalt,
     /// `NInfer`: its own models, on an RTX 5090.
     Ninfer,
+    /// MLX's own server: serves a repository in MLX's format, on a Mac
+    /// with an Apple processor.
+    Mlx,
 }
 
 /// Whether an engine suits a computer.
@@ -99,13 +102,14 @@ const VLLM_COMPUTE: f32 = 7.5;
 
 impl Engine {
     /// All of them, in the order Settings shows them.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Ollama,
         Self::LlamaCpp,
         Self::Vllm,
         Self::Strata,
         Self::Basalt,
         Self::Ninfer,
+        Self::Mlx,
     ];
 
     /// Its name for people.
@@ -118,6 +122,7 @@ impl Engine {
             Self::Strata => "Strata",
             Self::Basalt => "Basalt",
             Self::Ninfer => "NInfer",
+            Self::Mlx => "MLX",
         }
     }
 
@@ -131,6 +136,7 @@ impl Engine {
             Self::Strata => "strata",
             Self::Basalt => "basalt",
             Self::Ninfer => "ninfer",
+            Self::Mlx => "mlx",
         }
     }
 
@@ -148,7 +154,7 @@ impl Engine {
             Self::LlamaCpp => "Runs one model file, the quickest way on one computer.",
             Self::Vllm => {
                 "The fastest when several sessions run at once: Hugging Face models in \
-                 their own format, whole on an NVIDIA card."
+                 their own format, whole on an NVIDIA card or on a Mac's Apple processor."
             }
             Self::Strata => {
                 "Qwen3.8-Flash-Next and DeepSeek-V4.1-Flash on consumer hardware, tuned \
@@ -161,6 +167,10 @@ impl Engine {
             Self::Ninfer => {
                 "Made for the RTX 5090: Qwen3.6 and Qwen3.8 with fast drafts. Built on \
                  the computer."
+            }
+            Self::Mlx => {
+                "Apple's own for its processors: Hugging Face models in MLX's format, \
+                 the lightest way on a Mac."
             }
         }
     }
@@ -175,6 +185,7 @@ impl Engine {
             Self::Strata => 8_081,
             Self::Basalt => 8_082,
             Self::Ninfer => 8_083,
+            Self::Mlx => 8_084,
         }
     }
 
@@ -188,17 +199,20 @@ impl Engine {
             Self::Strata => "strata",
             Self::Basalt => "basalt",
             Self::Ninfer => "ninfer-serve",
+            Self::Mlx => "mlx_lm.server",
         }
     }
 
-    /// The GitHub repository its install starts from; vLLM's is `uv`'s,
-    /// which then installs vLLM from `PyPI`.
+    /// The GitHub repository its install starts from; vLLM's and MLX's
+    /// is `uv`'s, which then installs them: from `PyPI`, or vLLM on a Mac
+    /// from the releases of vLLM and of its version for Apple's
+    /// processors.
     #[must_use]
     pub fn repo(self) -> &'static str {
         match self {
             Self::Ollama => "ollama/ollama",
             Self::LlamaCpp => "ggml-org/llama.cpp",
-            Self::Vllm => "astral-sh/uv",
+            Self::Vllm | Self::Mlx => "astral-sh/uv",
             Self::Strata => "Niko1221/Strata",
             Self::Basalt => "jesdga95/basalt",
             Self::Ninfer => "Neroued/ninfer",
@@ -206,15 +220,20 @@ impl Engine {
     }
 
     /// Whether Harlo sets it up on a computer with this system: on a Mac
-    /// (`mac`), Ollama and llama.cpp alone.
+    /// (`mac`), Ollama, llama.cpp, vLLM and MLX, which is for a Mac alone.
     ///
-    /// vLLM as it is installed here, Basalt and `NInfer` are made for
-    /// NVIDIA cards and have no version for a Mac. Strata has one, with
-    /// models and needs of its own that Harlo doesn't know yet. An engine
-    /// that isn't set up on a system isn't listed there.
+    /// vLLM has a version for Apple's processors, which runs models in
+    /// MLX's format. Basalt and `NInfer` are made for NVIDIA cards and
+    /// have none for a Mac. Strata has one, with models and needs of its
+    /// own that Harlo doesn't know yet. An engine that isn't set up on a
+    /// system isn't listed there.
     #[must_use]
     pub fn listed(self, mac: bool) -> bool {
-        !mac || matches!(self, Self::Ollama | Self::LlamaCpp)
+        match self {
+            Self::Ollama | Self::LlamaCpp | Self::Vllm => true,
+            Self::Mlx => mac,
+            Self::Strata | Self::Basalt | Self::Ninfer => !mac,
+        }
     }
 
     /// Whether one of its servers answers on a port by a path only it has,
@@ -231,6 +250,8 @@ impl Engine {
         match self {
             Self::Ollama => &[0, 16_384, 32_768, 65_536, 131_072],
             Self::LlamaCpp | Self::Vllm => &[0, 16_384, 32_768, 65_536, 131_072, 262_144],
+            // Its server takes the model's own, whole.
+            Self::Mlx => &[],
             Self::Strata | Self::Basalt => &[32_768, 65_536, 131_072, 262_144],
             // Its drafts take more of the card as the context grows.
             Self::Ninfer => &[32_768, 65_536, 131_072, 196_608],
@@ -241,7 +262,7 @@ impl Engine {
     #[must_use]
     pub fn context(self) -> u32 {
         match self {
-            Self::Ollama | Self::LlamaCpp | Self::Vllm => 0,
+            Self::Ollama | Self::LlamaCpp | Self::Vllm | Self::Mlx => 0,
             Self::Strata | Self::Basalt | Self::Ninfer => 65_536,
         }
     }
@@ -251,7 +272,11 @@ impl Engine {
     #[must_use]
     pub fn suits(self, computer: &Computer) -> Suit {
         if !self.listed(computer.mac) {
-            return Suit::No(format!("Harlo doesn't set {} up on a Mac.", self.name()));
+            return Suit::No(if computer.mac {
+                format!("Harlo doesn't set {} up on a Mac.", self.name())
+            } else {
+                format!("{} runs on a Mac with an Apple processor.", self.name())
+            });
         }
         let total = computer.vram_gb.unwrap_or(0.0) + computer.ram_gb;
         let vram = computer.vram_gb.unwrap_or(0.0);
@@ -286,6 +311,21 @@ impl Engine {
                          together; this computer has {total:.0} GB."
                     )),
                     _ => Suit::Yes,
+                }
+            }
+            // A Mac's vLLM runs on Apple's processors alone, as MLX does.
+            Self::Mlx => {
+                if computer.maker == Maker::Apple {
+                    Suit::Yes
+                } else {
+                    Suit::No("Needs a Mac with an Apple processor.".to_owned())
+                }
+            }
+            Self::Vllm if computer.mac => {
+                if computer.maker == Maker::Apple {
+                    Suit::Yes
+                } else {
+                    Suit::No("Needs a Mac with an Apple processor.".to_owned())
                 }
             }
             Self::Vllm => match computer.maker {

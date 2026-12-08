@@ -63,6 +63,28 @@ pub const NINFER_LATER_REPO: &str = "neroued/Later-9B-NInfer";
 /// The model vLLM is offered by itself.
 pub const VLLM_REPO: &str = "Qwen/Qwen3-8B";
 
+/// The version of the vLLM for Apple's processors that is "installed" on
+/// a Mac, and of the vLLM it names as its own.
+pub const VLLM_MAC_VERSION: &str = "0.5.2";
+
+/// The vLLM that version is made for.
+pub const VLLM_MAC_CORE: &str = "0.9.1";
+
+/// The version of MLX's server that is "installed".
+pub const MLX_VERSION: &str = "0.7.3";
+
+/// The context the models in MLX's format say is theirs.
+pub const MLX_CONTEXT: u64 = 40_960;
+
+/// A model in MLX's format, which vLLM on a Mac is offered.
+pub const VLLM_MAC_REPO: &str = "mlx-community/Qwen3-8B-4bit";
+
+/// A model in MLX's format that embeds text, which isn't one to chat with.
+const MLX_EMBEDDING: &str = "mlx-community/Qwen3-Embedding-4bit";
+
+/// One in MLX's format that needs an account.
+const MLX_GATED: &str = "mlx-community/Qwen3-Gated-4bit";
+
 /// A model vLLM is offered only when searched for.
 pub const VLLM_SEARCHED: &str = "Acme/Tiny-Chat";
 
@@ -185,16 +207,50 @@ case "$1" in
     echo "Using CPython 3.12 (stand-in)"
     ;;
   pip)
-    py=""
+    py=""; mac=""; core=""; mlx=""
     while [ $# -gt 0 ]; do
       [ "$1" = --python ] && py=$2
+      # MLX's server comes by its package's name and version.
+      case "$1" in mlx-lm==*) mlx=${{1#mlx-lm==}};; esac
+      # A Mac's vLLM comes as two package files.
+      case "$1" in
+        */vllm_metal-*.whl) mac=$(basename "$1" | cut -d- -f2);;
+        */vllm-*.whl) core=$(basename "$1" | cut -d- -f2);;
+      esac
       shift
     done
     env=$(dirname "$(dirname "$py")")
     # Long enough for a test to see it under way, or stop it.
     echo "Resolved 1 package"
     sleep 1
-    mkdir -p "$env/lib/python3.12/site-packages/vllm-{VLLM_VERSION}.dist-info"
+    if [ -n "$mlx" ]; then
+      mkdir -p "$env/lib/python3.12/site-packages/mlx_lm-$mlx.dist-info"
+      cat > "$env/bin/mlx_lm.server" <<'MLX'
+#!/bin/sh
+was="$*"; folder=""; port=8080
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --model) folder=$2; shift;;
+    --port) port=$2; shift;;
+  esac
+  shift
+done
+[ -f "$folder/config.json" ] || {{ echo "ValueError: no config.json in $folder" >&2; exit 1; }}
+# Its list of models reads a cache, and fails without one.
+[ -d "$HF_HOME/hub" ] || {{ echo "CacheNotFound: no cache at $HF_HOME/hub" >&2; exit 1; }}
+# It names its model by the folder, and tells no context.
+exec {server} --port "$port" --model "$folder" --was "mlx_lm.server $was"
+MLX
+      chmod +x "$env/bin/mlx_lm.server"
+      exit 0
+    fi
+    if [ -n "$mac" ]; then
+      [ -n "$core" ] || {{ echo "error: vllm-metal needs vllm" >&2; exit 1; }}
+      mkdir -p "$env/lib/python3.12/site-packages/vllm-$core.dist-info"
+      mkdir -p "$env/lib/python3.12/site-packages/vllm_metal-$mac.dist-info"
+    else
+      mkdir -p "$env/lib/python3.12/site-packages/vllm-{VLLM_VERSION}.dist-info"
+    fi
     cat > "$env/bin/vllm" <<'VLLM'
 #!/bin/sh
 [ "$1" = download-kernels ] && exit 0
@@ -377,6 +433,51 @@ impl Site {
         entry
     }
 
+    /// The releases a Mac's vLLM comes from, at `base`: the version for
+    /// Apple's processors, the file naming the vLLM it's made for, and
+    /// that vLLM.
+    fn mac_vllm(&mut self, base: &str) {
+        let wheels: Vec<Value> = ["312", "313"]
+            .iter()
+            .map(|python| {
+                let name = format!(
+                    "vllm_metal-{VLLM_MAC_VERSION}-cp{python}-cp{python}-macosx_15_0_arm64.whl"
+                );
+                self.download(base, &name, name.clone().into_bytes(), true)
+            })
+            .collect();
+        self.put(
+            "/github/repos/vllm-project/vllm-metal/releases/latest",
+            json!({ "tag_name": format!("v{VLLM_MAC_VERSION}"), "assets": wheels }).to_string(),
+        );
+        let pin = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(format!("v{VLLM_MAC_CORE}\n"))
+        };
+        self.put(
+            &format!(
+                "/github/repos/vllm-project/vllm-metal/contents/.github/vllm-release-tag.commit\
+                 ?ref=v{VLLM_MAC_VERSION}"
+            ),
+            json!({ "encoding": "base64", "content": format!("{pin}\n") }).to_string(),
+        );
+        let cores: Vec<Value> = [
+            format!("vllm-{VLLM_MAC_CORE}+cpu-cp38-abi3-macosx_11_0_arm64.whl"),
+            format!("vllm-{VLLM_MAC_CORE}+cpu-cp38-abi3-manylinux_2_39_aarch64.whl"),
+        ]
+        .into_iter()
+        .map(|name| self.download(base, &name, name.clone().into_bytes(), true))
+        .collect();
+        self.put(
+            &format!("/github/repos/vllm-project/vllm/releases/tags/v{VLLM_MAC_CORE}"),
+            json!({ "tag_name": format!("v{VLLM_MAC_CORE}"), "assets": cores }).to_string(),
+        );
+        self.put(
+            "/pypi/pypi/vllm/json",
+            json!({ "info": { "version": VLLM_VERSION } }).to_string(),
+        );
+    }
+
     /// The releases of every engine, at `base`.
     fn engines(&mut self, base: &str) {
         let server = engine_server();
@@ -400,6 +501,11 @@ impl Site {
             let name = format!("cudart-llama-{tag}-bin-ubuntu-{kind}-{}.tar.gz", cpu.1);
             assets.push(self.download(base, &name, runtime.clone(), true));
         }
+        // A Mac's build, for either of its processors.
+        for mac in ["arm64", "x64"] {
+            let name = format!("llama-{tag}-bin-macos-{mac}.tar.gz");
+            assets.push(self.download(base, &name, build.clone(), true));
+        }
         self.put(
             "/github/repos/ggml-org/llama.cpp/releases?per_page=5",
             json!([{ "tag_name": tag, "assets": assets }]).to_string(),
@@ -418,6 +524,9 @@ impl Site {
         ] {
             assets.push(self.download(base, &name, archive.clone(), false));
         }
+        // A Mac's, one archive for both of its processors.
+        let mac = tar_gz(&[("ollama", &ollama(&server))]);
+        assets.push(self.download(base, "ollama-darwin.tgz", mac, false));
         self.put(
             "/github/repos/ollama/ollama/releases/latest",
             json!({ "tag_name": format!("v{OLLAMA_VERSION}"), "assets": assets }).to_string(),
@@ -428,13 +537,19 @@ impl Site {
         let folder = format!("uv-{}-unknown-linux-gnu/uv", cpu.0);
         let archive = tar_gz(&[(&folder, &uv(&server))]);
         let entry = self.download(base, &name, archive, true);
+        // A Mac's `uv`, and its vLLM: the version for Apple's processors,
+        // which names the vLLM it's made for in a file of its release.
+        let mac_uv = tar_gz(&[("uv-aarch64-apple-darwin/uv", &uv(&server))]);
+        let mac_uv = self.download(base, "uv-aarch64-apple-darwin.tar.gz", mac_uv, true);
         self.put(
             "/github/repos/astral-sh/uv/releases/latest",
-            json!({ "tag_name": "0.9.9", "assets": [entry] }).to_string(),
+            json!({ "tag_name": "0.9.9", "assets": [entry, mac_uv] }).to_string(),
         );
+        self.mac_vllm(base);
+        // MLX's server: its version from PyPI.
         self.put(
-            "/pypi/pypi/vllm/json",
-            json!({ "info": { "version": VLLM_VERSION } }).to_string(),
+            "/pypi/pypi/mlx-lm/json",
+            json!({ "info": { "version": MLX_VERSION } }).to_string(),
         );
 
         // Strata: its installer, with its checksum in a file beside it.
@@ -520,6 +635,13 @@ impl Site {
             .insert(VLLM_REPO.to_owned(), weights(VLLM_REPO, "qwen3"));
         self.repos
             .insert(VLLM_SEARCHED.to_owned(), weights(VLLM_SEARCHED, "llama"));
+        for repo in [VLLM_MAC_REPO, MLX_EMBEDDING, MLX_GATED] {
+            let mut files = weights(repo, "qwen3");
+            files[0].1 = json!({ "model_type": "qwen3", "max_position_embeddings": MLX_CONTEXT })
+                .to_string()
+                .into_bytes();
+            self.repos.insert(repo.to_owned(), files);
+        }
         let entry = |repo: &str, family: &str, downloads: u64, parameters: u64, gated: bool| {
             json!({
                 "id": repo,
@@ -606,6 +728,31 @@ impl Site {
                 { "id": "neroued/GLM-5.2-NInfer" },
                 { "id": NINFER_LATER_REPO },
             ]);
+        }
+        if value("library") == Some("mlx") {
+            // Their parameters aren't counted: a packed model's are wrong.
+            let entry = |repo: &str, gated: bool| {
+                json!({
+                    "id": repo, "downloads": 10, "gated": gated,
+                    "config": { "model_type": "qwen3" },
+                })
+            };
+            let all = [
+                entry(VLLM_MAC_REPO, false),
+                entry(MLX_EMBEDDING, false),
+                entry(MLX_GATED, true),
+            ];
+            let wanted = value("search").map(|s| s.replace("%20", " ").to_lowercase());
+            return all
+                .into_iter()
+                .filter(|entry| {
+                    let id = entry["id"].as_str().unwrap_or_default().to_lowercase();
+                    match &wanted {
+                        Some(search) => search.split(' ').all(|word| id.contains(word)),
+                        None => value("author") == Some("mlx-community"),
+                    }
+                })
+                .collect();
         }
         let listed = self.listed.iter();
         match (value("search"), value("author")) {
@@ -771,7 +918,8 @@ pub fn plain_computer() -> String {
     json!({ "card": null, "ramGb": 16.0, "driver": 0, "diskGb": 100.0 }).to_string()
 }
 
-/// A Mac, where Harlo sets up Ollama and llama.cpp alone.
+/// A Mac with an Apple processor, where Harlo sets up Ollama, llama.cpp
+/// and vLLM.
 #[must_use]
 pub fn mac_computer() -> String {
     json!({ "card": null, "ramGb": 64.0, "driver": 0, "diskGb": 500.0, "mac": true }).to_string()

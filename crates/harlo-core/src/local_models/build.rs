@@ -26,7 +26,10 @@ const TICK: Duration = Duration::from_millis(400);
 /// Where distributions put the CUDA toolkit when it isn't on `PATH`.
 const CUDA_FOLDERS: [&str; 2] = ["/opt/cuda/bin", "/usr/local/cuda/bin"];
 
-/// The Python vLLM is installed into.
+/// The package on `PyPI` that MLX's server comes in.
+pub(super) const MLX_PACKAGE: &str = "mlx-lm";
+
+/// The Python vLLM and MLX are installed into.
 const VLLM_PYTHON: &str = "3.12";
 
 /// The `CMake` preset `NInfer` is built with, and its build's folder.
@@ -405,26 +408,95 @@ async fn forward(
     }
 }
 
+/// Installs a Mac's vLLM from the package files `wheels` with `uv`, into
+/// the Python `python` of `environment`: vLLM and its version for Apple's
+/// processors together, then the `PyTorch` that version was made with.
+async fn mac_packages(
+    tell: &Teller,
+    uv: &Path,
+    python: &str,
+    wheels: &[String],
+    env: &[(&str, String)],
+    environment: &Path,
+) -> Result<(), String> {
+    let mut install = vec!["pip", "install", "--python", python];
+    install.extend(wheels.iter().map(String::as_str));
+    run(
+        tell,
+        "Installing vLLM for Apple's processors",
+        uv,
+        &install,
+        env,
+        Meter::network(),
+    )
+    .await?;
+    // The PyTorch it was made with, where its package says which.
+    if let Some(torch) = mac_torch_list(environment) {
+        run(
+            tell,
+            "Installing PyTorch",
+            uv,
+            &["pip", "install", "--python", python, "-r", &word(&torch)],
+            env,
+            Meter::network(),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Whether `path` is a Python package to install, not an archive to
+/// unpack.
+fn wheel(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "whl")
+}
+
+/// The list of the `PyTorch` packages a Mac's vLLM in `environment` was
+/// made with, which its own package carries.
+fn mac_torch_list(environment: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(environment.join("lib"))
+        .ok()?
+        .flatten()
+        .map(|python| {
+            python
+                .path()
+                .join("site-packages/vllm_metal/requirements-torch.txt")
+        })
+        .find(|list| list.is_file())
+}
+
 /// `path` as text, for a tool's argument.
 fn word(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Installs vLLM in `home` with the `uv` in `archives`: a Python of its
-/// own in `home/env`, with vLLM and the `PyTorch` build for the card.
-/// Gives its program.
-pub(super) async fn vllm(
+/// A Python of an engine's own, and the `uv` that fills it.
+struct Python {
+    /// The `uv` program.
+    uv: PathBuf,
+    /// The environment's folder.
+    environment: PathBuf,
+    /// Where `uv` keeps what it downloads, to remove once installed.
+    cache: PathBuf,
+    /// What `uv` and the environment's programs run with.
+    env: [(&'static str, String); 4],
+}
+
+/// Unpacks the `uv` among `archives` into `home/uv` and makes a Python of
+/// its own in `home/env` for the engine called `name`.
+async fn python_for(
     home: &Path,
     archives: &[PathBuf],
+    name: &str,
     tell: &Teller,
-) -> Result<PathBuf, String> {
+) -> Result<Python, String> {
     let tools = home.join("uv");
     let unpacked = {
         let (tools, archives) = (tools.clone(), archives.to_vec());
         tokio::task::spawn_blocking(move || -> Result<(), String> {
             let _ = std::fs::remove_dir_all(&tools);
             std::fs::create_dir_all(&tools).map_err(|e| format!("Couldn't unpack: {e}"))?;
-            for archive in &archives {
+            for archive in archives.iter().filter(|a| !wheel(a)) {
                 unpack(archive, &tools)
                     .map_err(|e| format!("Couldn't unpack {}: {e}", archive.display()))?;
             }
@@ -449,10 +521,9 @@ pub(super) async fn vllm(
         ("UV_CACHE_DIR", word(&cache)),
         ("VIRTUAL_ENV", word(&environment)),
     ];
-    let target = word(&environment);
     run(
         tell,
-        "Setting up Python for vLLM",
+        &format!("Setting up Python for {name}"),
         &uv,
         &[
             "venv",
@@ -460,13 +531,85 @@ pub(super) async fn vllm(
             VLLM_PYTHON,
             "--managed-python",
             "--allow-existing",
-            &target,
+            &word(&environment),
         ],
         &env,
         Meter::None,
     )
     .await?;
+    Ok(Python {
+        uv,
+        environment,
+        cache,
+        env,
+    })
+}
+
+/// Installs MLX's server, the version `version` of its package, in `home`
+/// with the `uv` in `archives`: a Python of its own in `home/env`. Gives
+/// its program.
+pub(super) async fn mlx(
+    home: &Path,
+    archives: &[PathBuf],
+    version: &str,
+    tell: &Teller,
+) -> Result<PathBuf, String> {
+    let Python {
+        uv,
+        environment,
+        cache,
+        env,
+    } = python_for(home, archives, "MLX", tell).await?;
     let python = word(&environment.join("bin").join("python"));
+    run(
+        tell,
+        "Installing MLX",
+        &uv,
+        &[
+            "pip",
+            "install",
+            "--python",
+            &python,
+            &format!("{MLX_PACKAGE}=={version}"),
+        ],
+        &env,
+        Meter::network(),
+    )
+    .await?;
+    let _ = tokio::fs::remove_dir_all(&cache).await;
+    Ok(environment.join("bin").join(Engine::Mlx.program()))
+}
+
+/// Installs vLLM in `home` with the `uv` in `archives`: a Python of its
+/// own in `home/env`, with vLLM and the `PyTorch` build for the card.
+/// Gives its program.
+///
+/// Python packages among `archives` are a Mac's: vLLM itself and its
+/// version for Apple's processors, installed from those files in place of
+/// `PyPI`'s vLLM.
+pub(super) async fn vllm(
+    home: &Path,
+    archives: &[PathBuf],
+    tell: &Teller,
+) -> Result<PathBuf, String> {
+    let Python {
+        uv,
+        environment,
+        cache,
+        env,
+    } = python_for(home, archives, "vLLM", tell).await?;
+    let python = word(&environment.join("bin").join("python"));
+    let program = environment.join("bin").join("vllm");
+    let wheels: Vec<String> = archives
+        .iter()
+        .filter(|a| wheel(a))
+        .map(|a| word(a))
+        .collect();
+    if !wheels.is_empty() {
+        mac_packages(tell, &uv, &python, &wheels, &env, &environment).await?;
+        let _ = tokio::fs::remove_dir_all(&cache).await;
+        return Ok(program);
+    }
     run(
         tell,
         "Installing vLLM and PyTorch (several GB)",
@@ -485,7 +628,6 @@ pub(super) async fn vllm(
         Meter::network(),
     )
     .await?;
-    let program = environment.join("bin").join("vllm");
     // Its prebuilt GPU kernels, where this vLLM has the command; else it
     // fetches them when it first starts, which isn't worth failing for.
     let kernels = run(

@@ -19,6 +19,10 @@ use super::models::{basalt_format, strata_deepseek, vllm_parsers};
 /// The context llama.cpp's server keeps at least, in tokens.
 const LLAMACPP_LEAST_CONTEXT: u32 = 4096;
 
+/// The most tokens MLX's server writes in a reply that doesn't say how
+/// many it wants.
+const MLX_MOST_WRITTEN: &str = "32768";
+
 /// The share of the card vLLM takes, leaving the desktop some.
 const VLLM_CARD_SHARE: &str = "0.90";
 
@@ -210,6 +214,35 @@ impl Ask<'_> {
         Ok(())
     }
 
+    /// MLX: a repository's folder. Its server names the model by that
+    /// folder and takes the model's own context.
+    fn mlx(&self, launch: &mut Launch) -> Result<(), String> {
+        let folder = self.file()?;
+        launch.args = args(&[
+            "--model",
+            &word(&folder),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &self.port.to_string(),
+            // Its own most is a few paragraphs: an agent's reply is cut.
+            "--max-tokens",
+            MLX_MOST_WRITTEN,
+        ]);
+        // Everything it needs is in the folder: it asks nobody. Its list
+        // of models reads Hugging Face's cache, and fails without one: it
+        // gets an empty one of its own, so nothing the person keeps in
+        // theirs is listed as served.
+        let cache = self.settings.join("mlx-cache");
+        std::fs::create_dir_all(cache.join("hub"))
+            .map_err(|e| format!("Couldn't make {}: {e}", cache.display()))?;
+        launch.env.extend([
+            ("HF_HUB_OFFLINE".to_owned(), "1".to_owned()),
+            ("HF_HOME".to_owned(), word(&cache)),
+        ]);
+        Ok(())
+    }
+
     /// Strata: its launcher gets the model and starts the server, then
     /// ends; its own command stops the server.
     fn strata(&self, launch: &mut Launch) -> Result<(), String> {
@@ -339,6 +372,7 @@ impl Launch {
             Engine::Ollama => ask.ollama(&mut launch),
             Engine::LlamaCpp => ask.llamacpp(&mut launch)?,
             Engine::Vllm => ask.vllm(&mut launch)?,
+            Engine::Mlx => ask.mlx(&mut launch)?,
             Engine::Strata => ask.strata(&mut launch)?,
             Engine::Basalt => ask.basalt(&mut launch)?,
             Engine::Ninfer => ask.ninfer(&mut launch)?,
@@ -513,7 +547,9 @@ pub async fn answers(engine: Engine, port: u16) -> bool {
         Engine::Ollama => "/api/version",
         // 503 while the model loads.
         Engine::LlamaCpp => "/health",
-        Engine::Vllm | Engine::Strata | Engine::Basalt | Engine::Ninfer => "/v1/models",
+        Engine::Vllm | Engine::Strata | Engine::Basalt | Engine::Ninfer | Engine::Mlx => {
+            "/v1/models"
+        }
     };
     let Some(client) = client(Duration::from_secs(2)) else {
         return false;
@@ -584,6 +620,13 @@ pub async fn served(engine: Engine, port: u16) -> Vec<Served> {
         return Vec::new();
     };
     let mut models = models_in(&answer);
+    // MLX's server names its model by its folder and tells no context:
+    // the model's own is in the folder.
+    if engine == Engine::Mlx {
+        for model in &mut models {
+            model.context = model.context.or_else(|| own_context(Path::new(&model.id)));
+        }
+    }
     // llama.cpp tells the context it was started with elsewhere.
     if engine == Engine::LlamaCpp && models.iter().any(|m| m.context.is_none()) {
         let context = ask("/props")
@@ -594,6 +637,16 @@ pub async fn served(engine: Engine, port: u16) -> Vec<Served> {
         }
     }
     models
+}
+
+/// The context the model in `folder` was made with, from its
+/// `config.json`.
+fn own_context(folder: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(folder.join("config.json")).ok()?;
+    let config: Value = serde_json::from_str(&text).ok()?;
+    config["max_position_embeddings"]
+        .as_u64()
+        .filter(|n| *n > 0)
 }
 
 /// What a server's log says while it starts.

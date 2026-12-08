@@ -103,7 +103,7 @@ fn covers(section: Section) -> &'static str {
         Section::Providers => "sign in api keys accounts usage limits plans",
         Section::Models => "model menus hidden",
         Section::LocalModels => {
-            "engines model servers download ollama llama.cpp vllm strata basalt ninfer"
+            "engines model servers download ollama llama.cpp vllm mlx strata basalt ninfer"
         }
         Section::Agents => "approvals permissions rules",
         Section::Mcp => "mcp servers tools",

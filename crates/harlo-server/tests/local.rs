@@ -317,10 +317,10 @@ async fn a_mac_is_shown_only_the_engines_harlo_sets_up_there() {
     let local = Local::start(&standins::mac_computer()).await;
     let state = local.wait("the state", |state| Some(state.clone())).await;
     let listed: Vec<&str> = state.engines.iter().map(|e| e.id.as_str()).collect();
-    assert_eq!(listed, ["ollama", "llamacpp"]);
+    assert_eq!(listed, ["ollama", "llamacpp", "vllm", "mlx"]);
     assert!(state.engines.iter().all(|e| e.suits), "{:?}", state.engines);
     // The others can't be installed by asking for them either.
-    for engine in ["vllm", "strata", "basalt", "ninfer"] {
+    for engine in ["strata", "basalt", "ninfer"] {
         let refused = local
             .client
             .local_install(engine)
@@ -329,6 +329,86 @@ async fn a_mac_is_shown_only_the_engines_harlo_sets_up_there() {
         let why = refused.server_message().unwrap_or_default().to_owned();
         assert!(why.contains("on a Mac"), "{engine}: {why}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_macs_vllm_is_the_one_for_apples_processors_with_mlx_models() {
+    let local = Local::start(&standins::mac_computer()).await;
+    let client = &local.client;
+    // Its version is that of the Mac's own package.
+    let vllm = local.install("vllm").await;
+    let installed = vllm.installed.expect("installed");
+    assert_eq!(installed.version, standins::VLLM_MAC_VERSION);
+    assert!(!vllm.update);
+
+    // Its models are the ones in MLX's format, sized by their files; not
+    // the ones that embed text or need an account.
+    let offers = client.local_offers("vllm", "").await.expect("its models");
+    let ids: Vec<&str> = offers.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, [standins::VLLM_MAC_REPO]);
+    assert_eq!(offers[0].title, "Qwen3-8B-4bit");
+    assert!(
+        offers[0].about.ends_with("fits in memory"),
+        "{}",
+        offers[0].about
+    );
+
+    local.get("vllm", standins::VLLM_MAC_REPO).await;
+    client
+        .local_serve("vllm", standins::VLLM_MAC_REPO)
+        .await
+        .expect("serving");
+    let vllm = local.ready("vllm").await;
+    assert_eq!(vllm.server.model.as_deref(), Some("Qwen3-8B-4bit"));
+    local.stop("vllm").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mlx_serves_a_model_in_its_format_on_a_mac_and_isnt_listed_on_a_pc() {
+    let local = Local::start(&standins::mac_computer()).await;
+    let client = &local.client;
+    let mlx = local.install("mlx").await;
+    assert_eq!(
+        mlx.installed.expect("installed").version,
+        standins::MLX_VERSION
+    );
+    // It picks its context by itself, and its models can be searched.
+    assert_eq!(mlx.contexts, [] as [u32; 0]);
+    assert!(mlx.searches);
+    let offers = client.local_offers("mlx", "").await.expect("its models");
+    let ids: Vec<&str> = offers.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, [standins::VLLM_MAC_REPO]);
+
+    local.get("mlx", standins::VLLM_MAC_REPO).await;
+    client
+        .local_serve("mlx", standins::VLLM_MAC_REPO)
+        .await
+        .expect("serving");
+    let mlx = local.ready("mlx").await;
+    // Its server names the model by its folder; the provider has it with
+    // the context the model says is its own.
+    let folder = local
+        .root()
+        .join("data/harlo/models/mlx-community__Qwen3-8B-4bit");
+    assert_eq!(mlx.server.models, [folder.display().to_string()]);
+    let models = local.offered("mlx").await;
+    assert_eq!(models.len(), 1, "{models:?}");
+    assert_eq!(models[0].1, Some(standins::MLX_CONTEXT));
+    local.stop("mlx").await;
+
+    // A PC doesn't list it, and says why when asked for it.
+    let pc = Local::start(&standins::big_computer()).await;
+    let state = pc.wait("the state", |state| Some(state.clone())).await;
+    assert!(state.engines.iter().all(|e| e.id != "mlx"));
+    let refused = pc
+        .client
+        .local_install("mlx")
+        .await
+        .expect_err("not on a PC");
+    assert_eq!(
+        refused.server_message(),
+        Some("MLX runs on a Mac with an Apple processor.")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

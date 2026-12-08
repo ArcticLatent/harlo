@@ -794,15 +794,104 @@ fn a_mac_runs_the_engines_that_have_a_build_for_it() {
     );
     assert_eq!(Engine::Ollama.suits(&mac), Suit::Yes);
     assert_eq!(Engine::LlamaCpp.suits(&mac), Suit::Yes);
+    // vLLM has a version for Apple's processors, and no other Mac's.
+    assert_eq!(Engine::Vllm.suits(&mac), Suit::Yes);
+    let mut intel = mac.clone();
+    intel.maker = harlo_core::local_models::Maker::None;
+    assert_eq!(
+        Engine::Vllm.suits(&intel).why(),
+        "Needs a Mac with an Apple processor."
+    );
     // The others aren't listed there: Harlo sets them up on PCs.
     let listed: Vec<Engine> = Engine::ALL
         .into_iter()
         .filter(|engine| engine.listed(mac.mac))
         .collect();
-    assert_eq!(listed, [Engine::Ollama, Engine::LlamaCpp]);
-    assert!(Engine::ALL.into_iter().all(|engine| engine.listed(false)));
+    assert_eq!(
+        listed,
+        [Engine::Ollama, Engine::LlamaCpp, Engine::Vllm, Engine::Mlx]
+    );
+    // MLX is a Mac's alone; a PC lists every other.
+    assert_eq!(Engine::Mlx.suits(&mac), Suit::Yes);
+    assert_eq!(
+        Engine::Mlx.suits(&big()).why(),
+        "MLX runs on a Mac with an Apple processor."
+    );
+    assert!(
+        Engine::ALL
+            .into_iter()
+            .all(|engine| engine.listed(false) == (engine != Engine::Mlx))
+    );
     let strata = Engine::Strata.suits(&mac);
     assert_eq!(strata.why(), "Harlo doesn't set Strata up on a Mac.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_macs_vllm_installs_from_its_own_packages_and_is_offered_mlx_models() {
+    let world = World::start();
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let apple = Platform {
+        mac: true,
+        arm: true,
+    };
+    let engines = Engines::new(scratch.path().join("engines"), Sources::at(&world.base)).on(apple);
+    // `uv`, the vLLM its Mac version names, and that version: which is
+    // the one that counts.
+    let release = engines
+        .latest(Engine::Vllm, Build::Metal)
+        .await
+        .expect("a release");
+    assert_eq!(release.version, standins::VLLM_MAC_VERSION);
+    let names: Vec<&str> = release.assets.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "uv-aarch64-apple-darwin.tar.gz".to_owned(),
+            format!(
+                "vllm-{}+cpu-cp38-abi3-macosx_11_0_arm64.whl",
+                standins::VLLM_MAC_CORE
+            ),
+            format!(
+                "vllm_metal-{}-cp312-cp312-macosx_15_0_arm64.whl",
+                standins::VLLM_MAC_VERSION
+            ),
+        ]
+    );
+    let steps: Vec<Install> = engines.install(Engine::Vllm, release).collect().await;
+    let Some(Install::Done(Ok(installed))) = steps.last().cloned() else {
+        panic!("installed, not {steps:?}");
+    };
+    assert_eq!(installed.version, standins::VLLM_MAC_VERSION);
+    assert!(named(&steps).contains(&"Installing vLLM for Apple's processors".to_owned()));
+    // A Mac with another processor has none.
+    let intel = Engines::new(scratch.path().join("intel"), Sources::at(&world.base)).on(Platform {
+        mac: true,
+        arm: false,
+    });
+    let why = intel
+        .latest(Engine::Vllm, Build::Cpu)
+        .await
+        .expect_err("none for it");
+    assert!(why.contains("Apple processor"), "{why}");
+
+    // Its models are MLX's, by the size of their files.
+    let sources = Sources::at(&world.base);
+    let offered = offers(Engine::Vllm, &mac(64.0), &sources, "")
+        .await
+        .expect("its models");
+    let ids: Vec<&str> = offered.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, [standins::VLLM_MAC_REPO]);
+    assert!(offered[0].bytes > 0 && offered[0].fits);
+    assert!(
+        offered[0].about.contains("fits in memory"),
+        "{}",
+        offered[0].about
+    );
+    // One that embeds text isn't offered, searched for or not.
+    let embedding = offers(Engine::Vllm, &mac(64.0), &sources, "embedding")
+        .await
+        .expect("a search");
+    assert_eq!(embedding, []);
 }
 
 #[test]

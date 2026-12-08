@@ -33,6 +33,20 @@ const NINFER_AUTHOR: &str = "neroued";
 /// serves well, and reads the tool calls of.
 const VLLM_AUTHORS: [&str; 5] = ["Qwen", "openai", "mistralai", "zai-org", "ibm-granite"];
 
+/// Whose models vLLM on a Mac is offered when nothing is searched for:
+/// the community that packs models in MLX's format.
+const VLLM_MAC_AUTHOR: &str = "mlx-community";
+
+/// How many of them are looked at for the ones that fit.
+const VLLM_MAC_LOOKED_AT: usize = 30;
+
+/// How many are asked for their files' sizes at once.
+const VLLM_MAC_ASKED_AT_ONCE: usize = 6;
+
+/// The share of a Mac's memory a vLLM model may take: the rest is for its
+/// context, the desktop and the other programs.
+const VLLM_MAC_SHARE: f64 = 0.6;
+
 /// How many models vLLM is offered at once.
 const VLLM_OFFERED: usize = 12;
 
@@ -265,7 +279,7 @@ impl Offer {
         match engine {
             Engine::Ollama => self.id.clone(),
             Engine::LlamaCpp => self.title.to_lowercase(),
-            Engine::Vllm => name_of(&self.repo).to_owned(),
+            Engine::Vllm | Engine::Mlx => name_of(&self.repo).to_owned(),
             Engine::Strata => String::new(),
             Engine::Basalt => self
                 .file
@@ -327,6 +341,8 @@ pub async fn offers(
         Engine::Strata => Ok(strata_offers(total)),
         Engine::Basalt => basalt_offers(&sources.hub, total).await,
         Engine::Ninfer => ninfer_offers(&sources.hub, vram, total).await,
+        Engine::Mlx => mlx_offers(&sources.hub, computer.ram_gb, search).await,
+        Engine::Vllm if computer.mac => mlx_offers(&sources.hub, computer.ram_gb, search).await,
         Engine::Vllm => vllm_offers(&sources.hub, vram, search).await,
     }
 }
@@ -563,6 +579,85 @@ async fn ninfer_offers(hub: &str, vram: f64, total: f64) -> Result<Vec<Offer>, S
                 ..Offer::default()
             }
         })
+        .collect())
+}
+
+/// Models for MLX, and for vLLM on a Mac: repositories in MLX's format that anyone may
+/// download. The most downloaded of the MLX community's that fit in `ram`
+/// GB of memory, or those matching `search`, fitting or not.
+///
+/// Their sizes are their files': Hugging Face counts a packed model's
+/// parameters unpacked, several times what it takes.
+async fn mlx_offers(hub: &str, ram: f64, search: &str) -> Result<Vec<Offer>, String> {
+    let base = format!(
+        "{hub}/api/models?pipeline_tag=text-generation&library=mlx&sort=downloads\
+         &direction=-1&expand[]=downloads&expand[]=gated&expand[]=config"
+    );
+    let search = search.trim();
+    let url = if search.is_empty() {
+        format!("{base}&limit={VLLM_MAC_LOOKED_AT}&author={VLLM_MAC_AUTHOR}")
+    } else {
+        let query = search
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join("%20")
+            .replace('&', "%26")
+            .replace('#', "%23");
+        format!("{base}&limit={VLLM_MAC_LOOKED_AT}&search={query}")
+    };
+    let list = hub_json(&url).await?;
+    let candidates: Vec<(String, String)> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            let family = model["config"]["model_type"].as_str().unwrap_or_default();
+            let repo = model["id"].as_str()?;
+            // Gated ones need an account; one of no known family, or made
+            // to embed or rank text, isn't a chat model.
+            let lower = repo.to_lowercase();
+            let chat = !family.is_empty() && !lower.contains("embed") && !lower.contains("rerank");
+            (model["gated"].as_bool() == Some(false) && chat)
+                .then(|| (repo.to_owned(), family.to_owned()))
+        })
+        .collect();
+    let sized = futures_util::stream::iter(candidates)
+        .map(|(repo, family)| async move {
+            let bytes: u64 = hub_files(hub, &repo, vllm_file)
+                .await
+                .map_or(0, |files| files.iter().map(|(_, size, _)| size).sum());
+            (repo, family, bytes)
+        })
+        .buffered(VLLM_MAC_ASKED_AT_ONCE)
+        .collect::<Vec<_>>()
+        .await;
+    Ok(sized
+        .into_iter()
+        .filter(|(_, _, bytes)| *bytes > 0)
+        .map(|(repo, family, bytes)| {
+            let fits = gigabytes(bytes) <= ram * VLLM_MAC_SHARE;
+            Offer {
+                id: repo.clone(),
+                title: name_of(&repo).to_owned(),
+                about: format!(
+                    "{} · {:.1} GB · {}",
+                    repo.split('/').next().unwrap_or_default(),
+                    gigabytes(bytes),
+                    if fits {
+                        "fits in memory"
+                    } else {
+                        "too big for this Mac's memory"
+                    }
+                ),
+                fits,
+                repo,
+                bytes,
+                family,
+                ..Offer::default()
+            }
+        })
+        .filter(|offer| offer.fits || !search.is_empty())
+        .take(VLLM_OFFERED)
         .collect())
 }
 
@@ -982,7 +1077,7 @@ impl ModelFiles {
             Engine::LlamaCpp => self.downloaded(&offer.suggestion()).is_some(),
             Engine::Basalt => folder.join(&offer.file).is_file(),
             Engine::Ninfer => folder.join(COMPLETE).is_file() || whole(".ninfer"),
-            Engine::Vllm => {
+            Engine::Vllm | Engine::Mlx => {
                 folder.join(COMPLETE).is_file()
                     || (folder.join("config.json").is_file() && whole(".safetensors"))
             }
@@ -998,7 +1093,7 @@ impl ModelFiles {
             Engine::Ollama | Engine::Strata => None,
             Engine::LlamaCpp => self.downloaded(&offer.suggestion()),
             Engine::Basalt => Some(folder.join(&offer.file)),
-            Engine::Vllm => Some(folder),
+            Engine::Vllm | Engine::Mlx => Some(folder),
             Engine::Ninfer => std::fs::read_dir(&folder)
                 .ok()?
                 .flatten()
@@ -1030,10 +1125,13 @@ impl ModelFiles {
                 }
                 files
             }
-            Engine::Vllm => {
+            Engine::Vllm | Engine::Mlx => {
                 let files = hub_files(&self.hub, repo, vllm_file).await?;
                 if !files.iter().any(|(p, _, _)| p.ends_with(".safetensors")) {
-                    return Err(format!("{repo} has no safetensors weights for vLLM."));
+                    return Err(format!(
+                        "{repo} has no safetensors weights for {}.",
+                        engine.name()
+                    ));
                 }
                 files
             }

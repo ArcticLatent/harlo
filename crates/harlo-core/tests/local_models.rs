@@ -240,12 +240,6 @@ async fn a_mac_gets_the_builds_made_for_it() {
         assert_eq!(names(release), [llama]);
         let ollama = mac.latest(Engine::Ollama, build).await.expect("a release");
         assert_eq!(names(ollama), ["ollama-darwin.tgz"]);
-        // vLLM is for NVIDIA cards, and says so.
-        let why = mac
-            .latest(Engine::Vllm, build)
-            .await
-            .expect_err("no vLLM on a Mac");
-        assert!(why.contains("NVIDIA"), "{why}");
     }
 }
 
