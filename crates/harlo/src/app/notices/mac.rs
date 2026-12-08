@@ -43,6 +43,9 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// Gives the centre its delegate once.
 static DELEGATE: Once = Once::new();
 
+/// Says once why macOS shows no notifications, when it gives a reason.
+static REFUSED: Once = Once::new();
+
 define_class!(
     // SAFETY: `NSObject` has no subclassing requirements, and `Delegate`
     // doesn't implement `Drop`.
@@ -134,9 +137,21 @@ fn deliver(id: &str, title: &str, body: &str, sound: bool) {
     );
     let allowed = {
         let center = center.clone();
-        RcBlock::new(move |granted: Bool, _error: *mut NSError| {
+        RcBlock::new(move |granted: Bool, error: *mut NSError| {
             if granted.as_bool() {
                 center.addNotificationRequest_withCompletionHandler(&request, None);
+                return;
+            }
+            // SAFETY: the centre hands its handler either no error or one
+            // that lives for the length of this call.
+            if let Some(error) = unsafe { error.as_ref() } {
+                // Said once: every later notification gets the same answer.
+                REFUSED.call_once(|| {
+                    eprintln!(
+                        "harlo: macOS shows no notifications for Harlo: {}",
+                        error.localizedDescription()
+                    );
+                });
             }
         })
     };
