@@ -41,6 +41,10 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "syn
 tokio-util = { workspace = true }
 tracing = { workspace = true, features = ["std"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The launchd agent's property list (service::launchd).
+plist = { workspace = true, features = ["serde"] }
+
 [dev-dependencies]
 tokio-tungstenite = { workspace = true, features = ["connect"] }
 reqwest = { workspace = true, features = ["stream", "rustls", "json"] }

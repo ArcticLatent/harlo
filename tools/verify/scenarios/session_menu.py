@@ -40,6 +40,8 @@ def run(h, s):
     h.click("Lexer", role=None, where=sidebar)
     h.settle(0.5)
     menu(h, "Delete…")
+    # Removing only archives it; the box asks for the server's copy too.
+    h.click("Also delete it from the server", role=None)
     h.wait("Delete for good", role=None, timeout=10)
     h.click("Delete for good", role=None)
     h.wait_gone("Lexer", role=None, where=sidebar, timeout=15)

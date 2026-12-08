@@ -230,18 +230,10 @@ impl App {
             .collect();
         Task::future(async move {
             for (summary, body, reset) in notices {
-                let mut notice = notify_rust::Notification::new();
-                notice
-                    .appname("Harlo")
-                    .summary(&summary)
-                    .body(&body)
-                    .icon(LIMIT_ICON);
-                if reset {
-                    notice.sound_name(RESET_SOUND);
-                }
                 // Without a notification service there's nothing to show it
                 // on; Settings → Providers still shows the limits.
-                let _ = notice.show_async().await;
+                super::notices::post(&summary, &body, LIMIT_ICON, reset.then_some(RESET_SOUND))
+                    .await;
             }
         })
         .discard()

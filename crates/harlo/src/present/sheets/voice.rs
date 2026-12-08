@@ -15,7 +15,9 @@ pub(super) fn voice_rows(app: &App) -> Vec<SheetRow> {
     let voice = &app.voice;
     let mut rows = vec![
         heading("Dictation"),
-        note("Ctrl+Shift+D or the microphone in the message box. It runs on this computer."),
+        note(&crate::keys::written(
+            "Ctrl+Shift+D or the microphone in the message box. It runs on this computer.",
+        )),
         choice(
             app,
             SettingChoice::VoiceModel,

@@ -251,7 +251,13 @@ if [ $stop = 1 ]; then
 fi
 echo "Downloading the model files: 1.0 of 4.0 GB"
 echo "Downloading the model files: 4.0 of 4.0 GB"
-setsid {server} --port "$port" --model "strata-$family-$model" --context "$ctx" --was "strata $was" >/dev/null 2>&1 &
+# In a session of its own, as the real one starts its server: setsid where
+# there is one, Python's elsewhere.
+apart() {{
+  if command -v setsid >/dev/null; then exec setsid "$@"; fi
+  exec python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+}}
+apart {server} --port "$port" --model "strata-$family-$model" --context "$ctx" --was "strata $was" >/dev/null 2>&1 &
 echo $! > "$state/pid"
 echo "Strata is serving on 127.0.0.1:$port"
 STRATA

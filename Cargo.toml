@@ -101,6 +101,12 @@ image = { version = "=0.25.10", default-features = false }
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 # Desktop notifications when a session needs the user (MIT/Apache); D-Bus in pure Rust.
 notify-rust = { version = "4.19.0", default-features = false }
+# macOS notifications (crates/harlo/src/app/notices/mac.rs): the versions
+# Slint's window code already builds.
+objc2 = { version = "0.6.5", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false }
+objc2-user-notifications = { version = "0.3.2", default-features = false }
+block2 = { version = "0.6.2", default-features = false }
 # Splits answers into blocks (paragraphs, headings, code) for the timeline
 # (MIT); the version Slint itself parses Markdown with.
 pulldown-cmark = { version = "0.13.6", default-features = false }
@@ -144,6 +150,12 @@ similar = { version = "3.2.1", default-features = false }
 jiff = { version = "1.0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 rusqlite = { version = "0.43.0", default-features = false }
 dirs = { version = "7.0.0", default-features = false }
+# Writes the launchd agent that runs the server on macOS (MIT); the version
+# syntect already builds.
+plist = { version = "1.10.4", default-features = false }
+# The XDG folders (config, data, state, cache) Harlo's own files are in, on
+# every system: the same answer for the server and the window (MIT/Apache).
+etcetera = { version = "0.11.0", default-features = false }
 # The tray icon over D-Bus, on the zbus 5 that Slint already runs on async-io
 # (Unlicense: allowed for this crate by the user's choice, 2026-11-22).
 ksni = { version = "0.3.7", default-features = false }
@@ -166,6 +178,9 @@ sha2 = { version = "0.11.1", default-features = false }
 hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
 async-trait = "0.1.92"
 llmfit-core = { version = "1.1.20", default-features = false }
+# What a running process is (its program, its start, whether it ended) on
+# systems without /proc (MIT); the version llmfit-core already builds.
+sysinfo = { version = "0.39.6", default-features = false }
 # The system's font families for Settings → Appearance (MIT); the version Slint already uses.
 fontdb = { version = "=0.24.0", default-features = false, features = ["std", "fs", "memmap", "fontconfig"] }
 which = { version = "8.0.6", default-features = false, features = ["real-sys"] }

@@ -56,7 +56,11 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Ctrl+Q",
-                "Quit Harlo, even while it keeps running in the tray",
+                if cfg!(target_os = "macos") {
+                    "Quit Harlo, even while it keeps running in the menu bar"
+                } else {
+                    "Quit Harlo, even while it keeps running in the tray"
+                },
             ),
             ("Ctrl+Tab, Ctrl+Page Down", "Next tab"),
             ("Ctrl+Shift+Tab, Ctrl+Page Up", "Previous tab"),
@@ -119,8 +123,24 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Terminal",
         &[
-            ("Ctrl+Shift+C", "Copy the selection"),
-            ("Ctrl+Shift+V, Shift+Insert", "Paste"),
+            // (On a Mac, Command is the window's and Control the shell's,
+            // so the plain keys are free.)
+            (
+                if cfg!(target_os = "macos") {
+                    "Ctrl+C"
+                } else {
+                    "Ctrl+Shift+C"
+                },
+                "Copy the selection",
+            ),
+            (
+                if cfg!(target_os = "macos") {
+                    "Ctrl+V"
+                } else {
+                    "Ctrl+Shift+V, Shift+Insert"
+                },
+                "Paste",
+            ),
             ("Double click", "Select a word"),
             (
                 "Ctrl+Tab, Ctrl+Page Up/Down",
@@ -762,19 +782,31 @@ fn general_rows(app: &App) -> Vec<SheetRow> {
         rows.push(pair("Not changed", why, 2));
     }
     if app.tray {
+        // (A Mac's tray is its menu bar.)
+        let (keep, closing, icon, colours) = if cfg!(target_os = "macos") {
+            (
+                "Keep running in the menu bar",
+                "Closing the window leaves Harlo in the menu bar, still telling you when a \
+                 session needs you. Quit from there or with Ctrl+Q.",
+                "Menu bar icon",
+                "In Harlo's colours, or in one colour beside the menu bar's plain icons.",
+            )
+        } else {
+            (
+                "Keep running in the tray",
+                "Closing the window leaves Harlo in the tray, still telling you when a \
+                 session needs you. Quit from the tray or with Ctrl+Q.",
+                "Tray icon",
+                "In Harlo's colours, or in one colour beside a panel's plain icons.",
+            )
+        };
         rows.push(switch(
             Setting::KeepInTray,
-            "Keep running in the tray",
-            "Closing the window leaves Harlo in the tray, still telling you when a \
-             session needs you. Quit from the tray or with Ctrl+Q.",
+            keep,
+            &crate::keys::written(closing),
             app.preferences.keep_in_tray,
         ));
-        rows.push(choice(
-            app,
-            SettingChoice::TrayIcon,
-            "Tray icon",
-            "In Harlo's colours, or in one colour beside a panel's plain icons.",
-        ));
+        rows.push(choice(app, SettingChoice::TrayIcon, icon, colours));
     }
     update_rows(app, &mut rows);
     let mut guide = pair("Setup guide", "The server, models, Git, and the theme", 3);
@@ -1234,6 +1266,7 @@ fn shortcuts() -> Vec<SheetRow> {
 /// ways, each of keys held together. One with no key, such as "Double
 /// click", shows as words.
 fn shortcut(keys: &str, what: &str) -> SheetRow {
+    let keys = &*crate::keys::written(keys);
     let mut row = SheetRow {
         kind: SHORTCUT,
         name: keys.into(),
@@ -1249,7 +1282,12 @@ fn shortcut(keys: &str, what: &str) -> SheetRow {
         if at > 0 {
             caps.push("|".into());
         }
-        caps.extend(key_names(way).map(SharedString::from));
+        if cfg!(target_os = "macos") {
+            // A Mac writes the keys held together as one: "⇧⌘D".
+            caps.push(way.into());
+        } else {
+            caps.extend(key_names(way).map(SharedString::from));
+        }
     }
     row.options = ModelRc::new(VecModel::from(caps));
     row
@@ -2633,6 +2671,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn shortcut_keys_become_keycaps_with_or_between_ways() {
         assert_eq!(caps("Ctrl+Shift+Tab"), ["Ctrl", "Shift", "Tab"]);
@@ -2642,6 +2681,23 @@ mod tests {
             ["Ctrl", "Tab", "|", "Ctrl", "Page Down"]
         );
         assert_eq!(caps("Ctrl++"), ["Ctrl", "+"]);
+        words_are_not_keycaps();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_macs_shortcut_is_one_keycap_with_or_between_ways() {
+        assert_eq!(caps("Ctrl+Shift+Tab"), ["⌃⇧Tab"]);
+        assert_eq!(caps("Ctrl+,"), ["⌘,"]);
+        assert_eq!(
+            caps("Ctrl+Tab, Ctrl+Page Down"),
+            ["⌃Tab", "|", "⌘Page Down"]
+        );
+        assert_eq!(caps("Ctrl++"), ["⌘+"]);
+        words_are_not_keycaps();
+    }
+
+    fn words_are_not_keycaps() {
         // Not keys at all: words, with no keycaps.
         let row = shortcut("Double click", "Open it");
         assert_eq!(row.hint.as_str(), "Double click");

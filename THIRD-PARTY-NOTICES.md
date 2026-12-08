@@ -82,3 +82,7 @@ The logos are trademarks of their owners and are used only to show which provide
 | Tokyo Night, Tokyo Night Storm, Tokyo Night Moon, Tokyo Night Light | https://github.com/tokyo-night/tokyo-night-vscode-theme. Copyright (c) 2018-present Enkia, MIT. Tokyo Night Moon's colours and the darker surfaces of the three dark ones are as https://github.com/folke/tokyonight.nvim gives them, Apache License 2.0 |
 
 Their notices and the licence are in `crates/harlo-core/themes/native/CREDITS`, and Settings → About shows them. Harlo also reads theme files in the Zed editor's theme JSON format from the user's own folder; only the format is shared with that editor, and no code or theme of it is included.
+
+## GStreamer and the libraries it plays videos with (the Mac app)
+
+The Mac app carries the GStreamer libraries and plugins its video player uses, taken from Homebrew's builds and loaded as separate libraries: GStreamer and GLib (LGPL), gettext's libintl (LGPL), and dav1d, libvpx, Opus, libogg, libvorbis, Orc, PCRE2, Graphene, libpng, libjpeg-turbo and the X11 client libraries (BSD, MIT and similar). Each one's licence is in the app, under `Contents/Resources/licenses/video`. Their sources are at the addresses Homebrew's formulae give for these versions.

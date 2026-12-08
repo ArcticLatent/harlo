@@ -862,9 +862,8 @@ impl ModelFiles {
     /// has no data folder.
     #[must_use]
     pub fn user() -> Option<Self> {
-        let data = dirs::data_dir()?;
         Some(Self::new(
-            data.join("harlo").join("models"),
+            crate::paths::data()?.join("models"),
             &Sources::from_env().hub,
         ))
     }

@@ -10,7 +10,26 @@ use mimalloc::MiMalloc;
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 
+/// Points GStreamer at the one inside Harlo's app bundle, when Harlo runs
+/// from a bundle that has one.
+#[cfg(target_os = "macos")]
+fn use_bundled_gstreamer() {
+    let Some(bundled) = std::env::current_exe()
+        .ok()
+        .and_then(|program| harlo_video::Bundled::beside(&program))
+    else {
+        return;
+    };
+    let cache = harlo_core::paths::cache().unwrap_or_else(std::env::temp_dir);
+    for (name, value) in bundled.variables(&cache) {
+        // SAFETY: called first thing in `main`, before any thread starts.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    use_bundled_gstreamer();
     let password = std::env::var(PASSWORD_VAR).ok();
     match Options::parse(std::env::args().skip(1), password) {
         Ok(options) => match harlo::run(&options) {

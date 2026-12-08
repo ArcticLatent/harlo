@@ -62,7 +62,7 @@ impl fmt::Display for Command {
 /// runtime folder, or `None` when there's no state folder.
 #[must_use]
 pub fn socket_path() -> Option<PathBuf> {
-    let state = dirs::state_dir().or_else(dirs::data_local_dir)?;
+    let state = harlo_core::paths::state_home()?;
     let folder = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
     Some(socket_in(&folder, &state))
 }

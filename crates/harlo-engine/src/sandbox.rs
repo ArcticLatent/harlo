@@ -577,6 +577,10 @@ mod landlocked {
         false
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the same signature as the sandbox that can fail"
+    )]
     pub(super) fn restrict(_grants: &[(PathBuf, May)]) -> Result<(), String> {
         Ok(())
     }
@@ -710,7 +714,10 @@ mod tests {
         let reach = sandbox.reach(&places, &home.join("proj/src"), "npm test");
         // The whole repository, from a folder inside it.
         assert!(reach.write.contains(&home.join("proj")));
-        assert!(reach.write.contains(&PathBuf::from("/tmp")));
+        // (By its real path, as everything in a reach is: /tmp is a link
+        // on macOS.)
+        let temporary = Path::new("/tmp").canonicalize().expect("/tmp");
+        assert!(reach.write.contains(&temporary));
         assert!(reach.write.contains(&home.join(".cargo/registry")));
         assert!(reach.write.contains(&root.join("elsewhere/cache")));
         // Made for the tool the command names, and for no other.
@@ -725,7 +732,7 @@ mod tests {
         // A session in the home folder only reads it.
         let at_home = sandbox.reach(&places, &home, "ls");
         assert!(!at_home.write.contains(&home));
-        assert!(at_home.write.contains(&PathBuf::from("/tmp")));
+        assert!(at_home.write.contains(&temporary));
     }
 
     #[test]

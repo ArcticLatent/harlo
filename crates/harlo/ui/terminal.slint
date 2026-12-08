@@ -185,6 +185,22 @@ export component TerminalView inherits Rectangle {
             Keyboard.in-terminal = self.has-focus;
         }
         key-pressed(event) => {
+            if Keyboard.mac {
+                // Command is the window's: it copies and pastes here, and
+                // anything else is a shortcut. Control is the program's.
+                if event.modifiers.control {
+                    if !event.modifiers.alt && event.text.to-lowercase() == "c" {
+                        root.copy();
+                        return accept;
+                    }
+                    if !event.modifiers.alt && event.text.to-lowercase() == "v" {
+                        root.paste();
+                        return accept;
+                    }
+                    return reject;
+                }
+                return Logic.terminal-key(event.text, event.modifiers.meta, event.modifiers.alt, event.modifiers.shift) ? accept : reject;
+            }
             if event.modifiers.control && event.modifiers.shift {
                 if event.text.to-lowercase() == "c" {
                     root.copy();

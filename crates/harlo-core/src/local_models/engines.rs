@@ -143,8 +143,8 @@ impl Engines {
     /// the system has no data folder.
     #[must_use]
     pub fn user() -> Option<Self> {
-        let data = dirs::data_dir()?;
-        let mut engines = Self::new(data.join("harlo").join("engines"), Sources::from_env());
+        let data = crate::paths::data()?;
+        let mut engines = Self::new(data.join("engines"), Sources::from_env());
         // Among stand-in sites, the system's own engines aren't part of
         // what is tried.
         engines.system = std::env::var_os(SOURCES_ENV).is_none();

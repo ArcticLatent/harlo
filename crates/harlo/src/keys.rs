@@ -92,3 +92,102 @@ impl KeyPress {
         }
     }
 }
+
+/// `text` with its shortcuts written as this system writes them.
+///
+/// Shortcuts are written in the code as "Ctrl+Shift+D", alone, in lists
+/// ("Ctrl+Tab, Ctrl+Page Down") or inside a sentence. On a Mac the Command
+/// key does what Control does elsewhere, and keys are written with signs
+/// and no plus: "⇧⌘D". Elsewhere the text is returned as it is.
+#[must_use]
+pub fn written(text: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(target_os = "macos") {
+        on_a_mac(text).into()
+    } else {
+        text.into()
+    }
+}
+
+/// `text` with its shortcuts as a Mac writes them.
+///
+/// Control becomes Command, except with Tab: Command+Tab is the system's,
+/// so tabs are switched with the Control key itself there.
+fn on_a_mac(text: &str) -> String {
+    /// The modifiers in the order a Mac writes them, by their names here.
+    const SIGNS: [(&str, &str); 4] = [
+        ("Control", "\u{2303}"),
+        ("Alt", "\u{2325}"),
+        ("Shift", "\u{21e7}"),
+        ("Ctrl", "\u{2318}"),
+    ];
+    text.split(' ')
+        .map(|word| {
+            let mut held: Vec<&str> = Vec::new();
+            let mut rest = word;
+            while let Some((name, after)) = rest.split_once('+')
+                && matches!(name, "Ctrl" | "Shift" | "Alt")
+                && !after.is_empty()
+            {
+                held.push(name);
+                rest = after;
+            }
+            if held.is_empty() {
+                return word.to_owned();
+            }
+            if rest.starts_with("Tab") {
+                for name in &mut held {
+                    if *name == "Ctrl" {
+                        *name = "Control";
+                    }
+                }
+            }
+            let signs: String = SIGNS
+                .iter()
+                .filter(|(name, _)| held.contains(name))
+                .map(|(_, sign)| *sign)
+                .collect();
+            format!("{signs}{rest}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod written_tests {
+    use super::on_a_mac;
+
+    #[test]
+    fn a_mac_writes_command_with_signs_and_no_plus() {
+        assert_eq!(on_a_mac("Ctrl+N"), "\u{2318}N");
+        assert_eq!(on_a_mac("Ctrl+,"), "\u{2318},");
+        assert_eq!(on_a_mac("Ctrl+Shift+D"), "\u{21e7}\u{2318}D");
+        assert_eq!(on_a_mac("Ctrl++"), "\u{2318}+");
+        assert_eq!(on_a_mac("Shift+Enter"), "\u{21e7}Enter");
+        assert_eq!(on_a_mac("Esc"), "Esc");
+    }
+
+    #[test]
+    fn lists_and_sentences_keep_their_other_words() {
+        assert_eq!(
+            on_a_mac("Ctrl+F6, Ctrl+Shift+F6"),
+            "\u{2318}F6, \u{21e7}\u{2318}F6"
+        );
+        assert_eq!(
+            on_a_mac("Quit from the tray or with Ctrl+Q."),
+            "Quit from the tray or with \u{2318}Q."
+        );
+        assert_eq!(
+            on_a_mac("Ctrl+Page Down moves on"),
+            "\u{2318}Page Down moves on"
+        );
+    }
+
+    #[test]
+    fn tabs_are_switched_with_the_control_key_itself() {
+        assert_eq!(
+            on_a_mac("Ctrl+Tab, Ctrl+Page Down"),
+            "\u{2303}Tab, \u{2318}Page Down"
+        );
+        assert_eq!(on_a_mac("Ctrl+Shift+Tab"), "\u{2303}\u{21e7}Tab");
+    }
+}

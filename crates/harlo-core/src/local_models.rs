@@ -408,7 +408,7 @@ impl Computer {
         if !computer.cards.is_empty() {
             computer.maker = Maker::Nvidia;
         }
-        computer.disk_free_gb = dirs::data_dir().and_then(|folder| disk_free_gb(&folder));
+        computer.disk_free_gb = crate::paths::data_home().and_then(|folder| disk_free_gb(&folder));
         computer
     }
 

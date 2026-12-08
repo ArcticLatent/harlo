@@ -49,6 +49,14 @@ fn key(ui: &Ui, key: impl Into<slint::SharedString>, control: bool) {
     }
 }
 
+/// The switch that keeps Harlo running with its window closed: in the
+/// tray, which on a Mac is the menu bar.
+const KEEP: &str = if cfg!(target_os = "macos") {
+    "Keep running in the menu bar"
+} else {
+    "Keep running in the tray"
+};
+
 /// The switch labelled `label`, and whether it's on.
 fn switch(ui: &Ui, label: &str) -> (i_slint_backend_testing::ElementHandle, bool) {
     let found = ui
@@ -135,11 +143,17 @@ fn the_shortcuts_section_lists_the_keys_and_closes() {
     ui.press("Keyboard shortcuts");
     assert_eq!(ui.app().sheets.open, Some(Sheet::Settings));
     assert_eq!(ui.app().sheets.section, Section::Shortcuts);
-    assert!(ui.shows("Ctrl+N"));
+    assert!(ui.shows(&harlo::keys::written("Ctrl+N")));
     assert!(ui.shows("Start a new session"));
     // The terminal's keys are further down.
     ui.wheel("Start a new session", -10);
-    assert!(ui.shows("Ctrl+Shift+C"), "the terminal's keys too");
+    // (A Mac's terminal copies with the plain Command key.)
+    let copy = if cfg!(target_os = "macos") {
+        "⌘C"
+    } else {
+        "Ctrl+Shift+C"
+    };
+    assert!(ui.shows(copy), "the terminal's keys too");
 
     // Esc closes it.
     key(&ui, Key::Escape, false);
@@ -216,8 +230,10 @@ fn searching_settings_finds_rows_in_every_section() {
     let ui = ui(demo::app());
     ui.press("Settings");
     ui.send(Message::Sheet(SheetEvent::SetUp(1, Box::new(setup()))));
-    ui.fill("Search settings", "ctrl+w");
-    assert_eq!(ui.app().sheets.query, "ctrl+w");
+    // (By its keys, as this system writes them.)
+    let keys = harlo::keys::written("Ctrl+W").to_lowercase();
+    ui.fill("Search settings", &keys);
+    assert_eq!(ui.app().sheets.query, keys);
     assert!(ui.shows("Search results"));
     assert!(ui.shows("Close the tab"));
     assert!(!ui.shows("Reopen tabs"));
@@ -458,8 +474,17 @@ fn start_at_login_writes_and_removes_the_autostart_entry() {
     flip(&ui);
     assert!(tasks.until(&ui, WAIT, checked), "on once written");
     assert!(harlo_core::autostart::enabled(&folder));
-    let entry = std::fs::read_to_string(folder.join("harlo.desktop")).expect("the entry");
-    assert!(entry.contains("Exec=/opt/harlo/harlo\n"), "{entry}");
+    // (A desktop entry, or on a Mac an agent launchd starts at login.)
+    let (file, line) = if cfg!(target_os = "macos") {
+        (
+            "com.arcticlatent.harlo.plist",
+            "<string>/opt/harlo/harlo</string>",
+        )
+    } else {
+        ("harlo.desktop", "Exec=/opt/harlo/harlo\n")
+    };
+    let entry = std::fs::read_to_string(folder.join(file)).expect("the entry");
+    assert!(entry.contains(line), "{entry}");
 
     flip(&ui);
     assert!(
@@ -507,23 +532,27 @@ fn keeping_running_in_the_tray_shows_only_with_a_tray() {
     let ui = ui(demo::app());
     ui.press("Settings");
     ui.press("General");
-    assert!(!ui.shows("Keep running in the tray"), "no tray, no switch");
+    assert!(!ui.shows(KEEP), "no tray, no switch");
 
     let mut app = demo::app();
     app.tray = true;
     let ui = support::ui(app);
     ui.press("Settings");
     ui.press("General");
-    let (_, on) = switch(&ui, "Keep running in the tray");
+    let (_, on) = switch(&ui, KEEP);
     assert!(on, "on by default");
     ui.send(Message::Sheet(SheetEvent::Switch(
         harlo::app::Setting::KeepInTray,
     )));
     assert!(!ui.app().preferences.keep_in_tray);
-    assert!(!switch(&ui, "Keep running in the tray").1);
+    assert!(!switch(&ui, KEEP).1);
 
     // Beside it, how the icon is drawn: in color at first.
-    assert!(ui.shows("Tray icon"));
+    assert!(ui.shows(if cfg!(target_os = "macos") {
+        "Menu bar icon"
+    } else {
+        "Tray icon"
+    }));
     let look = harlo::app::SettingChoice::TrayIcon;
     assert_eq!(ui.app().chosen(look), 0);
     ui.send(Message::Sheet(SheetEvent::Choose(look, 1)));

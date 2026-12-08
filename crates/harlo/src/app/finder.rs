@@ -79,7 +79,8 @@ impl Entry {
     fn does(label: impl Into<String>, detail: &str, glyph: Icon, go: Go) -> Self {
         Self {
             label: label.into(),
-            detail: detail.to_owned(),
+            // (The keys that do it, as this system writes them.)
+            detail: crate::keys::written(detail).into_owned(),
             words: "",
             glyph,
             go,

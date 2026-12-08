@@ -127,6 +127,9 @@ impl Sandbox {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
+        // (By its real path: the temporary folder is behind a link on
+        // macOS, and the server reports folders by their real paths.)
+        let base = base.canonicalize().expect("the scratch base");
         let dir = tempfile::Builder::new()
             .prefix("harlo-server-m1.")
             .tempdir_in(base)
@@ -334,6 +337,10 @@ pub fn spawn_server(root: &Path, port: u16, password: &str, env: &[(String, Stri
         .env("HARLO_PLUGIN_GALLERY_BASE", "http://127.0.0.1:9")
         // So is the phone relay, unless a test sets its own.
         .env("HARLO_RELAY", "http://127.0.0.1:9")
+        // Git reads no system-wide settings: a system can name a
+        // credential helper there (the login keychain, on macOS), which a
+        // scratch home doesn't keep git away from.
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         // Never the real Claude Code: nothing is there unless a test puts
         // a stand-in in its place, or names its own.
         .env("HARLO_CLAUDE_PATH", root.join("bin/claude"))

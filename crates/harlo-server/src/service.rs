@@ -4,6 +4,11 @@
 //! A running service records where it listens and its password in
 //! `$XDG_STATE_HOME/harlo/service.json` (or `~/.local/state/harlo/…`),
 //! readable only by its owner; clients find it there.
+//!
+//! On macOS the service is a launchd agent ([`launchd`]), which also
+//! starts it at login and after a crash; elsewhere it's a process of its
+//! own that `service start` leaves behind. [`MANAGER_VARIABLE`] set to
+//! `none` asks for the latter everywhere.
 
 // Rust guideline compliant 2026-10-09
 
@@ -13,8 +18,25 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "macos")]
+mod launchd;
+
 /// How long `service start` waits for a new service to answer.
 const START_WAIT: Duration = Duration::from_secs(15);
+
+/// The environment variable that turns the system's service manager off.
+///
+/// Set to `none`, `service start` runs the server as a plain process even
+/// where the system has a service manager Harlo uses. Tests set it: their
+/// servers are theirs to stop.
+pub const MANAGER_VARIABLE: &str = "HARLO_SERVICE_MANAGER";
+
+/// How long the login shell may take to say what its `PATH` is.
+const LOGIN_SHELL_WAIT: Duration = Duration::from_secs(10);
+
+/// What the login shell prints before its `PATH`, to tell it from
+/// whatever the shell's own start-up files print.
+const PATH_MARK: &str = "__harlo_path__";
 
 /// A running service, as its registration records it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,13 +54,8 @@ pub struct Registration {
 /// The folder the service keeps its registration and log in.
 #[must_use]
 pub fn state_folder() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map_or_else(
-            || dirs::home_dir().unwrap_or_default().join(".local/state"),
-            PathBuf::from,
-        )
-        .join("harlo")
+    // (Without a home folder, under the folder the server runs in.)
+    harlo_core::paths::state().unwrap_or_else(|| PathBuf::from(".local/state/harlo"))
 }
 
 /// The registration file.
@@ -117,7 +134,11 @@ pub async fn running() -> Option<Registration> {
 }
 
 /// A new random password.
-fn password() -> Result<String, String> {
+///
+/// # Errors
+///
+/// When the system has no randomness to give.
+pub fn password() -> Result<String, String> {
     let mut bytes = [0_u8; 24];
     getrandom::fill(&mut bytes).map_err(|e| format!("No randomness for a password: {e}"))?;
     Ok(bytes.iter().fold(String::new(), |mut text, b| {
@@ -145,9 +166,9 @@ fn start_lock(folder: &Path) -> Result<std::fs::File, String> {
 
 /// Starts the service unless one already answers, and returns it.
 ///
-/// The new service runs on its own, in its own process group, with a
-/// random port and password; its output goes to `server.log` beside the
-/// registration.
+/// The new service runs on its own, with a random port and password; its
+/// output goes to `server.log` beside the registration. On macOS launchd
+/// runs it; elsewhere it's a process in its own process group.
 ///
 /// Starts asked for at the same moment (a window and its phone bridge
 /// both find no service as they open) bring up one service between them:
@@ -176,6 +197,48 @@ pub async fn start() -> Result<Registration, String> {
     if let Some(registration) = running().await {
         return Ok(registration);
     }
+    let started = {
+        let folder = folder.clone();
+        tokio::task::spawn_blocking(move || begin(&program, &folder))
+            .await
+            .map_err(|e| format!("Couldn't start the service: {e}"))??
+    };
+    let deadline = tokio::time::Instant::now() + START_WAIT;
+    while tokio::time::Instant::now() < deadline {
+        if let Some(registration) = read().filter(|r| started.is_none_or(|pid| r.pid == pid))
+            && answers(&registration).await
+        {
+            return Ok(registration);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!(
+        "The service didn't answer within {} s; see {}",
+        START_WAIT.as_secs(),
+        folder.join("server.log").display()
+    ))
+}
+
+/// Whether launchd runs the service: it does unless [`MANAGER_VARIABLE`]
+/// says `none`.
+#[cfg(target_os = "macos")]
+fn managed() -> bool {
+    std::env::var_os(MANAGER_VARIABLE).is_none_or(|v| v != "none")
+}
+
+/// Brings up `program` as the service that keeps its state in `folder`,
+/// and returns its process ID when this call started the process itself.
+fn begin(program: &Path, folder: &Path) -> Result<Option<u32>, String> {
+    #[cfg(target_os = "macos")]
+    if managed() {
+        return launchd::start(program, folder).map(|()| None);
+    }
+    spawn(program, folder).map(Some)
+}
+
+/// Starts `program` as a process of its own that outlives this one, and
+/// returns its process ID.
+fn spawn(program: &Path, folder: &Path) -> Result<u32, String> {
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -204,21 +267,82 @@ pub async fn start() -> Result<Registration, String> {
     std::io::Write::write_all(&mut input, format!("{}\n", password()?).as_bytes())
         .map_err(|e| format!("Couldn't start the service: {e}"))?;
     drop(input);
-    let pid = child.id();
     // Dropping the handle leaves the process running, which is the aim.
-    drop(child);
-    let deadline = tokio::time::Instant::now() + START_WAIT;
-    while tokio::time::Instant::now() < deadline {
-        if let Some(registration) = read().filter(|r| r.pid == pid)
-            && answers(&registration).await
-        {
-            return Ok(registration);
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    Ok(child.id())
+}
+
+/// The `PATH` the user's login shell `shell` ends up with, start-up files
+/// read; `None` when it doesn't say in time.
+///
+/// A server launchd starts has launchd's `PATH`, which lacks everything
+/// the user installed (Homebrew, language toolchains): the commands an
+/// agent runs need the one a terminal would have.
+#[must_use]
+pub fn login_path(shell: &Path) -> Option<String> {
+    use std::io::Read as _;
+    // (Interactive too: many keep their `PATH` in the interactive file.)
+    let mut child = std::process::Command::new(shell)
+        .args(["-l", "-i", "-c"])
+        .arg(format!(r#"printf '\n%s%s\n' {PATH_MARK} "$PATH""#))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut output = child.stdout.take()?;
+    let (said, heard) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        // (What was read before an error still counts.)
+        let _ = output.read_to_string(&mut text);
+        let _ = said.send(text);
+    });
+    let text = heard.recv_timeout(LOGIN_SHELL_WAIT).ok();
+    if text.is_none() {
+        let _ = child.kill();
     }
-    Err(format!(
-        "The service didn't answer within {} s; see {}",
-        START_WAIT.as_secs(),
-        folder.join("server.log").display()
-    ))
+    let _ = child.wait();
+    let _ = reader.join();
+    text?
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(PATH_MARK))
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    /// A stand-in shell in `folder` that runs `script` whatever it's asked.
+    fn shell(folder: &Path, script: &str) -> PathBuf {
+        let path = folder.join("shell");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("the shell");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("runs");
+        path
+    }
+
+    #[test]
+    fn the_login_shells_path_is_read_past_what_its_start_up_prints() {
+        let folder = tempfile::tempdir().expect("a folder");
+        // As asked: the real command, after a greeting of the shell's own.
+        let chatty = shell(
+            folder.path(),
+            "echo 'Welcome back!'; PATH=/opt/tools/bin:/usr/bin; eval \"$4\"",
+        );
+        assert_eq!(
+            login_path(&chatty).as_deref(),
+            Some("/opt/tools/bin:/usr/bin")
+        );
+    }
+
+    #[test]
+    fn a_shell_that_says_nothing_useful_gives_no_path() {
+        let folder = tempfile::tempdir().expect("a folder");
+        assert_eq!(login_path(&shell(folder.path(), "echo hello")), None);
+        assert_eq!(login_path(&folder.path().join("no-such-shell")), None);
+    }
 }

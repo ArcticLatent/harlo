@@ -68,7 +68,11 @@ pub fn header(app: &App, id: &str, state: &State<'_>) {
     );
     let busy = app.is_busy(id);
     state.set_session_busy(busy);
-    state.set_session_placeholder(if busy { PLACEHOLDER_BUSY } else { PLACEHOLDER }.into());
+    state.set_session_placeholder(if busy {
+        crate::keys::written(PLACEHOLDER_BUSY).as_ref().into()
+    } else {
+        PLACEHOLDER.into()
+    });
 }
 
 /// The lines above session `id`'s composer: its goal, what the agent

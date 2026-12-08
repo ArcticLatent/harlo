@@ -94,8 +94,7 @@ impl std::error::Error for Error {
 /// found.
 #[must_use]
 pub fn folder() -> Option<PathBuf> {
-    let config = dirs::config_dir().or_else(|| Some(dirs::home_dir()?.join(".config")))?;
-    Some(config.join("harlo"))
+    crate::paths::config()
 }
 
 /// The global file in `folder`: `harlo.jsonc` when there is one, since the

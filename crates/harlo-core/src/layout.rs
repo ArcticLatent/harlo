@@ -400,8 +400,7 @@ impl Store {
     /// Returns `None` when the system has no such folder.
     #[must_use]
     pub fn user() -> Option<Self> {
-        let folder = dirs::state_dir().or_else(dirs::data_local_dir)?;
-        Some(Self::new(folder.join("harlo").join("harlo.db")))
+        Some(Self::new(crate::paths::state()?.join("harlo.db")))
     }
 
     /// The database file's path.

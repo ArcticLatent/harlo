@@ -18,7 +18,6 @@ path = "src/main.rs"
 harlo-video = { workspace = true }
 # Harlo's state and runtime folders, for the single-instance socket.
 dirs = { workspace = true }
-ksni = { workspace = true, features = ["async-io", "blocking"] }
 shell-words = { workspace = true }
 # The microphone, for dictation.
 cpal = { workspace = true }
@@ -41,7 +40,6 @@ png = { workspace = true }
 base64 = { workspace = true, features = ["std"] }
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
 alacritty_terminal = { workspace = true }
-notify-rust = { workspace = true, features = ["z"] }
 open = { workspace = true }
 # Runs the app's background work (requests to the server, git, disk) off the
 # window's thread.
@@ -55,6 +53,32 @@ lucide-icons = { workspace = true }
 # What a plugin's view sends its actions: a form's values, a button's
 # arguments.
 serde_json = { workspace = true, features = ["std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The menu-bar item (tray::mac), on Slint's own tray element.
+slint = { workspace = true, features = ["system-tray"] }
+# Notifications, through the system's notification centre.
+objc2 = { workspace = true, features = ["std"] }
+objc2-foundation = { workspace = true, features = ["std", "NSString", "NSBundle", "NSError", "NSSet"] }
+objc2-user-notifications = { workspace = true, features = [
+    "std",
+    "block2",
+    "UNUserNotificationCenter",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+] }
+block2 = { workspace = true, features = ["std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The tray icon, as a StatusNotifierItem on the session bus.
+ksni = { workspace = true, features = ["async-io", "blocking"] }
+# Desktop notifications, over D-Bus. The calls Harlo uses (async showing,
+# hints, waiting for a click) exist on Linux only.
+notify-rust = { workspace = true, features = ["z"] }
 
 [build-dependencies]
 slint-build = { workspace = true, features = ["compat-1-18", "renderer-software"] }

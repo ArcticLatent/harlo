@@ -411,17 +411,9 @@ async fn local() -> Result<Option<Client>, String> {
 
 /// `$XDG_STATE_HOME/harlo/service.json`, where Harlo's server registers.
 fn registration() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map_or_else(
-            || {
-                std::env::var_os("HOME")
-                    .map_or_else(PathBuf::new, PathBuf::from)
-                    .join(".local/state")
-            },
-            PathBuf::from,
-        )
-        .join("harlo/service.json")
+    crate::paths::state()
+        .unwrap_or_else(|| PathBuf::from(".local/state/harlo"))
+        .join("service.json")
 }
 
 /// The `harlo-server` program: `HARLO_SERVER_BIN`, else the one beside
@@ -443,9 +435,9 @@ pub fn server_program() -> PathBuf {
         return PathBuf::from("harlo-server");
     };
     if std::env::var_os("APPIMAGE").is_some_and(|a| !a.is_empty()) {
-        let copies = dirs::data_local_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("harlo/server");
+        let copies = crate::paths::data()
+            .unwrap_or_else(|| std::env::temp_dir().join("harlo"))
+            .join("server");
         if let Ok(copy) = server_copy(&beside, &copies, env!("CARGO_PKG_VERSION")) {
             return copy;
         }
@@ -526,7 +518,7 @@ pub fn local_version() -> Option<String> {
 /// Whether process `pid` runs `harlo-server`, an old copy replaced on disk
 /// included.
 fn is_server(pid: u32) -> bool {
-    std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| {
+    crate::process::program(pid).is_some_and(|exe| {
         exe.file_name()
             .is_some_and(|n| n.to_string_lossy().starts_with("harlo-server"))
     })
@@ -559,9 +551,9 @@ pub async fn restart_local() -> Result<(), String> {
             .await
             .map_err(|e| format!("Couldn't stop the server: {e}"))?;
         if stopped.success() {
-            let proc = PathBuf::from(format!("/proc/{pid}"));
             let deadline = tokio::time::Instant::now() + STOP_WAIT;
-            while proc.exists() {
+            // (Ended, even if whoever started it hasn't noticed yet.)
+            while crate::process::running(pid) {
                 if tokio::time::Instant::now() > deadline {
                     return Err("The server didn't stop in time.".to_owned());
                 }

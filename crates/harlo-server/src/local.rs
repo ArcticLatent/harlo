@@ -333,20 +333,6 @@ impl State {
     }
 }
 
-/// When the process `pid` started, as its `/proc` entry counts; `None`
-/// when there's no such process.
-fn born(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command, in brackets, may hold spaces: the count is the 20th
-    // field after it.
-    stat.rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(19)?
-        .parse()
-        .ok()
-}
-
 /// The computer `HARLO_LOCAL_COMPUTER` describes, when it names one.
 fn stand_in_computer() -> Option<Computer> {
     let text = std::env::var(COMPUTER_ENV).ok()?;
@@ -518,7 +504,8 @@ impl Server {
             let port = state.port(engine);
             let known = state.of(engine);
             let record = &known.record;
-            let ours = record.pid != 0 && born(record.pid) == Some(record.born);
+            let ours =
+                record.pid != 0 && harlo_core::process::born(record.pid) == Some(record.born);
             let seen = (record.pid, record.on);
             (port, ours || record.on, known.job.is_some(), seen)
         };
@@ -1155,8 +1142,9 @@ impl Server {
             let mut state = lock(&self.local.state);
             let known = state.of(engine);
             let record = &known.record;
-            let pid =
-                (record.pid != 0 && born(record.pid) == Some(record.born)).then_some(record.pid);
+            let pid = (record.pid != 0
+                && harlo_core::process::born(record.pid) == Some(record.born))
+            .then_some(record.pid);
             (known.child.take(), known.stopper.take(), pid)
         };
         if let Some(stopper) = stopper {
@@ -1206,7 +1194,7 @@ impl Server {
         let pid = child.id().filter(|_| !detaches).unwrap_or(0);
         known.record.port = port;
         known.record.pid = pid;
-        known.record.born = born(pid).unwrap_or(0);
+        known.record.born = harlo_core::process::born(pid).unwrap_or(0);
         known.record.on = true;
         known.standing = Standing::Starting;
         known.child = Some(child);
@@ -1421,7 +1409,7 @@ mod tests {
     use harlo_core::local_models::Serving;
     use serde_json::json;
 
-    use super::{Record, born};
+    use super::Record;
 
     #[test]
     fn a_servers_record_reads_back_as_it_was_kept() {
@@ -1444,13 +1432,5 @@ mod tests {
         assert_eq!(Record::read(&record.json()), record);
         // Nothing kept is a server that never ran.
         assert_eq!(Record::read(&json!(null)), Record::default());
-    }
-
-    #[test]
-    fn a_process_is_told_by_when_it_started() {
-        let own = std::process::id();
-        assert!(born(own).is_some_and(|at| at > 0));
-        assert_eq!(born(own), born(own));
-        assert_eq!(born(u32::MAX), None);
     }
 }

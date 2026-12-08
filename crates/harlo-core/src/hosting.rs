@@ -238,7 +238,7 @@ impl Hosting {
     }
 
     /// Keeps Forgejo tokens with git credential helper `helper`, such as
-    /// `store`, instead of the desktop keyring when git has one.
+    /// `store`, instead of the system's keychain or keyring when git has one.
     #[must_use]
     pub fn credential_helper(mut self, helper: impl Into<String>) -> Self {
         self.helper = Some(helper.into());
@@ -372,8 +372,7 @@ impl Hosting {
         let login = forgejo_user(base, token).await?;
         let helper = match &self.helper {
             Some(helper) => helper.clone(),
-            None if self.has_keyring().await => "libsecret".to_owned(),
-            None => "store".to_owned(),
+            None => self.keyring().await.unwrap_or("store").to_owned(),
         };
         self.git(
             &[
@@ -447,14 +446,21 @@ impl Hosting {
         }
     }
 
-    /// Whether git has the desktop keyring's credential helper.
-    async fn has_keyring(&self) -> bool {
-        let Ok(exec) = self.git(&["--exec-path"], None).await else {
-            return false;
+    /// The credential helper git has for the system's own keeper of
+    /// passwords: the login keychain on macOS, the desktop keyring
+    /// elsewhere. `None` when git has none.
+    async fn keyring(&self) -> Option<&'static str> {
+        /// The helper's name, as `credential.helper` takes it.
+        const KEYRING: &str = if cfg!(target_os = "macos") {
+            "osxkeychain"
+        } else {
+            "libsecret"
         };
+        let exec = self.git(&["--exec-path"], None).await.ok()?;
         Path::new(exec.trim())
-            .join("git-credential-libsecret")
+            .join(format!("git-credential-{KEYRING}"))
             .is_file()
+            .then_some(KEYRING)
     }
 
     /// A service's tool, quiet: no colours, no update notices, and no

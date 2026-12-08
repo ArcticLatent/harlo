@@ -1,5 +1,6 @@
 //! Harlo's server on this computer: following it starts one when none
-//! runs, and finds the same one next time.
+//! runs, and finds the same one next time; restarting it stops that one
+//! and starts another.
 //!
 //! This test binary runs under a scratch home and state folder with no
 //! desktop bus, set before anything starts, so the server it starts never
@@ -43,7 +44,7 @@ async fn connect() -> (String, String) {
     clippy::semicolon_outside_block,
     reason = "the unsafe block sets several variables, each its own statement"
 )]
-fn harlos_server_is_started_once_and_found_again() {
+fn harlos_server_is_started_once_found_again_and_restarted() {
     let Some(server) = built_server() else {
         eprintln!("skipped: build harlo-server first");
         return;
@@ -60,18 +61,39 @@ fn harlos_server_is_started_once_and_found_again() {
         std::env::set_var("XDG_STATE_HOME", &state);
         std::env::set_var("XDG_CACHE_HOME", root.join("cache"));
         std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+        // (No system-wide git settings: they can name the login keychain.)
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        // A process of its own everywhere, never a job of the system's
+        // service manager: this server is the test's to stop.
+        std::env::set_var("HARLO_SERVICE_MANAGER", "none");
         std::env::set_var("HARLO_SERVER_BIN", &server);
     }
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let (first, what) = runtime.block_on(connect());
     assert!(what.contains("Harlo"), "{what}");
-    let registration: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(state.join("harlo/service.json")).expect("registered"),
-    )
-    .expect("json");
+    let registered = || {
+        let text = std::fs::read_to_string(state.join("harlo/service.json")).expect("registered");
+        let registration: serde_json::Value = serde_json::from_str(&text).expect("json");
+        u32::try_from(registration["pid"].as_u64().expect("pid")).expect("a process number")
+    };
+    let started = registered();
     let (again, _) = runtime.block_on(connect());
     assert_eq!(first, again, "the same server");
-    let pid = registration["pid"].as_u64().expect("pid");
+
+    // A restart ends that process and registers another.
+    runtime
+        .block_on(harlo_core::server::restart_local())
+        .expect("restarted");
+    let pid = registered();
+    assert_ne!(pid, started, "another process");
+    assert!(
+        !harlo_core::process::running(started),
+        "the first one ended"
+    );
+    assert!(harlo_core::process::running(pid));
+    let (_, what) = runtime.block_on(connect());
+    assert!(what.contains("Harlo"), "{what}");
+
     std::process::Command::new("kill")
         .arg(pid.to_string())
         .status()

@@ -132,7 +132,7 @@ chmod 755 "$part"
 said=$("$part" --version 2>&1) || { echo "it doesn't run there: $said" >&2; exit 1; }
 pid=SERVER_PID
 if [ "$pid" -gt 0 ] && kill -0 "$pid" 2>/dev/null; then
-  running=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
+  running=$(readlink "/proc/$pid/exe" 2>/dev/null || ps -o comm= -p "$pid" 2>/dev/null || true)
   real="$(cd "$bin" && pwd -P)/harlo-server"
   case "$running" in
     "$real"|"$real (deleted)") ;;

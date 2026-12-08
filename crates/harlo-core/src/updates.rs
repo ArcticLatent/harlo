@@ -1,10 +1,11 @@
 //! Harlo's own updates: its newest release, read from a manifest signed
-//! with Harlo's release key, and the package or AppImage that replaces
-//! this one.
+//! with Harlo's release key, and the package, AppImage or Mac app that
+//! replaces this one.
 //!
-//! The release workflow publishes `linux-release.json` with every release
-//! (`packaging/release-manifests.sh`): the packages with their SHA-256 sums,
-//! signed. Harlo trusts a manifest only when its signature checks out
+//! Every release publishes a manifest for each system, `linux-release.json`
+//! (`packaging/release-manifests.sh`) and `macos-release.json`
+//! (`packaging/macos/release-manifest.sh`): the packages with their SHA-256
+//! sums, signed. Harlo trusts a manifest only when its signature checks out
 //! against the key built in ([`harlo_update_signing`]), and a download only
 //! when its sum matches the manifest's.
 
@@ -19,10 +20,22 @@ pub use harlo_update_signing::Asset;
 /// Harlo's repository on GitHub.
 pub const REPOSITORY: &str = "ArcticLatent/harlo";
 
-/// The latest release's signed manifest: a fixed address, not GitHub's API,
-/// which allows few requests an hour.
-const MANIFEST: &str =
-    "https://github.com/ArcticLatent/harlo/releases/latest/download/linux-release.json";
+/// The latest release's signed manifest for this system: a fixed address,
+/// not GitHub's API, which allows few requests an hour.
+const MANIFEST: &str = if cfg!(target_os = "macos") {
+    "https://github.com/ArcticLatent/harlo/releases/latest/download/macos-release.json"
+} else {
+    "https://github.com/ArcticLatent/harlo/releases/latest/download/linux-release.json"
+};
+
+/// The file in an installed Harlo that says how it was installed.
+const KIND_MARKER: &str = "install-kind";
+
+/// What [`KIND_MARKER`] says in a released Mac app.
+const MAC_KIND: &str = "mac";
+
+/// The app's name inside a release's disk image.
+const MAC_APP: &str = "Harlo.app";
 
 /// Where the tests point the manifest instead.
 const MANIFEST_VAR: &str = "HARLO_UPDATE_MANIFEST_URL";
@@ -46,7 +59,7 @@ pub struct Release {
 }
 
 impl Release {
-    /// Reads `linux-release.json`, only if it's signed with Harlo's key and
+    /// Reads a release manifest, only if it's signed with Harlo's key and
     /// is Harlo's: its repository, and its tag the version's.
     ///
     /// # Errors
@@ -122,6 +135,7 @@ impl Release {
             InstallKind::Rpm => ".x86_64.rpm",
             InstallKind::Arch => "-x86_64.pkg.tar.zst",
             InstallKind::AppImage(_) => "-x86_64.AppImage",
+            InstallKind::MacApp(_) => "-arm64.dmg",
         };
         self.assets.iter().find(|a| a.name.ends_with(suffix))
     }
@@ -354,9 +368,12 @@ pub fn newer(latest: &str, current: &str) -> bool {
     false
 }
 
-/// How this Harlo was installed: an AppImage (its file), or a package
-/// (its kind, in `/opt/harlo/install-kind`). A Harlo built from source has
-/// none, and isn't updated.
+/// How this Harlo was installed.
+///
+/// An AppImage (its file), a package (its kind, in
+/// `/opt/harlo/install-kind`), or a released Mac app (so marked in its
+/// `Contents/Resources/install-kind`). A Harlo built from source has none,
+/// and isn't updated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallKind {
     /// An AppImage, at this path.
@@ -367,6 +384,8 @@ pub enum InstallKind {
     Rpm,
     /// An Arch Linux package.
     Arch,
+    /// A Mac app from a release's disk image, at this path (the `.app`).
+    MacApp(PathBuf),
 }
 
 impl InstallKind {
@@ -376,7 +395,12 @@ impl InstallKind {
         if let Some(path) = appimage.filter(|p| !p.is_empty()) {
             return Some(Self::AppImage(path.into()));
         }
-        let marker = exe.parent()?.parent()?.join("install-kind");
+        if let Some(app) = mac_app(exe) {
+            let marker = app.join("Contents/Resources").join(KIND_MARKER);
+            let kind = std::fs::read_to_string(marker).ok()?;
+            return (kind.trim() == MAC_KIND).then_some(Self::MacApp(app));
+        }
+        let marker = exe.parent()?.parent()?.join(KIND_MARKER);
         match std::fs::read_to_string(marker).ok()?.trim() {
             "deb" => Some(Self::Deb),
             "rpm" => Some(Self::Rpm),
@@ -393,11 +417,11 @@ impl InstallKind {
     }
 
     /// The package manager's command that installs a downloaded package,
-    /// or none for an AppImage, whose file is replaced. `has` says whether
+    /// or none for an AppImage or a Mac app, which Harlo replaces itself. `has` says whether
     /// a program is on `PATH`.
     fn installer(&self, has: impl Fn(&str) -> bool) -> Option<Vec<&'static str>> {
         Some(match self {
-            Self::AppImage(_) => return None,
+            Self::AppImage(_) | Self::MacApp(_) => return None,
             Self::Deb if has("apt-get") => vec!["apt-get", "install", "-y", "--allow-downgrades"],
             Self::Deb => vec!["dpkg", "-i"],
             Self::Rpm if has("dnf") => vec!["dnf", "install", "-y"],
@@ -435,6 +459,10 @@ impl InstallKind {
     /// The same, to type in a terminal when installing it from Harlo failed.
     #[must_use]
     pub fn manual_command(&self, file: &Path, has: impl Fn(&str) -> bool) -> Option<String> {
+        if matches!(self, Self::MacApp(_)) {
+            // Shows the disk image, to drag Harlo from to Applications.
+            return Some(format!("open \"{}\"", file.display()));
+        }
         let argv = self.installer(has)?;
         Some(format!("sudo {} \"{}\"", argv.join(" "), file.display()))
     }
@@ -472,9 +500,9 @@ pub async fn elevation() -> Vec<String> {
 /// Where downloaded updates wait to be installed.
 #[must_use]
 pub fn folder() -> PathBuf {
-    dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("harlo/updates")
+    crate::paths::cache()
+        .unwrap_or_else(|| std::env::temp_dir().join("harlo"))
+        .join("updates")
 }
 
 /// Why an update couldn't be installed.
@@ -486,20 +514,22 @@ pub struct InstallError {
     pub manual: Option<String>,
 }
 
-/// Puts the downloaded `file` in place: over the AppImage, or through the
-/// system's package manager with the rights it needs.
+/// Puts the downloaded `file` in place: over the AppImage or the Mac app,
+/// or through the system's package manager with the rights it needs.
 ///
 /// # Errors
 ///
-/// When the AppImage can't be replaced, or the package manager fails or
+/// When the AppImage or the app can't be replaced, or the package manager fails or
 /// can't be started; the error says why and how to install it by hand.
 pub async fn install(kind: &InstallKind, file: &Path) -> Result<(), InstallError> {
     let failed = |message: String| InstallError {
         message,
         manual: kind.manual_command(file, on_path),
     };
-    if let InstallKind::AppImage(path) = kind {
-        return replace_appimage(file, path).map_err(failed);
+    match kind {
+        InstallKind::AppImage(path) => return replace_appimage(file, path).map_err(failed),
+        InstallKind::MacApp(app) => return replace_mac_app(file, app).await.map_err(failed),
+        InstallKind::Deb | InstallKind::Rpm | InstallKind::Arch => {}
     }
     let command = kind
         .install_command(file, on_path, &elevation().await)
@@ -546,6 +576,116 @@ fn replace_appimage(file: &Path, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The Mac app `program` is the program of: `/Applications/Harlo.app` for
+/// `/Applications/Harlo.app/Contents/MacOS/harlo`.
+fn mac_app(program: &Path) -> Option<PathBuf> {
+    let folder = program.parent()?;
+    let contents = folder.parent()?;
+    let app = contents.parent()?;
+    (folder.ends_with("MacOS")
+        && contents.ends_with("Contents")
+        && app.extension().is_some_and(|e| e == "app"))
+    .then(|| app.to_owned())
+}
+
+/// Runs one of macOS's own tools, and says why when it fails.
+async fn mac_tool(program: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
+    let output = tokio::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .map_err(|e| format!("Couldn't run {program}: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    let last = said.lines().rev().find(|l| !l.trim().is_empty());
+    Err(match last {
+        Some(last) => format!("{program} failed: {}", last.trim()),
+        None => format!("{program} failed."),
+    })
+}
+
+/// Replaces the Mac app at `app` with the one in the disk image `file`.
+///
+/// The new app is copied beside the running one and checked to be whole
+/// (its signature seals every file in it) before the two change places, so
+/// a copy that broke off leaves the running app as it was.
+async fn replace_mac_app(file: &Path, app: &Path) -> Result<(), String> {
+    // (Mounted beside the download, in Harlo's own folder for them.)
+    let mount = file.with_extension("mount");
+    tokio::fs::create_dir_all(&mount)
+        .await
+        .map_err(|e| format!("Couldn't make {}: {e}", mount.display()))?;
+    mac_tool(
+        "/usr/bin/hdiutil",
+        &[
+            "attach".as_ref(),
+            "-nobrowse".as_ref(),
+            "-readonly".as_ref(),
+            "-noautoopen".as_ref(),
+            "-mountpoint".as_ref(),
+            mount.as_os_str(),
+            file.as_os_str(),
+        ],
+    )
+    .await?;
+    let placed = place_mac_app(&mount.join(MAC_APP), app).await;
+    // Put away whether or not that worked; a failure here changes nothing.
+    let _ = mac_tool(
+        "/usr/bin/hdiutil",
+        &["detach".as_ref(), mount.as_os_str(), "-force".as_ref()],
+    )
+    .await;
+    placed?;
+    let _ = tokio::fs::remove_file(file).await;
+    Ok(())
+}
+
+/// Copies the app at `new` beside `app`, checks it, and has the two change
+/// places.
+async fn place_mac_app(new: &Path, app: &Path) -> Result<(), String> {
+    let beside = |suffix: &str| {
+        let mut name = app.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let (next, old) = (beside(".new"), beside(".old"));
+    for stale in [&next, &old] {
+        let _ = tokio::fs::remove_dir_all(stale).await;
+    }
+    let copied = async {
+        mac_tool("/usr/bin/ditto", &[new.as_os_str(), next.as_os_str()]).await?;
+        mac_tool(
+            "/usr/bin/codesign",
+            &[
+                "--verify".as_ref(),
+                "--deep".as_ref(),
+                "--strict".as_ref(),
+                next.as_os_str(),
+            ],
+        )
+        .await
+    }
+    .await;
+    if let Err(why) = copied {
+        let _ = tokio::fs::remove_dir_all(&next).await;
+        return Err(why);
+    }
+    tokio::fs::rename(app, &old)
+        .await
+        .map_err(|e| format!("Couldn't replace {}: {e}", app.display()))?;
+    if let Err(e) = tokio::fs::rename(&next, app).await {
+        // Back as it was.
+        let _ = tokio::fs::rename(&old, app).await;
+        let _ = tokio::fs::remove_dir_all(&next).await;
+        return Err(format!("Couldn't replace {}: {e}", app.display()));
+    }
+    let _ = tokio::fs::remove_dir_all(&old).await;
+    Ok(())
+}
+
 /// The program that starts Harlo again: the AppImage's file, else this
 /// program.
 ///
@@ -569,6 +709,12 @@ pub fn this_program() -> Option<PathBuf> {
 /// When the waiter can't be started.
 pub fn relaunch_after_exit(program: &Path) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt as _;
+    // A Mac app is opened as the Finder would, a new one of it: started as
+    // a bare program it would come up behind the other windows.
+    let again: Vec<std::ffi::OsString> = match mac_app(program) {
+        Some(app) => vec!["/usr/bin/open".into(), "-n".into(), app.into()],
+        None => vec![program.into()],
+    };
     std::process::Command::new("sh")
         .process_group(0)
         .args([
@@ -577,7 +723,7 @@ pub fn relaunch_after_exit(program: &Path) -> std::io::Result<()> {
             "sh",
             &std::process::id().to_string(),
         ])
-        .arg(program)
+        .args(again)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

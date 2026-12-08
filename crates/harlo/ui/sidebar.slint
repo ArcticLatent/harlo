@@ -552,7 +552,7 @@ export component Sidebar inherits Rectangle {
                                 color: Theme.text-base;
                             }
                             Text {
-                                text: "Ctrl+N";
+                                text: Keyboard.mac ? "⌘N" : "Ctrl+N";
                                 vertical-alignment: center;
                                 font-size: Size.small;
                                 color: Theme.text-weaker;

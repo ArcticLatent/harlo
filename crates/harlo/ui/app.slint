@@ -53,6 +53,52 @@ export component AppWindow inherits Window {
     /// dark.
     out property <bool> system-dark: Palette.color-scheme != ColorScheme.light;
 
+    // The menu bar at the top of a Mac's screen. Elsewhere it isn't shown;
+    // its items carry no keys of their own, so the window's keys stay the
+    // only ones. (A Mac gives Settings and Quit theirs: Command+, and
+    // Command+Q.)
+    MenuBar {
+        visible: Keyboard.menu-bar;
+        Menu {
+            title: "File";
+            MenuItem {
+                title: "New Session";
+                activated => { Logic.key("n", true, false, false); }
+            }
+            MenuItem {
+                title: "Find…";
+                activated => { Logic.key("k", true, false, false); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Close Tab";
+                activated => { Logic.key("w", true, false, false); }
+            }
+            MenuItem {
+                title: "Settings…";
+                role: preferences;
+                activated => { Logic.key(",", true, false, false); }
+            }
+            MenuItem {
+                title: "Quit Harlo";
+                role: quit;
+                activated => { Logic.key("q", true, false, false); }
+            }
+        }
+        Menu {
+            title: "Help";
+            MenuItem {
+                title: "Harlo Documentation";
+                activated => { Logic.key(Key.F1, false, false, false); }
+            }
+            MenuItem {
+                title: "About Harlo";
+                role: about;
+                activated => { Logic.open-about(); }
+            }
+        }
+    }
+
     // The clock the spinner and the breathing dots keep time with.
     Timer {
         interval: Motion.beat-every;
@@ -265,7 +311,14 @@ export component AppWindow inherits Window {
         capture-key-pressed(event) => {
             // A terminal with the keyboard gets Ctrl keys for its shell,
             // except the ones that switch tabs or leave the terminal.
-            if Keyboard.in-terminal && State.terminals-shown && event.modifiers.control
+            // (On a Mac the shell's keys come with Control, which arrives as
+            // `meta`; Command's are the window's, but for copy and paste.)
+            if Keyboard.mac && Keyboard.in-terminal && State.terminals-shown
+                    && event.modifiers.control
+                    && (event.text.to-lowercase() == "c" || event.text.to-lowercase() == "v") {
+                return reject;
+            }
+            if !Keyboard.mac && Keyboard.in-terminal && State.terminals-shown && event.modifiers.control
                     && event.text != Key.Tab && event.text != Key.Backtab
                     && event.text != Key.PageUp && event.text != Key.PageDown
                     && event.text != Key.F6 {
@@ -275,8 +328,12 @@ export component AppWindow inherits Window {
             if Keyboard.in-terminal && State.terminals-shown && event.text == Key.F1 {
                 return reject;
             }
-            if (Logic.key(event.text, event.modifiers.control, event.modifiers.shift,
-                    event.modifiers.alt)) {
+            // (Command+Tab is the system's on a Mac: there the Control key
+            // itself switches tabs.)
+            if (Logic.key(event.text,
+                    event.modifiers.control || (Keyboard.mac && event.modifiers.meta
+                        && (event.text == Key.Tab || event.text == Key.Backtab)),
+                    event.modifiers.shift, event.modifiers.alt)) {
                 return accept;
             }
             // An open menu keeps the keyboard: its keys are the arrows,

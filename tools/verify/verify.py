@@ -268,15 +268,23 @@ def plan(mode, args):
 
 
 def scoped(cmd, memory="12G"):
+    if sys.platform == "darwin":
+        # No cgroups there: a watchdog measures and kills instead.
+        return [os.path.join(ROOT, "tools", "mac", "capped"), "--max", memory, *cmd]
     return ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={memory}",
             "-p", "MemorySwapMax=0", *cmd]
+
+
+# What the driven window is built with: on macOS also the channel the
+# pointer is pressed through (tools/mac/drive.py).
+MCP_FEATURES = "slint/mcp,slint/system-testing" if sys.platform == "darwin" else "slint/mcp"
 
 
 def t_build(run, p):
     steps = [("build", scoped(["cargo", "build", "-q", "-j", "6", "-p", "harlo", "-p", "harlo-server"]))]
     if p.window or p.real:
         steps.append(("build:mcp", scoped(["cargo", "build", "-q", "-j", "6", "-p", "harlo",
-                                           "--features", "slint/mcp",
+                                           "--features", MCP_FEATURES,
                                            "--target-dir", os.path.join(ROOT, "target", "mcp")])))
     for check, cmd in steps:
         if not run.step(check, cmd, timeout=3600, fail_lines=r"^error|^warning"):
@@ -419,7 +427,9 @@ def run_scenario(run, kind, name, setup=None):
 
 
 def t_scenarios(run, kind, names, setup=None):
-    jobs = int(os.environ.get("JOBS", "3"))
+    # (On macOS the windows share the one real screen, and get in each
+    # other's way: one at a time unless asked otherwise.)
+    jobs = int(os.environ.get("JOBS", "1" if sys.platform == "darwin" else "3"))
     if kind == "real":
         # Real models are slow and cost money: one at a time.
         jobs = 1

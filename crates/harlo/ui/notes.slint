@@ -3,7 +3,7 @@
 
 import { Theme, Size } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, Requests } from "data.slint";
+import { State, Logic, Requests, Keyboard } from "data.slint";
 import { Icon } from "widgets.slint";
 import { CardButton } from "waiting.slint";
 
@@ -144,7 +144,7 @@ export component NotesPanel inherits VerticalLayout {
             vertical-stretch: 1;
             placeholder: "Notes for " + State.notes-folder
                 + ": ideas, decisions, things to remember.\n\n"
-                + "Lines like \"- [ ] task\" are todos; Ctrl+Enter ticks one.";
+                + "Lines like \"- [ ] task\" are todos; " + (Keyboard.mac ? "⌘Enter" : "Ctrl+Enter") + " ticks one.";
         }
     }
     if State.notes-loaded: VerticalLayout {

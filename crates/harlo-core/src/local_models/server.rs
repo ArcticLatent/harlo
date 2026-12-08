@@ -473,23 +473,12 @@ pub(super) fn signal_group(pid: u32, signal: &str) {
         .status();
 }
 
-/// Whether the process `pid` still runs: one that ended and waits for
-/// whoever started it to notice doesn't.
-fn running(pid: u32) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
-    };
-    // The state follows the command, which is in brackets.
-    let state = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start());
-    !state.is_some_and(|rest| rest.starts_with('Z'))
-}
-
 /// Stops the process group led by `pid`: asks it to end, and kills it if
 /// it hasn't in a while.
 pub async fn stop_group(pid: u32) {
     signal_group(pid, "TERM");
     let gone = async {
-        while running(pid) {
+        while crate::process::running(pid) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };

@@ -93,7 +93,9 @@ fn dictation_needs_a_model_then_puts_the_words_at_the_cursor() {
     ui.send(Message::Sheet(SheetEvent::Close));
     ui.press("Dictate");
     assert_eq!(ui.app().voice.listening, Listening::Recording);
-    assert!(ui.shows("Listening… Ctrl+Shift+D to stop, Esc to drop"));
+    assert!(ui.shows(&harlo::keys::written(
+        "Listening… Ctrl+Shift+D to stop, Esc to drop"
+    )));
     ui.press("Stop dictating");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.app().voice.listening == Listening::Idle),
