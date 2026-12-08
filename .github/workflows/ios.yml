@@ -192,9 +192,11 @@ jobs:
           mkdir -p ~/private_keys
           cp "$RUNNER_TEMP/keys/AuthKey_$KEY_ID.p8" ~/private_keys/
           ipa=$(ls "$RUNNER_TEMP"/export/*.ipa | head -1)
+          # (Its failure is kept, not left to end the step: what App Store
+          # Connect says is shown below, and the key is removed either way.)
+          status=0
           xcrun altool --upload-app --type ios --file "$ipa" --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID" --output-format json \
-            > "$RUNNER_TEMP/upload.log" 2>&1
-          status=$?
+            > "$RUNNER_TEMP/upload.log" 2>&1 || status=$?
           cat "$RUNNER_TEMP/upload.log"
           rm -rf ~/private_keys
           if [ $status -ne 0 ]; then
