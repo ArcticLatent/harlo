@@ -162,7 +162,16 @@ if [ -n "$RELEASE" ]; then
     cp -R "$APP" "$WORK/image/Harlo.app"
     ln -s /Applications "$WORK/image/Applications"
     rm -f "$DMG"
-    hdiutil create -quiet -format UDZO -volname Harlo -srcfolder "$WORK/image" "$DMG"
+    # (Making one now and then fails with "Resource busy", while the system
+    # still looks through the new files: it works a little later.)
+    for try in 1 2 3 4 5; do
+        if hdiutil create -format UDZO -volname Harlo -srcfolder "$WORK/image" "$DMG"; then
+            break
+        fi
+        [ "$try" -lt 5 ] || { echo "bundle.sh: hdiutil made no disk image" >&2; exit 1; }
+        rm -f "$DMG"
+        sleep $((try * 5))
+    done
     if [ "$SIGN_AS" != - ]; then
         codesign --force --sign "$SIGN_AS" "$DMG"
     fi
