@@ -162,8 +162,8 @@ if [ -n "$RELEASE" ]; then
     cp -R "$APP" "$WORK/image/Harlo.app"
     ln -s /Applications "$WORK/image/Applications"
     rm -f "$DMG"
-    # (Making one now and then fails with "Resource busy", while the system
-    # still looks through the new files: it works a little later.)
+    # (Now and then hdiutil makes the image too small for the files and
+    # stops with "No space left on device"; the next try works.)
     for try in 1 2 3 4 5; do
         if hdiutil create -format UDZO -volname Harlo -srcfolder "$WORK/image" "$DMG"; then
             break
