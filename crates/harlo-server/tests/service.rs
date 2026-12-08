@@ -21,6 +21,11 @@ fn service(home: &Path, what: &str) -> std::process::Output {
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_CACHE_HOME", home.join("cache"))
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        // (No system-wide git settings: they can name the login keychain.)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        // A process of its own everywhere, never a job of the system's
+        // service manager: these servers are the tests' to stop.
+        .env(harlo_server::service::MANAGER_VARIABLE, "none")
         .env("PATH", "/usr/bin:/bin")
         .output()
         .expect("harlo-server runs")

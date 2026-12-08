@@ -119,7 +119,7 @@ pub struct PicturesState {
 impl Default for PicturesState {
     fn default() -> Self {
         Self {
-            folder: dirs::cache_dir().map(|cache| cache.join("harlo").join("pictures")),
+            folder: harlo_core::paths::cache().map(|cache| cache.join("pictures")),
             thumbs: HashMap::new(),
             viewing: None,
             grid: false,

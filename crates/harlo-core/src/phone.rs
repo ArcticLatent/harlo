@@ -99,12 +99,7 @@ pub fn port() -> u16 {
 /// Returns the folder Harlo keeps its phone key and paired phones in.
 #[must_use]
 pub fn folder() -> Option<PathBuf> {
-    Some(
-        dirs::state_dir()
-            .or_else(dirs::data_local_dir)?
-            .join("harlo")
-            .join("phone"),
-    )
+    Some(crate::paths::state()?.join("phone"))
 }
 
 /// Returns where phones on this computer's networks reach Harlo's port.

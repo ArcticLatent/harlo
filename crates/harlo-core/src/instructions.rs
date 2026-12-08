@@ -64,12 +64,12 @@ impl Places {
     #[must_use]
     pub fn here(folder: &str, project: &str) -> Option<Self> {
         let home = dirs::home_dir()?;
-        let config = dirs::config_dir().unwrap_or_else(|| home.join(".config"));
+        let config = crate::paths::config()?;
         Some(Self {
             folder: PathBuf::from(folder),
             project: PathBuf::from(project),
             home,
-            config: config.join("harlo"),
+            config,
         })
     }
 }

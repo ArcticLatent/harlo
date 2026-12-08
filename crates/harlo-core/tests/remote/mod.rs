@@ -35,7 +35,8 @@ const BARE_TOOLS: [&str; 11] = [
 const NOTHING_REAL: &str = "HARLO_MODEL_SOURCES=http://127.0.0.1:9 HARLO_LOCAL_PORT_BASE=9 \
      HARLO_RELAY=http://127.0.0.1:9 HARLO_KEY_CHECK_BASE=http://127.0.0.1:9 \
      HARLO_USAGE_BASE=http://127.0.0.1:9 HARLO_PLUGIN_GALLERY_BASE=http://127.0.0.1:9 \
-     HARLO_CLAUDE_PATH=/nonexistent/harlo-tests/claude";
+     HARLO_CLAUDE_PATH=/nonexistent/harlo-tests/claude GIT_CONFIG_NOSYSTEM=1 \
+     HARLO_SERVICE_MANAGER=none";
 
 /// A private SSH server, stopped when dropped.
 pub struct Remote {

@@ -44,7 +44,8 @@ version doesn't follow this one.
 | --- | --- | --- |
 | linux | `ubuntu-22.04` | Builds harlo and harlo-server, the AppImage and the .deb, .rpm and Arch packages (`packaging/linux/bundle.sh`, nfpm) |
 | install | Ubuntu 22.04 and 24.04, Debian 12, Fedora 42, openSUSE Tumbleweed, Arch containers | Installs each package with its system's package manager, and the AppImage, then starts the server and the window there (`packaging/linux/check-start.sh`) |
-| publish | `ubuntu-22.04` | Checks the tag against `Cargo.toml`, writes and signs `linux-release.json`, writes `SHA256SUMS`, publishes the release |
+| macos | `macos-15` (Apple silicon) | Builds harlo and harlo-server, puts them and the video player's libraries in `Harlo.app` and packs it in a disk image (`packaging/macos/bundle.sh`); checks that the app is whole and needs nothing of Homebrew's |
+| publish | `ubuntu-22.04` | Checks the tag against `Cargo.toml`, writes and signs `linux-release.json` and `macos-release.json`, writes `SHA256SUMS`, publishes the release |
 
 The publish job signs `linux-release.json` with the update-signing key and
 checks it against the public key built into Harlo, so a wrong key stops the
@@ -81,6 +82,16 @@ public half in `PUBLIC_KEY_B64` and release that Harlo signed with the
 **old** key, then change the secret to the new private half for the releases
 after it.
 
+### The Mac app
+
+The disk image is for Apple silicon, and for the runner's macOS and later:
+Homebrew's libraries inside it are built for the system that makes it. It is
+signed with no identity and not notarized, so a Mac asks its owner to allow
+it the first time when it was downloaded in a browser; Harlo updates itself
+from it without that. A Harlo on a Mac reads
+`releases/latest/download/macos-release.json`, and replaces its app with the
+one in the disk image.
+
 ## Building packages locally
 
 ```bash
@@ -98,6 +109,7 @@ packaging/linux/test-install.sh dist    # each installed and started on clean sy
 | `packaging/release-manifests.sh` | Writes and signs the update manifest |
 | `packaging/harlo.desktop`, `packaging/harlo.svg` | The menu entry and its icon |
 | `packaging/linux/` | The bundle, nfpm's package definition, local builds and tests |
+| `packaging/macos/` | The Mac app and its disk image (`bundle.sh`), the video libraries inside it (`gstreamer.py`), its update manifest (`release-manifest.sh`) |
 | `packaging/aur/` | The AUR recipes: `harlo-bin` (the release's Arch package) and `harlo-git` (the latest commit, from source) |
 | `crates/harlo-update-signing/` | What's signed, and the check Harlo makes |
 | `crates/harlo-manifest-signer/` | The signing tool (not part of Harlo) |

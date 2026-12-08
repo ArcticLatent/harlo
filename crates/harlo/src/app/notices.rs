@@ -10,6 +10,7 @@
 // Rust guideline compliant 2026-10-09
 
 use std::collections::HashMap;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -24,14 +25,23 @@ use super::waiting::capitalized;
 use super::{App, Message};
 use crate::task::{Effect, Task};
 
+#[cfg(target_os = "macos")]
+mod mac;
+
+#[cfg(target_os = "macos")]
+pub(super) use mac::{post, show};
+
 /// The name notifications are sent under.
-pub(super) const APP_NAME: &str = "Harlo";
+#[cfg(target_os = "linux")]
+const APP_NAME: &str = "Harlo";
 
 /// The freedesktop icon shown with a notification.
+#[cfg(target_os = "linux")]
 const NOTICE_ICON: &str = "dialog-information";
 
 /// How long a click on a notification still opens its session; the desktop
 /// may keep it in its list long after it shows.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const CLICK_WAIT: Duration = Duration::from_hours(4);
 
 /// What the notifications quote, per session.
@@ -303,6 +313,7 @@ fn uses_branch(settings: &Notifications, kind: Kind) -> bool {
 ///
 /// Without a notification service there's nothing to show it on; the
 /// session still shows what happened.
+#[cfg(target_os = "linux")]
 pub(super) async fn show(title: &str, body: &str) -> bool {
     let mut notice = notify_rust::Notification::new();
     notice
@@ -325,3 +336,45 @@ pub(super) async fn show(title: &str, body: &str) -> bool {
     let _ = tokio::time::timeout(CLICK_WAIT, wait).await;
     clicked
 }
+
+/// Shows a notification, and returns whether it was clicked.
+///
+/// This system has no notification service Harlo can reach yet, so
+/// nothing is shown; the session still shows what happened.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[expect(
+    clippy::unused_async,
+    reason = "the same signature as where notifications are shown"
+)]
+pub(super) async fn show(_title: &str, _body: &str) -> bool {
+    false
+}
+
+/// Shows a notification nobody is expected to click, with `sound` (a
+/// freedesktop sound name) when it should be heard.
+///
+/// Without a notification service there's nothing to show it on.
+#[cfg(target_os = "linux")]
+pub(super) async fn post(title: &str, body: &str, icon: &str, sound: Option<&str>) {
+    let mut notice = notify_rust::Notification::new();
+    notice
+        .appname(APP_NAME)
+        .summary(title)
+        .body(body)
+        .icon(icon);
+    if let Some(sound) = sound {
+        notice.sound_name(sound);
+    }
+    let _ = notice.show_async().await;
+}
+
+/// Shows a notification nobody is expected to click.
+///
+/// This system has no notification service Harlo can reach yet, so
+/// nothing is shown.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[expect(
+    clippy::unused_async,
+    reason = "the same signature as where notifications are shown"
+)]
+pub(super) async fn post(_title: &str, _body: &str, _icon: &str, _sound: Option<&str>) {}

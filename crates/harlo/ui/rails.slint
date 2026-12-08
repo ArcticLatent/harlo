@@ -2,7 +2,7 @@
 
 import { Theme, Size, Space, Motion, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, Tips, MeterRow } from "data.slint";
+import { State, Logic, Tips, Keyboard, MeterRow } from "data.slint";
 import { Icon, Press, VLine, HLine, Ring, Makers, Region, Regions } from "widgets.slint";
 
 /// The avatars to pick from, in the order of `AVATARS` in Rust.
@@ -559,7 +559,7 @@ export component LeftRail inherits Rectangle {
                     RailButton {
                         glyph: Icons.settings;
                         label: "Settings";
-                        keys: "Ctrl+,";
+                        keys: Keyboard.mac ? "⌘," : "Ctrl+,";
                         tab-stop: root.at == 5;
                         grab: root.grab;
                         step(dx, dy) => { dy != 0 && root.go(5 + dy, dy) }

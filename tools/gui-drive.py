@@ -68,6 +68,10 @@ folders is touched either way.
 
 State lives in $HARLO_GUI_STATE (default /tmp/harlo-gui.json). Each process
 runs in a systemd user scope capped at 6 GB of memory.
+
+On macOS there is no private display: the window opens on the real screen
+and is driven through Slint's own test channels, with the same commands
+(always as with --mcp). tools/mac/drive.py says what differs.
 """
 
 import base64
@@ -79,9 +83,16 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MAC = sys.platform == "darwin"
+if MAC:
+    # (No __pycache__ folder beside the tools.)
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.join(REPO, "tools", "mac"))
+    import drive as mac
 STATE = os.environ.get("HARLO_GUI_STATE", "/tmp/harlo-gui.json")
 MEMORY = "6G"
 
@@ -106,10 +117,14 @@ def save(state):
 
 def scoped(argv):
     """Runs argv in its own memory-capped user scope; the pid is argv's own."""
+    if MAC:
+        return mac.scoped(argv, MEMORY)
     return ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={MEMORY}", *argv]
 
 
 def spawn(argv, env, log):
+    if MAC:
+        return mac.spawn(argv, env, log, MEMORY)
     out = open(log, "ab")
     proc = subprocess.Popen(
         scoped(argv), env=env, stdout=out, stderr=subprocess.STDOUT,
@@ -188,6 +203,8 @@ def harlo_env(state):
                      ("changelog", "HARLO_UPDATE_CHANGELOG_URL")):
         if state.get(key):
             env[var] = state[key]
+    if MAC:
+        env = mac.environment(env, state)
     return env
 
 
@@ -219,7 +236,8 @@ def start_harlo(state):
     # Through the API log's proxy when there is one.
     url = state.get("harlo_url") or state["url"]
     binary = state["binary"]
-    if state.get("installed"):
+    # (A Mac app is marked as a release inside its bundle: see mac.bundle.)
+    if state.get("installed") and not state.get("bundled"):
         binary = installed_binary(state, state["installed"])
     argv = [binary, "--server", url]
     if state.get("shared"):
@@ -241,6 +259,10 @@ def start_harlo(state):
             if name.endswith(".json"):
                 shutil.copyfile(os.path.join(themes, name), os.path.join(folder, name))
     state["harlo_pid"] = spawn(argv, env, f"{state['gui_root']}/harlo.log")
+    if MAC:
+        mac.wait_window(state, lambda: fail(
+            f"the Harlo window didn't appear; see {state['gui_root']}/harlo.log"))
+        return
     # Wait for the window to map.
     for _ in range(100):
         found = subprocess.run(
@@ -261,11 +283,13 @@ def cmd_start(args):
     if "--size" in args:
         size = args[args.index("--size") + 1]
     width, height = size.split("x")
-    mcp = "--mcp" in args
+    # (On macOS the window is only reachable through Slint's test channels.)
+    mcp = "--mcp" in args or MAC
     cargo = ["cargo", "build", "-q", "-p", "harlo"]
     if mcp:
         # Its own target folder: the debug build people run stays as it is.
-        cargo += ["--features", "slint/mcp", "--target-dir", f"{REPO}/target/mcp"]
+        features = "slint/mcp,slint/system-testing" if MAC else "slint/mcp"
+        cargo += ["--features", features, "--target-dir", f"{REPO}/target/mcp"]
     if os.environ.get("HARLO_GUI_NOBUILD") != "1":
         build = subprocess.run(scoped(cargo), cwd=REPO)
         if build.returncode != 0:
@@ -302,43 +326,48 @@ def cmd_start(args):
         "manifest": os.environ.get("HARLO_GUI_MANIFEST", ""),
         "changelog": os.environ.get("HARLO_GUI_CHANGELOG", ""),
     }
-    # Several drivers may start at once: one at a time picks a free display
-    # and holds it until its Xvfb has taken it.
-    import fcntl
-    with open("/tmp/harlo-gui-display.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        state["display"] = free_display()
-        state["xvfb_pid"] = spawn(
-            ["Xvfb", state["display"], "-screen", "0", f"{width}x{height}x24", "-nolisten", "tcp"],
-            dict(os.environ), f"{gui_root}/xvfb.log",
+    if MAC:
+        if os.environ.get("HARLO_GUI_BUNDLE") == "1":
+            mac.bundle(state)
+        mac.open_display(state, sys.modules[__name__], width, height)
+    else:
+        # Several drivers may start at once: one at a time picks a free display
+        # and holds it until its Xvfb has taken it.
+        import fcntl
+        with open("/tmp/harlo-gui-display.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state["display"] = free_display()
+            state["xvfb_pid"] = spawn(
+                ["Xvfb", state["display"], "-screen", "0", f"{width}x{height}x24", "-nolisten", "tcp"],
+                dict(os.environ), f"{gui_root}/xvfb.log",
+            )
+            for _ in range(50):
+                if os.path.exists(f"/tmp/.X11-unix/X{state['display'][1:]}"):
+                    break
+                time.sleep(0.1)
+        # A private session bus: notifications and portals never reach the desktop.
+        # It starts no services, so asking for one (a portal, the keyring) fails
+        # instead of starting the desktop's own with the real home and screen.
+        socket = f"{gui_root}/bus"
+        state["bus"] = f"unix:path={socket}"
+        config = f"{gui_root}/bus.conf"
+        with open(config, "w") as f:
+            f.write(BUS_CONFIG.format(socket=socket))
+        bus_env = dict(os.environ, HOME=f"{gui_root}/home", DISPLAY=state["display"])
+        bus_env.pop("WAYLAND_DISPLAY", None)
+        state["bus_pid"] = spawn(
+            ["dbus-daemon", f"--config-file={config}", "--nofork", "--nopidfile"],
+            bus_env, f"{gui_root}/bus.log",
         )
         for _ in range(50):
-            if os.path.exists(f"/tmp/.X11-unix/X{state['display'][1:]}"):
+            if os.path.exists(socket):
                 break
             time.sleep(0.1)
-    # A private session bus: notifications and portals never reach the desktop.
-    # It starts no services, so asking for one (a portal, the keyring) fails
-    # instead of starting the desktop's own with the real home and screen.
-    socket = f"{gui_root}/bus"
-    state["bus"] = f"unix:path={socket}"
-    config = f"{gui_root}/bus.conf"
-    with open(config, "w") as f:
-        f.write(BUS_CONFIG.format(socket=socket))
-    bus_env = dict(os.environ, HOME=f"{gui_root}/home", DISPLAY=state["display"])
-    bus_env.pop("WAYLAND_DISPLAY", None)
-    state["bus_pid"] = spawn(
-        ["dbus-daemon", f"--config-file={config}", "--nofork", "--nopidfile"],
-        bus_env, f"{gui_root}/bus.log",
-    )
-    for _ in range(50):
-        if os.path.exists(socket):
-            break
-        time.sleep(0.1)
-    state["monitor_pid"] = spawn(
-        ["dbus-monitor", "--address", state["bus"],
-         "type='method_call',interface='org.freedesktop.Notifications',member='Notify'"],
-        dict(os.environ), f"{gui_root}/notifications.log",
-    )
+        state["monitor_pid"] = spawn(
+            ["dbus-monitor", "--address", state["bus"],
+             "type='method_call',interface='org.freedesktop.Notifications',member='Notify'"],
+            dict(os.environ), f"{gui_root}/notifications.log",
+        )
     if os.environ.get("HARLO_GUI_API_LOG"):
         # Every request Harlo makes, and every event, recorded on the way.
         port = free_port()
@@ -354,8 +383,14 @@ def cmd_start(args):
     if prefs:
         seed_preferences(gui_root, prefs)
     start_harlo(state)
-    xdotool(state, "windowmove", state["window"], "0", "0")
-    xdotool(state, "windowsize", state["window"], width, height)
+    # (Saved before the window is placed: a failure there leaves `stop` able
+    # to clean up.)
+    save(state)
+    if MAC:
+        mac.place_window(state, width, height)
+    else:
+        xdotool(state, "windowmove", state["window"], "0", "0")
+        xdotool(state, "windowsize", state["window"], width, height)
     save(state)
     print(f"started: display {state['display']}, server {state['url']}, project {state['project']}")
 
@@ -576,7 +611,8 @@ def cmd_restart(_args):
     kill(state["harlo_pid"])
     time.sleep(0.5)
     start_harlo(state)
-    xdotool(state, "windowmove", state["window"], "0", "0")
+    if not MAC:
+        xdotool(state, "windowmove", state["window"], "0", "0")
     save(state)
     print("restarted")
 
@@ -607,7 +643,8 @@ def cmd_kill(_args):
 def cmd_revive(_args):
     state = load()
     start_harlo(state)
-    xdotool(state, "windowmove", state["window"], "0", "0")
+    if not MAC:
+        xdotool(state, "windowmove", state["window"], "0", "0")
     save(state)
     print("revived")
 
@@ -624,9 +661,12 @@ def cmd_stop(_args):
     for pid in [
         state.get("harlo_pid"), *state.get("clip_pids", []), state.get("xvfb_pid"),
         state.get("monitor_pid"), state.get("bus_pid"), state.get("proxy_pid"),
+        state.get("pointer_pid"),
     ]:
         if pid:
             kill(pid)
+    if MAC:
+        mac.stopped(state)
     if not state.get("attached"):
         subprocess.run([f"{REPO}/tools/sandbox.sh", "stop", state["sandbox"]], check=False)
     time.sleep(0.3)
@@ -649,8 +689,17 @@ COMMANDS = {
     "server-restart": cmd_server_restart,
 }
 
+if MAC:
+    COMMANDS.update(mac.commands(sys.modules[__name__]))
+
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:
         print(__doc__)
         sys.exit(2)
-    COMMANDS[sys.argv[1]](sys.argv[2:])
+    try:
+        COMMANDS[sys.argv[1]](sys.argv[2:])
+    except (ConnectionError, urllib.error.URLError) as e:
+        if not MAC:
+            raise
+        fail(f"Harlo's window isn't answering ({e}); `log` shows its output, "
+             "and a crash report may be in ~/Library/Logs/DiagnosticReports")

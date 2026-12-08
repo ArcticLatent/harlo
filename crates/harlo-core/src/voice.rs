@@ -122,8 +122,7 @@ impl Models {
     /// Face. `None` when the system has no data folder.
     #[must_use]
     pub fn user() -> Option<Self> {
-        let data = dirs::data_dir()?;
-        Some(Self::new(data.join("harlo").join("whisper"), SOURCE))
+        Some(Self::new(crate::paths::data()?.join("whisper"), SOURCE))
     }
 
     /// Models in `folder`, downloaded from under `source`.

@@ -1841,6 +1841,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
+name = "etcetera"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de48cc4d1c1d97a20fd819def54b890cadde72ed3ad0c614822a0a433361be96"
+dependencies = [
+ "cfg-if",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "euclid"
 version = "0.22.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2710,6 +2720,7 @@ dependencies = [
  "arboard",
  "axum",
  "base64 0.23.1",
+ "block2 0.6.2",
  "cpal",
  "dirs",
  "flate2",
@@ -2726,6 +2737,9 @@ dependencies = [
  "lucide-icons",
  "mimalloc",
  "notify-rust",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-user-notifications 0.3.2",
  "open",
  "png",
  "pulldown-cmark",
@@ -2790,6 +2804,7 @@ dependencies = [
  "crypto_box",
  "dirs",
  "ed25519-dalek",
+ "etcetera",
  "flate2",
  "fontdb",
  "frizbee",
@@ -2802,6 +2817,7 @@ dependencies = [
  "jiff",
  "jsonc-parser",
  "llmfit-core",
+ "plist",
  "pulldown-cmark",
  "reqwest",
  "rusqlite",
@@ -2812,6 +2828,7 @@ dependencies = [
  "shell-words",
  "similar",
  "ssh2-config",
+ "sysinfo",
  "tar",
  "tempfile",
  "tokio",
@@ -2911,6 +2928,7 @@ dependencies = [
  "jsonc-parser",
  "mime",
  "mime_guess",
+ "plist",
  "portable-pty",
  "reqwest",
  "rmcp",
@@ -3364,6 +3382,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8764dedbc051cd5813c320dfe91e0c5be99169f171e1385c6fc183ae7e1b90ba"
 dependencies = [
  "accesskit",
+ "async-channel",
  "bitflags 2.13.2",
  "bytemuck",
  "chrono",
@@ -3376,6 +3395,7 @@ dependencies = [
  "icu_normalizer",
  "image",
  "js-sys",
+ "ksni",
  "lyon_algorithms",
  "lyon_extra",
  "lyon_geom",
@@ -5057,7 +5077,7 @@ dependencies = [
  "objc2-quartz-core 0.2.2",
  "objc2-symbols",
  "objc2-uniform-type-identifiers 0.2.2",
- "objc2-user-notifications",
+ "objc2-user-notifications 0.2.2",
 ]
 
 [[package]]
@@ -5106,6 +5126,18 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-user-notifications"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

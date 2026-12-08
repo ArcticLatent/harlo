@@ -109,6 +109,8 @@ impl Error {
             "Author identity unknown",
             "Please tell me who you are",
             "empty ident name",
+            "no email was given",
+            "no name was given",
         ]
         .iter()
         .any(|said| self.message.contains(said))
@@ -217,14 +219,25 @@ impl Repo {
 
     /// Commits what's staged, with `message`, and returns its short hash and subject.
     ///
-    /// The repository's hooks and signing settings apply.
+    /// The repository's hooks and signing settings apply. The name and
+    /// email are the configured ones only: `git` would otherwise make them
+    /// up from the account and the computer's name where it can (always on
+    /// macOS), and the commit would carry an address nobody chose.
     ///
     /// # Errors
     ///
-    /// Fails when nothing is staged, a hook refuses, or `git` can't run.
+    /// Fails when nothing is staged, no name and email are set (see
+    /// [`Error::needs_identity`]), a hook refuses, or `git` can't run.
     pub async fn commit(&self, message: &str) -> Result<String, Error> {
-        self.git(&["commit", "--quiet", "--message", message])
-            .await?;
+        self.git(&[
+            "-c",
+            "user.useConfigOnly=true",
+            "commit",
+            "--quiet",
+            "--message",
+            message,
+        ])
+        .await?;
         let summary = self.git(&["log", "-1", "--format=%h %s"]).await?;
         Ok(summary.trim().to_owned())
     }

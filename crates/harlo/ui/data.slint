@@ -1304,6 +1304,8 @@ export global Logic {
     callback close-sheet();
     /// Open Settings at a section by its place, or close it if it's there.
     callback open-section(int);
+    /// Open Settings at About.
+    callback open-about();
     /// Show another section of Settings by its place.
     callback pick-section(int);
     /// Search Settings for this text.
@@ -1529,6 +1531,13 @@ export global Tips {
 
 /// Where the keyboard is, as the window's own elements report it.
 export global Keyboard {
+    /// Whether this is a Mac, where the Command key does what Control does
+    /// elsewhere (the window reports Command as `control`, and the Control
+    /// key as `meta`) and shortcuts are written with its sign.
+    in property <bool> mac;
+    /// Whether the system shows the window's menus in a bar of its own, as
+    /// a Mac does at the top of the screen. Without one there are no menus.
+    in property <bool> menu-bar;
     /// Whether the shown terminal has the keyboard.
     in-out property <bool> in-terminal;
     /// The label of the button, row or switch that has the keyboard; empty

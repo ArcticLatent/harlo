@@ -25,6 +25,12 @@ use gstreamer_video as gst_video;
 use gstreamer_video::prelude::VideoFrameExt as _;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
+#[cfg(target_os = "macos")]
+mod bundled;
+
+#[cfg(target_os = "macos")]
+pub use bundled::Bundled;
+
 /// A frame of a video, as RGBA pixels.
 pub type Frame = SharedPixelBuffer<Rgba8Pixel>;
 

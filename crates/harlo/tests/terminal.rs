@@ -76,13 +76,35 @@ fn type_text(ui: &Ui, text: &str) {
     }
 }
 
-/// Holds Control while pressing `c`.
+/// Holds the Control key while pressing `c`, for the shell. (On a Mac the
+/// key itself arrives as Meta: Control there is what Command sends.)
 fn control(ui: &Ui, c: &str) {
+    held(
+        ui,
+        if cfg!(target_os = "macos") {
+            SlintKey::Meta
+        } else {
+            SlintKey::Control
+        },
+        c,
+    );
+}
+
+/// Holds the key of the window's shortcuts while pressing `c`: Control,
+/// or a Mac's Command.
+fn command(ui: &Ui, c: &str) {
+    held(ui, SlintKey::Control, c);
+}
+
+/// Holds `modifier` while pressing `c`.
+fn held(ui: &Ui, modifier: SlintKey, c: &str) {
     let window = ui.window.window();
-    let ctrl = SharedString::from(SlintKey::Control);
-    window.dispatch_event(WindowEvent::KeyPressed { text: ctrl.clone() });
+    let modifier = SharedString::from(modifier);
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: modifier.clone(),
+    });
     key(ui, c);
-    window.dispatch_event(WindowEvent::KeyReleased { text: ctrl });
+    window.dispatch_event(WindowEvent::KeyReleased { text: modifier });
 }
 
 /// A window with a shell started from the rail and sized to the strip.
@@ -175,7 +197,7 @@ fn control_c_interrupts_and_exit_closes_the_tab() {
     // The keyboard goes back to the message, so window keys work again.
     // What the shell's end queued runs first.
     tasks.until(&ui, std::time::Duration::from_millis(300), |_| false);
-    control(&ui, ",");
+    command(&ui, ",");
     assert!(
         tasks.until(&ui, ANSWER, |ui| ui.app().sheets.open.is_some()),
         "Ctrl+, opens Settings once the terminal is gone"

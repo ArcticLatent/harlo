@@ -243,3 +243,149 @@ fn an_appimages_server_runs_from_a_copy_of_its_own() {
         "no part file left"
     );
 }
+
+/// A Mac app's folders at `app`, with `marker` in its install-kind file
+/// when there is one; returns its program's path.
+fn mac_app(app: &std::path::Path, marker: Option<&str>) -> std::path::PathBuf {
+    let contents = app.join("Contents");
+    std::fs::create_dir_all(contents.join("MacOS")).expect("MacOS");
+    std::fs::create_dir_all(contents.join("Resources")).expect("Resources");
+    if let Some(marker) = marker {
+        std::fs::write(contents.join("Resources/install-kind"), marker).expect("the marker");
+    }
+    contents.join("MacOS/harlo")
+}
+
+#[test]
+fn a_released_mac_app_is_updated_and_one_built_here_is_not() {
+    let scratch = tempfile::tempdir().expect("a folder");
+    let released = scratch.path().join("Applications/Harlo.app");
+    let program = mac_app(&released, Some("mac\n"));
+    assert_eq!(
+        InstallKind::detect(&program, None),
+        Some(InstallKind::MacApp(released.clone()))
+    );
+    let built = scratch.path().join("dist/Harlo.app");
+    let program = mac_app(&built, None);
+    assert_eq!(InstallKind::detect(&program, None), None);
+
+    // Its update is the disk image, opened to install it by hand.
+    let release = Release::verified_by(
+        &manifest(
+            "1.2.0",
+            updates::REPOSITORY,
+            &KEY,
+            &[Asset {
+                name: "Harlo-1.2.0-arm64.dmg".into(),
+                sha256: "0".repeat(64),
+                download_url: "https://example.invalid/Harlo-1.2.0-arm64.dmg".into(),
+            }],
+        ),
+        &public(),
+    )
+    .expect("a signed manifest");
+    let kind = InstallKind::MacApp(released);
+    assert_eq!(
+        release.asset(&kind).map(|a| a.name.as_str()),
+        Some("Harlo-1.2.0-arm64.dmg")
+    );
+    assert_eq!(
+        kind.manual_command(std::path::Path::new("/tmp/Harlo.dmg"), |_| false)
+            .as_deref(),
+        Some("open \"/tmp/Harlo.dmg\"")
+    );
+}
+
+/// A signed app at `app` whose program says `says`, as macOS's own tools
+/// make one.
+#[cfg(target_os = "macos")]
+fn signed_app(app: &std::path::Path, says: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let program = mac_app(app, Some("mac"));
+    std::fs::write(&program, format!("#!/bin/sh\necho {says}\n")).expect("the program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("runnable");
+    std::fs::write(
+        app.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>harlo</string>
+<key>CFBundleIdentifier</key><string>com.arcticlatent.harlo.test</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>"#,
+    )
+    .expect("Info.plist");
+    let signed = std::process::Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(app)
+        .output()
+        .expect("codesign runs");
+    assert!(signed.status.success(), "{signed:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_mac_app_changes_places_with_the_one_in_the_disk_image() {
+    let scratch = tempfile::tempdir().expect("a folder");
+    let scratch = scratch.path();
+    let installed = scratch.join("Applications/Harlo.app");
+    signed_app(&installed, "old");
+    signed_app(&scratch.join("image/Harlo.app"), "new");
+    let image = scratch.join("updates/Harlo-9.9.9-arm64.dmg");
+    std::fs::create_dir_all(scratch.join("updates")).expect("updates");
+    let made = std::process::Command::new("/usr/bin/hdiutil")
+        .args(["create", "-quiet", "-format", "UDZO", "-volname", "Harlo"])
+        .arg("-srcfolder")
+        .arg(scratch.join("image"))
+        .arg(&image)
+        .output()
+        .expect("hdiutil runs");
+    assert!(made.status.success(), "{made:?}");
+    let program = installed.join("Contents/MacOS/harlo");
+    let says = || {
+        let output = std::process::Command::new(&program)
+            .output()
+            .expect("the program runs");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    assert_eq!(says(), "old");
+
+    let kind = InstallKind::MacApp(installed.clone());
+    updates::install(&kind, &image).await.expect("installed");
+    assert_eq!(says(), "new");
+    assert!(!image.exists(), "the download is cleaned up");
+    let left: Vec<_> = std::fs::read_dir(scratch.join("Applications"))
+        .expect("Applications")
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(left, ["Harlo.app"], "nothing left beside it");
+    assert!(
+        !scratch
+            .join("updates/Harlo-9.9.9-arm64.mount")
+            .join("Harlo.app")
+            .exists(),
+        "the disk image is put away"
+    );
+
+    // One that isn't whole is refused, and the app stays as it was.
+    signed_app(&scratch.join("broken/Harlo.app"), "broken");
+    std::fs::write(
+        scratch.join("broken/Harlo.app/Contents/Resources/added"),
+        "after signing",
+    )
+    .expect("a file its signature doesn't know");
+    let broken = scratch.join("updates/Harlo-9.9.10-arm64.dmg");
+    let made = std::process::Command::new("/usr/bin/hdiutil")
+        .args(["create", "-quiet", "-format", "UDZO", "-volname", "Harlo"])
+        .arg("-srcfolder")
+        .arg(scratch.join("broken"))
+        .arg(&broken)
+        .output()
+        .expect("hdiutil runs");
+    assert!(made.status.success(), "{made:?}");
+    let refused = updates::install(&kind, &broken)
+        .await
+        .expect_err("not installed");
+    assert!(refused.message.contains("codesign"), "{refused:?}");
+    assert_eq!(says(), "new");
+}

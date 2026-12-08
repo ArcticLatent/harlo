@@ -60,13 +60,15 @@ pub fn binary() -> PathBuf {
                 .status()
                 .expect("run cargo build");
             assert!(built.success(), "harlo-server didn't build");
-            // This test program is target/<profile>/deps/<name>.
+            // This test program is somewhere under target/<profile>, which
+            // is where the server was built: in deps/ or, with newer
+            // Cargos, in build/<crate>/<hash>/.
             let exe = std::env::current_exe().expect("the test program");
-            let debug = exe
-                .parent()
-                .and_then(Path::parent)
-                .expect("target/<profile>/deps");
-            debug.join("harlo-server")
+            exe.ancestors()
+                .skip(1)
+                .map(|folder| folder.join("harlo-server"))
+                .find(|server| server.is_file())
+                .expect("harlo-server in the folder the tests were built in")
         })
         .clone()
 }
@@ -164,9 +166,14 @@ impl Sandbox {
     pub async fn start_with_env(env: Vec<(String, String)>) -> Self {
         let program = binary();
         assert!(program.exists(), "no server at {}", program.display());
+        // (By its real path: the temporary folder is behind a link on
+        // macOS, and the server reports folders by their real paths.)
+        let temporary = std::env::temp_dir()
+            .canonicalize()
+            .expect("the temporary folder");
         let dir = tempfile::Builder::new()
             .prefix("harlo-sandbox.")
-            .tempdir()
+            .tempdir_in(temporary)
             .expect("scratch folder");
         let root = dir.path();
         for sub in ["home", "config/harlo", "data", "state", "cache", "project"] {
@@ -323,6 +330,10 @@ fn scratch_env(cmd: &mut Command, root: &Path, password: &str) {
         .env("HARLO_PLUGIN_GALLERY_BASE", "http://127.0.0.1:9")
         // So is the phone relay, unless a test sets its own.
         .env("HARLO_RELAY", "http://127.0.0.1:9")
+        // Git reads no system-wide settings: a system can name a
+        // credential helper there (the login keychain, on macOS), which a
+        // scratch home doesn't keep git away from.
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         // A session bus that isn't there: the server keeps credentials in
         // the desktop's keyring when it can reach one, so it never can.
         .env(

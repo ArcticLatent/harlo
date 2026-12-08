@@ -21,6 +21,7 @@ serde_json = { workspace = true, features = ["std"] }
 # SQLite is built in, so the app needs no system library.
 rusqlite = { workspace = true, features = ["bundled"] }
 dirs = { workspace = true }
+etcetera = { workspace = true }
 jsonc-parser = { workspace = true, features = ["cst", "serde", "serde_json"] }
 jiff = { workspace = true }
 similar = { workspace = true, features = ["std", "text"] }
@@ -58,6 +59,14 @@ image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
 harlo-update-signing = { workspace = true }
 # Dictation: whisper.cpp, built in, behind one API for speech models.
 transcribe-rs = { workspace = true, features = ["whisper-cpp"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The launchd agent that starts Harlo at login (autostart).
+plist = { workspace = true, features = ["serde"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+# Processes by number where there is no /proc (crate::process).
+sysinfo = { workspace = true, features = ["system"] }
 
 [lints]
 workspace = true

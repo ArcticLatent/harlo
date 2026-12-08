@@ -137,7 +137,7 @@ fn letters_apart_find_a_page_of_settings_and_so_do_the_words_for_it() {
     assert_eq!(ui.app().sheets.open, Some(Sheet::Settings));
     assert_eq!(ui.app().sheets.section, Section::Shortcuts);
     assert!(
-        ui.shows("Ctrl+K"),
+        ui.shows(&harlo::keys::written("Ctrl+K")),
         "the Shortcuts page lists the finder's key"
     );
 

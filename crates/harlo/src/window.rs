@@ -273,6 +273,19 @@ fn boot(options: &Options) -> App {
     }
 }
 
+/// Makes the window the user sees, with its menus in the system's bar on a
+/// Mac.
+///
+/// The menus are for this window only: a test's has no system around it to
+/// show them, and would draw them inside itself.
+fn real_window() -> Result<AppWindow, slint::PlatformError> {
+    let window = AppWindow::new()?;
+    window
+        .global::<crate::ui::Keyboard>()
+        .set_menu_bar(cfg!(target_os = "macos"));
+    Ok(window)
+}
+
 /// Opens the window and runs until it closes.
 ///
 /// # Errors
@@ -295,7 +308,7 @@ pub fn run(options: &Options) -> Result<(), RunError> {
         eprintln!("harlo: already running (process {pid}); showed its window.");
         return Ok(());
     }
-    let window = AppWindow::new()?;
+    let window = real_window()?;
     // The menu entry's name (harlo.desktop), so the desktop shows its icon.
     slint::set_xdg_app_id("harlo")?;
     let (runtime, mut actions) = Runtime::new().map_err(RunError::Runtime)?;
@@ -1381,6 +1394,9 @@ fn connect_videos(logic: &Logic<'_>, controller: &Rc<Controller>) {
 /// Turns the window's callbacks into messages.
 #[expect(clippy::too_many_lines, reason = "one short registration per callback")]
 fn connect(window: &AppWindow, controller: &Rc<Controller>) {
+    window
+        .global::<crate::ui::Keyboard>()
+        .set_mac(cfg!(target_os = "macos"));
     let logic = window.global::<Logic>();
     // Each callback holds its own handle on the controller.
     macro_rules! send {
@@ -1441,6 +1457,9 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
     send!(on_close_sheet, || Message::Sheet(SheetEvent::Close));
     send_with!(on_open_section, |_app, number| section_of(number)
         .map(|section| Message::Sheet(SheetEvent::Open(section))));
+    send!(on_open_about, || Message::Sheet(SheetEvent::Open(
+        app::Section::About
+    )));
     send_with!(on_pick_section, |_app, number| section_of(number)
         .map(|section| Message::Sheet(SheetEvent::Section(section))));
     send!(on_settings_search, |text| Message::Sheet(

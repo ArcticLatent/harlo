@@ -71,12 +71,22 @@ sound_files!(
     "yup-06",
 );
 
+/// The environment variable that turns every sound off when it's `off`.
+///
+/// Windows that tests drive set it: not every system has a silent output
+/// device to send their sounds to.
+pub const SILENT_VARIABLE: &str = "HARLO_SOUNDS";
+
 /// Plays the sound `id` once, on a thread of its own that holds the output
 /// device only while it plays.
 ///
 /// A sound that can't play, with no output device or an unknown id, is
-/// skipped: it only accompanies what the window shows.
+/// skipped: it only accompanies what the window shows. Nothing plays
+/// while [`SILENT_VARIABLE`] is `off`.
 pub fn play(id: &str) {
+    if std::env::var_os(SILENT_VARIABLE).is_some_and(|value| value == "off") {
+        return;
+    }
     let Some(mp3) = file(id) else {
         return;
     };

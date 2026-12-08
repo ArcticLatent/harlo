@@ -3,6 +3,9 @@
 
 // Rust guideline compliant 2026-10-09
 
+// The tray this drives is the Linux one: a StatusNotifierItem on D-Bus.
+#![cfg(target_os = "linux")]
+
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader};
 use std::process::{Child, Command, Stdio};

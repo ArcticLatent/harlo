@@ -42,6 +42,8 @@ def composer(e):
     """Whether an element is a session's composer, idle or busy."""
     return e.role == "TextInput" and (e.label.startswith("Send a message") or
                                       e.label.startswith("Queue") or "Ctrl+Enter" in e.label
+                                      # (As a Mac writes it.)
+                                      or "⌘Enter" in e.label
                                       or e.label == COMPOSER_NEW)
 
 

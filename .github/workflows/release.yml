@@ -1,9 +1,10 @@
 # Harlo for Linux: the AppImage and the .deb, .rpm and Arch packages, built
 # on Ubuntu 22.04 (glibc 2.35: Ubuntu 22.04+, Debian 12+, Fedora,
 # openSUSE, Arch…), each installed on a clean system with its server and
-# window started there, then published as a GitHub Release with the signed
-# update manifest Harlo reads (linux-release.json) and the notes from
-# CHANGELOG.md.
+# window started there. Harlo for macOS: the app in a disk image, built on
+# an Apple silicon Mac. Both are then published as one GitHub Release with
+# the signed update manifests Harlo reads (linux-release.json,
+# macos-release.json) and the notes from CHANGELOG.md.
 #
 # A release: packaging/release.sh (it tags v<version> and pushes; see
 # docs/releasing.md).
@@ -132,8 +133,52 @@ jobs:
             sh src/packaging/linux/check-start.sh
           fi
 
+  # The Mac app (packaging/macos/bundle.sh): Harlo, its server and the video
+  # player's libraries in Harlo.app, packed in a disk image. It runs on this
+  # runner's macOS and later, as Homebrew's libraries here are built for it.
+  # Signed with no identity: Harlo updates itself from it, but a download in
+  # a browser needs the Mac's owner to allow it until it's notarized.
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Tools
+        run: brew install gstreamer librsvg
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Bundle (the app, the disk image)
+        run: packaging/macos/bundle.sh
+
+      - name: Runs (from the app, with nothing of Homebrew's)
+        run: |
+          app=dist/Harlo.app
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/harlo" --version
+          "$app/Contents/MacOS/harlo-server" --version
+          test "$(cat "$app/Contents/Resources/install-kind")" = mac
+          # Nothing inside may point at a library outside the app.
+          if find "$app/Contents" -type f \( -name '*.dylib' -o -perm -u+x \) -exec otool -L {} \; | grep -E '/opt/homebrew|/usr/local'; then
+            echo "The app still needs Homebrew's libraries" >&2
+            exit 1
+          fi
+          # The disk image holds the app.
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image" dist/Harlo-*-arm64.dmg
+          codesign --verify --deep --strict "$RUNNER_TEMP/image/Harlo.app"
+          hdiutil detach "$RUNNER_TEMP/image"
+          ls -la dist/*.dmg
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: harlo-macos
+          path: dist/*.dmg
+
   publish:
-    needs: [linux, install]
+    needs: [linux, install, macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     permissions:
@@ -143,6 +188,10 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: harlo-linux
+          path: dist
+      - uses: actions/download-artifact@v6
+        with:
+          name: harlo-macos
           path: dist
 
       - name: Check the version
@@ -168,7 +217,9 @@ jobs:
       - name: Sign the update manifest
         env:
           HARLO_UPDATE_SIGNING_KEY: ${{ secrets.HARLO_UPDATE_SIGNING_KEY }}
-        run: packaging/release-manifests.sh dist "$VERSION" "$GITHUB_REPOSITORY"
+        run: |
+          packaging/release-manifests.sh dist "$VERSION" "$GITHUB_REPOSITORY"
+          packaging/macos/release-manifest.sh dist "$VERSION" "$GITHUB_REPOSITORY"
 
       - name: Publish the release
         env:

@@ -4,7 +4,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, Size, Space, Fonts, Motion, Curves, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, Requests, Chip, MenuItem, AttachedChip, ContextStrip } from "data.slint";
+import { State, Logic, Requests, Keyboard, Chip, MenuItem, AttachedChip, ContextStrip } from "data.slint";
 import { Icon, FileIcon, IconButton, Press, Dot, Breathing, Spinner, Field, HoverTip, QuietBar, Region, Regions } from "widgets.slint";
 import { PictureThumb } from "pictures.slint";
 
@@ -671,7 +671,7 @@ export component Composer inherits Rectangle {
                         clicked => { Logic.dictate(); }
                         HoverTip {
                             text: parent.label;
-                            keys: "Ctrl+Shift+D";
+                            keys: Keyboard.mac ? "⇧⌘D" : "Ctrl+Shift+D";
                             above: true;
                             hovered: parent.hovered || parent.focused;
                             pressed: parent.pressed;

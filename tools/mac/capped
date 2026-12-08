@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Runs a command under a memory cap, on macOS (which has no cgroups).
+
+    tools/mac/capped [--max 12G] COMMAND [ARG…]   runs it; its exit code is the command's
+    tools/mac/capped [--max 6G] --watch PID        watches a process that already runs
+
+The command, everything it starts and everything else in its process group
+are measured together twice a second (resident memory, as `ps` reports
+it). Over the cap, all of them are killed at once and the exit code is 137.
+This is a watchdog, not a limit the kernel enforces: a process can pass the
+cap for a moment before it's killed.
+
+On Linux use `systemd-run --user --scope -q -p MemoryMax=…` instead.
+"""
+
+import os
+import signal
+import subprocess
+import sys
+import time
+
+UNITS = {"K": 1, "M": 1024, "G": 1024 * 1024}
+EVERY = 0.5
+
+
+def kilobytes(text):
+    """`12G`, `800M` or a number of bytes, in KiB."""
+    unit = text[-1].upper()
+    if unit in UNITS:
+        return int(float(text[:-1]) * UNITS[unit])
+    return int(text) // 1024
+
+
+def family(root):
+    """The processes measured for `root`, as {pid: resident KiB}: its
+    descendants and whatever shares its process group."""
+    out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,pgid=,rss="],
+                         capture_output=True, text=True).stdout
+    rows = [tuple(int(n) for n in line.split()) for line in out.splitlines() if line.strip()]
+    children = {}
+    for pid, ppid, _, _ in rows:
+        children.setdefault(ppid, []).append(pid)
+    group = next((pgid for pid, _, pgid, _ in rows if pid == root), None)
+    wanted, queue = set(), [root]
+    while queue:
+        pid = queue.pop()
+        if pid not in wanted:
+            wanted.add(pid)
+            queue.extend(children.get(pid, []))
+    if group is not None and group == root:
+        wanted.update(pid for pid, _, pgid, _ in rows if pgid == group)
+    return {pid: rss for pid, _, _, rss in rows if pid in wanted and pid != os.getpid()}
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def watch(root, cap, running):
+    """Measures until `running()` is false; True if the cap was passed (and
+    everything measured was killed)."""
+    while running():
+        sizes = family(root)
+        if sum(sizes.values()) > cap:
+            for pid in sizes:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            used = sum(sizes.values()) / UNITS["G"]
+            print(f"capped: {used:.1f} GiB is over the cap of {cap / UNITS['G']:.1f} GiB; "
+                  f"killed {len(sizes)} processes", file=sys.stderr)
+            return True
+        time.sleep(EVERY)
+    return False
+
+
+def main(args):
+    cap = kilobytes("12G")
+    if args[:1] == ["--max"]:
+        cap, args = kilobytes(args[1]), args[2:]
+    if args[:1] == ["--watch"]:
+        root = int(args[1])
+        sys.exit(137 if watch(root, cap, lambda: alive(root)) else 0)
+    if not args:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    # Its own process group, so what it leaves in the background is measured
+    # too; the terminal's interrupt is passed on to all of it.
+    child = subprocess.Popen(args, process_group=0)
+
+    def forward(number, _frame):
+        try:
+            os.killpg(child.pid, number)
+        except ProcessLookupError:
+            pass
+
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, forward)
+    if watch(child.pid, cap, lambda: child.poll() is None):
+        child.wait()
+        sys.exit(137)
+    code = child.returncode
+    sys.exit(128 - code if code < 0 else code)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

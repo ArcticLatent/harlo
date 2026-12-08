@@ -2,8 +2,11 @@
 //!
 //! - `harlo-server serve [--hostname H] [--port P] [--register]` runs it until it's
 //!   stopped. The password, when set, comes from `HARLO_SERVER_PASSWORD`, or with
-//!   `--password-stdin` from the first line of standard input; clients send it as
-//!   basic auth. `--register` records it as the background service.
+//!   `--password-stdin` from the first line of standard input, or with
+//!   `--new-password` is one the server makes up; clients send it as basic auth.
+//!   `--register` records it as the background service. `--login-path` takes `PATH`
+//!   from the user's login shell, for a server started by a service manager that
+//!   gives it next to none.
 //! - `harlo-server service start` starts the background service unless one answers, and
 //!   prints where it is; `service status` only says.
 //! - `harlo-server --version` prints its version.
@@ -20,6 +23,9 @@ const PASSWORD_VAR: &str = "HARLO_SERVER_PASSWORD";
 
 fn main() -> ExitCode {
     let password = take_password();
+    if std::env::args_os().any(|argument| argument == LOGIN_PATH_FLAG) {
+        adopt_login_path();
+    }
     let mut args = std::env::args_os().skip(1);
     if args
         .next()
@@ -49,6 +55,27 @@ fn take_password() -> Option<String> {
     password
 }
 
+/// The `serve` flag that asks for the login shell's `PATH`.
+const LOGIN_PATH_FLAG: &str = "--login-path";
+
+/// The shell asked when the user's own isn't named.
+const USUAL_SHELL: &str = "/bin/zsh";
+
+/// Replaces this process's `PATH` with the user's login shell's, when the
+/// shell says what it is: the commands the server starts for an agent
+/// inherit it.
+fn adopt_login_path() {
+    let shell = std::env::var_os("SHELL")
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or_else(|| USUAL_SHELL.into());
+    if let Some(path) = harlo_server::service::login_path(std::path::Path::new(&shell)) {
+        // SAFETY: `main` calls this before the runtime or any other thread
+        // exists (the thread that read the shell's answer has been joined),
+        // so nothing else reads or writes the environment at the same time.
+        unsafe { std::env::set_var("PATH", path) };
+    }
+}
+
 /// The password on the first line of standard input.
 fn read_password() -> Option<String> {
     let mut line = String::new();
@@ -71,9 +98,14 @@ async fn run(mut password: Option<String>) -> ExitCode {
     }
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "serve" => {}
+            // (The login shell's `PATH` was taken before anything else ran.)
+            "serve" | LOGIN_PATH_FLAG => {}
             "--register" => register = true,
             "--password-stdin" => password = read_password(),
+            "--new-password" => match harlo_server::service::password() {
+                Ok(new) => password = Some(new),
+                Err(e) => return fail(&e),
+            },
             "--hostname" => hostname = args.next().unwrap_or(hostname),
             "--port" => match args.next().map(|p| p.parse()) {
                 Some(Ok(p)) => port = p,
@@ -81,7 +113,7 @@ async fn run(mut password: Option<String>) -> ExitCode {
             },
             other => {
                 return fail(&format!(
-                    "Unknown argument {other}. Usage: harlo-server serve [--hostname H] [--port P] [--register] [--password-stdin] | service start|status"
+                    "Unknown argument {other}. Usage: harlo-server serve [--hostname H] [--port P] [--register] [--password-stdin|--new-password] [--login-path] | service start|status"
                 ));
             }
         }
@@ -124,14 +156,6 @@ async fn run(mut password: Option<String>) -> ExitCode {
     server.start_refreshing();
     server.refresh_claude();
     server.start_local_models();
-    let stopped = async {
-        let mut term =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            () = async { match term.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending().await } } => {}
-        }
-    };
     // Event streams never end by themselves, so a graceful stop alone would
     // wait for every client to leave. Requests get a moment to finish, then
     // the server exits and clients see their connections close.
@@ -144,7 +168,7 @@ async fn run(mut password: Option<String>) -> ExitCode {
     tokio::pin!(serving);
     let code = tokio::select! {
         result = &mut serving => Some(finished(result)),
-        () = stopped => None,
+        () = stopped() => None,
     };
     let code = if let Some(code) = code {
         code
@@ -161,6 +185,15 @@ async fn run(mut password: Option<String>) -> ExitCode {
         harlo_server::service::unregister();
     }
     code
+}
+
+/// Ends when the server is told to stop: interrupted, or sent `TERM`.
+async fn stopped() {
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = async { match term.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending().await } } => {}
+    }
 }
 
 /// `service start` or `service status`.

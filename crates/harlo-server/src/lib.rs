@@ -72,13 +72,11 @@ impl Places {
     /// `$XDG_DATA_HOME/harlo/server.db` (or under `~/.local/share`).
     #[must_use]
     pub fn from_env() -> Self {
-        let home = dirs::home_dir().unwrap_or_default();
-        let config_home = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map_or_else(|| home.join(".config"), PathBuf::from);
-        let data_home = std::env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .map_or_else(|| home.join(".local/share"), PathBuf::from);
+        // (Without a home folder, under the folder the server runs in.)
+        let config_home =
+            harlo_core::paths::config_home().unwrap_or_else(|| PathBuf::from(".config"));
+        let data_home =
+            harlo_core::paths::data_home().unwrap_or_else(|| PathBuf::from(".local/share"));
         Self {
             config_home,
             database: data_home.join("harlo/server.db"),

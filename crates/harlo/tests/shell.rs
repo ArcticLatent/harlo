@@ -25,7 +25,7 @@ fn start_shows_the_design_content() {
         "Add a project",
         "Local",
         "New session",
-        "Ctrl+N",
+        &harlo::keys::written("Ctrl+N"),
         "ArcticLatent.github.io",
         "harlo",
         "burce",
@@ -96,16 +96,19 @@ fn the_sidebar_toggles() {
     let ui = ui(demo::app());
     ui.press("Toggle sidebar");
     assert!(!ui.app().sidebar);
-    assert!(ui.shows("Ctrl+N"), "it slides away rather than vanishing");
+    assert!(
+        ui.shows(&harlo::keys::written("Ctrl+N")),
+        "it slides away rather than vanishing"
+    );
     ui.wait(250);
-    assert!(!ui.shows("Ctrl+N"));
+    assert!(!ui.shows(&harlo::keys::written("Ctrl+N")));
     assert!(ui.shows("What are we working on?"));
 
     ui.press("Toggle sidebar");
     ui.wait(100);
-    assert!(ui.shows("Ctrl+N"), "halfway in");
+    assert!(ui.shows(&harlo::keys::written("Ctrl+N")), "halfway in");
     ui.wait(150);
-    assert!(ui.shows("Ctrl+N"));
+    assert!(ui.shows(&harlo::keys::written("Ctrl+N")));
 }
 
 #[test]
@@ -400,7 +403,13 @@ fn a_rail_button_shows_its_name_and_keys_when_the_pointer_rests_on_it() {
     ui.wait(100);
     assert_eq!(tip().0, "", "not while the pointer only passes");
     ui.wait(500);
-    assert_eq!(tip(), ("Settings".to_owned(), "Ctrl+,".to_owned()));
+    assert_eq!(
+        tip(),
+        (
+            "Settings".to_owned(),
+            harlo::keys::written("Ctrl+,").into_owned()
+        )
+    );
     // Pressing it puts the name away for as long as the pointer stays.
     // A click where the pointer rests: pressed and let go on the spot.
     ui.drag("Settings", (0.0, 0.0));

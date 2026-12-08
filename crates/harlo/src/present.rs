@@ -1130,7 +1130,10 @@ pub fn panel_of(number: i32) -> Option<Panel> {
 fn voice_state(app: &App) -> (i32, String) {
     let ready = app.voice_ready();
     match app.voice.listening {
-        Listening::Recording => (2, "Listening… Ctrl+Shift+D to stop, Esc to drop".to_owned()),
+        Listening::Recording => (
+            2,
+            crate::keys::written("Listening… Ctrl+Shift+D to stop, Esc to drop").into_owned(),
+        ),
         Listening::Transcribing => (3, "Writing down what you said…".to_owned()),
         Listening::Idle => (
             i32::from(ready),

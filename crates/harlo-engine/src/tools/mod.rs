@@ -1087,9 +1087,18 @@ fn remember(input: &Map<String, Value>) -> Result<Plan, String> {
 }
 
 /// Whether `command` names `path`, in full or from the home folder (`~/…`).
+///
+/// On macOS a path under `/private` is also named without it: `/tmp`,
+/// `/var` and `/etc` there are links to `/private/tmp` and the others.
 fn names(command: &str, path: &Path) -> bool {
     let full = path.display().to_string();
     if command.contains(&full) {
+        return true;
+    }
+    if cfg!(target_os = "macos")
+        && let Some(short) = full.strip_prefix("/private")
+        && command.contains(short)
+    {
         return true;
     }
     std::env::var_os("HOME")

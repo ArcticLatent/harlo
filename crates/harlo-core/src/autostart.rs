@@ -1,6 +1,10 @@
-//! Starting Harlo when the user logs in, through an XDG Autostart entry: a
-//! desktop entry in `$XDG_CONFIG_HOME/autostart` that the desktop runs at
-//! login.
+//! Starting Harlo when the user logs in.
+//!
+//! On Linux through an XDG Autostart entry: a desktop entry in
+//! `$XDG_CONFIG_HOME/autostart` that the desktop runs at login. On macOS
+//! through a launchd agent: a property list in `~/Library/LaunchAgents`
+//! that launchd runs at login. Either way the entry is one file, and Harlo
+//! starts at login while it's there.
 
 // Rust guideline compliant 2026-10-09
 
@@ -10,10 +14,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The entry's file name in the autostart folder.
+#[cfg(not(target_os = "macos"))]
 const FILE: &str = "harlo.desktop";
+
+/// The agent's label, which launchd knows it by.
+#[cfg(target_os = "macos")]
+const LABEL: &str = "com.arcticlatent.harlo";
+
+/// The entry's file name in the autostart folder: the agent's label, as
+/// launchd expects.
+#[cfg(target_os = "macos")]
+const FILE: &str = "com.arcticlatent.harlo.plist";
 
 /// Where a program and its arguments must be quoted in an `Exec` line, per
 /// the Desktop Entry specification's reserved characters.
+#[cfg(not(target_os = "macos"))]
 const RESERVED: &[char] = &[
     ' ', '\t', '\n', '"', '\'', '\\', '>', '<', '~', '|', '&', ';', '$', '*', '?', '#', '(', ')',
     '`',
@@ -44,10 +59,19 @@ impl std::error::Error for Error {
 ///
 /// Returns `None` when neither the config folder nor the home folder can be
 /// found.
+#[cfg(not(target_os = "macos"))]
 #[must_use]
 pub fn folder() -> Option<PathBuf> {
-    let config = dirs::config_dir().or_else(|| Some(dirs::home_dir()?.join(".config")))?;
-    Some(config.join("autostart"))
+    Some(crate::paths::config_home()?.join("autostart"))
+}
+
+/// The autostart folder on this computer: `~/Library/LaunchAgents`.
+///
+/// Returns `None` when the home folder can't be found.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn folder() -> Option<PathBuf> {
+    Some(std::env::home_dir()?.join("Library/LaunchAgents"))
 }
 
 /// Whether Harlo starts at login: its entry is in `folder`.
@@ -92,7 +116,40 @@ pub async fn set_later(folder: PathBuf, program: PathBuf, on: bool) -> Result<()
         })?
 }
 
+/// The launchd agent that runs `program` at login, as a property list.
+///
+/// It only says when to start: launchd doesn't restart a Harlo that was
+/// closed, and nothing is started before the next login.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn entry(program: &Path) -> String {
+    /// The agent, as launchd reads it.
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Agent<'a> {
+        label: &'a str,
+        program_arguments: [&'a str; 1],
+        run_at_load: bool,
+        /// A program the user sees and works in, not a background job.
+        process_type: &'a str,
+    }
+    let mut text = Vec::new();
+    // (Writing to memory can't fail, and every field is a plain value.)
+    let written = plist::to_writer_xml(
+        &mut text,
+        &Agent {
+            label: LABEL,
+            program_arguments: [&program.to_string_lossy()],
+            run_at_load: true,
+            process_type: "Interactive",
+        },
+    );
+    debug_assert!(written.is_ok(), "the agent is a plain dictionary");
+    String::from_utf8_lossy(&text).into_owned()
+}
+
 /// The desktop entry that runs `program`.
+#[cfg(not(target_os = "macos"))]
 #[must_use]
 pub fn entry(program: &Path) -> String {
     format!(
@@ -109,6 +166,7 @@ pub fn entry(program: &Path) -> String {
 
 /// `argument` as one argument of an `Exec` line: quoted when it holds a
 /// reserved character, then escaped as a desktop entry string.
+#[cfg(not(target_os = "macos"))]
 fn exec_argument(argument: &str) -> String {
     let quoted = if argument.contains(RESERVED) {
         let mut quoted = String::from('"');
