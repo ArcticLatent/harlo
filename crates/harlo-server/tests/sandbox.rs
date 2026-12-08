@@ -3,9 +3,10 @@
 //! only when a person says so.
 //!
 //! The scratch server here lives outside the temporary folders, which
-//! the sandbox leaves open. Where the kernel has no Landlock, or the only
-//! place for a scratch folder is a temporary one, there is no sandbox to
-//! test, and the tests say so and pass.
+//! the sandbox leaves open. Where the system can't confine commands (a
+//! kernel without Landlock), or the only place for a scratch folder is a
+//! temporary one, there is no sandbox to test, and the tests say so and
+//! pass.
 
 // Rust guideline compliant 2026-10-09
 
@@ -21,14 +22,29 @@ use harlo_client::{
 use support::{Sandbox, turn_requests, until};
 
 /// The folders the sandbox leaves open to every command.
-const OPEN_TO_ALL: [&str; 3] = ["/tmp", "/var/tmp", "/dev/shm"];
+const OPEN_TO_ALL: [&str; 5] = [
+    "/tmp",
+    "/var/tmp",
+    "/dev/shm",
+    // (Their real places on macOS, with the user's own temporary folders.)
+    "/private/tmp",
+    "/private/var",
+];
+
+/// What a command is told when the sandbox holds it back: the kernel's
+/// word for it, which differs between Landlock and Seatbelt.
+const HELD_BACK: &str = if cfg!(target_os = "macos") {
+    "Operation not permitted"
+} else {
+    "Permission denied"
+};
 
 /// A scratch server whose commands the sandbox holds; none, with a word
 /// on why, where this system can't confine commands or the scratch
 /// folder landed in a temporary folder, where nothing is closed to them.
 async fn confined() -> Option<Sandbox> {
     if !harlo_engine::sandbox::supported() {
-        eprintln!("no Landlock on this system: nothing to test");
+        eprintln!("this system can't confine commands: nothing to test");
         return None;
     }
     let sandbox = Sandbox::start_outside_tmp().await;
@@ -138,7 +154,7 @@ async fn a_command_changes_its_project_and_reads_no_secrets() {
     )
     .await;
     let result = last_result(root);
-    assert_eq!(result.matches("Permission denied").count(), 1, "{result}");
+    assert_eq!(result.matches(HELD_BACK).count(), 1, "{result}");
     assert!(result.contains("made-one"), "{result}");
     assert_eq!(
         std::fs::read_to_string(project.join("inside.txt")).expect("inside.txt"),
@@ -167,7 +183,7 @@ async fn a_command_changes_its_project_and_reads_no_secrets() {
     );
     assert!(!result.contains("PRIVATE KEY"), "{result}");
     assert!(!result.contains("fake-key"), "{result}");
-    assert_eq!(result.matches("Permission denied").count(), 3, "{result}");
+    assert_eq!(result.matches(HELD_BACK).count(), 3, "{result}");
 
     // A command in the background is held to the same.
     let call = serde_json::json!({
@@ -307,7 +323,7 @@ async fn a_temporary_folder_takes_new_files_though_something_hidden_lies_in_it()
     .await;
     let result = last_result(root);
     assert!(result.contains("made-one"), "{result}");
-    assert!(!result.contains("Permission denied"), "{result}");
+    assert!(!result.contains(HELD_BACK), "{result}");
     assert!(project.join("inside.txt").exists());
 }
 
@@ -338,7 +354,7 @@ async fn a_scheduled_command_runs_in_the_sandbox_too() {
     );
     assert!(!root.join("scheduled-outside.txt").exists(), "{printed}");
     assert!(!printed.contains("fake-key"), "{printed}");
-    assert_eq!(printed.matches("Permission denied").count(), 2, "{printed}");
+    assert_eq!(printed.matches(HELD_BACK).count(), 2, "{printed}");
 
     // Where the session's rules let a command leave the sandbox without
     // asking, a scheduled one leaves it too.

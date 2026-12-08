@@ -271,11 +271,12 @@
 <p>An agent can ask you a question with choices to pick from. Pick one, or choose <span class="ui">Something else…</span> and answer in your own words. The run waits and then carries on with your answer.</p>
 
 <h3 id="sandbox">The sandbox</h3>
-<p>The commands an agent runs are confined by the Linux kernel (Landlock):</p>
+<p>The commands an agent runs are confined by the system itself: the Linux kernel’s Landlock, and on a Mac its sandbox (Seatbelt).</p>
 <ul>
   <li>A command can read and run what is on the computer, except the places that hold secrets: your SSH keys, sign-ins, browser profiles and Harlo’s own files.</li>
   <li>It can change the project, the temporary folders and tool caches, and nothing else.</li>
   <li>The network is not confined.</li>
+  <li>On a Mac, the keychain is reached through a system service and isn’t closed off, and a tool that starts a sandbox of its own (<code>swift build</code>) fails inside this one unless its own is turned off (<code>--disable-sandbox</code>).</li>
 </ul>
 <p>A command that needs more asks to run outside the sandbox, and that always waits for you unless a rule names it. <span class="ui">Settings → Agents → Sandbox</span> turns confinement off; the <a href="#config">config file</a> can add folders commands may change and places they can’t read.</p>
 

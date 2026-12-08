@@ -1,4 +1,5 @@
-//! The sandbox the `shell` tool's commands run in: the kernel's Landlock.
+//! The sandbox the `shell` tool's commands run in: the kernel's Landlock
+//! on Linux, its Seatbelt on macOS.
 //!
 //! A confined command reads and runs what is on the computer, except the
 //! places that hold secrets (keys, sign-ins, browser profiles, the host's
@@ -23,9 +24,18 @@
 //! service of the user's (the session bus, and through it the keyring).
 //! Sockets in hidden places can't be connected to on kernels that check
 //! it (Landlock 9); on older ones only files are held back.
+//!
+//! On macOS the same lists become a Seatbelt profile ([`seatbelt`]), which
+//! the helper hands to the system's `sandbox-exec` with the command.
+//! Seatbelt can refuse as well as grant, so a hidden place is simply
+//! refused, and what is made later is held to the same rules. Two things
+//! differ there: the keychain is reached through a service and so isn't
+//! hidden, and a tool that starts a sandbox of its own (`swift build`)
+//! can't do that inside this one.
 
 // Rust guideline compliant 2026-10-09
 
+#[cfg(any(not(target_os = "macos"), test))]
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -77,6 +87,21 @@ const HIDDEN_IN_HOME: &[&str] = &[
     ".claude.json",
     ".codex",
     ".local/share/opencode",
+    // On macOS: keychains, cookies, browser profiles, password managers.
+    "Library/Keychains",
+    "Library/Cookies",
+    "Library/Safari",
+    "Library/Containers/com.apple.Safari",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Application Support/Arc",
+    "Library/Application Support/Firefox",
+    "Library/Thunderbird",
+    "Library/Application Support/1Password",
+    "Library/Group Containers/2BUA8C4S2C.com.1password",
+    "Library/Application Support/Claude",
 ];
 
 /// Under the user's runtime folder: sockets that let a command act as the
@@ -91,7 +116,7 @@ const HIDDEN_IN_RUNTIME: &[&str] = &[
 ];
 
 /// Elsewhere: the Docker daemon's socket, as good as root.
-const HIDDEN_ELSEWHERE: &[&str] = &["/run/docker.sock"];
+const HIDDEN_ELSEWHERE: &[&str] = &["/run/docker.sock", "/var/run/docker.sock"];
 
 /// Where the device files are: `/dev/null` and the like are written to.
 const DEVICES: &str = "/dev";
@@ -122,6 +147,11 @@ const CACHES: &[&str] = &[
     ".nuget",
     ".bun",
     ".deno",
+    // On macOS: where tools keep their caches, and what Xcode builds.
+    "Library/Caches",
+    "Library/pnpm",
+    "Library/org.swift.swiftpm",
+    "Library/Developer/Xcode/DerivedData",
 ];
 
 /// Caches made before a command that names their tool runs (any command,
@@ -248,6 +278,9 @@ impl Sandbox {
             write.extend(repository(cwd));
         }
         write.extend(TEMPORARY.iter().map(PathBuf::from));
+        if cfg!(target_os = "macos") {
+            write.extend(own_temporary(places));
+        }
         if let Some(home) = home {
             for (folder, tool) in MADE {
                 if command.contains(tool) {
@@ -278,6 +311,23 @@ impl Sandbox {
     }
 }
 
+/// The user's own temporary folder on macOS, which `TMPDIR` names, and
+/// the cache folder the system keeps beside it.
+fn own_temporary(places: &Places<'_>) -> Vec<PathBuf> {
+    let Some(temporary) = (places.var)("TMPDIR").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    if !temporary.is_absolute() {
+        return Vec::new();
+    }
+    // (`/var/folders/…/T`, with the caches in `C` beside it.)
+    let caches = temporary
+        .parent()
+        .filter(|_| temporary.ends_with("T"))
+        .map(|beside| beside.join("C"));
+    core::iter::once(temporary.clone()).chain(caches).collect()
+}
+
 /// What an agent is told about its commands' sandbox, for the system
 /// prompt of a session in `cwd`.
 #[must_use]
@@ -290,11 +340,19 @@ pub fn told(cwd: &Path) -> String {
          commands only read)"
             .to_owned()
     };
+    // (A tool's own sandbox can't start inside this one on macOS.)
+    let nested = if cfg!(target_os = "macos") {
+        " A tool that starts a sandbox of its own fails inside this one (\"sandbox_apply: \
+         Operation not permitted\"): turn the tool's off where it has a switch for that \
+         (`swift build --disable-sandbox`)."
+    } else {
+        ""
+    };
     format!(
         "Shell commands run in a sandbox: they can change only {changeable}, and can't read \
          places that hold secrets (SSH keys, credentials, sign-ins, browser profiles). If a \
          command fails because of that (say, `git push` needs SSH keys), run it again with \
-         outside_sandbox: true; the user is asked first."
+         outside_sandbox: true; the user is asked first.{nested}"
     )
 }
 
@@ -348,6 +406,7 @@ fn real(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// What a command may do with a place.
+#[cfg(any(not(target_os = "macos"), test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum May {
     /// Nothing: it's hidden.
@@ -360,6 +419,7 @@ enum May {
     Change,
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 impl Reach {
     /// What a command may do with `path`.
     ///
@@ -403,6 +463,7 @@ impl Reach {
 /// A folder the command may change is opened whole whatever lies in it:
 /// the kernel has no way to let new things be made in a folder and keep
 /// one of its things closed.
+#[cfg(any(not(target_os = "macos"), test))]
 #[must_use]
 fn grants(reach: &Reach) -> Vec<(PathBuf, May)> {
     let mut out = Vec::new();
@@ -423,6 +484,7 @@ fn grants(reach: &Reach) -> Vec<(PathBuf, May)> {
 
 /// Opens `path` to a command: whole, or thing by thing around what is
 /// hidden in it.
+#[cfg(any(not(target_os = "macos"), test))]
 fn open(reach: &Reach, path: &Path, out: &mut Vec<(PathBuf, May)>, seen: &mut HashSet<PathBuf>) {
     let may = reach.may(path);
     if may == May::Nothing || !seen.insert(path.to_path_buf()) {
@@ -446,6 +508,9 @@ fn open(reach: &Reach, path: &Path, out: &mut Vec<(PathBuf, May)>, seen: &mut Ha
 /// Whether this system can confine commands.
 #[must_use]
 pub fn supported() -> bool {
+    #[cfg(target_os = "macos")]
+    return seatbelt::supported();
+    #[cfg(not(target_os = "macos"))]
     landlocked::supported()
 }
 
@@ -461,16 +526,57 @@ pub fn enter(args: impl IntoIterator<Item = OsString>) -> u8 {
         eprintln!("Harlo's sandbox was started without a command.");
         return NOT_STARTED;
     };
-    if let Err(why) = landlocked::restrict(&grants(&reach)) {
-        eprintln!("Harlo's sandbox couldn't start, so the command didn't run: {why}");
-        return NOT_STARTED;
-    }
     let Some((program, rest)) = command.split_first() else {
         return NOT_STARTED;
     };
-    let failed = std::process::Command::new(program).args(rest).exec();
-    eprintln!("Couldn't start {}: {failed}", program.display());
+    let mut confined = match confined(&reach, program, rest) {
+        Ok(confined) => confined,
+        Err(why) => {
+            eprintln!("Harlo's sandbox couldn't start, so the command didn't run: {why}");
+            return NOT_STARTED;
+        }
+    };
+    let failed = confined.exec();
+    eprintln!("Couldn't start {}: {failed}", Path::new(program).display());
     NOT_STARTED
+}
+
+/// `program` with its arguments `rest`, ready to become this process and
+/// held to `reach` when it does.
+///
+/// # Errors
+///
+/// Why the sandbox couldn't be put on.
+#[cfg(not(target_os = "macos"))]
+fn confined(
+    reach: &Reach,
+    program: &OsStr,
+    rest: &[OsString],
+) -> Result<std::process::Command, String> {
+    // This process is held from here on, and so is what it becomes.
+    landlocked::restrict(&grants(reach))?;
+    let mut command = std::process::Command::new(program);
+    command.args(rest);
+    Ok(command)
+}
+
+/// `program` with its arguments `rest`, ready to become this process and
+/// held to `reach` when it does.
+///
+/// # Errors
+///
+/// Why the sandbox couldn't be put on.
+#[cfg(target_os = "macos")]
+fn confined(
+    reach: &Reach,
+    program: &OsStr,
+    rest: &[OsString],
+) -> Result<std::process::Command, String> {
+    // The system's own tool puts the profile on and becomes the command.
+    let mut command = std::process::Command::new(seatbelt::TOOL);
+    command.arg("-p").arg(seatbelt::profile(reach)?);
+    command.arg(program).args(rest);
+    Ok(command)
 }
 
 /// Reads the helper's arguments: what the command reaches, and the
@@ -565,9 +671,143 @@ mod landlocked {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod seatbelt {
+    //! The rules, written as a Seatbelt profile.
+
+    use std::fmt::Write as _;
+    use std::path::{Path, PathBuf};
+
+    use super::{DEVICES, Reach};
+
+    /// The system's tool that starts a command under a profile.
+    pub(super) const TOOL: &str = "/usr/bin/sandbox-exec";
+
+    /// Whether the system's tool is there.
+    pub(super) fn supported() -> bool {
+        Path::new(TOOL).exists()
+    }
+
+    /// `path` as a string in a profile.
+    ///
+    /// # Errors
+    ///
+    /// A path that isn't UTF-8 can't be written in one: rather than leave
+    /// it out, which would open a hidden place, no profile is made.
+    fn quoted(path: &Path) -> Result<String, String> {
+        let text = path
+            .to_str()
+            .ok_or_else(|| format!("{} isn't a name a profile can hold", path.display()))?;
+        Ok(format!(
+            "\"{}\"",
+            text.replace('\\', "\\\\").replace('"', "\\\"")
+        ))
+    }
+
+    /// The profile that holds a command to `reach`.
+    ///
+    /// Everything is allowed but writing; then, in a profile where the
+    /// last rule that fits decides: hidden places are refused and what is
+    /// shown inside them allowed, the deeper after the shallower, and the
+    /// folders the command may change are opened last, whatever lies
+    /// around them. Folders in hidden places can still be listed, as
+    /// under Landlock: names aren't the secret.
+    ///
+    /// # Errors
+    ///
+    /// When a place has a name a profile can't hold.
+    pub(super) fn profile(reach: &Reach) -> Result<String, String> {
+        let mut out = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
+        // The device files are written to (`/dev/null`, the terminal),
+        // not made or removed.
+        let devices = quoted(Path::new(DEVICES))?;
+        let _ = writeln!(
+            out,
+            "(allow file-write-data file-ioctl (subpath {devices}))"
+        );
+
+        let mut inside: Vec<(&PathBuf, bool)> = reach
+            .hide
+            .iter()
+            .map(|place| (place, false))
+            .chain(reach.show.iter().map(|place| (place, true)))
+            .collect();
+        // (A place both hidden and shown stays hidden: `false` sorts last.)
+        inside.sort_by_key(|(place, shown)| (place.components().count(), !shown));
+        for (place, shown) in inside {
+            let place = quoted(place)?;
+            if shown {
+                let _ = writeln!(out, "(allow file-read* (subpath {place}))");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "(deny file-read* (require-all (subpath {place}) \
+                     (require-not (vnode-type DIRECTORY))))\n\
+                     (deny network-outbound (remote unix-socket (subpath {place})))"
+                );
+            }
+        }
+        for place in &reach.write {
+            let place = quoted(place)?;
+            let _ = writeln!(out, "(allow file-read* file-write* (subpath {place}))");
+        }
+        Ok(out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_last_rule_that_fits_decides_so_deeper_places_come_later() {
+            let reach = Reach {
+                write: vec![PathBuf::from("/Users/u/data/harlo/worktrees/mine")],
+                hide: vec![
+                    PathBuf::from("/Users/u/data/harlo/skills/private"),
+                    PathBuf::from("/Users/u/data/harlo"),
+                ],
+                show: vec![PathBuf::from("/Users/u/data/harlo/skills")],
+            };
+            let profile = profile(&reach).expect("a profile");
+            let at = |rule: &str| {
+                profile
+                    .find(rule)
+                    .unwrap_or_else(|| panic!("{rule}: {profile}"))
+            };
+            let closed = at("(deny file-read* (require-all (subpath \"/Users/u/data/harlo\")");
+            let shown = at("(allow file-read* (subpath \"/Users/u/data/harlo/skills\"))");
+            let closed_again = at(
+                "(deny file-read* (require-all (subpath \"/Users/u/data/harlo/skills/private\")",
+            );
+            let changed = at(
+                "(allow file-read* file-write* (subpath \"/Users/u/data/harlo/worktrees/mine\"))",
+            );
+            assert!(at("(deny file-write*)") < closed);
+            assert!(closed < shown && shown < closed_again && closed_again < changed);
+        }
+
+        #[test]
+        fn a_name_is_written_so_that_it_stays_one_string() {
+            use std::os::unix::ffi::OsStrExt as _;
+
+            assert_eq!(
+                quoted(Path::new("/Users/u/my \"proj\\")).expect("quoted"),
+                r#""/Users/u/my \"proj\\""#
+            );
+            let odd = Path::new(std::ffi::OsStr::from_bytes(b"/Users/u/\xff"));
+            let reach = Reach {
+                hide: vec![odd.to_path_buf()],
+                ..Reach::default()
+            };
+            // Not left out: a profile without it would open the place.
+            profile(&reach).expect_err("no profile");
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod landlocked {
-    //! No sandbox off Linux: commands run as they did.
+    //! No sandbox on other systems: commands run as they did.
 
     use std::path::PathBuf;
 

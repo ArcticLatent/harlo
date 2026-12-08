@@ -1193,9 +1193,7 @@ impl Server {
                 .filter_map(|s| s.path.parent().map(Path::to_path_buf)),
         );
         Some(harlo_engine::sandbox::Sandbox {
-            // This program, as it runs now: a newer one may have taken its
-            // place on disk since.
-            helper: PathBuf::from("/proc/self/exe"),
+            helper: this_program(),
             writable: named(&setting.writable),
             hidden,
             shown,
@@ -1765,6 +1763,20 @@ pub(crate) fn small_model(
 
 /// What a step that stopped midway is told on the server's next start.
 const STOPPED_MIDWAY: &str = "The server stopped before this step ended.";
+
+/// This program, as it runs now, for the sandbox to start again as its
+/// helper.
+///
+/// On Linux the running program itself, by the kernel's name for it: a
+/// newer one may have taken its place on disk since. Elsewhere the file
+/// it was started from.
+fn this_program() -> PathBuf {
+    if cfg!(target_os = "linux") {
+        PathBuf::from("/proc/self/exe")
+    } else {
+        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("harlo-server"))
+    }
+}
 
 /// Ends, as stopped, each run and step that never ended: the server
 /// stopped during it. What the step had streamed stays.
