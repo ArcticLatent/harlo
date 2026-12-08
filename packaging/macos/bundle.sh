@@ -23,6 +23,13 @@
 #
 # HARLO_BUNDLE_ID   the bundle's identifier, if not the usual one
 # HARLO_SIGN_AS     a signing identity from the keychain, in place of ad hoc
+#                    (a Developer ID one, for a release other Macs open
+#                    without being asked: it is signed for the hardened
+#                    runtime, with Apple's timestamp)
+# HARLO_NOTARIZE     1 has Apple notarize a release's app and disk image and
+#                    staples its answer to both. It needs HARLO_SIGN_AS and
+#                    an App Store Connect key: ASC_KEY_ID, ASC_ISSUER_ID and
+#                    ASC_KEY_FILE (the .p8 file's path).
 #                   signing
 #
 # macOS shows notifications only for a bundle it knows: one in a lasting
@@ -146,12 +153,38 @@ fi
 
 # Signed with no identity unless one is named: enough for this Mac to treat
 # it as one app. (Everything inside first, then the bundle around it.)
+# (An empty HARLO_SIGN_AS is ad hoc too.)
 SIGN_AS=${HARLO_SIGN_AS:--}
-find "$APP/Contents/Frameworks" "$APP/Contents/Resources/gstreamer-1.0" -name '*.dylib' -exec codesign --force --sign "$SIGN_AS" {} +
-codesign --force --sign "$SIGN_AS" "$APP/Contents/MacOS/gst-plugin-scanner"
-codesign --force --sign "$SIGN_AS" "$APP/Contents/MacOS/harlo-server"
-codesign --force --sign "$SIGN_AS" "$APP"
+SIGN=(codesign --force --sign "$SIGN_AS")
+if [ "$SIGN_AS" != - ]; then
+    SIGN+=(--options runtime --timestamp)
+fi
+find "$APP/Contents/Frameworks" "$APP/Contents/Resources/gstreamer-1.0" -name '*.dylib' -exec "${SIGN[@]}" {} +
+"${SIGN[@]}" "$APP/Contents/MacOS/gst-plugin-scanner"
+"${SIGN[@]}" "$APP/Contents/MacOS/harlo-server"
+"${SIGN[@]}" --entitlements packaging/macos/harlo.entitlements "$APP"
 codesign --verify --strict "$APP"
+
+# Apple's word that it found nothing harmful in `$1` (a zip or a disk
+# image), which a Mac asks for before it opens a download.
+notarize() {
+    : "${ASC_KEY_ID:?HARLO_NOTARIZE needs ASC_KEY_ID}" "${ASC_ISSUER_ID:?and ASC_ISSUER_ID}" "${ASC_KEY_FILE:?and ASC_KEY_FILE}"
+    xcrun notarytool submit "$1" --key "$ASC_KEY_FILE" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" \
+        --wait --timeout 45m --output-format json | tee "$WORK/notary.json"
+    if ! grep -q '"status" *: *"Accepted"' "$WORK/notary.json"; then
+        id=$(sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' "$WORK/notary.json" | head -n 1)
+        [ -z "$id" ] || xcrun notarytool log "$id" --key "$ASC_KEY_FILE" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" >&2 || true
+        echo "bundle.sh: Apple didn't notarize $(basename "$1")" >&2
+        exit 1
+    fi
+}
+if [ -n "${HARLO_NOTARIZE:-}" ]; then
+    [ -n "$RELEASE" ] && [ "$SIGN_AS" != - ] || { echo "bundle.sh: HARLO_NOTARIZE is for a release signed with HARLO_SIGN_AS" >&2; exit 1; }
+    # The app first, so the one inside the disk image carries the answer too.
+    ditto -c -k --keepParent "$APP" "$WORK/Harlo.zip"
+    notarize "$WORK/Harlo.zip"
+    xcrun stapler staple "$APP"
+fi
 echo "Harlo $VERSION ($ID) in $APP, for macOS $MINIMUM and later"
 
 # The disk image: the app beside a link to Applications, to drag it there.
@@ -173,7 +206,11 @@ if [ -n "$RELEASE" ]; then
         sleep $((try * 5))
     done
     if [ "$SIGN_AS" != - ]; then
-        codesign --force --sign "$SIGN_AS" "$DMG"
+        codesign --force --sign "$SIGN_AS" --timestamp "$DMG"
+    fi
+    if [ -n "${HARLO_NOTARIZE:-}" ]; then
+        notarize "$DMG"
+        xcrun stapler staple "$DMG"
     fi
     echo "Disk image in $DMG"
 fi

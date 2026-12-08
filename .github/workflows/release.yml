@@ -136,8 +136,9 @@ jobs:
   # The Mac app (packaging/macos/bundle.sh): Harlo, its server and the video
   # player's libraries in Harlo.app, packed in a disk image. It runs on this
   # runner's macOS and later, as Homebrew's libraries here are built for it.
-  # Signed with no identity: Harlo updates itself from it, but a download in
-  # a browser needs the Mac's owner to allow it until it's notarized.
+  # Signed with Harlo's Developer ID certificate and notarized by Apple, so a
+  # Mac opens the download without objecting. (Where the certificate's
+  # secrets aren't set, as in a fork, it is signed with no identity.)
   macos:
     runs-on: macos-15
     timeout-minutes: 120
@@ -151,14 +152,47 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # The Developer ID certificate, in a keychain of this run's own.
+      - name: Signing certificate
+        id: certificate
+        env:
+          P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          if [ -z "$P12" ]; then
+            echo "No certificate here: the app is signed with no identity."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password="$(openssl rand -base64 30)"
+          echo "$P12" | base64 --decode >"$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1)"
+          [ -n "$identity" ] || { echo "No Developer ID Application identity in the certificate" >&2; exit 1; }
+          printf '%s\n' "$ASC_KEY_P8" >"$RUNNER_TEMP/asc-key.p8"
+          echo "identity=$identity" >>"$GITHUB_OUTPUT"
+
       - name: Bundle (the app, the disk image)
+        env:
+          HARLO_SIGN_AS: ${{ steps.certificate.outputs.identity }}
+          HARLO_NOTARIZE: ${{ steps.certificate.outputs.identity && '1' || '' }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_FILE: ${{ runner.temp }}/asc-key.p8
         run: packaging/macos/bundle.sh 2>&1 | tee "$RUNNER_TEMP/bundle.log"
 
       # What stopped it, on the run's own page: its errors and its last lines.
       - name: Why the bundle failed
         if: failure()
         run: |
-          said="$( (grep -n -A 12 -E '^(error|bundle\.sh|gstreamer\.py|Traceback)' "$RUNNER_TEMP/bundle.log" | head -n 60
+          said="$( (grep -n -A 12 -E '^(error|Error|bundle\.sh|gstreamer\.py|Traceback)' "$RUNNER_TEMP/bundle.log" | head -n 60
                     echo ...
                     tail -n 25 "$RUNNER_TEMP/bundle.log") | cut -c1-300)"
           said="${said//'%'/%25}"
@@ -181,6 +215,12 @@ jobs:
           # The disk image holds the app.
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image" dist/Harlo-*-arm64.dmg
           codesign --verify --deep --strict "$RUNNER_TEMP/image/Harlo.app"
+          # Notarized: this Mac would open both as downloads.
+          if [ -n "${{ steps.certificate.outputs.identity }}" ]; then
+            spctl --assess --type execute -vv "$RUNNER_TEMP/image/Harlo.app"
+            spctl --assess --type open --context context:primary-signature -vv dist/Harlo-*-arm64.dmg
+            xcrun stapler validate dist/Harlo-*-arm64.dmg
+          fi
           hdiutil detach "$RUNNER_TEMP/image"
           ls -la dist/*.dmg
 

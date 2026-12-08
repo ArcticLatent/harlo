@@ -86,11 +86,19 @@ after it.
 
 The disk image is for Apple silicon, and for the runner's macOS and later:
 Homebrew's libraries inside it are built for the system that makes it. It is
-signed with no identity and not notarized, so a Mac asks its owner to allow
-it the first time when it was downloaded in a browser; Harlo updates itself
-from it without that. A Harlo on a Mac reads
+signed with Harlo's Developer ID certificate for the hardened runtime and
+notarized by Apple, the app and the disk image both, so a Mac opens the
+download without objecting. A Harlo on a Mac reads
 `releases/latest/download/macos-release.json`, and replaces its app with the
 one in the disk image.
+
+The macos job takes the certificate from the `MACOS_CERTIFICATE_P12` secret
+(the certificate with its private key, in base64) and its password from
+`MACOS_CERTIFICATE_PASSWORD`, and notarizes with the App Store Connect key
+the iPhone workflows use (`ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`).
+Without the certificate's secrets, as in a fork, the app is signed with no
+identity and not notarized. The certificate lasts until January 2028; a new
+one takes its place in the same two secrets.
 
 ## Building packages locally
 
@@ -109,7 +117,7 @@ packaging/linux/test-install.sh dist    # each installed and started on clean sy
 | `packaging/release-manifests.sh` | Writes and signs the update manifest |
 | `packaging/harlo.desktop`, `packaging/harlo.svg` | The menu entry and its icon |
 | `packaging/linux/` | The bundle, nfpm's package definition, local builds and tests |
-| `packaging/macos/` | The Mac app and its disk image (`bundle.sh`), the video libraries inside it (`gstreamer.py`), its update manifest (`release-manifest.sh`) |
+| `packaging/macos/` | The Mac app and its disk image (`bundle.sh`), the video libraries inside it (`gstreamer.py`), what it may do under the hardened runtime (`harlo.entitlements`), its update manifest (`release-manifest.sh`) |
 | `packaging/aur/` | The AUR recipes: `harlo-bin` (the release's Arch package) and `harlo-git` (the latest commit, from source) |
 | `crates/harlo-update-signing/` | What's signed, and the check Harlo makes |
 | `crates/harlo-manifest-signer/` | The signing tool (not part of Harlo) |
