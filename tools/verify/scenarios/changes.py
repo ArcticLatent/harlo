@@ -4,17 +4,13 @@ committed from the panel, it's a commit in the project's git."""
 
 import subprocess
 
-from _common import close_sheet, open_project_session, send, settings
+from _common import bars, close_sheet, open_project_session, send, settings
 
 
 def git(h, *args):
     """Runs git in the project as Harlo's sandbox does (its scratch HOME)."""
     return subprocess.run(["git", "-C", h.project, *args], capture_output=True, text=True,
                           env=h.env()).stdout
-
-
-def rail(e):
-    return e.x > 1400
 
 
 def run(h, s):
@@ -26,7 +22,7 @@ def run(h, s):
     s.expect(open(f"{h.project}/a.txt").read() == "ALPHA\n", "a.txt changed on disk")
 
     s.step("the Changes panel lists it")
-    h.click("Changes", where=rail)
+    h.click("Changes", where=bars(h))
     h.wait("a.txt", timeout=15)
     s.expect(h.shows("Uncommitted") or h.shows("This session"), "the groups", h.texts()[:30])
     h.shot("listed")

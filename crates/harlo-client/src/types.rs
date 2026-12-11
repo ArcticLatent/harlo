@@ -7,6 +7,7 @@
 // Rust guideline compliant 2026-10-09
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::Value;
@@ -154,9 +155,9 @@ impl From<g::ModelRef> for ModelRef {
 pub struct Tokens {
     /// Tokens read fresh.
     pub input: u64,
-    /// Tokens written as the answer.
+    /// Tokens written, those spent reasoning included.
     pub output: u64,
-    /// Tokens spent reasoning, when the provider counts them apart.
+    /// Of the output, the tokens spent reasoning, when the provider says.
     pub reasoning: u64,
     /// Tokens read from the provider's cache.
     pub cache_read: u64,
@@ -168,9 +169,10 @@ impl Tokens {
     /// Returns every token counted, read or written.
     ///
     /// For one step, this is how much of the context window the step filled.
+    /// Reasoning is part of the output, so it isn't added again.
     #[must_use]
     pub fn total(self) -> u64 {
-        self.input + self.output + self.reasoning + self.cache_read + self.cache_write
+        self.input + self.output + self.cache_read + self.cache_write
     }
 }
 
@@ -214,9 +216,25 @@ pub struct SessionContext {
     /// Instruction files the server loaded during the session, such as a
     /// subfolder's `AGENTS.md` once the agent worked there. Absolute paths.
     pub loaded: Vec<String>,
+    /// Tokens the finished steps wrote, for those whose times are known.
+    pub written: u64,
+    /// How long those steps took to write them.
+    pub writing: Duration,
 }
 
 impl SessionContext {
+    /// Returns how fast the model wrote, in tokens a second, across the
+    /// finished steps; `None` before one finished.
+    #[must_use]
+    pub fn speed(&self) -> Option<f64> {
+        let seconds = self.writing.as_secs_f64();
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a rate shown to one decimal needs no more than f64's precision"
+        )]
+        (seconds > 0.0 && self.written > 0).then(|| self.written as f64 / seconds)
+    }
+
     /// Reads the `/context` list of messages, oldest first.
     pub(crate) fn from_json(messages: &[Value]) -> Self {
         let mut context = Self {
@@ -229,7 +247,12 @@ impl SessionContext {
                     if let Ok(tokens) =
                         serde_json::from_value::<g::TokenUsageInfo>(message["tokens"].clone())
                     {
-                        context.last_step = Some(tokens.into());
+                        let tokens: Tokens = tokens.into();
+                        context.last_step = Some(tokens);
+                        if let Some(took) = writing(&message["time"]) {
+                            context.written += tokens.output;
+                            context.writing += took;
+                        }
                     }
                     if let Ok(model) =
                         serde_json::from_value::<g::ModelRef>(message["model"].clone())
@@ -253,6 +276,17 @@ impl SessionContext {
         }
         context
     }
+}
+
+/// How long a finished step wrote for, from its `time`: from its first token
+/// when the server noted it, otherwise from its start.
+fn writing(time: &Value) -> Option<Duration> {
+    let end = time["completed"].as_f64()?;
+    let start = time["firstToken"]
+        .as_f64()
+        .or_else(|| time["created"].as_f64())?;
+    let millis = end - start;
+    (millis.is_finite() && millis > 0.0).then(|| Duration::from_secs_f64(millis / 1_000.0))
 }
 
 /// A session as listed by the server.
@@ -1701,6 +1735,50 @@ impl From<g::SessionRevert> for Revert {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_total_counts_reasoning_once_as_part_of_the_output() {
+        let step = Tokens {
+            input: 1_000,
+            output: 500,
+            reasoning: 300,
+            cache_read: 4_000,
+            cache_write: 200,
+        };
+        assert_eq!(step.total(), 5_700);
+    }
+
+    #[test]
+    fn a_contexts_speed_counts_finished_steps_from_their_first_token() {
+        let step = |time: Value, output: u64| {
+            json!({
+                "type": "assistant", "time": time,
+                "tokens": {
+                    "input": 10, "output": output, "reasoning": 0,
+                    "cache": { "read": 0, "write": 0 },
+                },
+            })
+        };
+        let context = SessionContext::from_json(&[
+            // Two seconds of writing, after a second's wait.
+            step(
+                json!({ "created": 1_000.0, "firstToken": 2_000.0, "completed": 4_000.0 }),
+                100,
+            ),
+            // No first token noted: timed from its start.
+            step(json!({ "created": 5_000.0, "completed": 7_000.0 }), 60),
+            // Still under way: not counted.
+            step(json!({ "created": 8_000.0 }), 999),
+        ]);
+        assert_eq!(context.written, 160);
+        assert_eq!(context.writing, Duration::from_secs(4));
+        assert_eq!(context.speed(), Some(40.0));
+        assert_eq!(
+            SessionContext::default().speed(),
+            None,
+            "nothing finished yet"
+        );
+    }
 
     fn tool(state: &Value) -> Value {
         json!({

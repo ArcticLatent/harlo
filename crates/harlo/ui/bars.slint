@@ -1,0 +1,665 @@
+// The bars around the session: the tools row over it, one button per tool
+// panel, and the footer under the window, with the workspace's shortcuts,
+// how the server is, and the terminal.
+
+import { Theme, Size, Space, Motion, Elevation, Fonts } from "theme.slint";
+import { Icons } from "icons.slint";
+import { State, Logic, Tips, Keyboard, MeterRow } from "data.slint";
+import { Icon, Press, VLine, HLine, Dot, Makers, Region, Regions, HoverTip } from "widgets.slint";
+
+/// Heights of the bars, and of what is in them.
+export global Bars {
+    /// The tools row over the session.
+    out property <length> tools: 38px;
+    /// The footer under the window.
+    out property <length> footer: 38px;
+    /// A button in either.
+    out property <length> button: 29px;
+}
+
+/// A maker's logo in its tone, or a plain chip where Harlo has none.
+component MakerLogo inherits Rectangle {
+    /// The logo's number, from 1, or 0.
+    in property <int> maker;
+    in property <color> tone;
+    in property <length> side: 14px;
+    width: root.side;
+    height: root.side;
+    if root.maker == 0 || root.maker > Makers.logos.length: Icon {
+        text: Icons.cpu;
+        font-size: root.side;
+        color: Theme.icon-quiet;
+    }
+    if root.maker > 0 && root.maker <= Makers.logos.length: Image {
+        width: root.side;
+        height: root.side;
+        source: Makers.logos[root.maker - 1];
+        colorize: root.tone;
+    }
+}
+
+/// The colour of a limit's use: the accent with plenty left, amber
+/// getting close, red nearly or fully used.
+global Levels {
+    pure public function tint(level: int) -> color {
+        level >= 2 ? Theme.icon-critical-base : level == 1 ? Theme.icon-warning-base : Theme.accent-ink
+    }
+}
+
+/// A row of the usage meter's menu: a name, a few quiet characters after
+/// it, and a check when it's the choice.
+component MeterItem inherits Press {
+    in property <string> name;
+    in property <string> hint;
+    in property <bool> marked;
+    /// A logo before the name, by its number from 1; -1 for none.
+    in property <int> maker: -1;
+    in property <color> tone;
+    height: Size.menu-row;
+    label: root.name;
+    about: root.hint;
+    accessible-checked: root.marked;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        if root.maker >= 0: VerticalLayout {
+            alignment: center;
+            MakerLogo {
+                maker: root.maker;
+                tone: root.tone;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.name;
+            vertical-alignment: center;
+            overflow: elide;
+            font-size: Size.text;
+            color: Theme.text-strong;
+        }
+        Text {
+            text: root.hint;
+            vertical-alignment: center;
+            font-size: Size.small;
+            color: Theme.text-weak;
+        }
+        Icon {
+            width: 14px;
+            text: root.marked ? Icons.check : "";
+            font-size: Size.icon-small;
+            color: Theme.accent-ink;
+        }
+    }
+}
+
+/// How much of a provider's limits is used, as a card over the footer's
+/// Usage button: the provider pinned from it, else the one used last.
+component UsageMenu inherits PopupWindow {
+    width: 280px;
+    height: rows.preferred-height;
+    close-policy: close-on-click-outside;
+
+    Rectangle {
+        background: Theme.card;
+        border-radius: Size.menu-radius;
+        border-width: 1px;
+        border-color: Theme.menu-edge;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-offset-y: Elevation.overlay-offset;
+        drop-shadow-blur: Elevation.overlay-blur;
+    }
+    rows := VerticalLayout {
+        padding: 6px;
+        spacing: 2px;
+        VerticalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 8px;
+            padding-bottom: 10px;
+            spacing: 9px;
+            Text {
+                text: State.meter-name;
+                font-size: Size.text;
+                font-weight: 600;
+                color: Theme.text-strong;
+                overflow: elide;
+            }
+            for line in State.meter-lines: VerticalLayout {
+                spacing: 5px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: line.label;
+                        font-size: Size.small;
+                        color: Theme.text-base;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: line.value;
+                        horizontal-alignment: right;
+                        overflow: elide;
+                        font-size: Size.small;
+                        color: line.level >= 2 ? Theme.icon-critical-base : Theme.text-weak;
+                    }
+                }
+                Rectangle {
+                    height: 3px;
+                    border-radius: 1.5px;
+                    background: Theme.border-weak-base;
+                    if line.fraction > 0: Rectangle {
+                        x: 0;
+                        width: max(parent.height, parent.width * min(1, line.fraction));
+                        border-radius: parent.border-radius;
+                        background: Levels.tint(line.level);
+                    }
+                }
+            }
+            if State.meter-note != "": Text {
+                text: State.meter-note;
+                wrap: word-wrap;
+                font-size: Size.small;
+                color: Theme.text-weak;
+            }
+        }
+        HLine { }
+        MeterItem {
+            name: "Last used";
+            hint: State.meter-last;
+            marked: State.meter-follows;
+            clicked => {
+                Logic.pin-meter("");
+                root.close();
+            }
+        }
+        if State.meter-rows.length > 0: HLine { }
+        for row in State.meter-rows: MeterItem {
+            name: row.name;
+            hint: row.hint;
+            marked: row.pinned;
+            maker: row.maker;
+            tone: row.tone;
+            clicked => {
+                Logic.pin-meter(row.id);
+                root.close();
+            }
+        }
+        HLine { }
+        if State.meter-manage != "": MeterItem {
+            name: "Manage usage…";
+            clicked => {
+                Logic.link(State.meter-manage);
+                root.close();
+            }
+        }
+        MeterItem {
+            name: "All limits…";
+            clicked => {
+                Logic.open-limits();
+                root.close();
+            }
+        }
+    }
+}
+
+/// A square button of the footer, holding one icon. Its name shows over
+/// it when the pointer rests on it or the keyboard comes to it, with the
+/// keys that do the same.
+component FooterButton inherits Press {
+    in property <string> glyph;
+    in property <string> keys;
+    /// What its name over it says; its label unless set.
+    in property <string> tip: self.label;
+    /// A small amber pause mark on its corner.
+    in property <bool> paused;
+    width: 34px;
+    height: 30px;
+    border-radius: Size.radius-bar;
+    hover: Theme.surface-raised-base;
+    lit: Theme.selected-tint;
+
+    HoverTip {
+        text: root.tip;
+        keys: root.keys;
+        above: true;
+        hovered: root.hovered || root.focused;
+        pressed: root.pressed;
+        button-x: root.absolute-position.x;
+        button-y: root.absolute-position.y;
+        button-width: root.width;
+        button-height: root.height;
+    }
+    Icon {
+        text: root.glyph;
+        font-size: Size.icon-large;
+        color: root.selected ? Theme.selected-ink
+            : root.hovered || root.focused ? Theme.text-strong : Theme.icon-base;
+    }
+    if root.paused: Rectangle {
+        x: parent.width - self.width - 4px;
+        y: parent.height - self.height - 2px;
+        width: 12px;
+        height: 12px;
+        border-radius: Size.radius;
+        background: Theme.icon-warning-base;
+        border-width: 2px;
+        border-color: Theme.background-stronger;
+        for bar in 2: Rectangle {
+            x: (parent.width - 5px) / 2 + bar * 3px;
+            y: (parent.height - 5px) / 2;
+            width: 2px;
+            height: 5px;
+            background: Theme.on-warning;
+        }
+    }
+    @children
+}
+
+/// The footer: Settings, Usage, Phone, Shortcuts and Stats, in that order;
+/// then how the server is, where the open session works, and the terminal.
+export component Footer inherits Rectangle {
+    // Settings showing its Shortcuts section lights the keyboard button,
+    // and its Phone section the phone's.
+    property <bool> shortcuts-shown: State.sheet == 2 && State.settings-section == State.shortcuts-section
+        && State.settings-query == "";
+    property <bool> phone-shown: State.sheet == 2 && State.settings-section == State.phone-section
+        && State.settings-query == "";
+    // The footer is one Tab stop: Left and Right move along its buttons,
+    // numbered from the left. `at` is the one the keyboard is on.
+    property <int> at;
+    property <int> grab;
+    height: Bars.footer;
+    background: Theme.background-stronger;
+
+    function go(to: int) -> bool {
+        root.at = clamp(to, 0, 5);
+        root.grab += 1;
+        true
+    }
+
+    Region {
+        number: Regions.rail;
+        entered => { root.grab += 1; }
+        // Placed by hand: what it shows depends on the footer's width,
+        // which must not depend on what it shows.
+        HorizontalLayout {
+            x: 0;
+            width: root.width;
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 5px;
+
+            VerticalLayout {
+                alignment: center;
+                FooterButton {
+                    glyph: Icons.settings;
+                    label: "Settings";
+                    keys: Keyboard.mac ? "⌘," : "Ctrl+,";
+                    tab-stop: root.at == 0;
+                    grab: root.grab;
+                    step(dx, dy) => { dx != 0 && root.go(0 + dx) }
+                    edge(last) => { root.go(last ? 5 : 0) }
+                    selected: State.sheet == 2 && !root.shortcuts-shown && !root.phone-shown;
+                    clicked => { Logic.toggle-sheet(2); }
+                }
+            }
+            // How much of a provider's limits is used. With none to tell
+            // of, it opens the providers, where limits are listed.
+            VerticalLayout {
+                alignment: center;
+                meter := FooterButton {
+                    glyph: Icons.cpu;
+                    label: "Usage";
+                    about: State.meter-tip;
+                    tip: State.meter-shown && State.meter-tip != "" ? State.meter-tip : "Usage";
+                    tab-stop: root.at == 1;
+                    grab: root.grab;
+                    step(dx, dy) => { dx != 0 && root.go(1 + dx) }
+                    edge(last) => { root.go(last ? 5 : 0) }
+                    clicked => {
+                        if State.meter-shown {
+                            usage.show();
+                        } else {
+                            Logic.open-section(State.providers-section);
+                        }
+                    }
+                    // Nearly or fully used: a dot on its corner says so.
+                    if State.meter-shown && State.meter-level >= 1: Rectangle {
+                        x: parent.width - self.width - 6px;
+                        y: 4px;
+                        width: 7px;
+                        height: 7px;
+                        border-radius: 3.5px;
+                        background: State.meter-level >= 2 ? Theme.icon-critical-base
+                            : Theme.icon-warning-base;
+                    }
+                    // Over the button, its foot a little above the footer.
+                    usage := UsageMenu {
+                        x: 0;
+                        y: -self.height - 8px;
+                    }
+                }
+            }
+            // With a phone paired, a click pauses or resumes its
+            // notifications; otherwise, and on a right-click, it opens
+            // Settings → Phone, shown as on while it's there.
+            VerticalLayout {
+                alignment: center;
+                FooterButton {
+                    glyph: Icons.phone;
+                    label: State.phone-paired ? "Phone notifications" : "Pair a phone";
+                    about: !State.phone-paired ? "" : State.phone-paused ? "Paused" : "On";
+                    tip: !State.phone-paired ? "Pair a phone"
+                        : State.phone-paused
+                        ? "Phone notifications paused. Click to resume. Right-click to pair a device."
+                        : "Phone notifications on. Click to pause. Right-click to pair a device.";
+                    paused: State.phone-paired && State.phone-paused;
+                    selected: root.phone-shown;
+                    tab-stop: root.at == 2;
+                    grab: root.grab;
+                    step(dx, dy) => { dx != 0 && root.go(2 + dx) }
+                    edge(last) => { root.go(last ? 5 : 0) }
+                    clicked => {
+                        if State.phone-paired {
+                            Logic.toggle-phone-pause();
+                        } else {
+                            Logic.open-section(State.phone-section);
+                        }
+                    }
+                    right-clicked => { Logic.open-section(State.phone-section); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                FooterButton {
+                    glyph: Icons.keyboard;
+                    label: "Keyboard shortcuts";
+                    selected: root.shortcuts-shown;
+                    tab-stop: root.at == 3;
+                    grab: root.grab;
+                    step(dx, dy) => { dx != 0 && root.go(3 + dx) }
+                    edge(last) => { root.go(last ? 5 : 0) }
+                    clicked => { Logic.open-section(State.shortcuts-section); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                FooterButton {
+                    glyph: Icons.stats;
+                    label: "Stats";
+                    selected: State.sheet == 1;
+                    tab-stop: root.at == 4;
+                    grab: root.grab;
+                    step(dx, dy) => { dx != 0 && root.go(4 + dx) }
+                    edge(last) => { root.go(last ? 5 : 0) }
+                    clicked => { Logic.toggle-sheet(1); }
+                }
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            // How the server is; in a narrow window, only which it is.
+            VerticalLayout {
+                alignment: center;
+                Dot {
+                    size: 6px;
+                    background: State.status-color;
+                }
+            }
+            Text {
+                text: root.width < 900px ? State.location-label : State.status-short;
+                vertical-alignment: center;
+                font-size: Size.status;
+                color: Theme.text-weak;
+                accessible-description: State.status-text;
+            }
+            // Where the open session works: its project and branch.
+            if State.place != "" && root.width >= 900px: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 1px;
+                    height: 13px;
+                    background: Theme.border-weak-base;
+                }
+            }
+            if State.place != "" && root.width >= 900px: Text {
+                text: State.place;
+                vertical-alignment: center;
+                overflow: elide;
+                font-family: Fonts.mono;
+                font-size: Size.status-code;
+                color: Theme.text-weak;
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 1px;
+                    height: 14px;
+                    background: Theme.border-weak-base;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Press {
+                    height: 30px;
+                    border-radius: Size.radius-bar;
+                    label: "Terminal";
+                    hover: Theme.surface-raised-base;
+                    lit: Theme.selected-tint;
+                    selected: State.terminals-shown;
+                    tab-stop: root.at == 5;
+                    grab: root.grab;
+                    step(dx, dy) => { dx != 0 && root.go(5 + dx) }
+                    edge(last) => { root.go(last ? 5 : 0) }
+                    clicked => { Logic.toggle-terminal(); }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        Icon {
+                            text: Icons.terminal;
+                            font-size: Size.icon;
+                            color: State.terminals-shown ? Theme.selected-ink : Theme.icon-base;
+                        }
+                        Text {
+                            text: "Terminal";
+                            vertical-alignment: center;
+                            font-size: Size.small;
+                            font-weight: 500;
+                            color: State.terminals-shown ? Theme.selected-ink : Theme.text-base;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A button of the tools row: a panel's icon and name, and a count after
+/// them. The open panel's is lit, in the accent.
+component ToolButton inherits Press {
+    in property <string> glyph;
+    /// A number after the name, when above 0.
+    in property <int> count;
+    /// Whether the number only says how much is there, and asks for no
+    /// attention: drawn plain.
+    in property <bool> plain-count;
+    height: Bars.button;
+    border-radius: Size.radius-bar;
+    lit: Theme.selected-tint;
+    about: root.count > 0 ? "\{root.count}" : "";
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        Icon {
+            text: root.glyph;
+            font-size: Size.icon;
+            color: root.selected ? Theme.selected-ink : Theme.icon-base;
+        }
+        // The button carries the name for screen readers already.
+        Text {
+            text: root.label;
+            vertical-alignment: center;
+            font-size: Size.small;
+            font-weight: root.selected ? 600 : 500;
+            color: root.selected ? Theme.selected-ink
+                : root.hovered ? Theme.text-strong : Theme.text-base;
+            accessible-role: none;
+        }
+        if root.count > 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: max(15px, badge.preferred-width + 6px);
+                height: 15px;
+                border-radius: Size.radius-small;
+                background: !root.plain-count ? Theme.surface-interactive-base
+                    : root.selected ? Theme.background-base : Theme.surface-raised-base;
+                badge := Text {
+                    text: root.count;
+                    font-size: Size.count;
+                    font-weight: 600;
+                    color: !root.plain-count ? Theme.text-on-interactive-base
+                        : root.selected ? Theme.selected-ink : Theme.text-weak;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+/// The tools row: one button per tool panel, then the panels plugins add.
+export component ToolsBar inherits Rectangle {
+    // One Tab stop: Left and Right move along the buttons, the seven
+    // panels' and then the plugins'.
+    property <int> at;
+    property <int> grab;
+    property <int> last: 6 + State.plugin-panels.length;
+    height: Bars.tools;
+    background: Theme.background-base;
+    clip: true;
+
+    function go(to: int) -> bool {
+        root.at = clamp(to, 0, root.last);
+        root.grab += 1;
+        true
+    }
+
+    Region {
+        number: Regions.panels;
+        entered => { root.grab += 1; }
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 7px;
+            alignment: start;
+
+            for panel[index] in [
+                { glyph: Icons.context, label: "Context" },
+                { glyph: Icons.todos, label: "Todos" },
+                { glyph: Icons.bot, label: "Subagents" },
+                { glyph: Icons.changes, label: "Changes" },
+                { glyph: Icons.files, label: "Files" },
+                { glyph: Icons.notes, label: "Notes" },
+                { glyph: Icons.aside, label: "Side questions" },
+            ]: VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    glyph: panel.glyph;
+                    label: panel.label;
+                    selected: State.panels-shown[index];
+                    tab-stop: root.at == index;
+                    grab: root.grab;
+                    step(dx, dy) => { dx != 0 && root.go(index + dx) }
+                    edge(last) => { root.go(last ? root.last : 0) }
+                    // Todos counts what's still to do; Subagents those at
+                    // work, or how many there are once none is; Changes the
+                    // files the session changed; Side questions those
+                    // still being answered.
+                    count: index == 1 ? State.todos-open
+                        : index == 2 ? (State.subagents-working > 0
+                            ? State.subagents-working : State.subagents-count)
+                        : index == 3 ? State.changes-count
+                        : index == 6 ? State.asides-waiting : 0;
+                    // Only what's under way asks for attention.
+                    plain-count: index == 1 || index == 3
+                        || (index == 2 && State.subagents-working == 0);
+                    clicked => { Logic.toggle-panel(index); }
+                }
+            }
+
+            // The panels plugins add, after a line.
+            if State.plugin-panels.length > 0: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 1px;
+                    height: 14px;
+                    background: Theme.border-weak-base;
+                }
+            }
+            for panel[index] in State.plugin-panels: VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    glyph: panel.glyph;
+                    label: panel.label;
+                    selected: panel.selected;
+                    tab-stop: root.at == 7 + index;
+                    grab: root.grab;
+                    step(dx, dy) => { dx != 0 && root.go(7 + index + dx) }
+                    edge(last) => { root.go(last ? root.last : 0) }
+                    clicked => { Logic.toggle-panel(7 + index); }
+                }
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border-weak-base;
+    }
+}
+
+/// A button's name, over or under it or beside it;
+/// see `Tips`.
+export component Tip inherits Rectangle {
+    /// The window's width, which a centred tip stays inside.
+    in property <length> room;
+    property <bool> centred: Tips.above || Tips.below;
+    width: row.preferred-width;
+    height: row.preferred-height;
+    // Centred over or under a button in a row, kept inside the window.
+    x: root.centred ? clamp(Tips.x - self.width / 2, 4px, root.room - self.width - 4px)
+        : Tips.leftward ? Tips.x - self.width : Tips.x;
+    y: Tips.above ? Tips.y - self.height : Tips.below ? Tips.y : Tips.y - self.height / 2;
+    background: Theme.card;
+    border-radius: Size.radius;
+    border-width: 1px;
+    border-color: Theme.menu-edge;
+    drop-shadow-color: Theme.shadow-weak;
+    drop-shadow-offset-y: Elevation.raised-offset;
+    drop-shadow-blur: Elevation.raised-blur;
+
+    row := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 8px;
+        // The button already carries the name for screen readers.
+        Text {
+            text: Tips.text;
+            font-size: Size.label;
+            color: Theme.text-strong;
+            accessible-role: none;
+        }
+        if Tips.keys != "": Text {
+            text: Tips.keys;
+            font-size: Size.small;
+            color: Theme.text-weak;
+            accessible-role: none;
+        }
+    }
+}

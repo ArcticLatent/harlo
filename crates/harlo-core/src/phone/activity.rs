@@ -628,6 +628,7 @@ mod tests {
             pictures: Vec::new(),
             skills: Vec::new(),
             agent: None,
+            model: None,
         }
     }
 

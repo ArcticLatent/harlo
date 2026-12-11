@@ -142,6 +142,9 @@ pub enum Event {
     },
     /// Stop reviewing a turn.
     EndReview,
+    /// List the session's changes, or the uncommitted ones
+    /// ([`List::Tree`]).
+    Show(List),
     /// The commit message changed.
     Message(String),
     /// Commit every uncommitted file.
@@ -170,11 +173,12 @@ pub enum Event {
 }
 
 /// Which list a file is in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum List {
     /// The changes of the turn being reviewed.
     Turn,
     /// The session's changes.
+    #[default]
     Session,
     /// The folder's uncommitted changes.
     Tree,
@@ -237,6 +241,9 @@ pub struct Changes {
     pub outcome: Option<Result<String, String>>,
     /// Comments on diff lines, waiting to be sent.
     pub comments: Vec<super::LineComment>,
+    /// Which of its two lists the panel shows with a session open: the
+    /// session's changes, or the uncommitted ones ([`List::Tree`]).
+    pub listed: List,
     /// The line a comment is being written on.
     pub commenting: Option<super::Commenting>,
     /// How many characters fit on a line of the panel's diffs, then of the
@@ -356,6 +363,7 @@ impl App {
                 }
             }
             Event::Hunk(hunk) => changes.hunk = Some(hunk),
+            Event::Show(list) => changes.listed = list,
             Event::EndReview => {
                 changes.review = None;
                 changes.turn = None;

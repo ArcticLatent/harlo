@@ -16,10 +16,13 @@ use slint::ComponentHandle as _;
 use slint::Model as _;
 use support::{Ui, demo, ui};
 
-/// Settings open at Appearance.
+/// Settings open at Appearance's Theme library: the mode's choice and
+/// the themes.
 fn appearance(app: App) -> Ui {
     let ui = ui(app);
     ui.send(Message::Sheet(SheetEvent::Open(Section::Appearance)));
+    ui.press("Browse themes");
+    assert!(ui.shows("Theme library"));
     ui
 }
 
@@ -70,11 +73,8 @@ fn pick(ui: &Ui, id: &str) {
 #[test]
 fn only_the_windows_mode_shows_its_themes_with_the_starting_one_chosen() {
     let ui = appearance(demo::app());
-    assert!(ui.shows("Light or dark"));
-    assert_eq!(
-        ui.button("Light or dark: System").accessible_checked(),
-        Some(true)
-    );
+    assert!(ui.shows("Mode"));
+    assert_eq!(ui.button("Mode: System").accessible_checked(), Some(true));
     let state = ui.window.global::<State>();
 
     // The desktop is dark, so only the dark themes show.
@@ -87,16 +87,16 @@ fn only_the_windows_mode_shows_its_themes_with_the_starting_one_chosen() {
     }
     assert!(dark.iter().all(|n| !n.contains("Light")), "{dark:?}");
     assert_eq!(state.get_light_theme_cards().row_count(), 0);
-    // Kanagawa Dragon is the dark theme Harlo starts with.
+    // Harlo's own is the dark theme it starts with.
+    assert_eq!(ui.button("Harlo Dark").accessible_checked(), Some(true));
     assert_eq!(
         ui.button("Kanagawa Dragon").accessible_checked(),
-        Some(true)
+        Some(false)
     );
-    assert_eq!(ui.button("Harlo Dark").accessible_checked(), Some(false));
     assert_eq!(ui.button("Dracula").accessible_checked(), Some(false));
 
     // Light shows the light themes instead, at the top.
-    ui.press("Light or dark: Light");
+    ui.press("Mode: Light");
     assert!(ui.shows("Light themes"));
     assert!(!ui.shows("Dark themes"));
     assert_eq!(state.get_dark_theme_cards().row_count(), 0);
@@ -105,9 +105,9 @@ fn only_the_windows_mode_shows_its_themes_with_the_starting_one_chosen() {
     for name in ["GitHub Light", "Solarized Light", "Catppuccin Latte"] {
         assert!(light.iter().any(|n| n == name), "{name} is light");
     }
-    // GitHub Light is the light theme Harlo starts with.
-    assert_eq!(ui.button("GitHub Light").accessible_checked(), Some(true));
-    assert_eq!(ui.button("Harlo Light").accessible_checked(), Some(false));
+    // Harlo's own is the light theme it starts with.
+    assert_eq!(ui.button("Harlo Light").accessible_checked(), Some(true));
+    assert_eq!(ui.button("GitHub Light").accessible_checked(), Some(false));
     ui.press("Solarized Light");
     assert_eq!(ui.app().preferences.light_theme, "solarized-light");
     assert_eq!(chosen_light(&ui), ["Solarized Light"]);
@@ -133,17 +133,17 @@ fn choosing_a_theme_recolours_the_window_and_is_saved() {
     );
 
     // Light shows the light theme, and Dark brings Dracula back.
-    ui.press("Light or dark: Light");
+    ui.press("Mode: Light");
     assert_eq!(ui.app().preferences.appearance, Appearance::Light);
     assert_eq!(ui.app().tokens, tokens(DEFAULT_LIGHT));
-    ui.press("Light or dark: Dark");
+    ui.press("Mode: Dark");
     assert_eq!(ui.app().tokens, tokens("dracula"));
 }
 
 #[test]
 fn a_fixed_appearance_turns_to_the_theme_picked() {
     let ui = appearance(demo::app());
-    ui.press("Light or dark: Dark");
+    ui.press("Mode: Dark");
     pick(&ui, "github");
     assert_eq!(ui.app().preferences.light_theme, "github");
     assert_eq!(chosen_light(&ui), ["GitHub Light"]);
@@ -171,7 +171,7 @@ fn system_shows_the_theme_for_the_desktops_mode() {
     assert_eq!(ui.app().tokens, tokens("nord"));
 
     // A mode chosen outright stays, whatever the desktop does.
-    ui.press("Light or dark: Dark");
+    ui.press("Mode: Dark");
     ui.send(Message::SystemDark(false));
     assert_eq!(ui.app().tokens, tokens("nord"));
 }
@@ -248,8 +248,10 @@ fn search_finds_themes_by_name() {
         "a light theme isn't found while the window is dark"
     );
 
-    ui.send(Message::Sheet(SheetEvent::Query("light or".into())));
-    assert!(ui.shows("Light or dark"), "the choice is found too");
+    ui.send(Message::Sheet(SheetEvent::Query(
+        "follows the desktop".into(),
+    )));
+    assert!(ui.shows("Mode"), "the choice is found too");
     assert!(!ui.shows("Gruvbox Dark"));
 }
 
@@ -263,10 +265,7 @@ fn a_theme_gives_the_window_the_colours_it_names() {
     let offered = dark.iter().filter(|n| *n == "Catppuccin Mocha").count();
     assert_eq!(offered, 1, "offered once: {dark:?}");
     assert_eq!(dark[0], "Harlo Dark", "Harlo's own stays first");
-    assert_eq!(
-        ui.button("Kanagawa Dragon").accessible_checked(),
-        Some(true)
-    );
+    assert_eq!(ui.button("Harlo Dark").accessible_checked(), Some(true));
 
     pick(&ui, "catppuccin-mocha");
     assert_eq!(ui.app().preferences.dark_theme, "catppuccin-mocha");
@@ -518,7 +517,7 @@ fn the_shade_behind_settings_is_fainter_on_a_light_theme() {
     let scrim = |ui: &Ui| ui.window.global::<Theme>().get_scrim();
     let dark = scrim(&ui);
     assert_eq!(dark, harlo::theme::color(tokens(DEFAULT_DARK).scrim));
-    ui.press("Light or dark: Light");
+    ui.press("Mode: Light");
     let light = scrim(&ui);
     assert!(
         light.alpha() < dark.alpha(),
@@ -552,7 +551,7 @@ fn each_surface_takes_its_own_colour_from_the_theme() {
         (g.get_shadow().alpha(), g.get_glass_fill())
     };
     let (dark_shadow, dark_glass) = check(&ui, DEFAULT_DARK);
-    ui.press("Light or dark: Light");
+    ui.press("Mode: Light");
     let (light_shadow, light_glass) = check(&ui, DEFAULT_LIGHT);
     assert!(
         light_shadow < dark_shadow,
@@ -562,9 +561,12 @@ fn each_surface_takes_its_own_colour_from_the_theme() {
         light_glass > dark_glass,
         "light glass keeps more of its colour"
     );
-    // The selected item's wash tints what it lies on.
+    // The selected item's fill is the one the theme names.
     let wash = ui.window.global::<Theme>().get_selected_tint();
-    assert!(wash.alpha() < 255, "{wash:?}");
+    assert_eq!(
+        wash,
+        harlo::theme::color(tokens(DEFAULT_LIGHT).surface_selected)
+    );
 }
 
 /// A window colour as the theme's kind, to measure it.
@@ -845,8 +847,9 @@ fn choose(ui: &Ui, choice: SettingChoice, option: usize) {
 }
 
 #[test]
-fn the_choices_show_under_the_themes() {
-    let ui = appearance(demo::app());
+fn the_choices_show_under_the_theme() {
+    let ui = ui(demo::app());
+    ui.send(Message::Sheet(SheetEvent::Open(Section::Appearance)));
     let rows: Vec<String> = ui
         .window
         .global::<State>()
@@ -859,24 +862,29 @@ fn the_choices_show_under_the_themes() {
             .position(|n| n == name)
             .unwrap_or_else(|| panic!("{name} in {rows:?}"))
     };
-    assert_eq!(at("Light or dark"), 0);
-    assert_eq!(at("Dark themes"), 1, "the themes right under it");
+    assert_eq!(at("Mode"), 1, "under the first heading");
+    assert_eq!(at("Harlo Dark"), 2, "the theme in use right under it");
+    assert!(
+        !ui.shows("Dark themes"),
+        "the themes are a page of their own"
+    );
     for name in [
         "Contrast",
         "Diff colours",
-        "Glass",
+        "Glass menus and dialogs",
         "Text size",
         "Code size",
         "Chat width",
         "Animation",
     ] {
-        assert!(at(name) > 1, "{name} under the themes");
+        assert!(at(name) > 2, "{name} under the theme");
     }
 }
 
 #[test]
 fn text_code_and_chat_sizes_reach_the_window() {
-    let ui = appearance(demo::app());
+    let ui = ui(demo::app());
+    ui.send(Message::Sheet(SheetEvent::Open(Section::Appearance)));
     let size = ui.window.global::<Size>();
     let text = size.get_text();
     choose(&ui, SettingChoice::TextSize, 3);

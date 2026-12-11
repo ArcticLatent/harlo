@@ -30,7 +30,7 @@ import "fonts/HarloInline-Bold.ttf";
 import "fonts/HarloInline-Italic.ttf";
 import "fonts/HarloInline-BoldItalic.ttf";
 // The wordmark's face, and nothing else's.
-import "fonts/Fredoka-SemiBold.ttf";
+import "fonts/Fredoka-Medium.ttf";
 
 /// Colours, from the theme's tokens; Rust sets them when the theme loads.
 export global Theme {
@@ -121,6 +121,9 @@ export global Theme {
     in property <color> selected-tint: #2a3341;
     /// Behind the user's own prompts: a fainter wash of the same colour.
     in property <color> prompt-fill: #252a31;
+    /// A tool panel beside the conversation, and the strip of tabs over it.
+    in property <color> surface-panel: #101010;
+    in property <color> surface-bar: #101010;
     /// The main button's fill while it can't be pressed.
     in property <color> primary-off: #5d5d5d;
     /// The outline of a card asking for approval, and of one asking questions.
@@ -162,47 +165,65 @@ export global Size {
     /// How much larger or smaller than designed text is, and code.
     in property <float> text-scale: 1;
     in property <float> code-scale: 1;
+    /// The composer's width under which its Stop button is its square alone.
+    out property <length> composer-roomy: 700px;
     /// The widest the chat's column gets.
     in property <length> chat-width: 780px;
-    /// Width of the left and right rails.
-    out property <length> rail: 56px;
-    /// The right rail with its panels' names beside their icons: room
-    /// for the longest, "Side questions", and a count after it.
-    out property <length> rail-named: 164px;
     /// Width of the sidebar.
-    out property <length> sidebar: 288px;
-    /// A square rail button.
+    out property <length> sidebar: 272px;
+    /// A square button holding one icon, over a picture or a video.
     out property <length> rail-button: 36px;
-    /// Rail icons.
-    out property <length> rail-icon: 18px;
     /// Body text.
     out property <length> text: 14px * root.text-scale;
     /// Prompts and answers in the timeline.
     out property <length> answer: 14px * root.text-scale;
     /// Who speaks there, "You" or the agent: what's said in size, heavier.
-    out property <length> speaker: 14px * root.text-scale;
+    out property <length> speaker: 13px * root.text-scale;
     /// Code, paths and commands.
     out property <length> code: 13px * root.code-scale;
     /// Secondary text.
     out property <length> small: 12px * root.text-scale;
     /// The smallest text: a count in a badge, a key's name.
     out property <length> tiny: 11.5px * root.text-scale;
+    /// The footer's words: how the server stands, where the session works.
+    out property <length> status: 11px * root.text-scale;
+    /// The same in the code font, as for a project and its branch.
+    out property <length> status-code: 11px * root.code-scale;
+    /// A count in a tool button's badge.
+    out property <length> count: 9px * root.text-scale;
+    /// Icons: in a tool button, in a footer button, and beside a few words.
+    out property <length> icon: 15px;
+    out property <length> icon-large: 16px;
+    out property <length> icon-small: 13px;
     /// A page's or a card's title.
     out property <length> title: 16px * root.text-scale;
+    /// Settings' own name over its list, and a page's name over its rows.
+    out property <length> settings-title: 22px * root.text-scale;
+    out property <length> page-title: 28px * root.text-scale;
+    /// A tool panel's name in its header.
+    out property <length> panel-title: 17px * root.text-scale;
     /// Sidebar rows, buttons, tabs, project names and hints.
     out property <length> label: 13px * root.text-scale;
     /// The wordmark beside the logo.
-    out property <length> wordmark: 27px;
+    out property <length> wordmark: 32px;
     /// Panel headings.
     out property <length> heading: 15px * root.text-scale;
     /// The open session's title.
-    out property <length> session-title: 18px * root.text-scale;
+    out property <length> session-title: 24px * root.text-scale;
     /// Height of a tab strip.
-    out property <length> tab-bar: 34px;
+    out property <length> tab-bar: 43px;
     /// The empty state's question.
     out property <length> headline: 26px * root.text-scale;
     /// Corner radius of buttons and fields.
     out property <length> radius: 6px;
+    /// A control in the composer's tool row: its height and corner radius.
+    out property <length> control: 32px;
+    out property <length> radius-control: 8px;
+    /// Corner radius of a row that can be chosen, and of a field in the
+    /// sidebar.
+    out property <length> radius-row: 7px;
+    /// Corner radius of a button in a bar: a tab, a tool, a footer button.
+    out property <length> radius-bar: 5px;
     /// Corner radius of what sits inside a button or a row: a badge, a
     /// swatch, a small mark.
     out property <length> radius-small: 4px;
@@ -217,7 +238,7 @@ export global Size {
     /// How far an arrow key moves an edge between two parts of the window.
     out property <length> grip-step: 16px;
     /// Corner radius of the composer.
-    out property <length> composer-radius: 8px;
+    out property <length> composer-radius: 12px;
     /// Corner radius of a menu card.
     out property <length> menu-radius: 10px;
     /// Height of a picker menu row.
@@ -237,6 +258,17 @@ export global Size {
     out property <length> context-bar: 22px;
     out property <length> meter: 4px;
     out property <length> context-menu: 260px;
+    /// The meter's length in a roomy composer, a narrower one and the
+    /// narrowest, and the composer's width under which only the tokens
+    /// read and written stay beside it.
+    out property <length> context-meter: 120px;
+    out property <length> context-meter-snug: 80px;
+    out property <length> context-meter-tight: 64px;
+    out property <length> context-snug: 460px;
+    /// Width of the open tabs' menu, and of the fade over tabs cut off at
+    /// an end of the tab bar.
+    out property <length> tabs-menu: 270px;
+    out property <length> tab-fade: 36px;
 }
 
 /// Room between things and inside them, in steps.
@@ -305,7 +337,7 @@ export global Motion {
     /// How long a small change of state takes, such as a scroll bar
     /// widening under the pointer.
     out property <duration> quick: 120ms * root.speed;
-    /// How long the pointer rests on a rail button before its name shows.
+    /// How long the pointer rests on a button before its name shows.
     /// A wait, not motion, so the motion setting leaves it alone.
     out property <duration> tip-delay: 450ms;
     /// A whole breath of work in progress, dim to bright and back; slow

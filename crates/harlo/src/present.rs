@@ -258,6 +258,8 @@ impl Presenter {
         state.set_location_glyph(glyph(location_icon(&app.location)));
         state.set_status_color(color(status_color(t, &app.status)));
         state.set_status_text(model::status_text(&app.status).into());
+        state.set_status_short(model::status_short(&app.status).into());
+        state.set_place(session::place(app).into());
         state.set_picking_location(app.picking_location && app.shown().sidebar.is_some());
         sync(
             &self.locations,
@@ -299,7 +301,6 @@ impl Presenter {
         let panel = app.maximized.or_else(|| app.shown_panel());
         state.set_panel(panel.map_or(-1, panel_number));
         state.set_maximized(app.maximized.is_some());
-        state.set_rail_named(app.names_rail());
         if let Some(width) = shown.panel {
             state.set_panel_width(width);
         }
@@ -433,7 +434,6 @@ impl Presenter {
         state.set_shield_color(color(shield_color));
         state.set_shield_label(shield_label.into());
         state.set_context_strip(panels::context_strip(app));
-        state.set_avatar(i32::try_from(app.avatar()).unwrap_or(0));
         // Pausing means something only once a phone can be told.
         state.set_phone_paired(app.preferences.phone && !app.phone.devices.is_empty());
         state.set_phone_paused(app.preferences.phone_paused);
@@ -631,6 +631,7 @@ fn menu_note(app: &App, picker: Picker) -> String {
         | Picker::Model
         | Picker::ScheduleFolder
         | Picker::VoiceLanguage
+        | Picker::Tabs
         | Picker::Sound(_) => String::new(),
     }
 }
@@ -1045,21 +1046,11 @@ fn tab(app: &App, document: &Document, index: usize, active: bool) -> Tab {
         Document::Home => (glyph(Icon::Plus), None),
         Document::Session(_) => (glyph(Icon::MessageSquare), None),
     };
-    let (title, tooltip) = match document {
-        Document::Home => ("New session".to_owned(), None),
-        Document::Session(id) => (
-            Some(app.title(id))
-                .filter(|title| !title.is_empty())
-                .unwrap_or_else(|| "Untitled session".to_owned()),
-            app.session_folder(id),
-        ),
-        Document::Editor => (
-            app.fs
-                .open
-                .first()
-                .map_or_else(|| "Editor".to_owned(), |f| f.name().to_owned()),
-            app.fs.open.first().map(|f| f.path.clone()),
-        ),
+    let title = app.document_title(document);
+    let tooltip = match document {
+        Document::Home => None,
+        Document::Session(id) => app.session_folder(id),
+        Document::Editor => app.fs.open.first().map(|f| f.path.clone()),
     };
     let (head, tail) = ending(&title).unwrap_or_default();
     Tab {

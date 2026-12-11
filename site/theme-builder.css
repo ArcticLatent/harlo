@@ -266,11 +266,16 @@ select.input { padding-right: 30px; appearance: none; cursor: pointer;
 .preview { margin-inline: auto; }
 .preview p { margin: 0; }
 
-.hw { display: grid; grid-template-columns: 46px 218px minmax(0, 1fr); height: 660px; border-radius: 12px; overflow: hidden; background: var(--workspace); box-shadow: 0 0 0 1px var(--rule), 0 30px 60px -36px rgb(0 0 0 / .55); }
-.rail { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0; background: var(--sidebar); border-right: 1px solid var(--border-faint); }
-.ri { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--icon-muted); }
+.hw { display: grid; grid-template-columns: 218px minmax(0, 1fr) 190px; grid-template-rows: minmax(0, 1fr) 34px; height: 740px; border-radius: 12px; overflow: hidden; background: var(--workspace); box-shadow: 0 0 0 1px var(--rule), 0 30px 60px -36px rgb(0 0 0 / .55); }
+/* The bar along the bottom: the window's pages at its start, the server and
+   the terminal at its end. */
+.foot { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; padding: 0 12px; background: var(--bar); border-top: 1px solid var(--border-faint); }
+.foot .status { display: flex; align-items: center; gap: 6px; margin-left: auto; font-size: 11.5px; }
+.foot .tbtn { margin-left: 12px; color: var(--text-strong); font-size: 12px; font-weight: 600; }
+.ri { display: grid; place-items: center; width: 28px; height: 26px; border-radius: 6px; color: var(--icon-muted); }
+.ri svg { width: 15px; height: 15px; }
 .ri.on { background: var(--item-selected); color: var(--icon-selected); }
-.ri.end { margin-top: auto; color: var(--icon); }
+.ri[data-k="icon"] { color: var(--icon); }
 .side { display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; background: var(--sidebar); border-right: 1px solid var(--border-faint); min-width: 0; }
 .proj { display: flex; align-items: center; gap: 8px; padding: 4px 8px 10px; }
 .proj > b { color: var(--text-strong); font-weight: 600; }
@@ -287,11 +292,24 @@ select.input { padding-right: 30px; appearance: none; cursor: pointer;
 .preview .muted { color: var(--text-muted); }
 .preview .faint { color: var(--text-faint); font-size: 11.5px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-.where { display: flex; align-items: center; gap: 8px; margin-top: auto; padding: 10px 9px 2px; border-top: 1px solid var(--border-faint); }
+.where { display: flex; align-items: center; gap: 8px; margin: 0 2px 6px; padding: 6px 9px; border: 1px solid var(--border-faint); border-radius: 8px; }
+.brand { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 10px; }
+.brand > b { color: var(--text-strong); font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
+.mini { padding: 2px 7px; border-radius: 6px; background: var(--control); font-size: 11px; }
+.new { margin: 0 2px 10px; padding: 7px 10px; border-radius: 8px; background: var(--primary); color: var(--primary-foreground); font-weight: 600; }
+.ptabs { display: flex; gap: 14px; padding: 7px 14px; border-bottom: 1px solid var(--border-subtle); font-size: 12px; }
+.ptabs .on { color: var(--text-accent); font-weight: 600; }
+/* The tool panel beside the chat. */
+.pane { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 8px; background: var(--panel); border-left: 1px solid var(--border-faint); }
+.pt { display: flex; align-items: center; gap: 8px; padding: 2px 6px 8px; }
+.pt .count { padding: 0 6px; border-radius: 8px; background: var(--chip); font-size: 11px; }
+.prow { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 7px; font-size: 11.5px; }
+.prow.sel { background: var(--item-selected); }
+.prow .mono { font-family: var(--code); overflow: hidden; text-overflow: ellipsis; }
 .ok { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
 
 .main { position: relative; display: flex; flex-direction: column; min-width: 0; }
-.tabs { display: flex; gap: 4px; padding: 7px 12px 0; border-bottom: 1px solid var(--border-subtle); }
+.tabs { display: flex; gap: 4px; padding: 7px 12px 0; background: var(--bar); border-bottom: 1px solid var(--border-subtle); }
 .tab { padding: 6px 12px 7px; color: var(--text-muted); border-bottom: 2px solid transparent; }
 .tab.on { color: var(--text-strong); border-bottom-color: var(--accent); }
 .chat { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; width: 100%; max-width: 620px; margin: 0 auto; padding: 16px 24px 0; overflow: hidden; }
@@ -346,8 +364,16 @@ select.input { padding-right: 30px; appearance: none; cursor: pointer;
 /* The settings dialog, over its shade. */
 .hw.settings { display: grid; place-items: center; position: relative; height: auto; padding: 28px 0; margin-top: 18px; grid-template-columns: 1fr; }
 .scrim { position: absolute; inset: 0; background: var(--scrim); }
-.dialog { position: relative; width: 600px; padding: 14px 18px 8px; border: 1px solid var(--border-popover); border-radius: 14px; background: var(--dialog); box-shadow: 0 24px 50px -14px var(--shadow); }
-.dt { margin-bottom: 4px !important; color: var(--text-strong); font-size: 15px; font-weight: 600; }
+.dialog { position: relative; display: grid; grid-template-columns: 150px minmax(0, 1fr); width: 720px; padding: 0; border: 1px solid var(--border-popover); border-radius: 14px; background: var(--dialog); box-shadow: 0 24px 50px -14px var(--shadow); }
+.dt { margin-bottom: 8px !important; color: var(--text-strong); font-size: 20px; font-weight: 700; }
+.dnav { display: flex; flex-direction: column; gap: 2px; padding: 14px 8px; border-right: 1px solid var(--border-faint); }
+.dn { padding: 0 8px 8px; color: var(--text-strong); font-size: 15px; font-weight: 700; }
+.dsec { padding: 5px 8px; border-radius: 7px; color: var(--text-muted); font-size: 12px; }
+.dsec.on { background: var(--item-selected); font-weight: 600; }
+.dsec.on > span { color: var(--text-accent-selected); }
+.dpage { min-width: 0; padding: 12px 18px 8px; }
+.crumb { margin-bottom: 8px !important; color: var(--text-faint); font-size: 11.5px; }
+.dh { margin-bottom: 2px !important; color: var(--text-accent); font-size: 12px; font-weight: 600; }
 .drow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid var(--border-faint); }
 .drow .sub { display: block; color: var(--text-muted); font-size: 12px; }
 .switch { position: relative; flex: none; width: 34px; height: 20px; border-radius: 10px; background: var(--switch-off); }

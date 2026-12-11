@@ -14,7 +14,7 @@ def run(h, s):
     s.step("a message waits in the queue")
     send(h, "say then update the changelog")
     h.wait_says("then update the changelog", timeout=10)
-    s.expect(h.find("Steer", role="Button"), "Steer")
+    s.expect(h.find("Steer now", role="Button"), "Steer")
     h.shot("queued")
 
     s.step("Stop ends the run")

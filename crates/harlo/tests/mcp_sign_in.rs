@@ -68,7 +68,7 @@ fn a_remote_server_signs_in_from_its_page() {
     app.new_folder = Some(folder.clone());
     let ui = ui(app);
     ui.press("Settings");
-    ui.press("MCP");
+    ui.section("MCP");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("guarded")),
         "the server's row"
@@ -119,7 +119,7 @@ fn a_remote_server_signs_in_from_its_page() {
     });
     assert!(connected.is_ok(), "it connects");
     assert!(seen.lock().expect("seen").authorized_lists >= 1);
-    ui.press("MCP");
+    ui.section("MCP");
     ui.press("guarded");
     assert!(
         tasks.until(&ui, WAIT, |ui| matches!(

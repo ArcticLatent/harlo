@@ -42,21 +42,25 @@ fn the_steps_go_on_and_back_and_finishing_is_remembered() {
     let ui = guide(fresh_git());
     assert_eq!(ui.app().sheets.open, Some(Sheet::Setup));
     assert!(ui.shows("Set up Harlo"));
-    assert!(ui.shows("Harlo's server runs the agents, in the background on this computer. Harlo shows them, the work they do and what they ask you."));
-    assert!(ui.shows(&format!("Connected · Harlo {}", env!("CARGO_PKG_VERSION"))));
+    // It starts at what agents can't do without: a model. A server
+    // that's connected goes unsaid.
+    assert_eq!(ui.app().sheets.step, Step::Providers);
+    assert!(!ui.shows("Connected ·"));
     assert!(!ui.shows("Back"), "nothing before the first step");
+    // Only what connects a model: the default one and limits are Settings'.
+    assert!(ui.shows("Add a provider"));
+    assert!(!ui.shows("New sessions") && !ui.shows("Plan and provider limits"));
 
     ui.press("Next");
-    assert_eq!(ui.app().sheets.step, Step::Providers);
-    assert!(ui.shows("New sessions"), "the model for new sessions");
+    assert_eq!(ui.app().sheets.step, Step::Git);
     ui.press("Back");
-    assert_eq!(ui.app().sheets.step, Step::Server);
+    assert_eq!(ui.app().sheets.step, Step::Providers);
 
     // The list jumps to any step.
     ui.press("Theme");
     assert_eq!(ui.app().sheets.step, Step::Theme);
     assert!(ui.shows("Finish"));
-    assert!(ui.shows("Light or dark: System"), "the scheme's choice");
+    assert!(ui.shows("Mode: System"), "the scheme's choice");
     assert!(!ui.app().preferences.setup_done, "not done while it's open");
 
     ui.press("Finish");
@@ -84,7 +88,7 @@ fn settings_opens_it_again() {
     ui.press("General");
     ui.press("Open");
     assert_eq!(ui.app().sheets.open, Some(Sheet::Setup));
-    assert_eq!(ui.app().sheets.step, Step::Server);
+    assert_eq!(ui.app().sheets.step, Step::Providers);
 }
 
 #[test]
@@ -92,7 +96,7 @@ fn the_name_and_email_on_commits_are_saved() {
     let ui = guide(fresh_git());
     ui.press("Git");
     assert!(ui.shows("2.47.1"));
-    assert!(ui.shows("Your name on commits"));
+    assert!(ui.shows("Commit identity"));
 
     ui.enter("Name", "Ada Lovelace");
     // No button: the field says it saved, for a moment.

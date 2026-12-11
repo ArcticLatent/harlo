@@ -5,13 +5,13 @@ import { ListView } from "std-widgets.slint";
 import { Theme, Size, Space, Fonts, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, SidebarRow, RowKind, Keyboard, Requests } from "data.slint";
-import { Icon, Press, Dot, Breathing, Spinner, Field, VLine, ProjectMark, QuietBar, Makers, NameInk, Region, Regions, ListKeys, FocusTrap } from "widgets.slint";
+import { Icon, Press, Dot, Breathing, Field, VLine, ProjectMark, QuietBar, Region, Regions, ListKeys, FocusTrap } from "widgets.slint";
 
 /// Space between the sidebar's edge and its content.
 global Inset {
-    out property <length> side: 14px;
-    /// A project row's height, without the gap above it.
-    out property <length> project: 36px;
+    out property <length> side: 16px;
+    /// A project row's height.
+    out property <length> project: 49px;
 }
 
 /// The project being dragged, drawn lifted above the list where the
@@ -25,40 +25,40 @@ global Lift {
     in-out property <length> grab;
 }
 
-/// A project's mark, name and session count, as its row shows them.
+/// A project's chevron, mark, name and session count, as its row shows them.
 component ProjectLabel inherits HorizontalLayout {
     in property <SidebarRow> entry;
-    spacing: 9px;
-    VerticalLayout {
+    spacing: Space.m;
+    Icon {
+        width: 12px;
+        text: Icons.chevron-down;
+        font-size: 12px;
+        color: Theme.icon-base;
+    }
+    // Its own picture or colour, where it was given one.
+    if !entry.other && (entry.colored || entry.picture.width > 0): VerticalLayout {
         alignment: center;
-        if !entry.other: ProjectMark {
+        ProjectMark {
             picture: entry.picture;
             colored: entry.colored;
             tint: entry.tone;
         }
-        // Sessions started without a project: not a folder.
-        if entry.other: Icon {
-            width: 16px;
-            height: 16px;
-            text: Icons.message-square;
-            font-size: 14px;
-            color: Theme.brand-ink;
-        }
     }
     Text {
         text: entry.title;
-        horizontal-stretch: 1;
         overflow: elide;
         vertical-alignment: center;
-        font-size: Size.label;
-        color: Theme.brand-ink.mix(Theme.text-base, 0.55);
+        font-size: Size.heading;
+        font-weight: 600;
+        color: Theme.text-strong;
     }
     // Its count stays still while a session works: the session's own row
     // says so.
     Text {
         text: entry.detail;
+        horizontal-stretch: 1;
         vertical-alignment: center;
-        font-size: Size.small;
+        font-size: Size.status;
         color: Theme.text-weaker;
     }
 }
@@ -66,7 +66,6 @@ component ProjectLabel inherits HorizontalLayout {
 /// The dragged project, lifted off the list: a card under the pointer
 /// that moves up and down with it.
 component Lifted inherits Rectangle {
-    height: Inset.project;
     border-radius: Size.radius;
     background: Theme.card;
     border-width: Size.hairline;
@@ -88,71 +87,22 @@ global KeyedRow {
     in-out property <length> height;
 }
 
-/// The tile showing who made a session's model: the maker's logo, or a
-/// plain chip while the model isn't known or Harlo has no logo for it. It
-/// never changes with what the session is doing: a badge on its corner
-/// says when the session wants looking at.
-component Maker inherits Rectangle {
-    /// The logo's number, from 1 (`harlo_core::makers::LOGOS`), or 0.
-    in property <int> maker;
-    in property <color> tone;
-    /// The session waits for an approval or an answer: the badge breathes.
-    in property <bool> waiting;
-    /// The session has an answer nobody has looked at: a steady badge.
-    in property <bool> unread;
-    /// What is behind the tile, which rings the badge.
-    in property <color> behind;
-    width: 18px;
-    height: 26px;
-
-    if root.maker == 0: Icon {
-        text: Icons.cpu;
-        font-size: 15px;
-        color: Theme.icon-quiet;
+/// What a session is doing, in a word or two beside or under its name.
+global Says {
+    pure public function state(entry: SidebarRow) -> string {
+        entry.waiting ? (entry.asking ? "Needs your answer" : "Needs your approval")
+            : entry.busy ? "Running"
+            : entry.detail == "" ? "Done" : "Done · " + entry.detail
     }
-    if root.maker > 0 && root.maker <= Makers.logos.length: Image {
-        width: 15px;
-        height: 15px;
-        source: Makers.logos[root.maker - 1];
-        colorize: root.tone;
-    }
-    // On the logo's lower right corner, mostly beside it, and ringed so
-    // it reads over any logo.
-    if root.waiting || root.unread: Rectangle {
-        x: parent.width - 6px;
-        y: parent.height - self.height;
-        width: 10px;
-        height: 10px;
-        border-radius: self.width / 2;
-        background: root.behind;
-        if root.waiting: Breathing {
-            Dot {
-                size: 7px;
-                background: Theme.icon-warning-base;
-            }
-        }
-        if !root.waiting: Dot {
-            size: 7px;
-            background: Theme.accent-ink;
-            accessible-role: image;
-            accessible-label: "New answer";
-        }
+    /// The colour of its dot and of those words.
+    pure public function tint(entry: SidebarRow) -> color {
+        entry.waiting ? Theme.icon-warning-base
+            : entry.busy ? Theme.icon-info-base
+            : entry.unread ? Theme.accent-ink : Theme.text-weaker
     }
 }
-
-/// The working indicator.
-component Working inherits Spinner { }
 
 /// One row of the list.
-/// The accent bar at the left edge of the selected session's row.
-component SelectedBar inherits Rectangle {
-    x: 0;
-    y: 8px;
-    width: 3px;
-    border-radius: 1.5px;
-    background: Theme.accent-ink;
-}
-
 component Item inherits Rectangle {
     in property <SidebarRow> entry;
     /// Whether the keyboard is on this row of the list.
@@ -183,9 +133,9 @@ component Item inherits Rectangle {
     init => { root.keep-place(); }
     changed keyed => { root.keep-place(); }
 
-    height: entry.kind == RowKind.project ? 36px + (entry.gap ? 13px : 0)
-        : entry.kind == RowKind.session ? 42px + (entry.gap ? 13px : 0)
-        : 30px + (entry.gap ? 13px : 0);
+    height: entry.kind == RowKind.project ? Inset.project
+        : entry.kind == RowKind.session ? rows.preferred-height
+        : 30px;
 
     // A project dragged over the row says where it would go, and goes
     // there when dropped. Anything else dragged here is turned away.
@@ -210,7 +160,7 @@ component Item inherits Rectangle {
             }
         }
 
-        VerticalLayout {
+        rows := VerticalLayout {
             padding-left: Inset.side;
             padding-right: Inset.side;
             alignment: start;
@@ -242,9 +192,9 @@ component Item inherits Rectangle {
                     }
                     HorizontalLayout {
                         height: Inset.project;
-                        padding-left: 4px;
-                        padding-right: 4px;
-                        spacing: 9px;
+                        padding-left: Space.m;
+                        padding-right: Space.m;
+                        spacing: Space.m;
                         ProjectLabel {
                             entry: entry;
                             horizontal-stretch: 1;
@@ -259,7 +209,7 @@ component Item inherits Rectangle {
                             clicked => { Logic.project-settings(entry.id); }
                             Icon {
                                 text: Icons.settings;
-                                font-size: 13px;
+                                font-size: Size.icon-small;
                                 color: Theme.icon-quiet;
                             }
                         }
@@ -271,7 +221,8 @@ component Item inherits Rectangle {
                             clicked => { Logic.new-session(entry.id); }
                             Icon {
                                 text: Icons.plus;
-                                font-size: 15px;
+                                font-size: 14px;
+                                color: Theme.text-strong;
                             }
                         }
                     }
@@ -279,12 +230,13 @@ component Item inherits Rectangle {
             }
 
             if entry.kind == RowKind.session: session-row := Press {
-                // Muted text is resolved on the sidebar as it is; on the row
-                // under the pointer or selected it takes the secondary colour.
-                property <color> muted: entry.selected || self.hovered ? Theme.text-weak
-                    : Theme.text-weaker;
-                height: 42px;
+                // What it waits for is said under its name; anything else
+                // beside it.
+                property <bool> under: entry.waiting;
+                property <color> tint: Says.tint(entry);
+                border-radius: Size.radius-row;
                 label: entry.title;
+                about: Says.state(entry);
                 selected: entry.selected;
                 lit: Theme.selected-tint;
                 tab-stop: false;
@@ -294,66 +246,88 @@ component Item inherits Rectangle {
                     root.menu(self.absolute-position.x + self.pointer-x,
                         self.absolute-position.y + self.pointer-y);
                 }
-                if entry.selected: SelectedBar {
-                    height: parent.height - 16px;
-                }
                 HorizontalLayout {
-                    padding-left: 4px;
-                    padding-right: 4px;
-                    spacing: 10px;
-                    alignment: stretch;
+                    padding-left: 11px;
+                    padding-right: 9px;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    spacing: Space.m;
+                    // Its state's dot, level with the name's first line.
                     VerticalLayout {
-                        alignment: center;
-                        Maker {
-                            maker: entry.maker;
-                            tone: entry.tone;
-                            waiting: entry.waiting;
-                            unread: entry.unread;
-                            behind: Theme.background-stronger;
+                        alignment: start;
+                        Rectangle {
+                            width: 6px;
+                            height: 18px;
+                            if entry.busy && !entry.waiting: Breathing {
+                                Dot {
+                                    size: 6px;
+                                    background: session-row.tint;
+                                }
+                            }
+                            // Said for what it marks: a wait, or an
+                            // answer not looked at yet.
+                            if entry.waiting || (entry.unread && !entry.busy): Dot {
+                                size: 6px;
+                                background: session-row.tint;
+                                accessible-role: image;
+                                accessible-label: entry.waiting
+                                    ? (entry.asking ? "Asks a question" : "Waits for approval")
+                                    : "New answer";
+                            }
+                            if !entry.busy && !entry.waiting && !entry.unread: Dot {
+                                size: 6px;
+                                background: session-row.tint;
+                            }
                         }
                     }
-                    // Holds the name's room and reads it out; `NameInk` draws it.
-                    Text {
-                        // An answer not looked at yet stands out, as unread mail
-                        // does; the open session's name is a step heavier than the rest.
-                        property <int> weight: entry.unread ? 600 : entry.selected ? 500 : 400;
+                    VerticalLayout {
                         horizontal-stretch: 1;
-                        min-width: 0px;
-                        text: entry.title;
-                        overflow: elide;
-                        vertical-alignment: center;
-                        font-size: Size.label;
-                        font-weight: self.weight;
-                        color: transparent;
-                        NameInk {
+                        spacing: Space.xxs;
+                        // An answer not looked at yet stands out, as unread
+                        // mail does, and so does the open session's name.
+                        Text {
                             text: entry.title;
-                            head: entry.head;
-                            tail: entry.tail;
-                            weight: parent.weight;
-                            ink: entry.untitled ? session-row.muted
-                                : entry.selected || entry.unread ? Theme.text-strong : Theme.text-weak;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            max-height: 36px;
+                            font-size: Size.label;
+                            font-weight: entry.selected || entry.unread ? 600 : 500;
+                            color: entry.untitled ? Theme.text-weak
+                                : entry.selected || entry.unread || entry.waiting ? Theme.text-strong
+                                : Theme.text-base;
+                            accessible-role: none;
+                        }
+                        if session-row.under: Text {
+                            text: Says.state(entry);
+                            height: 15px;
+                            vertical-alignment: center;
+                            font-size: Size.status;
+                            font-weight: 600;
+                            color: session-row.tint;
                         }
                     }
                     // Runs without asking: marked beside what it's doing.
-                    if entry.trusted: Icon {
-                        text: Icons.shield-off;
-                        color: Theme.icon-warning-base;
-                        accessible-role: image;
-                        accessible-label: "Don't ask";
+                    if entry.trusted: VerticalLayout {
+                        alignment: start;
+                        Icon {
+                            height: 18px;
+                            text: Icons.shield-off;
+                            font-size: 12px;
+                            color: Theme.icon-warning-base;
+                            accessible-role: image;
+                            accessible-label: "Don't ask";
+                        }
                     }
-                    if entry.waiting: Icon {
-                        text: entry.asking ? Icons.circle-question : Icons.shield-alert;
-                        color: !entry.asking ? Theme.icon-warning-base
-                            : entry.selected ? Theme.selected-ink : Theme.accent-ink;
-                        accessible-role: image;
-                        accessible-label: entry.asking ? "Asks a question" : "Waits for approval";
-                    }
-                    if entry.busy && !entry.waiting: Working { }
-                    if !entry.busy && !entry.waiting: Text {
-                        text: entry.detail;
-                        vertical-alignment: center;
-                        font-size: Size.small * 0.92;
-                        color: session-row.muted;
+                    if !session-row.under: VerticalLayout {
+                        alignment: start;
+                        Text {
+                            height: 18px;
+                            text: Says.state(entry);
+                            vertical-alignment: center;
+                            font-size: Size.status;
+                            font-weight: 500;
+                            color: entry.busy ? session-row.tint : Theme.text-weak;
+                        }
                     }
                 }
             }
@@ -368,8 +342,8 @@ component Item inherits Rectangle {
                     ringed: root.keyed;
                     clicked => { Logic.toggle-more(entry.id); }
                     HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
+                        padding-left: Space.m;
+                        padding-right: Space.m;
                         Text {
                             text: entry.title;
                             vertical-alignment: center;
@@ -413,22 +387,23 @@ export component Sidebar inherits Rectangle {
             VerticalLayout {
                 // The header.
                 VerticalLayout {
-                    padding-top: 10px;
+                    padding-top: 18px;
                     padding-left: Inset.side;
                     padding-right: Inset.side;
-                    padding-bottom: 7px;
 
                     HorizontalLayout {
-                        height: 40px;
-                        spacing: 6px;
+                        height: 46px;
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 9px;
                         VerticalLayout {
                             alignment: center;
                             // Harlo's theme shows the logo's own colours; any
                             // other theme tints its halves with its brand and
                             // interactive colours.
                             Rectangle {
-                                width: 23px;
-                                height: 24px;
+                                width: 26px;
+                                height: 27px;
                                 if Theme.own-logo: Image {
                                     width: 100%;
                                     height: 100%;
@@ -456,31 +431,27 @@ export component Sidebar inherits Rectangle {
                             vertical-alignment: center;
                             font-family: Fonts.brand;
                             font-size: Size.wordmark;
-                            font-weight: 600;
+                            font-weight: 500;
                             color: Theme.text-strong;
                         }
                         Rectangle { horizontal-stretch: 1; }
                         VerticalLayout {
                             alignment: center;
                             add := Press {
+                                height: 24px;
+                                border-radius: Size.radius-bar;
                                 label: "Add a project";
-                                rest: Theme.control-fill;
-                                outlined: true;
+                                rest: Theme.surface-raised-base;
+                                hover: Theme.surface-raised-strong;
                                 clicked => { Logic.add-project(); }
                                 HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 9px;
-                                    padding-top: 5px;
-                                    padding-bottom: 5px;
-                                    spacing: 5px;
-                                    Icon {
-                                        text: Icons.plus;
-                                        font-size: 11px;
-                                        color: Theme.icon-quiet;
-                                    }
+                                    padding-left: Space.m;
+                                    padding-right: Space.m;
                                     Text {
-                                        text: "Project";
-                                        font-size: Size.small;
+                                        text: "+ Project";
+                                        vertical-alignment: center;
+                                        font-size: Size.status;
+                                        font-weight: 500;
                                         color: Theme.text-base;
                                         accessible-role: none;
                                     }
@@ -489,29 +460,26 @@ export component Sidebar inherits Rectangle {
                         }
                     }
 
-                    Rectangle { height: 6px; }
-
                     // Which server Harlo follows, and how that's going.
                     Press {
-                        height: 31px;
+                        height: 36px;
+                        border-radius: Size.radius-row;
+                        border-width: 1px;
+                        border-color: Theme.border-weak-base;
                         label: "Location: " + State.location-label;
-                        rest: Theme.control-fill;
-                        outlined: true;
+                        rest: Theme.surface-panel;
                         selected: State.picking-location;
                         clicked => { Logic.toggle-locations(); }
                         HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            spacing: 7px;
+                            padding-left: Space.l;
+                            padding-right: Space.l;
+                            spacing: Space.m;
                             VerticalLayout {
                                 alignment: center;
                                 Dot {
+                                    size: 7px;
                                     background: State.status-color;
                                 }
-                            }
-                            Icon {
-                                text: State.location-glyph;
-                                font-size: 13px;
                             }
                             Text {
                                 text: State.location-label;
@@ -519,54 +487,68 @@ export component Sidebar inherits Rectangle {
                                 overflow: elide;
                                 vertical-alignment: center;
                                 font-size: Size.label;
-                                color: Theme.text-strong;
+                                font-weight: 500;
+                                color: Theme.text-base;
                             }
                             Icon {
                                 text: Icons.chevron-down;
-                                font-size: 13px;
+                                font-size: Size.icon-small;
+                                color: Theme.text-weak;
                             }
                         }
                     }
 
                     Rectangle { height: 14px; }
 
+                    // The main action, in the main action's colours.
                     Press {
-                        height: 34px;
+                        height: 37px;
+                        border-radius: Size.radius-row;
                         label: "New session";
+                        rest: Theme.surface-brand-base;
+                        hover: Theme.surface-brand-hover;
+                        lit: Theme.surface-brand-hover;
                         clicked => { Logic.new-session(""); }
                         HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            spacing: 10px;
+                            padding-left: Space.l;
+                            padding-right: Space.l;
+                            spacing: 9px;
                             Icon {
-                                text: Icons.new-session;
-                                font-size: 17px;
-                                color: Theme.text-strong;
+                                text: Icons.plus;
+                                font-size: Size.icon;
+                                color: Theme.text-on-brand-base;
                             }
                             Text {
                                 text: "New session";
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
                                 font-size: Size.label;
-                                font-weight: 500;
-                                color: Theme.text-base;
+                                font-weight: 600;
+                                color: Theme.text-on-brand-base;
+                                accessible-role: none;
                             }
                             Text {
                                 text: Keyboard.mac ? "⌘N" : "Ctrl+N";
                                 vertical-alignment: center;
-                                font-size: Size.small;
-                                color: Theme.text-weaker;
+                                font-size: Size.status;
+                                color: Theme.text-on-brand-base;
                             }
                         }
                     }
 
-                    Rectangle { height: 12px; }
-
+                    // The filter is a line of the sidebar, bounded by the
+                    // line under it.
                     Field {
-                        height: 36px;
+                        height: 46px;
                         glyph: Icons.search;
-                        placeholder: "Filter sessions";
+                        placeholder: "Filter sessions…";
+                        label: "Filter sessions";
+                        bare: true;
                         edited(text) => { Logic.filter-edited(text); }
+                    }
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border-weak-base;
                     }
                 }
 
@@ -654,6 +636,7 @@ export component Sidebar inherits Rectangle {
                     // in a little, so the line saying where it lands shows
                     // beside it.
                     if Lift.on: Lifted {
+                        height: 36px;
                         x: Inset.side + Space.l;
                         y: max(0, min(parent.height - self.height,
                             Lift.y - Lift.grab - parent.absolute-position.y));
@@ -674,9 +657,9 @@ export component Locations inherits Rectangle {
     }
 
     card := Rectangle {
-        x: Size.rail + Inset.side;
-        y: 91px;
-        width: Size.sidebar - 2 * Inset.side;
+        x: Inset.side;
+        y: 104px;
+        width: State.sidebar-width - 2 * Inset.side;
         height: content.preferred-height;
         background: Theme.card;
         backdrop-blur: Theme.card-blur;
@@ -696,7 +679,7 @@ export component Locations inherits Rectangle {
             radius: card.border-radius;
             content := VerticalLayout {
                 padding: 6px;
-                spacing: 6px;
+                spacing: Space.s;
 
                 // The servers are one Tab stop; Up and Down move along them.
                 servers := VerticalLayout {
@@ -707,7 +690,7 @@ export component Locations inherits Rectangle {
                         self.grab += 1;
                         true
                     }
-                    spacing: 2px;
+                    spacing: Space.xxs;
                     for location[index] in State.locations: Press {
                         label: location.label;
                         tab-stop: servers.keyed < 0 ? index == 0 : index == servers.keyed;
@@ -736,7 +719,7 @@ export component Locations inherits Rectangle {
                                 text: location.glyph;
                             }
                             VerticalLayout {
-                                spacing: 2px;
+                                spacing: Space.xxs;
                                 Text {
                                     text: location.label;
                                     font-size: Size.label;
@@ -759,11 +742,11 @@ export component Locations inherits Rectangle {
                 }
 
                 HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
+                    padding-left: Space.m;
+                    padding-right: Space.m;
                     padding-top: 4px;
                     padding-bottom: 4px;
-                    spacing: 8px;
+                    spacing: Space.m;
                     VerticalLayout {
                         padding-top: 5px;
                         alignment: start;

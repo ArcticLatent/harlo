@@ -460,6 +460,7 @@ fn live_events_build_the_same_rows_as_the_history() {
                 pictures: Vec::new(),
                 skills: Vec::new(),
                 agent: None,
+                model: None,
             }),
             Change::Extend {
                 key: "msg_a/thought/0".into(),

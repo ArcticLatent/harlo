@@ -48,6 +48,8 @@ pub enum Entry {
         skills: Vec<String>,
         /// The agent that answered it, such as `build`, once a step has.
         agent: Option<String>,
+        /// The model that answered it, once a step by one has.
+        model: Option<ModelRef>,
     },
     /// Answer text from the model, as Markdown.
     Answer {
@@ -499,6 +501,7 @@ pub fn entries(messages: &[Message]) -> Vec<Entry> {
                     pictures: pictures.clone(),
                     skills: skills.clone(),
                     agent: None,
+                    model: None,
                 });
             }
             Message::Assistant {
@@ -511,12 +514,17 @@ pub fn entries(messages: &[Message]) -> Vec<Entry> {
                 // The prompt's first step names the agent that answered it.
                 if !answered {
                     answered = true;
-                    if let Some(Entry::Prompt { agent: by, .. }) = rows
+                    if let Some(Entry::Prompt {
+                        agent: by,
+                        model: with,
+                        ..
+                    }) = rows
                         .iter_mut()
                         .rev()
                         .find(|row| matches!(row, Entry::Prompt { .. }))
                     {
                         *by = Some(agent.clone());
+                        with.clone_from(model);
                     }
                 }
                 if let Some(model) = model {
@@ -824,6 +832,7 @@ impl Live {
                     pictures: waiting.pictures,
                     skills: waiting.skills,
                     agent: None,
+                    model: None,
                 })],
                 (None, true) => vec![Change::Reload],
                 (_, false) => Vec::new(),

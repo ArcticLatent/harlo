@@ -94,6 +94,8 @@ fn seen() -> SessionContext {
         }),
         agent: Some("plan".into()),
         loaded: vec![format!("{}/sub/AGENTS.md", folder())],
+        written: 0,
+        writing: std::time::Duration::ZERO,
     }
 }
 
@@ -147,13 +149,66 @@ fn the_context_bar_shows_how_full_the_session_is_with_the_panel_closed() {
     let shown = strip(&ui);
     assert!(shown.shown);
     assert_eq!(
-        shown.text, "30k (15%)",
+        shown.text, "15% of 200k",
         "the latest step, of the model's 200k"
     );
+    assert_eq!(shown.brief, "15%", "for a narrow composer");
     assert!((shown.fill - 0.15).abs() < 0.001);
     assert!(shown.mark.abs() < f32::EPSILON, "no window chosen: no mark");
     assert_eq!(shown.tone, 0);
     ui.button("Context: 30k of 200k (15%). Choose when it's summarized");
+}
+
+#[test]
+fn the_context_row_shows_the_sessions_totals_beside_the_bar() {
+    use slint::ComponentHandle as _;
+    use slint::Model as _;
+    let mut found = seen();
+    found.written = 1_542;
+    found.writing = std::time::Duration::from_secs(20);
+    let ui = bar(found, Vec::new());
+    let stats = |ui: &Ui| -> Vec<(i32, String)> {
+        ui.window
+            .global::<harlo::ui::State>()
+            .get_context_stats()
+            .iter()
+            .map(|s| (s.kind, s.value.to_string()))
+            .collect()
+    };
+    assert_eq!(
+        stats(&ui),
+        [
+            (0, "0".to_owned()),
+            (1, "0".to_owned()),
+            (4, "77.1".to_owned())
+        ],
+        "nothing from the cache yet, so neither cache number"
+    );
+    ui.send(event(EventKind::UsageUpdated {
+        session_id: PI_UPDATE.into(),
+        cost: 0.0,
+        tokens: Tokens {
+            input: 10_000,
+            output: 5_400,
+            reasoning: 0,
+            cache_read: 650_000,
+            cache_write: 0,
+        },
+    }));
+    assert_eq!(
+        stats(&ui),
+        [
+            (0, "10k".to_owned()),
+            (1, "5.4k".to_owned()),
+            (2, "650k".to_owned()),
+            (3, "98.5%".to_owned()),
+            (4, "77.1".to_owned()),
+        ]
+    );
+    assert!(
+        ui.shows("Cache hit rate: 98.5% of what the model read came from the provider's cache")
+    );
+    assert!(ui.shows("Speed: 77.1 tokens a second, across the replies since the last summary"));
 }
 
 #[test]

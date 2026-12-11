@@ -40,5 +40,6 @@ def run(h, s):
     h.wait_says("looked again", timeout=30)
     s.expect(not h.find("Allow once", role="Button"), "no question the second time")
     settings(h, "Agents")
+    h.click("Saved approvals", role="Button")
     h.wait("Shell: git status *", role=None, timeout=15)
     h.shot("saved")

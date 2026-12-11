@@ -20,13 +20,8 @@ use crate::window;
 pub(super) fn local_rows(app: &App) -> Vec<SheetRow> {
     let local = &app.local;
     let here = matches!(app.location, Location::Local);
-    let mut rows = vec![heading(if here {
-        "This computer"
-    } else {
-        "The server's computer"
-    })];
     if local.unsupported {
-        rows.push(note(if here {
+        return vec![note(if here {
             // Harlo never stops the server, which outlives the window.
             "Harlo's server on this computer was started before this update and doesn't run \
              models yet. The new one takes over the next time it starts, such as after you log \
@@ -34,66 +29,69 @@ pub(super) fn local_rows(app: &App) -> Vec<SheetRow> {
         } else {
             "The server Harlo is following is from before it ran models. Update Harlo on its \
              computer to set them up from here."
-        }));
-        return rows;
+        })];
+    }
+    let mut rows = Vec::new();
+    if let Some(why) = &local.error {
+        rows.push(pair("Not done", why, 2));
     }
     let Some(state) = &local.state else {
-        rows.push(pair("Graphics", "Looking…", 3));
-        if let Some(why) = &local.error {
-            rows.push(pair("Not done", why, 2));
-        }
+        rows.push(pair("Hardware", "Looking…", 3));
         return rows;
     };
-    match &state.computer {
-        Some(computer) => {
-            rows.push(pair("Graphics", &computer.graphics, 3));
-            rows.push(pair("Memory", &computer.memory, 3));
-            if let Some(disk) = &computer.disk {
-                rows.push(pair("Disk", disk, 3));
-            }
-        }
-        None => rows.push(pair("Graphics", "Looking…", 3)),
-    }
     let Some(folder) = &state.folder else {
         rows.push(note(
             "This system has no folder for app data, so nothing can be installed.",
         ));
+        rows.extend(hardware_rows(app));
         return rows;
     };
-    if let Some(why) = &local.error {
-        rows.push(pair("Not done", why, 2));
+    if state.computer.is_some() {
+        let id = app.local_engine();
+        let chosen = state
+            .engines
+            .iter()
+            .enumerate()
+            .find(|(_, engine)| engine.suits && engine.id == id);
+        if let Some((index, engine)) = chosen {
+            rows.push(heading("Engine"));
+            let suited: Vec<&LocalEngine> = local.suited().collect();
+            rows.push(choose(
+                SettingChoice::LocalEngine,
+                "",
+                "",
+                suited.iter().map(|e| e.name.clone()).collect(),
+                suited.iter().position(|e| e.id == id).unwrap_or_default(),
+            ));
+            rows.push(note(&about(engine)));
+            engine_rows(engine, int(index), &mut rows);
+            model_rows(app, engine, &mut rows);
+        }
+        other_rows(app, &id, &mut rows);
     }
+    rows.extend(hardware_rows(app));
     rows.push(note(&format!(
         "Kept in {folder}{}. A model server keeps running after Harlo closes, until it's \
          stopped here, and its models are in the model menu by themselves. Everything that \
          follows this server sees them.",
         if here { "" } else { " on that computer" }
     )));
+    rows
+}
 
-    if state.computer.is_none() {
-        return rows;
+/// What the server's computer has to run models with.
+fn hardware_rows(app: &App) -> Vec<SheetRow> {
+    let mut rows = vec![heading("Hardware")];
+    match app.local.state.as_ref().and_then(|s| s.computer.as_ref()) {
+        Some(computer) => {
+            rows.push(pair("Graphics", &computer.graphics, 3));
+            rows.push(pair("Memory", &computer.memory, 3));
+            if let Some(disk) = &computer.disk {
+                rows.push(pair("Free disk space", disk.trim_end_matches(" free"), 3));
+            }
+        }
+        None => rows.push(pair("Graphics", "Looking…", 3)),
     }
-    let id = app.local_engine();
-    let chosen = state
-        .engines
-        .iter()
-        .enumerate()
-        .find(|(_, engine)| engine.suits && engine.id == id);
-    if let Some((index, engine)) = chosen {
-        rows.push(heading("Engine"));
-        let suited: Vec<&LocalEngine> = local.suited().collect();
-        rows.push(choose(
-            SettingChoice::LocalEngine,
-            "",
-            "",
-            suited.iter().map(|e| e.name.clone()).collect(),
-            suited.iter().position(|e| e.id == id).unwrap_or_default(),
-        ));
-        rows.push(note(&about(engine)));
-        engine_rows(engine, int(index), &mut rows);
-        model_rows(app, engine, &mut rows);
-    }
-    other_rows(app, &id, &mut rows);
     rows
 }
 

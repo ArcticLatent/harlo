@@ -16,8 +16,8 @@ use harlo_core::theme::Rgba;
 use lucide_icons::Icon;
 
 use crate::app::{
-    App, DEFAULT_MICROPHONE, Load, Message, ProviderEvent, ScheduleEvent, SheetEvent, Status,
-    VoiceEvent, capitalized, default_named,
+    App, DEFAULT_MICROPHONE, Document, Load, Message, ProviderEvent, ScheduleEvent, SheetEvent,
+    Status, VoiceEvent, capitalized, default_named,
 };
 
 /// Rows a menu shows before it scrolls.
@@ -103,6 +103,8 @@ pub enum Picker {
     /// The context bar's menu: the auto-compact window of the model the
     /// next prompt uses.
     Context,
+    /// Every open tab, from the tab bar once its tabs no longer fit.
+    Tabs,
 }
 
 impl Picker {
@@ -132,17 +134,18 @@ impl Picker {
             Self::ProjectLook => PROJECT_LOOK,
             Self::Finder => FINDER,
             Self::Context => CONTEXT_MENU,
+            Self::Tabs => TABS_MENU,
         }
     }
 
-    /// Whether its menu has a filter field: models, providers, fonts and
-    /// the finder.
+    /// Whether its menu has a filter field: models, providers, fonts, the
+    /// open tabs and the finder.
     #[must_use]
     pub fn filters(self) -> bool {
         self.lists_models()
             || matches!(
                 self,
-                Self::Provider | Self::InterfaceFont | Self::CodeFont | Self::Finder
+                Self::Provider | Self::InterfaceFont | Self::CodeFont | Self::Finder | Self::Tabs
             )
     }
 
@@ -190,6 +193,7 @@ impl Picker {
             PROJECT_LOOK => Self::ProjectLook,
             FINDER => Self::Finder,
             CONTEXT_MENU => Self::Context,
+            TABS_MENU => Self::Tabs,
             14.. => Self::Sound(*Kind::ALL.get(usize::try_from(index - 14).ok()?)?),
             _ => return None,
         })
@@ -334,6 +338,33 @@ const SESSION_ROW_MENU: i32 = SESSION_MENU + 4;
 const PROJECT_LOOK: i32 = SESSION_MENU + 5;
 /// The context bar's menu's number in the UI.
 const CONTEXT_MENU: i32 = SESSION_MENU + 6;
+/// The open tabs' menu's number in the UI.
+const TABS_MENU: i32 = SESSION_MENU + 7;
+
+/// Every open tab whose name matches the filter, in the bar's order;
+/// choosing one shows it.
+fn tab_items(app: &App) -> Vec<Item> {
+    let current = app.current_document();
+    app.documents()
+        .into_iter()
+        .filter_map(|document| {
+            let label = app.document_title(&document);
+            matches(&label, &app.picker_filter).then(|| Item {
+                selected: document == current,
+                label,
+                detail: None,
+                below: None,
+                dot: None,
+                glyph: Some(match document {
+                    Document::Home => Icon::Plus,
+                    Document::Session(_) => Icon::MessageSquare,
+                    Document::Editor => Icon::FileText,
+                }),
+                message: Message::ShowDocument(document),
+            })
+        })
+        .collect()
+}
 
 /// The colour Harlo draws the server's project colour `name` in, as red,
 /// green and blue; one tone that reads on light and dark backgrounds.
@@ -516,6 +547,7 @@ pub fn items(app: &App, picker: Picker) -> Vec<Item> {
         Picker::Variant => variant_items(app),
         Picker::Shield => shield_items(app),
         Picker::Context => window_items(app),
+        Picker::Tabs => tab_items(app),
         Picker::Model | Picker::DefaultModel | Picker::ProjectModel | Picker::CommitModel => {
             let current = match picker {
                 Picker::DefaultModel => app.default_model_choice(),
@@ -796,6 +828,17 @@ pub fn status_text(status: &Status) -> String {
     }
 }
 
+/// How the connection stands in a word or two, for the window's footer.
+#[must_use]
+pub fn status_short(status: &Status) -> &'static str {
+    match status {
+        Status::Connecting { attempt: 1 } => "Connecting…",
+        Status::Connecting { .. } => "Reconnecting…",
+        Status::Connected { .. } => "Server connected",
+        Status::Lost { .. } => "Server unreachable",
+    }
+}
+
 /// How a subagent's child session stands now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildState {
@@ -834,6 +877,9 @@ pub struct Crew {
     pub asking: HashSet<String>,
     /// Models' names for people, by provider and model ID.
     pub models: HashMap<(String, String), String>,
+    /// The model the session runs now, which answers a prompt still
+    /// streaming.
+    pub current_model: Option<harlo_core::workspace::ModelRef>,
 }
 
 impl Crew {

@@ -145,14 +145,16 @@ fn the_shortcuts_section_lists_the_keys_and_closes() {
     assert_eq!(ui.app().sheets.section, Section::Shortcuts);
     assert!(ui.shows(&harlo::keys::written("Ctrl+N")));
     assert!(ui.shows("Start a new session"));
-    // The terminal's keys are further down.
-    ui.wheel("Start a new session", -10);
+    // The terminal's keys are on a page of their own.
+    ui.press_on_page("Session, editor and terminal");
+    assert!(ui.shows("Session shortcuts"));
     // (A Mac's terminal copies with the plain Command key.)
     let copy = if cfg!(target_os = "macos") {
         "⌘C"
     } else {
         "Ctrl+Shift+C"
     };
+    ui.scroll_page(-40);
     assert!(ui.shows(copy), "the terminal's keys too");
 
     // Esc closes it.
@@ -172,30 +174,23 @@ fn the_shortcuts_section_lists_the_keys_and_closes() {
     // button moves to the shortcuts.
     ui.press("Settings");
     assert_eq!(ui.app().sheets.section, Section::Shortcuts);
-    ui.press("General");
+    ui.section("General");
     ui.press("Keyboard shortcuts");
     assert_eq!(ui.app().sheets.open, Some(Sheet::Settings));
     assert_eq!(ui.app().sheets.section, Section::Shortcuts);
 }
 
 #[test]
-fn the_phone_rail_button_opens_the_phone_section() {
+fn the_footers_phone_button_opens_the_phone_section() {
     let ui = ui(demo::app());
-    ui.press("Phone");
+    ui.press("Pair a phone");
     assert_eq!(ui.app().sheets.open, Some(Sheet::Settings));
     assert_eq!(ui.app().sheets.section, Section::Phone);
     // From another section, it moves to Phone; on Phone, it closes.
-    ui.press("General");
-    let rail = |ui: &support::Ui| {
-        ui.find("Phone")
-            .into_iter()
-            .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
-            .min_by(|a, b| a.absolute_position().x.total_cmp(&b.absolute_position().x))
-            .expect("the rail's phone button")
-    };
-    rail(&ui).invoke_accessible_default_action();
+    ui.section("General");
+    ui.press("Pair a phone");
     assert_eq!(ui.app().sheets.section, Section::Phone);
-    rail(&ui).invoke_accessible_default_action();
+    ui.press("Pair a phone");
     assert_eq!(ui.app().sheets.open, None);
 }
 
@@ -205,18 +200,17 @@ fn settings_list_their_sections_and_open_with_ctrl_comma() {
     key(&ui, ',', true);
     assert_eq!(ui.app().sheets.open, Some(Sheet::Settings));
     assert_eq!(ui.app().sheets.section, Section::General);
-    // The list scrolls: the first sections show, then the last ones.
+    // The shown section's group is open, and the others are folded.
     for section in &Section::ALL[..6] {
         assert!(ui.shows(section.title()), "{} is listed", section.title());
     }
-    ui.wheel("Providers", -10);
-    for section in &Section::ALL[Section::ALL.len() - 4..] {
-        assert!(ui.shows(section.title()), "{} is listed", section.title());
-    }
-    assert!(ui.shows("Agents and models"), "a group heading");
+    assert!(!ui.shows("Providers"), "a folded group's section");
+    ui.press("Models & providers");
+    assert!(ui.shows("Providers"));
+    assert!(!ui.shows("Notifications"), "one group is open at a time");
     assert!(ui.shows("Reopen tabs"));
 
-    ui.press("Server");
+    ui.section("Server");
     assert_eq!(ui.app().sheets.section, Section::Server);
     assert!(ui.shows(&format!("Connected · Harlo {}", env!("CARGO_PKG_VERSION"))));
     assert!(!ui.shows("Reopen tabs"), "only the section shown");
@@ -246,7 +240,7 @@ fn searching_settings_finds_rows_in_every_section() {
     assert!(ui.shows("No setting matches “nothing like this”."));
 
     // Picking a section ends the search.
-    ui.press("General");
+    ui.section("General");
     assert_eq!(ui.app().sheets.query, "");
     assert!(ui.shows("Reopen tabs"));
     let query = ui.window.global::<harlo::ui::State>().get_settings_query();
@@ -321,7 +315,7 @@ fn the_stats_page_counts_and_changes_range() {
         .map(|bar| bar.slot)
         .collect();
     assert_eq!(slots, [27, 29], "placed by date, the day between empty");
-    assert!(ui.shows("subagent sessions"), "counted apart, in a tile");
+    assert!(ui.shows("Subagent sessions"), "counted apart, in a tile");
 
     ui.press("All time");
     assert_eq!(ui.app().sheets.range, Range::All);
@@ -352,12 +346,12 @@ fn a_failed_count_says_why() {
 fn settings_show_the_servers_set_up_and_about() {
     let ui = ui(demo::app());
     ui.press("Settings");
-    ui.press("Providers");
+    ui.section("Providers");
     assert!(ui.shows("Loading…"));
     ui.send(Message::Sheet(SheetEvent::SetUp(1, Box::new(setup()))));
     assert!(ui.shows("Fake"));
     assert!(ui.shows("No sign-in needed"));
-    ui.press("Tools for agents");
+    ui.section("Tools for agents");
     // Opening it asks again.
     let serial = ui.app().sheets.serial();
     ui.send(Message::Sheet(SheetEvent::SetUp(serial, Box::new(setup()))));
@@ -393,7 +387,7 @@ fn settings_show_the_servers_set_up_and_about() {
     ui.press("Change key: Exa");
     assert_eq!(ui.app().sheets.providers.shown.as_deref(), Some("exa"));
     // MCP: a server's row opens its page, and says how it stands.
-    ui.press("MCP");
+    ui.section("MCP");
     let docs = ui
         .find("docs")
         .into_iter()
@@ -405,13 +399,12 @@ fn settings_show_the_servers_set_up_and_about() {
         "an MCP server's failure"
     );
     // Plugins and skills have pages of their own.
-    ui.press("Plugins");
+    ui.section("Plugins");
     assert!(ui.shows("Your plugins"));
-    ui.press("Skills");
-    assert!(ui.shows("Your skills"));
-    // The last section, at the end of the list.
-    ui.wheel("Providers", -10);
-    ui.press("About");
+    ui.section("Skills");
+    assert!(ui.shows("Installed skills"));
+    // About, in the first group.
+    ui.section("About");
     assert!(
         ui.shows(&format!(
             "Version {} · Harlo {}",
@@ -456,7 +449,7 @@ fn start_at_login_writes_and_removes_the_autostart_entry() {
     let ui = ui(app);
     let mut tasks = Tasks::new();
     ui.press("Settings");
-    ui.press("General");
+    ui.section("General");
     let checked = |ui: &Ui| {
         ui.find("Start at login")
             .iter()
@@ -498,7 +491,7 @@ fn start_at_login_writes_and_removes_the_autostart_entry() {
 fn start_at_login_is_left_out_without_an_autostart_folder() {
     let ui = ui(demo::app());
     ui.press("Settings");
-    ui.press("General");
+    ui.section("General");
     assert!(ui.shows("Reopen tabs"));
     assert!(!ui.shows("Start at login"));
 }
@@ -531,14 +524,14 @@ fn control_q_quits() {
 fn keeping_running_in_the_tray_shows_only_with_a_tray() {
     let ui = ui(demo::app());
     ui.press("Settings");
-    ui.press("General");
+    ui.section("General");
     assert!(!ui.shows(KEEP), "no tray, no switch");
 
     let mut app = demo::app();
     app.tray = true;
     let ui = support::ui(app);
     ui.press("Settings");
-    ui.press("General");
+    ui.section("General");
     let (_, on) = switch(&ui, KEEP);
     assert!(on, "on by default");
     ui.send(Message::Sheet(SheetEvent::Switch(

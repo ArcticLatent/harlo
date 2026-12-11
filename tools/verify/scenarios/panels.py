@@ -1,14 +1,10 @@
 """The right panel: each of Context, Todos, Changes, Files and Notes opens
-from the rail and closes; a panel maximizes and comes back with Escape;
+from the tabs over the chat and closes; a panel maximizes and comes back with Escape;
 the sidebar hides and shows."""
 
-from _common import open_project_session, send
+from _common import bars, open_project_session, send
 
 PANELS = ["Context", "Todos", "Changes", "Files", "Notes"]
-
-
-def rail(e):
-    return e.x > 1400
 
 
 def run(h, s):
@@ -18,7 +14,7 @@ def run(h, s):
 
     for panel in PANELS:
         s.step(f"the {panel} panel")
-        h.click(panel, where=rail)
+        h.click(panel, where=bars(h))
         h.settle(0.8)
         h.shot(panel.lower())
 

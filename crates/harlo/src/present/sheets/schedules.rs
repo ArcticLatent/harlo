@@ -30,8 +30,8 @@ pub(super) fn schedule_rows(app: &App) -> Vec<SheetRow> {
 fn list_rows(app: &App) -> Vec<SheetRow> {
     let page = &app.sheets.schedules;
     let mut rows = vec![
-        heading("Prompts on a timer"),
-        note("The server sends each prompt on time, even with Harlo closed."),
+        note("Scheduled tasks run on the server, even when Harlo is closed."),
+        heading("Automation"),
     ];
     match &page.allowed {
         Load::Loaded(on) => rows.push(switch(
@@ -90,10 +90,12 @@ fn list_rows(app: &App) -> Vec<SheetRow> {
 /// went, and pausing, resuming and deleting it.
 fn shown_rows(app: &App, automation: &Automation) -> Vec<SheetRow> {
     let page = &app.sheets.schedules;
-    let mut back = pair(&automation.name, &describe_now(&automation.trigger), 3);
-    back.action = "All schedules".into();
-    back.setting = window::ALL_SCHEDULES;
-    let mut rows = vec![back];
+    // The way back is in the line that says where the page is.
+    let mut rows = vec![pair(
+        &automation.name,
+        &describe_now(&automation.trigger),
+        3,
+    )];
     if let Some(why) = &page.error {
         rows.push(pair("Not changed", why, 2));
     }

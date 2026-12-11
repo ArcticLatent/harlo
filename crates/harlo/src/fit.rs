@@ -9,23 +9,8 @@
 
 // Rust guideline compliant 2026-10-09
 
-/// Width of the left and right rails, as `Size.rail` in the UI.
-pub const RAIL: f32 = 56.0;
-
-/// Width of the right rail when its panels' names show beside their
-/// icons, as `Size.rail-named` in the UI.
-pub const RAIL_NAMED: f32 = 164.0;
-
-/// The room the main area keeps beside the reading column for the right
-/// rail to name its panels: 100 px either side of the column.
-pub const NAMED_SPARE: f32 = 200.0;
-
-/// The widest reading column the right rail's names are weighed against;
-/// a wider one, or one with no limit, counts as this.
-pub const NAMED_COLUMN: f32 = 980.0;
-
 /// The sidebar's width until the user drags its edge.
-pub const SIDEBAR: f32 = 288.0;
+pub const SIDEBAR: f32 = 272.0;
 
 /// The narrowest and widest the sidebar can be dragged.
 ///
@@ -34,7 +19,7 @@ pub const SIDEBAR: f32 = 288.0;
 pub const SIDEBAR_RANGE: (f32, f32) = (220.0, 480.0);
 
 /// The right panel's width until the user drags its edge.
-pub const PANEL: f32 = 360.0;
+pub const PANEL: f32 = 350.0;
 
 /// The narrowest and widest the right panel can be dragged.
 ///
@@ -63,8 +48,8 @@ pub const MAIN_MIN: f32 = 560.0;
 /// The window's size when Harlo opens.
 pub const WINDOW: (f32, f32) = (1588.0, 947.0);
 
-/// The smallest window Harlo can be made: both rails and a main area of
-/// [`MAIN_MIN`], rounded up.
+/// The smallest window Harlo can be made: a main area of [`MAIN_MIN`]
+/// with room to spare.
 pub const WINDOW_MIN: (f32, f32) = (720.0, 480.0);
 
 /// One of the side panels.
@@ -101,17 +86,7 @@ impl Shown {
     /// The width left for the main area in a window `width` wide.
     #[must_use]
     pub fn main_width(self, width: f32) -> f32 {
-        width - 2.0 * RAIL - self.sidebar.unwrap_or(0.0) - self.panel.unwrap_or(0.0)
-    }
-
-    /// Whether the right rail has the room to name its panels in a window
-    /// `width` wide, where the reading column is at most `column` wide
-    /// (`None` for no limit): the column keeps its width, with
-    /// [`NAMED_SPARE`] around it, beside the wider rail.
-    #[must_use]
-    pub fn names_rail(self, width: f32, column: Option<f32>) -> bool {
-        let column = column.map_or(NAMED_COLUMN, |c| c.min(NAMED_COLUMN));
-        self.main_width(width) - (RAIL_NAMED - RAIL) >= column + NAMED_SPARE
+        width - self.sidebar.unwrap_or(0.0) - self.panel.unwrap_or(0.0)
     }
 
     /// Whether `side` is on screen.
@@ -160,7 +135,7 @@ pub fn widest(side: Side, width: f32, shown: Shown) -> f32 {
         Side::Sidebar => shown.panel,
         Side::Panel => shown.sidebar,
     };
-    let room = width - 2.0 * RAIL - other.unwrap_or(0.0) - MAIN_MIN;
+    let room = width - other.unwrap_or(0.0) - MAIN_MIN;
     room.clamp(least, most)
 }
 

@@ -126,9 +126,96 @@ impl Ui {
             .unwrap_or_else(|| panic!("no button labelled {label:?}"))
     }
 
+    /// What the button labelled `label` says under its name, such as a
+    /// row's value.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no button has that label.
+    pub fn described(&self, label: &str) -> String {
+        self.button(label)
+            .accessible_description()
+            .map(|about| about.to_string())
+            .unwrap_or_default()
+    }
+
     /// Presses the button labelled `label`.
     pub fn press(&self, label: &str) {
         self.button(label).invoke_accessible_default_action();
+    }
+
+    /// Shows Settings' section titled `title`, opening its group first
+    /// when it's folded.
+    ///
+    /// # Panics
+    ///
+    /// Panics if Settings lists no such section.
+    pub fn section(&self, title: &str) {
+        let group = harlo::app::Section::ALL
+            .iter()
+            .find(|s| s.title() == title)
+            .expect("a section of Settings")
+            .group();
+        if self.button(group).accessible_description().as_deref() != Some("Open") {
+            self.press(group);
+        }
+        self.button_where(title, |e| e.size().height <= 30.0)
+            .invoke_accessible_default_action();
+    }
+
+    /// Turns the wheel over Settings' page by `clicks`, down when
+    /// negative: what a scroll view cuts off isn't found at all.
+    ///
+    pub fn scroll_page(&self, clicks: i32) {
+        // The card is in the middle of the window, its page right of
+        // its list: the window's middle is on the page.
+        let size = self
+            .window
+            .window()
+            .size()
+            .to_logical(self.window.window().scale_factor());
+        let position = LogicalPosition::new(size.width / 2.0, size.height / 2.0);
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        for _ in 0..clicks.unsigned_abs() {
+            window.dispatch_event(WindowEvent::PointerScrolled {
+                position,
+                delta_x: 0.0,
+                delta_y: if clicks > 0 { 120.0 } else { -120.0 },
+            });
+        }
+        self.turn();
+    }
+
+    /// Presses the button labelled `label` on Settings' page, scrolling
+    /// the page from its top until the button is in sight.
+    pub fn press_on_page(&self, label: &str) {
+        if self.find(label).is_empty() {
+            self.scroll_page(40);
+            for _ in 0..40 {
+                if !self.find(label).is_empty() {
+                    break;
+                }
+                self.scroll_page(-1);
+            }
+        }
+        self.press(label);
+    }
+
+    /// The button labelled `label` that `accepts`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there's none.
+    pub fn button_where(
+        &self,
+        label: &str,
+        accepts: impl Fn(&ElementHandle) -> bool,
+    ) -> ElementHandle {
+        self.find(label)
+            .into_iter()
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button) && accepts(e))
+            .unwrap_or_else(|| panic!("no such button labelled {label:?}"))
     }
 
     /// Presses the rail button labelled `label`, such as `Changes` or

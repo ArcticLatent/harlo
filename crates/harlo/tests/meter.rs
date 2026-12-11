@@ -97,6 +97,21 @@ fn claude_plan(ui: &Ui) {
     ])))));
 }
 
+/// What the footer's Usage button has to say in short, as "61%" or
+/// "plan": it shows no words of its own, so this is what its name on
+/// hover and its menu are made from. `None` with nothing to tell.
+fn reading(ui: &Ui) -> Option<String> {
+    let state = slint::ComponentHandle::global::<harlo::ui::State>(&ui.window);
+    state
+        .get_meter_shown()
+        .then(|| state.get_meter_label().to_string())
+}
+
+/// Whether the Usage button's reading is `label`.
+fn reads(ui: &Ui, label: &str) -> bool {
+    reading(ui).as_deref() == Some(label)
+}
+
 fn usage(ui: &Ui, read: Vec<ProviderUsage>) {
     ui.send(Message::Meter(MeterEvent::Usage(Ok(read))));
 }
@@ -104,11 +119,11 @@ fn usage(ui: &Ui, read: Vec<ProviderUsage>) {
 #[test]
 fn a_claude_plan_shows_its_fullest_limit_and_each_in_the_menu() {
     let ui = ui(demo::app());
-    assert!(ui.find("Usage").is_empty(), "nothing to show yet");
+    assert!(reading(&ui).is_none(), "nothing to show yet");
 
     claude_plan(&ui);
     // The week is fuller than the session: it's the one under the ring.
-    assert!(ui.shows("61%"));
+    assert!(reads(&ui, "61%"));
     assert_eq!(
         ui.button("Usage").accessible_description().as_deref(),
         Some("Claude: 61% of this week used, resets in 3 days 4 h")
@@ -134,14 +149,14 @@ fn a_session_at_work_makes_its_provider_the_one_shown() {
     claude_plan(&ui);
     usage(&ui, vec![chatgpt(), openrouter(23.0)]);
     // Nothing used yet: the fullest of those with a limit.
-    assert!(ui.shows("61%"));
+    assert!(reads(&ui, "61%"));
 
     ui.send(event(EventKind::Busy {
         session_id: ON_OPENAI.into(),
     }));
     assert_eq!(ui.app().preferences.meter_last, "openai");
     // A plan whose limits only its own page shows has no ring to fill.
-    assert!(ui.shows("plan") && !ui.shows("61%"));
+    assert!(reads(&ui, "plan") && !reads(&ui, "61%"));
     ui.press("Usage");
     assert!(ui.shows("OpenAI · ChatGPT plan"));
     assert!(ui.shows("Its limits show on its own page only."));
@@ -164,7 +179,7 @@ fn a_session_at_work_makes_its_provider_the_one_shown() {
             openrouter(23.0),
         ],
     );
-    assert!(ui.shows("limit"));
+    assert!(reads(&ui, "limit"));
 
     // A provider nothing is known of shows as itself, with a dash.
     ui.send(event(EventKind::Busy {
@@ -184,19 +199,19 @@ fn a_pinned_provider_stays_whatever_is_used_and_follows_its_readings() {
     ui.send(event(EventKind::Busy {
         session_id: ON_OPENAI.into(),
     }));
-    assert!(ui.shows("plan"));
+    assert!(reads(&ui, "plan"));
 
     ui.press("Usage");
     ui.press("OpenRouter");
     assert_eq!(ui.app().preferences.meter_pin, "openrouter");
-    assert!(ui.shows("23%") && !ui.shows("plan"));
+    assert!(reads(&ui, "23%") && !reads(&ui, "plan"));
 
     // Work elsewhere doesn't move it, and a new reading fills its ring.
     ui.send(event(EventKind::Busy {
         session_id: ON_ANTHROPIC.into(),
     }));
     usage(&ui, vec![chatgpt(), openrouter(97.4)]);
-    assert!(ui.shows("97%"));
+    assert!(reads(&ui, "97%"));
     ui.press("Usage");
     assert!(ui.shows("Spent this month: $23.00"));
 

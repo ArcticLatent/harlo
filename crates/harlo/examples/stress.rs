@@ -357,18 +357,16 @@ fn scroll(window: &AppWindow, delta: f32) {
         .window()
         .size()
         .to_logical(window.window().scale_factor());
-    let left = harlo::fit::RAIL
-        + if state.get_sidebar_shown() {
-            state.get_sidebar_width()
-        } else {
-            0.0
-        };
-    let right = harlo::fit::RAIL
-        + if state.get_panel() >= 0 {
-            state.get_panel_width()
-        } else {
-            0.0
-        };
+    let left = if state.get_sidebar_shown() {
+        state.get_sidebar_width()
+    } else {
+        0.0
+    };
+    let right = if state.get_panel() >= 0 {
+        state.get_panel_width()
+    } else {
+        0.0
+    };
     let position =
         LogicalPosition::new(left + (size.width - left - right) / 2.0, size.height / 2.0);
     let _ = window

@@ -37,7 +37,12 @@ pub enum ProviderEvent {
     /// Show Models with that page, from elsewhere in Settings, such as an
     /// MCP server that signs in through an integration.
     OpenFrom(String),
-    /// Back to the list.
+    /// Show one of the pages under the list.
+    Show(Page),
+    /// Open Settings at what the connected accounts tell of their limits.
+    Limits,
+    /// Back to the page before: from a sign-in page to where it was opened
+    /// from, from a page under the list to the list.
     Back,
     /// Use the integration's sign-in method at this place in its list.
     Method(usize),
@@ -82,9 +87,39 @@ pub enum Attempt {
     },
 }
 
+/// Which page of Settings → Providers shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    /// What's connected, and the ways to the other pages.
+    #[default]
+    List,
+    /// The providers to connect, the best-known first.
+    Directory,
+    /// A Claude plan: Claude Code, its account and the server's connection.
+    Claude,
+    /// What the connected accounts tell of their limits.
+    Usage,
+}
+
+impl Page {
+    /// The page that Back leads to from this one.
+    ///
+    /// A Claude plan not yet connected was come to from the providers to
+    /// connect; a `connected` one from the list.
+    fn above(self, connected: bool) -> Self {
+        if self == Self::Claude && !connected {
+            Self::Directory
+        } else {
+            Self::List
+        }
+    }
+}
+
 /// The providers part of Settings → Providers.
 #[derive(Debug, Default)]
 pub struct Providers {
+    /// Which of its pages shows, under a sign-in page when one is open.
+    pub page: Page,
     /// Every integration the server knows.
     pub list: Load<Vec<Integration>>,
     /// The integration whose sign-in page shows, by ID.
@@ -139,6 +174,18 @@ impl Providers {
                 .filter(|(_, m)| !matches!(m, SignInMethod::Env { .. }))
                 .collect()
         })
+    }
+
+    /// The way a sign-in page starts on: in the browser where the provider
+    /// offers that, an account being likelier at hand than a key; otherwise
+    /// the first way Harlo can start.
+    fn first_method(&self) -> usize {
+        let methods = self.methods();
+        methods
+            .iter()
+            .find(|(_, m)| matches!(m, SignInMethod::OAuth { .. }))
+            .or_else(|| methods.first())
+            .map_or(0, |(at, _)| *at)
     }
 
     /// The method in use.
@@ -211,14 +258,26 @@ impl App {
                 page.shown = Some(id);
                 page.done = None;
                 page.removing = None;
-                // Starts on the first way Harlo can start.
-                let first = page.methods().first().map_or(0, |(at, _)| *at);
+                let first = page.first_method();
                 page.use_method(first);
+            }
+            ProviderEvent::Show(shown) => page.page = shown,
+            ProviderEvent::Limits => {
+                let open = self.sheet_event(super::SheetEvent::Open(super::Section::Providers));
+                self.sheets.providers.page = Page::Usage;
+                return open;
+            }
+            ProviderEvent::Back if page.shown.is_none() => {
+                page.page = page.page.above(self.claude.connected());
             }
             ProviderEvent::Back => {
                 page.stop_polling();
                 let cancel = self.cancel_attempt();
                 let page = &mut self.sheets.providers;
+                // Connected: what's connected is what to see next.
+                if page.done.is_some() {
+                    page.page = Page::List;
+                }
                 page.shown = None;
                 page.attempt = None;
                 page.error = None;

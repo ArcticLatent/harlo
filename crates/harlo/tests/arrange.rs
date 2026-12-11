@@ -136,30 +136,6 @@ fn a_narrow_window_folds_the_panel_then_the_sidebar() {
 }
 
 #[test]
-fn the_right_rail_names_its_panels_while_the_window_has_the_room() {
-    let ui = ui_at(demo::app(), fit::WINDOW);
-    assert!(ui.app().names_rail(), "a wide window with no panel open");
-    ui.wait(support::SLIDE_MS);
-    let wide = ui.button("Subagents").size().width;
-    assert!(wide > 100.0, "the name shows beside the icon: {wide}");
-
-    // A panel takes the room, and the rail is icons again.
-    ui.open("Files");
-    assert!(!ui.app().names_rail());
-    let narrow = ui.button("Subagents").size().width;
-    assert!(narrow < 40.0, "the icon alone: {narrow}");
-
-    // The column's width counts: one without a limit needs more room.
-    let shown = fit::Shown {
-        sidebar: Some(fit::SIDEBAR),
-        panel: None,
-    };
-    assert!(shown.names_rail(fit::WINDOW.0, Some(780.0)));
-    assert!(!shown.names_rail(1440.0, Some(780.0)));
-    assert!(!shown.names_rail(fit::WINDOW.0, None));
-}
-
-#[test]
 fn a_panel_opened_without_room_stays_and_the_sidebar_makes_way() {
     let ui = ui_at(demo::app(), (1100.0, fit::WINDOW.1));
     ui.open("Files");
@@ -193,14 +169,14 @@ fn dragging_the_edges_resizes_within_limits() {
     ui.drag("Sidebar width", (-500.0, 0.0));
     assert_eq!(ui.app().shown().sidebar, Some(fit::SIDEBAR_RANGE.0));
     ui.drag("Panel width", (-2000.0, 0.0));
-    let widest = fit::WINDOW.0 - 2.0 * fit::RAIL - fit::SIDEBAR_RANGE.0 - fit::MAIN_MIN;
+    let widest = (fit::WINDOW.0 - fit::SIDEBAR_RANGE.0 - fit::MAIN_MIN).min(fit::PANEL_RANGE.1);
     assert_eq!(ui.app().shown().panel, Some(widest));
-    assert!((ui.app().main_width() - fit::MAIN_MIN).abs() < 0.5);
+    assert!(ui.app().main_width() >= fit::MAIN_MIN);
 
     // The sizes are saved with the layout.
     let layout = ui.app().layout();
     assert_eq!(layout.sidebar_width, Some(220));
-    assert_eq!(layout.panel_width, Some(696));
+    assert_eq!(layout.panel_width, Some(720));
     assert_eq!(layout.panel.as_deref(), Some("Notes"));
 }
 
@@ -322,9 +298,9 @@ fn the_tab_strip_scrolls_and_keeps_the_shown_tab_in_sight() {
     }
     ui.wait(50);
 
-    // The strip ends where the right rail begins. (A tab scrolled out of
-    // sight isn't found at all.)
-    let rail = ui.button("Context").absolute_position().x;
+    // The strip ends where the window does. (A tab scrolled out of sight
+    // isn't found at all.)
+    let rail = NARROW;
     let shown = |title: &str| {
         ui.tabs(title)
             .first()
@@ -355,4 +331,53 @@ fn the_tab_strip_scrolls_and_keeps_the_shown_tab_in_sight() {
         (span(&ui.tabs(first)[0]).0 - before).abs() < 1.0,
         "and wheeling up stops at the first tab"
     );
+}
+
+#[test]
+fn a_full_tab_strip_lists_every_open_tab() {
+    /// More sessions than a narrow center has room for tabs.
+    const OPENED: usize = 8;
+    /// The tab bar's height: the menu's rows are under it.
+    const BAR: f32 = 43.0;
+
+    let ui = ui(demo::app());
+    assert!(!ui.shows("Open tabs"), "no list while the tabs fit");
+    ui.resize(1000.0);
+    let sessions: Vec<(String, String)> = (0..OPENED)
+        .map(|i| {
+            let id = format!("ses_demo_{:02}", 12 + i);
+            let title = ui.app().title(&id);
+            (id, title)
+        })
+        .collect();
+    for (id, _) in &sessions {
+        ui.send(Message::OpenSession(id.clone()));
+    }
+    ui.wait(50);
+
+    // The button says how many tabs are out of sight, and lists them all.
+    assert!(
+        ui.described("Open tabs").ends_with("out of sight"),
+        "{}",
+        ui.described("Open tabs")
+    );
+    ui.press("Open tabs");
+    ui.wait(50);
+    assert!(
+        ui.shows(&format!("Open tabs · {OPENED}")),
+        "the menu's heading"
+    );
+
+    // The filter narrows the list; choosing a tab shows it.
+    let first = &sessions[0];
+    ui.fill("Filter tabs", &first.1);
+    ui.wait(50);
+    // (The menu's row, under the strip: not the tab of the same name.)
+    ui.button_where(&first.1, |e| e.absolute_position().y > BAR)
+        .invoke_accessible_default_action();
+    ui.wait(50);
+    assert_eq!(ui.app().active.as_deref(), Some(first.0.as_str()));
+    assert!(!ui.shows("Filter tabs"), "the menu closes");
+    let at = span(&ui.tabs(&first.1)[0]);
+    assert!(at.0 >= 0.0 && at.1 <= 1001.0, "its tab is in sight: {at:?}");
 }

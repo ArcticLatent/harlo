@@ -40,10 +40,8 @@ pub enum Sheet {
 /// A step of the setup guide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Step {
-    /// Harlo's server, which runs the agents.
-    #[default]
-    Server,
     /// The models agents use, and the providers that serve them.
+    #[default]
     Providers,
     /// Git, and the name and email on commits.
     Git,
@@ -53,13 +51,12 @@ pub enum Step {
 
 impl Step {
     /// Every step, in order.
-    pub const ALL: [Self; 4] = [Self::Server, Self::Providers, Self::Git, Self::Theme];
+    pub const ALL: [Self; 3] = [Self::Providers, Self::Git, Self::Theme];
 
     /// Its title.
     #[must_use]
     pub fn title(self) -> &'static str {
         match self {
-            Self::Server => "Server",
             Self::Providers => "Providers",
             Self::Git => "Git",
             Self::Theme => "Theme",
@@ -70,10 +67,6 @@ impl Step {
     #[must_use]
     pub fn about(self) -> &'static str {
         match self {
-            Self::Server => {
-                "Harlo's server runs the agents, in the background on this computer. Harlo \
-                 shows them, the work they do and what they ask you."
-            }
             Self::Providers => {
                 "Agents need a model: from a provider, a subscription, or one running on \
                  this computer."
@@ -145,29 +138,29 @@ pub enum Section {
 }
 
 impl Section {
-    /// Every section, in the order Settings lists them.
+    /// Every section, in the order Settings lists them, group by group.
     pub const ALL: [Self; 21] = [
         Self::General,
         Self::Appearance,
         Self::Notifications,
         Self::Shortcuts,
         Self::Voice,
+        Self::About,
         Self::Projects,
         Self::Git,
+        Self::Schedules,
         Self::Providers,
         Self::Models,
         Self::LocalModels,
         Self::Agents,
-        Self::Mcp,
-        Self::Skills,
-        Self::Plugins,
         Self::Tools,
         Self::Memory,
         Self::Experimental,
-        Self::Schedules,
+        Self::Mcp,
+        Self::Skills,
+        Self::Plugins,
         Self::Server,
         Self::Phone,
-        Self::About,
     ];
 
     /// Its title.
@@ -198,29 +191,21 @@ impl Section {
         }
     }
 
-    /// The group it's listed under, if any.
+    /// The group it's listed under.
     #[must_use]
-    pub fn group(self) -> Option<&'static str> {
+    pub fn group(self) -> &'static str {
         match self {
             Self::General
             | Self::Appearance
             | Self::Notifications
             | Self::Shortcuts
             | Self::Voice
-            | Self::About => None,
-            Self::Projects | Self::Git => Some("Your projects"),
-            Self::Providers
-            | Self::Models
-            | Self::LocalModels
-            | Self::Agents
-            | Self::Mcp
-            | Self::Skills
-            | Self::Plugins
-            | Self::Tools
-            | Self::Memory
-            | Self::Experimental => Some("Agents and models"),
-            Self::Schedules => Some("Automation"),
-            Self::Server | Self::Phone => Some("Connections"),
+            | Self::About => "Desktop",
+            Self::Projects | Self::Git | Self::Schedules => "Projects & Git",
+            Self::Providers | Self::Models | Self::LocalModels => "Models & providers",
+            Self::Agents | Self::Tools | Self::Memory | Self::Experimental => "Agent behavior",
+            Self::Mcp | Self::Skills | Self::Plugins => "Extensions",
+            Self::Server | Self::Phone => "Connections",
         }
     }
 }
@@ -467,6 +452,9 @@ pub enum SettingChoice {
     /// The answer to a sign-in form's field with a few options, by the
     /// field's place; the row brings its options.
     SignInAnswer(u8),
+    /// Which of a provider's ways to sign in is used, by its place among
+    /// those Harlo can start; the row brings their names.
+    SignInMethod,
     /// Whether a new MCP server is a program or an address.
     McpKind,
     /// [`Preferences::voice_model`].
@@ -488,7 +476,8 @@ pub enum SettingChoice {
 
 impl SettingChoice {
     /// Every choice, in the order the UI numbers them.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
+        Self::SignInMethod,
         Self::Appearance,
         Self::Contrast,
         Self::DiffColors,
@@ -537,7 +526,9 @@ impl SettingChoice {
             Self::ProjectSessions => &["Keep them", "Archive them"],
             Self::ScheduleWhen => &["Once", "Every", "Cron"],
             // Each form brings its own.
-            Self::SignInAnswer(_) | Self::LocalEngine | Self::LocalContext => &[],
+            Self::SignInAnswer(_) | Self::SignInMethod | Self::LocalEngine | Self::LocalContext => {
+                &[]
+            }
             Self::McpKind => &["A program", "An address"],
             Self::VoiceModel => &["Base", "Small"],
             Self::VoiceLanguage => &harlo_core::voice::LANGUAGE_NAMES,
@@ -619,6 +610,8 @@ pub enum Event {
     Theme(String),
     /// Something about importing a theme file.
     ThemeFile(super::ThemeFileEvent),
+    /// Show a page under the section's own, or go back to the section's.
+    Under(Option<Under>),
     /// Take option `.1` (counted from 0) of a choice.
     Choose(SettingChoice, usize),
     /// Make this the model new sessions use, in the server's global config.
@@ -708,6 +701,73 @@ pub struct ModelList {
     pub touched: std::collections::HashSet<String>,
 }
 
+/// A page under a section of Settings: details the section's own page
+/// only names, a row there leading to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Under {
+    /// Every theme to choose from, and the ways to bring one's own.
+    ThemeLibrary,
+    /// One event's notification: whether it shows, its sound and words.
+    Event(Kind),
+    /// When notifications and sounds pause.
+    QuietHours,
+    /// The accounts on Git hosts, for pushing.
+    GitHosting,
+    /// The approvals saved with "Always allow".
+    Approvals,
+    /// The keys that move the window without a mouse.
+    KeyboardNavigation,
+    /// The keys of a session, the editor and the terminal.
+    SessionShortcuts,
+}
+
+impl Under {
+    /// Every such page, in the order their rows number them.
+    pub const ALL: [Self; 10] = {
+        [
+            Self::ThemeLibrary,
+            Self::Event(Kind::Finished),
+            Self::Event(Kind::Approval),
+            Self::Event(Kind::Asks),
+            Self::Event(Kind::Failed),
+            Self::QuietHours,
+            Self::GitHosting,
+            Self::Approvals,
+            Self::KeyboardNavigation,
+            Self::SessionShortcuts,
+        ]
+    };
+
+    /// Its title.
+    #[must_use]
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::ThemeLibrary => "Theme library",
+            Self::Event(Kind::Finished) => "Run finished",
+            Self::Event(Kind::Approval) => "Approvals",
+            Self::Event(Kind::Asks) => "Questions",
+            Self::Event(Kind::Failed) => "Run failed",
+            Self::QuietHours => "Quiet hours",
+            Self::GitHosting => "Git hosting",
+            Self::Approvals => "Saved approvals",
+            Self::KeyboardNavigation => "Keyboard navigation",
+            Self::SessionShortcuts => "Session shortcuts",
+        }
+    }
+
+    /// The section whose page leads to it.
+    #[must_use]
+    pub fn section(self) -> Section {
+        match self {
+            Self::ThemeLibrary => Section::Appearance,
+            Self::Event(_) | Self::QuietHours => Section::Notifications,
+            Self::GitHosting => Section::Git,
+            Self::Approvals => Section::Agents,
+            Self::KeyboardNavigation | Self::SessionShortcuts => Section::Shortcuts,
+        }
+    }
+}
+
 /// The pages' state.
 #[derive(Debug, Default)]
 pub struct Sheets {
@@ -715,6 +775,8 @@ pub struct Sheets {
     pub open: Option<Sheet>,
     /// The section of Settings shown.
     pub section: Section,
+    /// The page under the section's own that shows instead, if one does.
+    pub under: Option<Under>,
     /// What Settings is searched for; empty when it isn't.
     pub query: String,
     /// The stats' range.
@@ -869,6 +931,7 @@ impl App {
             event @ (Event::SystemFonts(_)
             | Event::Font { .. }
             | Event::ThemeFile(_)
+            | Event::Under(_)
             | Event::ThemeLicence
             | Event::TemplateWords
             | Event::SoundLicence
@@ -893,10 +956,7 @@ impl App {
                 return self.load_stats();
             }
             Event::Stats(serial, result) if serial == self.sheets.serial => {
-                self.sheets.stats = match result {
-                    Ok(stats) => Load::Loaded(stats),
-                    Err(error) => Load::Failed(error),
-                };
+                self.sheets.stats = result.map_or_else(Load::Failed, Load::Loaded);
             }
             Event::SetUp(serial, setup) if serial == self.sheets.serial => {
                 let connecting = setup.mcp.as_ref().is_ok_and(|servers| {
@@ -918,6 +978,7 @@ impl App {
     /// Shows Settings' `section`, loading what the server keeps for it.
     fn show_section(&mut self, section: Section) -> Task<Message> {
         self.sheets.section = section;
+        self.sheets.under = None;
         self.sheets.query.clear();
         // The server keeps them: they may have changed since.
         match section {
@@ -964,6 +1025,13 @@ impl App {
     fn look_event(&mut self, event: Event) -> Task<Message> {
         match event {
             Event::ThemeFile(event) => self.theme_file_event(event),
+            Event::Under(under) => {
+                if let Some(under) = under {
+                    self.sheets.section = under.section();
+                }
+                self.sheets.under = under;
+                Task::none()
+            }
             Event::ThemeLicence => {
                 self.sheets.theme_licence = !self.sheets.theme_licence;
                 Task::none()
@@ -1280,6 +1348,18 @@ impl App {
             SettingChoice::SignInAnswer(at) => {
                 self.provider_event(super::ProviderEvent::Choose(usize::from(at), option))
             }
+            SettingChoice::SignInMethod => {
+                let Some(at) = self
+                    .sheets
+                    .providers
+                    .methods()
+                    .get(option)
+                    .map(|(at, _)| *at)
+                else {
+                    return Task::none();
+                };
+                self.provider_event(super::ProviderEvent::Method(at))
+            }
             SettingChoice::McpKind => {
                 self.sheets.mcp.local = option == 0;
                 Task::none()
@@ -1325,7 +1405,7 @@ impl App {
     /// Opens the setup guide at its first step, and reads what it shows.
     fn open_setup(&mut self) -> Task<Message> {
         self.sheets.open = Some(Sheet::Setup);
-        self.sheets.step = Step::Server;
+        self.sheets.step = Step::Providers;
         Task::batch([self.load_git(), self.load_setup()])
     }
 

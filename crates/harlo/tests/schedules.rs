@@ -38,7 +38,7 @@ fn schedules(sandbox: &Sandbox, tasks: &mut Tasks) -> Ui {
     app.new_folder = Some(sandbox.project_str());
     let ui = ui(app);
     ui.press("Settings");
-    ui.press("Schedules");
+    ui.section("Schedules");
     assert!(
         tasks.until(&ui, WAIT, |ui| {
             let page = &ui.app().sheets.schedules;
@@ -131,7 +131,7 @@ fn a_schedule_is_allowed_made_paused_resumed_and_deleted() {
     );
 
     // Escape closes a menu over Settings, not Settings.
-    ui.press("All schedules");
+    ui.press("Back to Schedules");
     ui.press("New schedule");
     ui.press("Change");
     assert_eq!(ui.app().picker, Some(Picker::ScheduleFolder));
@@ -155,9 +155,10 @@ fn a_schedule_is_allowed_made_paused_resumed_and_deleted() {
     ui.press("Resume");
     assert!(tasks.until(&ui, WAIT, |ui| status(ui) == Some(AutomationStatus::Active)));
 
-    ui.press("All schedules");
+    ui.press("Back to Schedules");
     assert!(ui.shows("Morning check"), "in the list");
     ui.press("Morning check");
+    ui.scroll_page(-10);
     ui.press("Delete");
     assert!(ui.shows("Delete it for good?"));
     ui.press("Delete for good");

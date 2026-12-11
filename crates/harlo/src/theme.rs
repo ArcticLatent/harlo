@@ -98,6 +98,8 @@ pub fn apply(window: &AppWindow, t: &Tokens, theme_id: &str) {
     g.set_selection(color(t.surface_selected.alpha(SELECTION)));
     g.set_selected_tint(color(t.surface_selected));
     g.set_prompt_fill(color(t.surface_prompt));
+    g.set_surface_panel(color(t.surface_panel));
+    g.set_surface_bar(color(t.surface_bar));
     g.set_added_line(color(t.diff_added.over(t.surface_inset_base, PATCH_TINT)));
     g.set_removed_line(color(t.diff_removed.over(t.surface_inset_base, PATCH_TINT)));
     // A main action that can't be taken yet: a quiet fill, barely tinted.

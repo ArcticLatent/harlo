@@ -77,6 +77,7 @@ fn history() -> Vec<Entry> {
             pictures: vec![picture("shot.png", &png(30, 20))],
             skills: Vec::new(),
             agent: None,
+            model: None,
         },
         Entry::Tool {
             key: "msg_2/tool/0".into(),
@@ -415,6 +416,7 @@ fn a_result_two_calls_drew_shows_once_in_a_turn() {
         pictures: Vec::new(),
         skills: Vec::new(),
         agent: None,
+        model: None,
     };
     let ui = ui(pictures_app());
     // Tall enough that every row of the history is built.

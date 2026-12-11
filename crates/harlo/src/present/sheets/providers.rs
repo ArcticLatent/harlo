@@ -8,20 +8,58 @@ use lucide_icons::Icon;
 use slint::{Image, ModelRc, SharedString, VecModel};
 
 use super::{LINK, PROJECT, glyph, heading, int, live_field, note, pair};
-use crate::app::{App, Field, Load, SettingChoice, SignInAttempt};
+use crate::app::{App, Field, Load, ProviderPage as Page, SettingChoice, SignInAttempt};
 use crate::known_providers::{KNOWN, host, known};
 use crate::ui::SheetRow;
 use crate::window;
 
-/// The providers the server uses and how each is signed in, then
-/// `after_connected`, the best-known ones not yet connected, and a button
-/// that lists them all.
-pub(super) fn provider_rows(app: &App, after_connected: Vec<SheetRow>) -> Vec<SheetRow> {
+/// The name of the page shown under the list of providers, if one is.
+pub(super) fn under(app: &App) -> Option<String> {
     let page = &app.sheets.providers;
-    let mut rows = vec![
-        heading("Connected"),
-        note("Sign-ins are kept on the server, for every session."),
-    ];
+    if page.shown.is_some() {
+        return Some(
+            page.integration()
+                .map_or_else(|| "Provider".to_owned(), |i| i.name.clone()),
+        );
+    }
+    match page.page {
+        Page::List => None,
+        Page::Directory => Some("Provider directory".to_owned()),
+        Page::Claude => Some("Claude plan".to_owned()),
+        Page::Usage => Some("Provider usage".to_owned()),
+    }
+}
+
+/// The row that leads a page under the list: the page's name, and the
+/// button back to the list.
+pub(super) fn back(title: &str) -> SheetRow {
+    let mut back = pair(title, "", 3);
+    back.action = "All providers".into();
+    back.setting = window::ALL_PROVIDERS;
+    back
+}
+
+/// A row that opens a page under the list.
+fn opens(name: &str, about: &str, setting: i32) -> SheetRow {
+    SheetRow {
+        kind: PROJECT,
+        name: name.into(),
+        value: about.into(),
+        setting,
+        plain: true,
+        ..SheetRow::default()
+    }
+}
+
+/// What a Claude plan is called among the providers.
+const CLAUDE_PLAN: &str = "Claude plan (Pro or Max)";
+
+/// The providers the server uses and how each is signed in, a connected
+/// Claude plan among them, then the ways on: the providers to connect, and
+/// what the accounts tell of their limits.
+pub(super) fn provider_rows(app: &App) -> Vec<SheetRow> {
+    let page = &app.sheets.providers;
+    let mut rows = vec![heading("Connected")];
     let integrations = match &page.list {
         Load::Loaded(list) => list.as_slice(),
         _ => &[],
@@ -80,23 +118,70 @@ pub(super) fn provider_rows(app: &App, after_connected: Vec<SheetRow>) -> Vec<Sh
             None => pair(name, &value, 3),
         });
     }
+    let plan = app.claude.connected();
+    if plan {
+        let mut row = opens(CLAUDE_PLAN, "Through Claude Code", window::OPEN_CLAUDE_PLAN);
+        if let Some(picture) = logo("anthropic") {
+            row.plain = false;
+            row.logo = true;
+            row.picture = picture;
+        }
+        rows.push(row);
+    }
     match &page.list {
         Load::Failed(why) => rows.push(pair("Couldn't list providers", why, 2)),
-        Load::Idle | Load::Loading if shown.is_empty() => rows.push(note("Loading…")),
-        Load::Loaded(_) if shown.is_empty() => rows.push(note("None yet.")),
+        Load::Idle | Load::Loading if shown.is_empty() && !plan => rows.push(note("Loading…")),
+        Load::Loaded(_) if shown.is_empty() && !plan => rows.push(note("None yet.")),
         _ => {}
     }
-    rows.extend(after_connected);
-    let popular: Vec<SheetRow> = KNOWN
+    rows.push(heading("Connect"));
+    let mut browse = pair("Add a provider", "", 3);
+    browse.action = "Browse providers".into();
+    browse.setting = window::BROWSE_PROVIDERS;
+    rows.push(browse);
+    rows.push(heading("Usage"));
+    rows.push(opens(
+        "Plan and provider limits",
+        "Limits reported by connected accounts",
+        window::OPEN_PROVIDER_USAGE,
+    ));
+    rows
+}
+
+/// The providers to connect: the best-known ones not yet in use, then a
+/// button that lists them all.
+pub(super) fn directory_rows(app: &App) -> Vec<SheetRow> {
+    let page = &app.sheets.providers;
+    let mut rows = Vec::new();
+    // A plan connects through Claude Code, whatever the server lists.
+    let integrations = match &page.list {
+        Load::Loaded(list) => list.as_slice(),
+        Load::Failed(why) => {
+            rows.push(pair("Couldn't list providers", why, 2));
+            &[]
+        }
+        Load::Idle | Load::Loading => {
+            rows.push(note("Loading…"));
+            &[]
+        }
+    };
+    let used: Vec<&str> = match &app.sheets.setup {
+        Load::Loaded(setup) => setup
+            .providers
+            .iter()
+            .flatten()
+            .map(|p| p.id.as_str())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut popular: Vec<SheetRow> = KNOWN
         .iter()
-        .filter(|k| k.popular && !shown.iter().any(|(shown, ..)| shown == k.id))
+        .filter(|k| k.popular && !used.contains(&k.id))
         .filter_map(|k| {
             let at = integrations.iter().position(|i| i.id == k.id)?;
             Some(SheetRow {
                 kind: LINK,
                 name: integrations[at].name.as_str().into(),
-                value: k.about.into(),
-                hint: if k.recommended { "Recommended" } else { "" }.into(),
                 logo: true,
                 picture: logo(k.id).unwrap_or_default(),
                 action: "Connect".into(),
@@ -106,16 +191,34 @@ pub(super) fn provider_rows(app: &App, after_connected: Vec<SheetRow>) -> Vec<Sh
             })
         })
         .collect();
+    // A plan connects through Claude Code, on a page of its own: it goes
+    // after the provider its models come from.
+    if !app.claude.connected() {
+        let after = popular
+            .iter()
+            .position(|row| row.name == "Anthropic")
+            .map_or(popular.len(), |at| at + 1);
+        popular.insert(
+            after,
+            SheetRow {
+                kind: LINK,
+                name: CLAUDE_PLAN.into(),
+                logo: true,
+                picture: logo("anthropic").unwrap_or_default(),
+                action: "Connect".into(),
+                setting: window::OPEN_CLAUDE_PLAN,
+                ..SheetRow::default()
+            },
+        );
+    }
     if !popular.is_empty() {
         rows.push(heading("Popular"));
         rows.extend(popular);
     }
-    if matches!(page.list, Load::Loaded(_)) {
-        let mut more = pair("", "", 3);
-        more.action = "Show more providers".into();
-        more.setting = window::ADD_PROVIDER;
-        rows.push(more);
-    }
+    let mut more = pair("More providers", "", 3);
+    more.action = "Show more".into();
+    more.setting = window::ADD_PROVIDER;
+    rows.push(more);
     rows
 }
 
@@ -181,79 +284,45 @@ pub(super) fn sign_in_rows(app: &App) -> Vec<SheetRow> {
         back.setting = window::ALL_PROVIDERS;
         return vec![back];
     };
-    let mut back = pair(&integration.name, "Signs in on Harlo's server", 3);
-    back.action = "All providers".into();
-    back.setting = window::ALL_PROVIDERS;
-    let mut rows = vec![back];
+    // The guide has no line saying where the page is: there the page
+    // starts with its name and the way back.
+    let mut rows = Vec::new();
+    if app.sheets.open == Some(crate::app::Sheet::Setup) {
+        rows.push(back(&integration.name));
+    }
     if let Some(done) = &page.done {
         rows.push(pair("", done, 1));
     }
     if let Some(why) = &page.error {
         rows.push(pair("That didn't work", why, 2));
     }
-    connection_rows(app, integration, &mut rows);
-    if let Some(k) = known(&integration.id) {
-        rows.push(note(k.about));
-        for (which, (name, page, button)) in [
-            ("API keys", k.key_page, "Get a key ↗"),
-            ("Prices", k.prices, "Prices ↗"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut row = pair(name, host(page), 3);
-            row.action = button.into();
-            row.setting = window::OPEN_PROVIDER_LINK;
-            row.choice = int(which);
-            rows.push(row);
-        }
-    }
-
+    // One way to sign in at a time: which, where there are several, then
+    // that way's one step.
     let methods = page.methods();
     if methods.len() > 1 {
-        rows.push(heading("Ways to sign in"));
-        for (at, method) in &methods {
-            let chosen = *at == page.method;
-            let words = method_words(method);
-            let mut row = if chosen {
-                pair(&method_label(method), &format!("{words} · in use"), 1)
-            } else {
-                pair(&method_label(method), words, 3)
-            };
-            if !chosen {
-                row.action = "Use this".into();
-                row.setting = window::USE_SIGN_IN_METHOD;
-                row.choice = int(*at);
-            }
-            rows.push(row);
-        }
+        let options: Vec<SharedString> = methods
+            .iter()
+            .map(|(_, method)| method_label(method).into())
+            .collect();
+        rows.push(SheetRow {
+            kind: 4,
+            name: "Sign-in method".into(),
+            setting: methods
+                .iter()
+                .position(|(at, _)| *at == page.method)
+                .map_or(-1, int),
+            options: ModelRc::new(VecModel::from(options)),
+            choice: int(SettingChoice::ALL
+                .iter()
+                .position(|c| *c == SettingChoice::SignInMethod)
+                .unwrap_or_default()),
+            ..SheetRow::default()
+        });
     }
     if let Some(method) = page.chosen().filter(|_| !methods.is_empty()) {
-        rows.push(heading(if methods.len() > 1 {
-            "Sign in"
-        } else {
-            match method {
-                SignInMethod::Key { .. } => "Sign in with a key",
-                _ => "Sign in",
-            }
-        }));
         method_rows(app, method, &mut rows);
     }
-    let names: Vec<&str> = integration
-        .methods
-        .iter()
-        .filter_map(|m| match m {
-            SignInMethod::Env { names } => Some(names.iter().map(String::as_str)),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    if !names.is_empty() {
-        rows.push(note(&format!(
-            "Or set {} where Harlo's server runs.",
-            names.join(" or ")
-        )));
-    }
+    connection_rows(app, integration, &mut rows);
     rows
 }
 
@@ -263,7 +332,7 @@ fn connection_rows(app: &App, integration: &Integration, rows: &mut Vec<SheetRow
     if integration.connections.is_empty() {
         return;
     }
-    rows.push(heading("Signed in"));
+    rows.push(heading("Connected account"));
     for (at, connection) in integration.connections.iter().enumerate() {
         let words = match &connection.needs_sign_in {
             Some(why) if why.is_empty() => "Needs signing in again".to_owned(),
@@ -351,7 +420,14 @@ fn method_rows(app: &App, method: &SignInMethod, rows: &mut Vec<SheetRow>) {
             rows.push(waiting_row());
         }
         None => {
-            let mut go = pair("", "", 3);
+            let mut go = pair(
+                match method {
+                    SignInMethod::OAuth { .. } => "Connect your account in the browser",
+                    _ => "",
+                },
+                "",
+                3,
+            );
             go.action = if page.busy {
                 "Signing in…"
             } else {
@@ -365,6 +441,15 @@ fn method_rows(app: &App, method: &SignInMethod, rows: &mut Vec<SheetRow>) {
             .into();
             go.setting = window::SIGN_IN_PROVIDER;
             rows.push(go);
+            // Where a key is made, for who has none yet.
+            if matches!(method, SignInMethod::Key { .. })
+                && let Some(k) = page.integration().and_then(|i| known(&i.id))
+            {
+                let mut key = pair("No key yet?", host(k.key_page), 3);
+                key.action = "Get a key ↗".into();
+                key.setting = window::OPEN_PROVIDER_LINK;
+                rows.push(key);
+            }
         }
     }
 }
@@ -469,16 +554,5 @@ fn method_label(method: &SignInMethod) -> String {
         | SignInMethod::Command { label, .. }
         | SignInMethod::External { label, .. } => label.clone(),
         SignInMethod::Env { .. } => "Environment variable".to_owned(),
-    }
-}
-
-/// What a method does, in a few words.
-fn method_words(method: &SignInMethod) -> &'static str {
-    match method {
-        SignInMethod::Key { .. } => "Paste a key",
-        SignInMethod::OAuth { .. } => "In the browser",
-        SignInMethod::Command { .. } => "A program on the server's computer",
-        SignInMethod::External { .. } => "What's already on the server's computer",
-        SignInMethod::Env { .. } => "Set where the server runs",
     }
 }

@@ -25,10 +25,10 @@ pub(super) fn page_rows(app: &App, setup: Option<&SetUp>) -> Option<Vec<SheetRow
 
 /// The servers, each opening its page, and Add.
 pub(super) fn list_rows(app: &App, setup: &SetUp, rows: &mut Vec<SheetRow>) {
-    rows.push(heading("Your MCP servers"));
     rows.push(note(
-        "Tools from programs and services, for every session on this server.",
+        "Configured servers provide tools for every session on this server.",
     ));
+    rows.push(heading("Your servers"));
     outcome(app, rows);
     match &setup.mcp {
         Ok(servers) if servers.is_empty() => rows.push(note("None yet.")),
@@ -90,10 +90,8 @@ fn server_rows(app: &App, setup: Option<&SetUp>, name: &str) -> Vec<SheetRow> {
         .and_then(|setup| setup.mcp.as_ref().ok())
         .and_then(|servers| servers.iter().find(|s| s.name == name));
     let title = server.and_then(|s| s.title.as_deref()).unwrap_or(name);
-    let mut back = pair(title, "An MCP server of Harlo's server", 3);
-    back.action = "All servers".into();
-    back.setting = window::ALL_MCP;
-    let mut rows = vec![back];
+    // The way back is in the line that says where the page is.
+    let mut rows = vec![pair(title, "An MCP server of Harlo's server", 3)];
     outcome(app, &mut rows);
 
     match page.saved(name).map(|entry| &entry.run) {
@@ -200,14 +198,7 @@ fn connection_row(server: &McpServer, rows: &mut Vec<SheetRow>) {
 /// The catalog, then the form for a server of one's own.
 fn add_rows(app: &App) -> Vec<SheetRow> {
     let page = &app.sheets.mcp;
-    let mut back = pair(
-        "Add an MCP server",
-        "Saved in harlo.json, which the server reads",
-        3,
-    );
-    back.action = "All servers".into();
-    back.setting = window::ALL_MCP;
-    let mut rows = vec![back];
+    let mut rows = vec![note("Saved in harlo.json, which the server reads.")];
     // What a catalog server's Add did; the form's problems show by it.
     if let Some(done) = &page.done {
         rows.push(pair("", done, 1));

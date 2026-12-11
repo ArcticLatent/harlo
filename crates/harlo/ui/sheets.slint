@@ -161,7 +161,7 @@ component ThemeTile inherits Press {
             HorizontalLayout {
                 padding-left: 5px;
                 padding-right: 5px;
-                spacing: 4px;
+                spacing: Space.xs;
                 alignment: start;
                 for colour[index] in [root.card.keyword, root.card.function, root.card.text-string]: VerticalLayout {
                     alignment: center;
@@ -263,7 +263,7 @@ component Choices inherits Rectangle {
     border-color: Theme.control-edge;
     FlexboxLayout {
         padding: 2px;
-        spacing: 2px;
+        spacing: Space.xxs;
         for option[index] in root.entry.options: ChoiceButton {
             text: option;
             label: root.entry.name == "" ? option : root.entry.name + ": " + option;
@@ -288,7 +288,7 @@ component Choices inherits Rectangle {
 component ChoiceLabel inherits VerticalLayout {
     in property <SheetRow> entry;
     alignment: center;
-    spacing: 2px;
+    spacing: Space.xxs;
     Text {
         text: root.entry.name;
         font-size: Size.label;
@@ -321,7 +321,7 @@ component ChoiceRow inherits Rectangle {
         width: 0px;
         height: 0px;
         padding: 2px;
-        spacing: 2px;
+        spacing: Space.xxs;
         for option in root.entry.options: Rectangle {
             min-width: max(70px, word.preferred-width + 20px);
             // Measured as the options are drawn, or they wouldn't fit the
@@ -337,7 +337,7 @@ component ChoiceRow inherits Rectangle {
     VerticalLayout {
         padding-top: 6px;
         padding-bottom: 6px;
-        spacing: 8px;
+        spacing: Space.m;
         if root.beside: HorizontalLayout {
             spacing: 16px;
             ChoiceLabel {
@@ -388,15 +388,15 @@ component RowBody inherits VerticalLayout {
 
     if root.entry.kind == 0: Text {
         // Room above each group after the first.
-        height: root.first ? 26px : 46px;
+        height: root.first ? 18px : 38px;
         text: root.entry.name;
         font-size: Size.label;
         font-weight: 600;
-        color: Theme.text-strong;
+        color: Theme.text-interactive-base;
         vertical-alignment: bottom;
         accessible-role: AccessibleRole.text;
     }
-    if root.entry.kind == 0: Rectangle { height: 6px; }
+    if root.entry.kind == 0: Rectangle { height: 5px; }
     // About's head: Harlo's mark, its name, the versions and what it is.
     if root.entry.kind == 12: HorizontalLayout {
         padding-top: 6px;
@@ -489,9 +489,9 @@ component RowBody inherits VerticalLayout {
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            spacing: 2px;
+            spacing: Space.xxs;
             HorizontalLayout {
-                spacing: 8px;
+                spacing: Space.m;
                 alignment: start;
                 Text {
                     text: root.entry.name;
@@ -570,7 +570,7 @@ component RowBody inherits VerticalLayout {
             accessible-role: AccessibleRole.text;
             accessible-label: root.entry.name;
             HorizontalLayout {
-                spacing: 4px;
+                spacing: Space.xs;
                 if root.entry.hint != "": Text {
                     text: root.entry.hint;
                     font-size: Size.small;
@@ -614,7 +614,7 @@ component RowBody inherits VerticalLayout {
         if root.entry.glyph != "": Icon {
             width: 14px;
             text: root.entry.glyph;
-            font-size: 13px;
+            font-size: Size.icon-small;
             color: Theme.agent-ink;
         }
         Text {
@@ -719,7 +719,7 @@ component RowBody inherits VerticalLayout {
                 self.grab += 1;
                 true
             }
-            spacing: 4px;
+            spacing: Space.xs;
             for tint[index] in root.entry.colors: Swatch {
                 tint: tint;
                 none: index == 0;
@@ -746,10 +746,10 @@ component RowBody inherits VerticalLayout {
         about: root.entry.value;
         clicked => { Logic.settings-action(root.entry.setting, root.entry.choice); }
         HorizontalLayout {
-            padding-left: 8px;
-            padding-right: 8px;
+            padding-left: root.entry.plain ? Size.hairline : Space.m;
+            padding-right: Space.m;
             spacing: 12px;
-            VerticalLayout {
+            if !root.entry.plain: VerticalLayout {
                 alignment: center;
                 if root.entry.glyph == "": ProjectMark {
                     size: 18px;
@@ -761,19 +761,19 @@ component RowBody inherits VerticalLayout {
                 if root.entry.glyph != "": Icon {
                     width: 18px;
                     text: root.entry.glyph;
-                    font-size: 16px;
+                    font-size: Size.icon-large;
                     color: Theme.icon-base;
                 }
             }
             VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;
-                spacing: 2px;
+                spacing: Space.xxs;
                 Text {
                     text: root.entry.name;
                     font-size: Size.label;
-                    font-weight: 600;
-                    color: Theme.text-strong;
+                    font-weight: root.entry.plain ? 400 : 600;
+                    color: root.entry.plain ? Theme.text-base : Theme.text-strong;
                     overflow: elide;
                     accessible-role: none;
                 }
@@ -906,7 +906,7 @@ component RowBody inherits VerticalLayout {
         spacing: 16px;
         VerticalLayout {
             horizontal-stretch: 1;
-            spacing: 2px;
+            spacing: Space.xxs;
             // A name alone sits level with its switch.
             alignment: center;
             Text {
@@ -943,74 +943,91 @@ component Row inherits Rectangle {
     in property <bool> first;
     /// The width the page has for a row.
     in property <length> room;
-    property <bool> carded: root.entry.place > 0;
+    property <bool> grouped: root.entry.place > 0;
     property <bool> top: root.entry.place == 1 || root.entry.place == 2;
     property <bool> bottom: root.entry.place == 1 || root.entry.place == 4;
-    property <length> radius: 8px;
 
-    background: root.carded ? Theme.control-fill : transparent;
-    border-top-left-radius: root.top ? root.radius : 0;
-    border-top-right-radius: self.border-top-left-radius;
-    border-bottom-left-radius: root.bottom ? root.radius : 0;
-    border-bottom-right-radius: self.border-bottom-left-radius;
-
-    // A note in a card belongs to the row above it, so no line between.
-    if root.carded && !root.top && root.entry.kind != 2: Rectangle {
-        x: 14px;
+    // The rows of a group are divided by lines, and a line ends it. A
+    // note belongs to the row above it, so no line between.
+    if root.grouped && !root.top && root.entry.kind != 2: Rectangle {
         y: 0;
-        width: parent.width - 28px;
+        height: 1px;
+        background: Theme.border-weak-base;
+    }
+    if root.grouped && root.bottom: Rectangle {
+        y: parent.height - 1px;
         height: 1px;
         background: Theme.border-weak-base;
     }
     RowBody {
         entry: root.entry;
         first: root.first;
-        room: root.room - (root.carded ? 24px : 0px);
-        padding-left: root.carded ? 14px : 0;
-        padding-right: root.carded ? 10px : 0;
-        padding-top: root.carded ? (root.top ? 7px : root.entry.kind == 2 ? 0 : 5px)
+        room: root.room - (root.grouped ? 2px : 0px);
+        padding-left: root.grouped ? 1px : 0;
+        padding-right: root.grouped ? 1px : 0;
+        padding-top: root.grouped ? (root.entry.kind == 2 ? 0 : 8px)
             : root.entry.kind == 1 ? 6px : 0;
-        padding-bottom: root.carded ? (root.bottom ? 7px : 5px)
+        padding-bottom: root.grouped ? 8px
             : root.entry.kind == 2 ? 10px : 0;
     }
 }
 
 
-/// A section in Settings' list.
+/// A section in Settings' list, under its group.
 component SectionButton inherits Press {
     in property <string> text;
-    in property <string> glyph;
     height: 30px;
+    border-radius: Size.radius-bar;
     label: root.text;
     lit: Theme.selected-tint;
 
-    // The chosen section's mark, at its start.
-    if root.selected: Rectangle {
-        x: 0;
-        width: 2px;
-        height: parent.height - 10px;
-        border-radius: 1px;
-        background: Theme.selected-ink;
+    Text {
+        x: 33px;
+        width: parent.width - 43px;
+        text: root.text;
+        font-size: Size.small;
+        font-weight: root.selected ? 600 : 400;
+        color: root.selected ? Theme.text-strong : Theme.text-base;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
     }
+}
+
+/// A group of sections in Settings' list: its name opens it and folds
+/// the others.
+component GroupButton inherits Press {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> open;
+    height: 37px;
+    border-radius: Size.radius-bar;
+    label: root.text;
+    about: root.open ? "Open" : "Folded";
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: Space.m;
+        padding-right: Space.m;
         spacing: 10px;
         Icon {
             text: root.glyph;
-            font-size: 14px;
-            color: root.selected ? Theme.selected-ink : Theme.icon-base;
+            font-size: Size.icon;
+            color: Theme.text-base;
         }
         Text {
             horizontal-stretch: 1;
             text: root.text;
             font-size: Size.label;
-            font-weight: root.selected ? 500 : 400;
-            color: root.selected ? Theme.text-strong : Theme.text-base;
+            font-weight: 600;
+            color: Theme.text-strong;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
+        }
+        Icon {
+            text: root.open ? Icons.chevron-down : Icons.chevron-right;
+            font-size: Size.icon-small;
+            color: Theme.text-weak;
         }
     }
 }
@@ -1019,7 +1036,7 @@ component SectionButton inherits Press {
 component SheetHead inherits HorizontalLayout {
     height: 52px;
     padding-left: 20px;
-    padding-right: 12px;
+    padding-right: Space.l;
     Text {
         horizontal-stretch: 1;
         text: State.sheet-title;
@@ -1044,13 +1061,17 @@ component SheetHead inherits HorizontalLayout {
 component SheetRows inherits VerticalLayout {
     /// The width the page has for its rows.
     in property <length> room;
-    spacing: 6px;
-    if State.sheet-note != "": Text {
-        text: State.sheet-note;
-        font-size: Size.small;
-        color: Theme.text-weak;
-        wrap: word-wrap;
-        accessible-role: AccessibleRole.text;
+    spacing: Space.s;
+    if State.sheet-note != "": VerticalLayout {
+        // Room before the first group's heading.
+        padding-bottom: Space.m;
+        Text {
+            text: State.sheet-note;
+            font-size: Size.small;
+            color: Theme.text-weak;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.text;
+        }
     }
     VerticalLayout {
         spacing: 0;
@@ -1070,14 +1091,25 @@ component SheetRows inherits VerticalLayout {
     }
 }
 
-/// Settings' search and its list of sections, under their groups.
+/// Settings' search and its list of sections, group by group. One group
+/// is open at a time: the shown section's, or the one whose name was
+/// pressed.
 component SectionList inherits Rectangle {
     /// The item the keyboard is on, -1 while it is elsewhere, and a count
-    /// that goes up when the arrow keys move it: the group is one Tab stop.
+    /// that goes up when the arrow keys move it: the sections are one Tab
+    /// stop.
     property <int> keyed: -1;
     property <int> grab;
+    /// The open group; the shown section's until another is opened.
+    property <string> open: State.settings-sections[State.settings-section].group;
+    property <int> section: State.settings-section;
+    changed section => {
+        root.open = State.settings-sections[State.settings-section].group;
+    }
     function go(to: int, count: int) -> bool {
         root.keyed = clamp(to, 0, count - 1);
+        // The arrow keys walk every section, opening its group.
+        root.open = State.settings-sections[root.keyed].group;
         root.grab += 1;
         true
     }
@@ -1085,51 +1117,57 @@ component SectionList inherits Rectangle {
     background: Theme.surface-inset-base.with-alpha(Theme.glass ? 0.5 : 1);
 
     VerticalLayout {
-        padding: 12px;
-        padding-top: 14px;
-        spacing: 2px;
+        padding: 15px;
+        padding-top: 21px;
 
-        Text {
-            height: 26px;
-            text: "Settings";
-            font-size: Size.title;
-            font-weight: 600;
-            color: Theme.text-strong;
-            accessible-role: AccessibleRole.text;
+        HorizontalLayout {
+            height: 35px;
+            padding-left: 6px;
+            spacing: 9px;
+            Icon {
+                text: Icons.settings;
+                font-size: 20px;
+                color: Theme.text-base;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: "Settings";
+                font-size: Size.settings-title;
+                font-weight: 600;
+                color: Theme.text-strong;
+                vertical-alignment: center;
+                accessible-role: AccessibleRole.text;
+            }
         }
+        Rectangle { height: 15px; }
         Field {
-            height: 32px;
+            height: 35px;
             glyph: Icons.search;
-            placeholder: "Search settings";
+            placeholder: "Search all settings";
+            label: "Search settings";
+            text-size: Size.small;
             text <=> State.settings-query;
             edited(text) => { Logic.settings-search(text); }
         }
-        Rectangle { height: 8px; }
+        Rectangle { height: 18px; }
 
-        // The sections scroll when the card is too short for them all.
+        // The list scrolls when the card is too short for it.
         QuietScroll {
             vertical-stretch: 1;
             VerticalLayout {
                 alignment: start;
-                spacing: 2px;
 
                 for section[index] in State.settings-sections: VerticalLayout {
-                    if section.group != ""
-                        && (index == 0 || State.settings-sections[index - 1].group != section.group): Text {
-                        height: 28px;
+                    if index == 0 || State.settings-sections[index - 1].group != section.group: GroupButton {
                         text: section.group;
-                        font-size: Size.small;
-                        color: Theme.text-weak;
-                        vertical-alignment: bottom;
-                        accessible-role: AccessibleRole.text;
+                        glyph: section.group-glyph;
+                        open: root.open == section.group;
+                        clicked => {
+                            root.open = root.open == section.group ? "" : section.group;
+                        }
                     }
-                    if section.group == "" && index > 0
-                        && State.settings-sections[index - 1].group != "": Rectangle {
-                        height: 10px;
-                    }
-                    SectionButton {
+                    if root.open == section.group: SectionButton {
                         text: section.title;
-                        glyph: section.glyph;
                         selected: State.settings-section == index && State.settings-query == "";
                         tab-stop: root.keyed < 0 ? index == (State.settings-query == "" ? State.settings-section : 0) : index == root.keyed;
                         grab: root.grab;
@@ -1143,6 +1181,12 @@ component SectionList inherits Rectangle {
                         step(dx, dy) => { root.go(index + dy, State.settings-sections.length) }
                         edge(last) => { root.go(last ? State.settings-sections.length - 1 : 0, State.settings-sections.length) }
                         clicked => { Logic.pick-section(index); }
+                    }
+                    // A little room under an open group.
+                    if root.open == section.group
+                        && (index == State.settings-sections.length - 1
+                            || State.settings-sections[index + 1].group != section.group): Rectangle {
+                        height: 4px;
                     }
                 }
             }
@@ -1177,7 +1221,7 @@ component StepButton inherits Press {
                 }
                 if !root.done || root.selected: Text {
                     text: root.number;
-                    font-size: 11px * Size.text-scale;
+                    font-size: Size.status;
                     font-weight: 600;
                     color: root.selected ? Theme.text-on-brand-base : Theme.text-weak;
                     horizontal-alignment: center;
@@ -1215,7 +1259,7 @@ component StepList inherits Rectangle {
     VerticalLayout {
         padding: 12px;
         padding-top: 14px;
-        spacing: 2px;
+        spacing: Space.xxs;
 
         Text {
             height: 26px;
@@ -1251,9 +1295,9 @@ component StepList inherits Rectangle {
 /// The guide's foot: skip, and back and on.
 component StepFoot inherits HorizontalLayout {
     height: 56px;
-    padding-left: 12px;
+    padding-left: Space.l;
     padding-right: 16px;
-    spacing: 8px;
+    spacing: Space.m;
     VerticalLayout {
         alignment: center;
         GhostButton {
@@ -1328,7 +1372,7 @@ component StatsHead inherits VerticalLayout {
             border-color: Theme.control-edge;
             HorizontalLayout {
                 padding: 2px;
-                spacing: 2px;
+                spacing: Space.xxs;
                 for range[index] in ["Last 7 days", "Last 30 days", "All time"]: RangeButton {
                     width: 96px;
                     text: range;
@@ -1359,12 +1403,17 @@ component StatsHead inherits VerticalLayout {
             width: (parent.width + 8px) / self.per-row - 8px;
             height: 58px;
             border-radius: Size.radius;
-            border-width: 1px;
-            border-color: Theme.control-edge;
+            background: Theme.control-fill;
 
             VerticalLayout {
                 padding: 10px;
-                spacing: 2px;
+                spacing: Space.xxs;
+                Text {
+                    text: tile.label;
+                    font-size: Size.small;
+                    color: Theme.text-weak;
+                    accessible-role: AccessibleRole.text;
+                }
                 Text {
                     text: tile.value;
                     font-size: 18px * Size.text-scale;
@@ -1372,18 +1421,12 @@ component StatsHead inherits VerticalLayout {
                     color: Theme.text-strong;
                     accessible-role: AccessibleRole.text;
                 }
-                Text {
-                    text: tile.label;
-                    font-size: Size.small;
-                    color: Theme.text-weak;
-                    accessible-role: AccessibleRole.text;
-                }
             }
         }
     }
 
     if State.stat-days.length > 0: VerticalLayout {
-        spacing: 8px;
+        spacing: Space.m;
         Text {
             text: "Model steps per day";
             font-size: Size.label;
@@ -1391,7 +1434,7 @@ component StatsHead inherits VerticalLayout {
             color: Theme.text-strong;
         }
         HorizontalLayout {
-            spacing: 8px;
+            spacing: Space.m;
             // The scale: the busiest day at the top, none at the foot. As
             // wide as the busiest day's number, however many digits.
             scale := VerticalLayout {
@@ -1461,25 +1504,26 @@ component StatsHead inherits VerticalLayout {
     }
 }
 
-/// The card over the window, which it shades. The shade takes no clicks, so
-/// the rail buttons at either edge still switch pages.
+/// The card over the window, which it shades. It leaves the footer clear,
+/// whose buttons still switch pages.
 export component SheetLayer inherits Rectangle {
-    /// The right rail's width: wider while it names its panels.
-    property <length> right-rail: State.rail-named ? Size.rail-named : Size.rail;
+    /// The room at the sides of Settings' page; less in a narrow card.
+    property <length> inset: card.width < 760px ? 20px : 36px;
+    /// Whether the page shown is under its section's own.
+    property <bool> above: State.sheet-above != "" && State.settings-query == "";
+    y: 0;
     background: Theme.scrim;
 
-    // A click outside the card, between the rails, closes it.
+    // A click outside the card closes it.
     TouchArea {
-        x: Size.rail;
-        width: root.width - Size.rail - root.right-rail;
         clicked => { Logic.close-sheet(); }
     }
 
     card := Rectangle {
-        width: min(State.sheet == 2 ? 900px : State.sheet == 3 ? 820px : 720px,
-            root.width - 2 * Size.rail - 64px);
-        height: min(State.sheet == 2 ? 760px : State.sheet == 3 ? 600px : 680px,
-            root.height - 96px);
+        width: min(State.sheet == 2 ? 1030px : State.sheet == 3 ? 820px : 720px,
+            root.width - 64px);
+        height: min(State.sheet == 2 ? 710px : State.sheet == 3 ? 600px : 680px,
+            root.height - 64px);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         background: Theme.dialog;
@@ -1508,7 +1552,7 @@ export component SheetLayer inherits Rectangle {
                         alignment: start;
                         padding: 20px;
                         padding-top: 4px;
-                        spacing: 6px;
+                        spacing: Space.s;
                         StatsHead { }
                         SheetRows { room: stats-scroll.visible-width - 40px; }
                     }
@@ -1517,12 +1561,79 @@ export component SheetLayer inherits Rectangle {
 
             if State.sheet == 2: HorizontalLayout {
                 SectionList {
-                    width: min(220px, card.width * 0.32);
+                    width: min(232px, card.width * 0.32);
                 }
                 VLine { }
                 VerticalLayout {
                     horizontal-stretch: 1;
-                    SheetHead { }
+                    // Where the page is: Settings, then its group.
+                    HorizontalLayout {
+                        height: 56px;
+                        padding-left: root.inset;
+                        padding-right: root.inset;
+                        spacing: Space.m;
+                        Text {
+                            text: "Settings";
+                            font-size: Size.small;
+                            color: Theme.text-weak;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                        Text {
+                            text: "/";
+                            font-size: Size.small;
+                            color: Theme.text-weaker;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+        Text {
+                            text: State.settings-query != "" ? "Search"
+                                : State.settings-sections[State.settings-section].group;
+                            font-size: Size.small;
+                            font-weight: 500;
+                            color: root.above ? Theme.text-weak : Theme.text-base;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                        // A page under the section's: the section, which
+                        // a click goes back to.
+                        if root.above: Text {
+                            text: "/";
+                            font-size: Size.small;
+                            color: Theme.text-weaker;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                        if root.above: VerticalLayout {
+                            alignment: center;
+                            Press {
+                                border-radius: Size.radius-small;
+                                label: "Back to " + State.sheet-above;
+                                clicked => { Logic.settings-action(State.sheet-above-step, 0); }
+                                HorizontalLayout {
+                                    padding: Space.xs;
+                                    Text {
+                                        text: State.sheet-above;
+                                        font-size: Size.small;
+                                        font-weight: 500;
+                                        color: Theme.text-interactive-base;
+                                        vertical-alignment: center;
+                                        accessible-role: none;
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                label: "Close";
+                                glyph: Icons.close;
+                                clicked => { Logic.close-sheet(); }
+                            }
+                        }
+                    }
                     HLine { }
                     settings-scroll := QuietScroll {
                         vertical-stretch: 1;
@@ -1540,12 +1651,21 @@ export component SheetLayer inherits Rectangle {
                         }
                         VerticalLayout {
                             alignment: start;
-                            padding: 20px;
-                            padding-top: 4px;
-                            spacing: 6px;
-                            SheetRows { room: settings-scroll.visible-width - 40px; }
-                            // The last section, About, ends with Slint's notice.
-                            if State.settings-section == State.settings-sections.length - 1
+                            padding: root.inset;
+                            padding-top: 23px;
+                            spacing: Space.s;
+                            Text {
+                                text: State.sheet-title;
+                                font-size: Size.page-title;
+                                font-weight: 600;
+                                color: Theme.text-strong;
+                                overflow: elide;
+                                accessible-role: AccessibleRole.text;
+                            }
+                            Rectangle { height: 10px; }
+                            SheetRows { room: settings-scroll.visible-width - 2 * root.inset; }
+                            // About ends with Slint's notice.
+                            if State.settings-section == State.about-section
                                 && State.settings-query == "": HorizontalLayout {
                                 padding-top: 20px;
                                 alignment: start;
@@ -1583,7 +1703,7 @@ export component SheetLayer inherits Rectangle {
                             alignment: start;
                             padding: 20px;
                             padding-top: 12px;
-                            spacing: 6px;
+                            spacing: Space.s;
                             SheetRows { room: steps-scroll.visible-width - 40px; }
                         }
                     }

@@ -31,8 +31,7 @@ fn start_shows_the_design_content() {
         "burce",
         "31",
         "hi how are you",
-        "4h",
-        "Show 19 more",
+        "Done · 4h",
         "What are we working on?",
         "Enter to start · Shift+Enter for a new line",
         "Changes",
@@ -59,6 +58,8 @@ fn long_titles_keep_their_full_text() {
 #[test]
 fn show_more_lists_every_session_then_fewer_again() {
     let ui = ui(demo::app());
+    // The list is longer than the window: its end is scrolled to.
+    ui.wheel("hi how are you", -20);
     ui.press("Show 19 more");
     let messages = ui.messages();
     assert!(
@@ -236,6 +237,7 @@ fn live_events_update_the_sidebar() {
     }));
     assert!(!ui.shows("hi how are you"));
     assert!(ui.shows("30"), "the count follows");
+    ui.wheel("Renamed while open", -20);
     assert!(ui.shows("Show 18 more"));
 }
 
@@ -439,45 +441,4 @@ fn the_composers_icon_buttons_say_what_they_are_on_hover() {
     ui.hover("New session");
     ui.wait(50);
     assert_eq!(tip().0, "");
-}
-
-#[test]
-fn the_avatar_picker_shows_sixteen_and_keeps_the_one_chosen() {
-    let ui = ui(demo::app());
-    assert_eq!(
-        ui.button("Your avatar").accessible_description().as_deref(),
-        Some("Penguin")
-    );
-    ui.press("Your avatar");
-    assert!(ui.shows("Your avatar"), "the picker's heading");
-    for name in [
-        "Penguin",
-        "Corgi",
-        "Red Panda",
-        "Retro Robot",
-        "Frog",
-        "Headphone Bear",
-        "Dragon",
-        "Rabbit",
-        "Friendly Robot",
-        "Astronaut",
-        "Fox",
-        "Black Cat",
-        "Raccoon",
-        "Owl",
-        "Alien",
-        "Terminal Ghost",
-    ] {
-        assert!(!ui.find(name).is_empty(), "{name} is offered");
-    }
-    ui.find("Fox")
-        .into_iter()
-        .next()
-        .expect("the fox")
-        .invoke_accessible_default_action();
-    assert_eq!(ui.app().preferences.avatar, "fox");
-    assert_eq!(
-        ui.button("Your avatar").accessible_description().as_deref(),
-        Some("Fox")
-    );
 }

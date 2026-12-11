@@ -60,6 +60,7 @@ fn a_sent_prompt_fades_in_and_the_history_stays_still() {
             pictures: Vec::new(),
             skills: Vec::new(),
             agent: None,
+            model: None,
         }]),
     ));
     let ui = ui(app);

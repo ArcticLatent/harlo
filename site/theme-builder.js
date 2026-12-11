@@ -23,7 +23,7 @@
   // What each colour is for, as the editor names it.
   const LABELS = {
     workspace: ["Workspace", "The chat and the editor."],
-    sidebar: ["Sidebar", "The sidebar and the rails."],
+    sidebar: ["Sidebar", "The sessions' sidebar."],
     well: ["Well", "Code blocks and the terminal."],
     card: ["Card", "Tool cards and raised panels."],
     chip: ["Chip", "Small filled tags, such as the model's."],
@@ -34,6 +34,8 @@
     control: ["Control", "A button at rest."],
     "switch.off": ["Switch, off", "A switch's track while off."],
     "message.user": ["Your message", "What you sent, in the chat."],
+    panel: ["Panel", "A tool panel beside the chat."],
+    bar: ["Bars", "The tabs over the chat and the bar along the bottom."],
     "item.hover": ["Under the pointer", "Laid over any surface: usually translucent."],
     "item.pressed": ["Pressed", "Laid over any surface while held."],
     "item.selected": ["Selected", "The open session, the chosen row."],
@@ -63,7 +65,7 @@
     "text.added": ["Added", "Counts and signs of added lines."],
     "text.removed": ["Removed", "Counts and signs of removed lines."],
     icon: ["Icon", ""],
-    "icon.muted": ["Quiet icon", "The rails, a chip's icon."],
+    "icon.muted": ["Quiet icon", "The bar along the bottom, a chip's icon."],
     success: ["Success", ""],
     warning: ["Warning", ""],
     error: ["Error", ""],
@@ -81,14 +83,14 @@
     "text.accent.selected": ["Accent text, selected", "On the selected row."],
     "text.added.selected": ["Added, selected", ""],
     "text.removed.selected": ["Removed, selected", ""],
-    "icon.selected": ["Icon, selected", "A check, the open rail button."],
+    "icon.selected": ["Icon, selected", "A check, the open page's button."],
     scrim: ["Shade", "Behind a dialog."],
     shadow: ["Shadow", "Under menus and dialogs."],
     "shadow.subtle": ["Light shadow", "Under cards and the composer."],
   };
 
   const GROUPS = [
-    ["Surfaces", ["workspace", "sidebar", "well", "card", "chip", "composer", "dialog", "menu", "field", "control", "switch.off", "message.user"]],
+    ["Surfaces", ["workspace", "sidebar", "well", "card", "chip", "composer", "dialog", "menu", "field", "control", "switch.off", "message.user", "panel", "bar"]],
     ["States", ["item.hover", "item.pressed", "item.selected"]],
     ["Actions", ["primary", "primary.hover", "primary.foreground", "accent", "accent.hover", "accent.foreground", "accent.subtle"]],
     ["Outlines", ["border.faint", "border.subtle", "border", "border.field", "border.control", "border.control.hover", "border.popover", "border.accent", "border.accent.hover", "focus"]],
@@ -1366,7 +1368,7 @@
     // least nine tenths of its size; below that it keeps its width and
     // scrolls. Actual size draws it as Harlo does.
     const wide = Math.min(1.35, room / 960);
-    const tall = (box.clientHeight - pad) / 660;
+    const tall = (box.clientHeight - pad) / 740;
     const scale = actual ? 1
       : narrow.matches ? Math.min(1, Math.max(room / 960, 0.72))
       : Math.min(wide, Math.max(tall, Math.min(wide, 0.9)));
@@ -1536,7 +1538,7 @@
     render();
     if (edited()) say(`${state.name}, as you left it. Start from another theme to begin again.`);
   } else {
-    const first = DATA.themes.find((t) => t.id === "kanagawa-dragon") || DATA.themes[0];
+    const first = DATA.themes.find((t) => t.id === "harlo-dark") || DATA.themes[0];
     state = from(first);
     last = snapshot();
     save();

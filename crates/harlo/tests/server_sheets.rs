@@ -40,15 +40,15 @@ fn settings_and_stats_load_from_the_server() {
     let ui = window(&sandbox);
 
     ui.press("Settings");
-    ui.press("Providers");
+    ui.section("Providers");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("Fake")),
         "the scripted model's provider"
     );
     assert!(ui.shows("Providers"));
-    ui.press("MCP");
-    assert!(ui.shows("Your MCP servers"));
-    ui.press("Skills");
+    ui.section("MCP");
+    assert!(ui.shows("Your servers"));
+    ui.section("Skills");
     assert!(ui.shows("How to add skills"));
 
     ui.press("Stats");
@@ -87,7 +87,7 @@ fn the_model_for_new_sessions_is_set_in_harlos_config() {
     let ui = ui(app);
 
     ui.press("Settings");
-    ui.press("General");
+    ui.section("General");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("Fake Coder · fake")),
         "the server's default"
@@ -130,7 +130,7 @@ fn the_model_for_new_sessions_is_set_in_harlos_config() {
 fn another_servers_default_model_is_only_shown() {
     let ui = ui(demo::app());
     ui.press("Settings");
-    ui.press("General");
+    ui.section("General");
     assert!(ui.shows("Model"));
     assert!(ui.find("Change").is_empty(), "nothing to change here");
 }
@@ -163,7 +163,7 @@ fn settings_experimental_turns_the_servers_features_on_and_off_in_harlos_config(
     };
 
     ui.press("Settings");
-    ui.press("Experimental");
+    ui.section("Experimental");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("Todo list")),
         "the features, once the config is read"
@@ -266,7 +266,7 @@ fn settings_git_reads_scratch_git_and_turns_snapshots_off_in_harlos_config() {
     let ui = ui(app);
 
     ui.press("Settings");
-    ui.press("Git");
+    ui.section("Git");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("Keep snapshots")
             && matches!(&ui.app().sheets.git, Load::Loaded(git) if git.name == "Scratch Person")),
@@ -349,7 +349,7 @@ fn settings_memory_marks_a_note_as_a_standing_convention_and_unmarks_it() {
         _ => None,
     };
     ui.press("Settings");
-    ui.press("Memory");
+    ui.section("Memory");
     assert!(
         tasks.until(&ui, WAIT, |ui| shown(ui) == Some(false)),
         "the note, once loaded"
@@ -469,7 +469,7 @@ fn settings_memory_shows_proposed_notes_to_keep_changed_or_dismiss() {
 
     let ui = window(&sandbox);
     ui.press("Settings");
-    ui.press("Memory");
+    ui.section("Memory");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("Suggested")),
         "the proposals, once loaded"

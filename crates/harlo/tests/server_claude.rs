@@ -89,6 +89,39 @@ fn window(sandbox: &Sandbox, claude: &Path) -> Ui {
     ui(app)
 }
 
+/// The setup guide leads through the same steps: it steps aside for the
+/// terminal and comes back at the next one.
+#[test]
+fn the_setup_guide_comes_back_after_a_claude_step_in_the_terminal() {
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let claude = sandbox.root().join("bin/claude");
+    stand_in(&claude);
+    let ui = window(&sandbox, &claude);
+
+    ui.send(Message::Sheet(harlo::app::SheetEvent::OpenSetup));
+    assert_eq!(ui.app().sheets.open, Some(harlo::app::Sheet::Setup));
+    ui.press("Browse providers");
+    ui.press_on_page("Connect: Claude plan (Pro or Max)");
+    assert!(
+        tasks.until(&ui, WAIT, |ui| ui.shows("Step 2 of 3")),
+        "signed out at first"
+    );
+
+    ui.press("Sign in");
+    assert_eq!(ui.app().sheets.open, None, "the guide steps aside");
+    ui.send(Message::Terminal(TerminalEvent::Typed(b"\r".to_vec())));
+    assert!(
+        tasks.until(&ui, WAIT, |ui| ui.app().sheets.open
+            == Some(harlo::app::Sheet::Setup)),
+        "the guide is back"
+    );
+    assert!(
+        tasks.until(&ui, WAIT, |ui| ui.shows("Step 3 of 3")),
+        "at the next step"
+    );
+}
+
 #[test]
 fn a_claude_subscription_signs_in_connects_and_disconnects() {
     let mut tasks = Tasks::new();
@@ -116,13 +149,14 @@ fn a_claude_subscription_signs_in_connects_and_disconnects() {
     });
 
     ui.press("Settings");
-    ui.press("Providers");
+    ui.section("Providers");
+    ui.press("Browse providers");
+    ui.press_on_page("Connect: Claude plan (Pro or Max)");
     assert!(
-        tasks.until(&ui, WAIT, |ui| ui.shows("Not signed in")
-            && ui.shows("Not connected")),
-        "signed out and not connected at first"
+        tasks.until(&ui, WAIT, |ui| ui.shows("Not signed in")),
+        "signed out at first"
     );
-    assert!(ui.shows("2.1.330"));
+    assert!(ui.shows("Step 2 of 3") && !ui.shows("Not connected"));
 
     // Signing in runs in a terminal, and is checked again once it ends.
     ui.press("Sign in");
@@ -133,21 +167,29 @@ fn a_claude_subscription_signs_in_connects_and_disconnects() {
         tasks.until(&ui, WAIT, |ui| ui.app().terminals.shells().is_empty()),
         "the sign-in ends when Enter is pressed"
     );
-    ui.press("Settings");
+    // The page comes back by itself, at the next step.
+    assert!(
+        tasks.until(&ui, WAIT, |ui| ui.app().sheets.open
+            == Some(harlo::app::Sheet::Settings)),
+        "Settings is back"
+    );
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("a@example.com · Max plan")),
         "the account and its plan"
     );
-    assert!(ui.button("Switch account").accessible_label().is_some());
-    assert!(
-        tasks.until(&ui, WAIT, |ui| ui.shows("42% used")),
-        "the plan's usage"
-    );
+    assert!(ui.shows("Step 3 of 3"), "connecting is what's left");
 
     ui.press("Connect");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("Disconnect")),
         "the server is connected"
+    );
+    // Connected: how each part stands, and the plan's limits.
+    assert!(ui.shows("2.1.330"));
+    assert!(ui.button("Switch account").accessible_label().is_some());
+    assert!(
+        tasks.until(&ui, WAIT, |ui| ui.shows("42% used")),
+        "the plan's usage"
     );
     let project = sandbox.project_str();
     // Claude Agent's models, with Claude Code's effort levels, are offered.

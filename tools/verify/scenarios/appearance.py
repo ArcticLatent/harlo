@@ -11,7 +11,8 @@ def run(h, s):
 
     s.step("light")
     settings(h, "Appearance")
-    h.click("Light or dark: Light")
+    h.click("Browse themes")
+    h.click("Mode: Light")
     h.wait("Light themes", timeout=10)
     h.shot("light-settings")
     h.click("Solarized Light")
@@ -21,7 +22,8 @@ def run(h, s):
 
     s.step("dark")
     settings(h, "Appearance")
-    h.click("Light or dark: Dark")
+    h.click("Browse themes")
+    h.click("Mode: Dark")
     h.wait("Dark themes", timeout=10)
     h.click("Dracula")
     h.settle(0.8)
@@ -31,4 +33,4 @@ def run(h, s):
     s.step("kept after a restart")
     h.restart()
     settings(h, "Appearance")
-    s.expect(h.find("Dark themes"), "still dark", h.texts()[:30])
+    s.expect(h.find("Current dark theme"), "still dark", h.texts()[:30])

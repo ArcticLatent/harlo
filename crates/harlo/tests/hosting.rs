@@ -90,7 +90,7 @@ fn settings(scratch: &Scratch, tasks: &mut Tasks) -> Ui {
     app.hosting = Some(scratch.hosting());
     let ui = ui(app);
     ui.press("Settings");
-    ui.press("Git");
+    ui.section("Git");
     assert!(
         tasks.until(&ui, WAIT, |ui| {
             let accounts = &ui.app().sheets.hosting.accounts;
@@ -99,6 +99,8 @@ fn settings(scratch: &Scratch, tasks: &mut Tasks) -> Ui {
         }),
         "who is signed in"
     );
+    // The accounts are a page of their own.
+    ui.press("Accounts");
     assert!(ui.shows("Needs glab, GitLab's CLI"));
     ui
 }
@@ -246,6 +248,6 @@ fn a_forgejo_token_signs_in_and_out() {
 fn without_the_tools_there_are_no_hosting_rows() {
     let ui = ui(demo::app());
     ui.press("Settings");
-    ui.press("Git");
+    ui.section("Git");
     assert!(!ui.shows("Git hosting"));
 }

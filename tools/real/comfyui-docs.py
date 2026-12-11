@@ -58,7 +58,7 @@ OUT = ROOT / "target/real/comfyui-docs"
 STATE = OUT / "state.json"
 SIZE = (1440, 900)
 SCALE = 2
-THEMES = {"dark": "kanagawa-dragon", "light": "github"}
+THEMES = {"dark": "harlo-dark", "light": "harlo-light"}
 PROJECT = SHOW.SHOW / "lake-cabin"
 
 STAGES = {
@@ -223,7 +223,7 @@ class Docs(E2E.Run):
             return
         for h in (self.h, self.light):
             if h and not h.find("Close ComfyUI", role="Button"):
-                h.click("ComfyUI", role="Button", where=lambda e, h=h: e.x > h.size[0] - 176)
+                h.click("ComfyUI", role="Button", where=lambda e: 40 < e.y < 85 and e.x > 60)
                 h.until("the ComfyUI panel", lambda h=h: h.find("Close ComfyUI", role="Button"), timeout=20)
         self.h.settle(2)
 
@@ -296,7 +296,7 @@ def talk(docs, name):
 # ---- the scenes ------------------------------------------------------------
 
 def transcript(h):
-    """The conversation's scroll view: the largest one between the sidebar and the rail."""
+    """The conversation's scroll view: the largest one right of the sidebar."""
     found = [f for f in h.scrollers() if 300 < f.x < h.size[0] - 300 and f.h > 400]
     return max(found, key=lambda f: f.w * f.h)
 
@@ -355,7 +355,7 @@ def scene(h, name, mode):
         bring_to_top(h, STAGES[name[5:]])
     elif name == "panel":
         if not h.find("Close ComfyUI", role="Button"):
-            h.click("ComfyUI", role="Button", where=lambda e: e.x > h.size[0] - 176)
+            h.click("ComfyUI", role="Button", where=lambda e: 40 < e.y < 85 and e.x > 60)
             h.wait("Close ComfyUI", role="Button", timeout=20)
         to_end(h)
         h.settle(3.5)
@@ -369,7 +369,7 @@ def scene(h, name, mode):
     elif name == "settings":
         close_panels(h)
         if not h.find("Search settings", role="TextInput"):
-            h.click("Settings", where=lambda e: e.x < 60)
+            h.click("Settings", where=lambda e: e.y > h.size[1] - 45)
             h.wait("Search settings", role="TextInput")
         h.click("Plugins", where=lambda e: e.x > 60 and e.w > 100)
         h.settle(2.0)

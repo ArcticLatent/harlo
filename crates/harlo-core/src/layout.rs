@@ -54,6 +54,12 @@ pub struct Preferences {
     pub dark_theme: String,
     /// The theme shown while the window is light, by its id.
     pub light_theme: String,
+    /// Whether these preferences were saved since Harlo's own themes
+    /// became the ones it starts with. Earlier ones still name the themes
+    /// it started with then; [`Store::load_preferences`] moves those on,
+    /// once.
+    #[serde(default)]
+    pub own_themes: bool,
     /// Whether the dark or the light theme shows.
     pub appearance: Appearance,
     /// How strongly text stands out from the background.
@@ -128,6 +134,32 @@ pub struct Preferences {
     pub update_announced: String,
 }
 
+/// The themes Harlo started with before its own: preferences saved then
+/// name them whether or not they were chosen.
+const EARLIER_DARK: &str = "kanagawa-dragon";
+/// See [`EARLIER_DARK`].
+const EARLIER_LIGHT: &str = "github";
+
+impl Preferences {
+    /// Moves preferences saved before Harlo's own themes became the ones
+    /// it starts with on to them, once.
+    ///
+    /// Only the themes it started with then are replaced: one that was
+    /// chosen stays, and so does either of them chosen again afterwards.
+    fn start_with_own_themes(&mut self) {
+        if self.own_themes {
+            return;
+        }
+        self.own_themes = true;
+        if self.dark_theme == EARLIER_DARK {
+            crate::theme::DEFAULT_DARK.clone_into(&mut self.dark_theme);
+        }
+        if self.light_theme == EARLIER_LIGHT {
+            crate::theme::DEFAULT_LIGHT.clone_into(&mut self.light_theme);
+        }
+    }
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -138,6 +170,7 @@ impl Default for Preferences {
             notifications: crate::notifications::Notifications::default(),
             dark_theme: crate::theme::DEFAULT_DARK.to_owned(),
             light_theme: crate::theme::DEFAULT_LIGHT.to_owned(),
+            own_themes: true,
             appearance: Appearance::System,
             contrast: Contrast::Standard,
             diff_colors: DiffColors::GreenRed,
@@ -426,7 +459,9 @@ impl Store {
     /// Returns an error when the file exists but can't be read, or holds
     /// preferences this version can't parse.
     pub fn load_preferences(&self) -> Result<Preferences, Error> {
-        self.read(PREFERENCES_KEY)
+        let mut preferences: Preferences = self.read(PREFERENCES_KEY)?;
+        preferences.start_with_own_themes();
+        Ok(preferences)
     }
 
     /// Saves the layout, creating the file and its folder if needed.

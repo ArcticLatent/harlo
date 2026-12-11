@@ -8,7 +8,6 @@ import { State, Logic, Shape, TimelineRow, DiffLine, Chip, PromptMark, Keyboard 
 import { Icon, FileIcon, Press, HLine, Breathing, Spinner, FocusRing, Pulse } from "widgets.slint";
 import { ThumbStrip } from "pictures.slint";
 import { ViewLines } from "views.slint";
-import { Avatars, AvatarFace } from "rails.slint";
 
 /// The timeline column's widest size.
 export global Column {
@@ -31,37 +30,35 @@ export global Column {
     in-out property <length> diff-digit: 7.5px;
 }
 
-/// The agent whose turn starts here, before the turn's first line: its
-/// icon and name in its colour, then a faint divider.
+/// The agent whose turn starts here, on a line of its own over the turn:
+/// its icon and name, then the model answering.
 component TurnMark inherits HorizontalLayout {
     in property <string> agent;
+    /// The model answering, named faintly after the agent; empty for none.
+    in property <string> model;
     in property <color> tint;
-    // Whether nothing follows it on its line, which then needs no divider.
-    in property <bool> alone;
 
     horizontal-stretch: 0;
-    spacing: 7px;
+    spacing: Space.m;
     Icon {
         text: Icons.bot;
-        font-size: Size.speaker;
-        color: root.tint;
+        font-size: Size.icon-large;
+        color: Theme.text-base;
     }
     Text {
         text: root.agent;
         vertical-alignment: center;
         font-size: Size.speaker;
         font-weight: 600;
-        color: root.tint;
+        color: Theme.text-strong;
     }
-    if !root.alone: VerticalLayout {
-        alignment: center;
-        padding-left: 3px;
-        padding-right: 3px;
-        Rectangle {
-            width: 1px;
-            height: 11px;
-            background: Theme.border-weak-base;
-        }
+    if root.model != "": Text {
+        text: "· " + root.model;
+        vertical-alignment: center;
+        font-size: Size.small;
+        color: Theme.text-weak;
+        overflow: elide;
+        accessible-role: AccessibleRole.text;
     }
 }
 
@@ -92,7 +89,7 @@ export component Counts inherits HorizontalLayout {
     /// read on.
     in property <bool> selected;
 
-    spacing: 4px;
+    spacing: Space.xs;
     if root.added > 0 || root.removed == 0: Text {
         text: "+\{root.added}";
         vertical-alignment: center;
@@ -117,7 +114,7 @@ export component LinkButton inherits Press {
     HorizontalLayout {
         padding-left: 6px;
         padding-right: 6px;
-        spacing: 4px;
+        spacing: Space.xs;
         Text {
             text: root.text;
             vertical-alignment: center;
@@ -158,69 +155,67 @@ component PromptRow inherits Rectangle {
         root.shown = 1;
     }
 
-    height: who.height + 4px + bubble.preferred-height;
+    height: 5px + who.height + 5px + bubble.preferred-height + 5px;
     opacity: root.shown;
 
-    // The user's avatar and "You", or the agent that handed a subagent
-    // its work, with an agent's mark.
-    who := HorizontalLayout {
+    // The message's own background, a little wider than the column, so
+    // its words line up with the agent's under them.
+    Rectangle {
+        x: -10px;
         y: (1 - root.shown) * Motion.rise;
+        width: parent.width + 20px;
+        background: Theme.prompt-fill;
+        border-radius: Size.radius-row;
+        opacity: root.item.sending ? 0.7 : 1;
+    }
+
+    // A person's mark and "You", or the agent that handed a subagent its
+    // work, with an agent's mark.
+    who := HorizontalLayout {
+        y: 5px + (1 - root.shown) * Motion.rise;
         height: Column.line;
         alignment: start;
-        spacing: 7px;
-        if root.item.detail == "": VerticalLayout {
-            alignment: center;
-            AvatarFace {
-                picture: Avatars.small[State.avatar];
-                side: 22px;
-            }
-        }
-        if root.item.detail != "": Icon {
-            text: Icons.bot;
-            font-size: Size.speaker;
-            color: Theme.agent-ink;
+        spacing: Space.m;
+        Icon {
+            text: root.item.detail != "" ? Icons.bot : Icons.user;
+            font-size: Size.icon-large;
+            color: Theme.selected-ink;
         }
         Text {
             text: root.item.detail != "" ? root.item.detail : "You";
             vertical-alignment: center;
             font-size: Size.speaker;
             font-weight: 600;
-            color: root.item.detail != "" ? Theme.agent-ink : Theme.accent-ink;
+            color: Theme.text-strong;
             accessible-role: none;
         }
     }
 
-    // The whole prompt, the line above its bubble included: Fork and Undo
+    // The whole prompt, the line above its words included: Fork and Undo
     // sit on that line, so the pointer over them counts as on the prompt
-    // and the words keep the bubble's whole width.
+    // and the words keep the message's whole width.
     hover := TouchArea {
         bubble := Rectangle {
-            y: who.height + 4px + (1 - root.shown) * Motion.rise;
-            height: root.height - who.height - 4px;
+            y: 5px + who.height + 5px + (1 - root.shown) * Motion.rise;
+            height: root.height - who.height - 15px;
             // Read out as the prompt; its Prose reads out nothing itself.
             accessible-role: groupbox;
             accessible-label: root.item.label;
-            background: Theme.prompt-fill;
-            border-radius: Size.composer-radius;
             opacity: root.item.sending ? 0.7 : 1;
 
             VerticalLayout {
-                padding-top: 11px;
-                padding-bottom: 11px;
-                padding-left: 14px;
-                padding-right: 16px;
-                spacing: 8px;
+                spacing: Space.m;
                 // Only what was said.
                 if root.item.label != "": Prose {
                     text: root.item.text;
-                    default-color: Theme.text-strong;
+                    default-color: Theme.text-base;
                 }
                 if root.item.pictures.length > 0: ThumbStrip {
                     pictures: root.item.pictures;
                 }
                 if root.item.chips.length > 0: HorizontalLayout {
                     alignment: start;
-                    spacing: 6px;
+                    spacing: Space.s;
                     for chip in root.item.chips: Rectangle {
                         background: Theme.control-fill;
                         border-radius: Size.radius;
@@ -229,8 +224,8 @@ component PromptRow inherits Rectangle {
                         HorizontalLayout {
                             padding-top: 3px;
                             padding-bottom: 3px;
-                            padding-left: 8px;
-                            padding-right: 8px;
+                            padding-left: Space.m;
+                            padding-right: Space.m;
                             spacing: 5px;
                             if chip.icon.width > 0: FileIcon {
                                 icon: chip.icon;
@@ -255,9 +250,9 @@ component PromptRow inherits Rectangle {
         // Shown under the pointer, or with the keyboard on one of them.
         if root.item.undo: HorizontalLayout {
           x: parent.width - self.preferred-width;
-          y: (who.height - self.height) / 2;
+          y: 5px + (who.height - self.height) / 2;
           height: 22px;
-          spacing: 4px;
+          spacing: Space.xs;
           opacity: hover.has-hover || fork.focused || undo.focused ? 1 : 0;
           // A new session with what came before, this prompt in its composer.
           fork := Press {
@@ -268,8 +263,8 @@ component PromptRow inherits Rectangle {
             outlined: true;
             clicked => { Logic.fork-from(root.item.key); }
             fork-label := HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
+                padding-left: Space.m;
+                padding-right: Space.m;
                 spacing: 5px;
                 Icon {
                     text: Icons.fork;
@@ -291,8 +286,8 @@ component PromptRow inherits Rectangle {
             outlined: true;
             clicked => { Logic.undo(root.item.key); }
             undo-label := HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
+                padding-left: Space.m;
+                padding-right: Space.m;
                 spacing: 5px;
                 Icon {
                     text: Icons.undo;
@@ -319,8 +314,8 @@ component LineRow inherits Rectangle {
         spacing: 9px;
         if root.item.turn != "": TurnMark {
             agent: root.item.turn;
+            model: root.item.turn-model;
             tint: root.item.turn-color;
-            alone: root.item.glyph == "" && root.item.label == "" && root.item.detail == "";
         }
         if root.item.glyph != "": Glyph {
             glyph: root.item.glyph;
@@ -406,10 +401,6 @@ component GroupRow inherits Press {
 
     HorizontalLayout {
         spacing: 9px;
-        if root.item.turn != "": TurnMark {
-            agent: root.item.turn;
-            tint: root.item.turn-color;
-        }
         Glyph {
             glyph: root.item.working ? Icons.loader
                 : root.item.open ? Icons.chevron-down : Icons.chevron-right;
@@ -443,7 +434,7 @@ export component PatchLine inherits Rectangle {
     background: root.line.kind == 1 ? Theme.added-line
         : root.line.kind == 2 ? Theme.removed-line : transparent;
     HorizontalLayout {
-        padding-right: 8px;
+        padding-right: Space.m;
         spacing: 10px;
         Text {
             width: root.number-width;
@@ -521,7 +512,7 @@ component DiffRow inherits Rectangle {
     body := VerticalLayout {
         if root.item.top && root.item.label != "": HorizontalLayout {
             padding-bottom: 6px;
-            spacing: 8px;
+            spacing: Space.m;
             FileIcon {
                 icon: root.item.icon;
             }
@@ -578,8 +569,8 @@ component SubagentRow inherits Rectangle {
     border-radius: Size.radius;
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 8px;
+        padding-left: Space.l;
+        padding-right: Space.m;
         spacing: 9px;
         Glyph {
             glyph: Icons.bot;
@@ -630,7 +621,7 @@ component SubagentRow inherits Rectangle {
 component ReportRow inherits VerticalLayout {
     in property <TimelineRow> item;
 
-    spacing: 2px;
+    spacing: Space.xxs;
     HorizontalLayout {
         height: Column.line;
         spacing: 9px;
@@ -744,12 +735,12 @@ component RowView inherits Rectangle {
                 : root.item.level == 2 ? 18px : 16px) * Size.text-scale;
         }
         if root.item.shape == Shape.list: VerticalLayout {
-            spacing: 4px;
+            spacing: Space.xs;
             accessible-role: text;
             accessible-label: root.item.label;
             for entry in root.item.items: HorizontalLayout {
                 padding-left: entry.depth * 20px;
-                spacing: 4px;
+                spacing: Space.xs;
                 Text {
                     width: entry.marker == "•" || entry.marker == "◦" ? 14px : 20px;
                     horizontal-alignment: center;
@@ -824,8 +815,8 @@ component RowView inherits Rectangle {
             code := VerticalLayout {
                 padding-top: 9px;
                 padding-bottom: 9px;
-                padding-left: 12px;
-                padding-right: 12px;
+                padding-left: Space.l;
+                padding-right: Space.l;
                 Prose {
                     text: root.item.text;
                     accessible-role: text;

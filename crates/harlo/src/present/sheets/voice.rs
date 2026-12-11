@@ -14,10 +14,11 @@ use crate::window;
 pub(super) fn voice_rows(app: &App) -> Vec<SheetRow> {
     let voice = &app.voice;
     let mut rows = vec![
-        heading("Dictation"),
         note(&crate::keys::written(
-            "Ctrl+Shift+D or the microphone in the message box. It runs on this computer.",
+            "Dictation runs on this computer. Start or stop it with Ctrl+Shift+D or the \
+             microphone in the message box.",
         )),
+        heading("Dictation"),
         choice(
             app,
             SettingChoice::VoiceModel,
@@ -48,8 +49,9 @@ pub(super) fn voice_rows(app: &App) -> Vec<SheetRow> {
     row.action = "Change".into();
     row.setting = window::CHOOSE_MICROPHONE;
     rows.push(row);
+    rows.push(heading("On this computer"));
     rows.push(pair(
-        "Models are kept in",
+        "Model storage",
         &models.folder().display().to_string(),
         3,
     ));

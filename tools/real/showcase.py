@@ -589,11 +589,11 @@ class Work:
                 h.click("Close " + tab.label, role="Button")
 
     def rail(self, e):
-        """Whether an element is on the right rail."""
-        return e.x > self.h.size[0] - 176
+        """Whether an element is on the row of panel tabs or the bar along the bottom."""
+        return (40 < e.y < 85 and e.x > 60) or e.y > self.h.size[1] - 45
 
     def panel(self, name):
-        """Opens (or closes) a panel from the right rail."""
+        """Opens (or closes) a panel from the tabs over the chat."""
         self.h.click(name, role="Button", where=self.rail)
         self.h.settle(1.0)
 
@@ -953,11 +953,11 @@ def queue(w):
     h.settle(1.2)
     send(h, "And tell me the word count when you're done.")
     h.settle(1.2)
-    w.check("messages sent during a run wait in the queue", bool(h.find("Steer", role="Button")),
+    w.check("messages sent during a run wait in the queue", bool(h.find("Steer now", role="Button")),
             [t for t in h.texts() if "Glossary" in t][:3])
     w.cap("queued", "Two messages queued while the session works, each with Steer and cancel")
-    if h.find("Steer", role="Button"):
-        h.click("Steer", role="Button")
+    if h.find("Steer now", role="Button"):
+        h.click("Steer now", role="Button")
         h.settle(1.5)
         w.cap("steered", "One queued message steered into the run")
     new = s.wait(limit=900)
@@ -1415,7 +1415,7 @@ class Album:
         self.taken.append({"file": path.name, "what": what})
 
     def rail(self, e):
-        return e.x > self.h.size[0] - 176
+        return (40 < e.y < 85 and e.x > 60) or e.y > self.h.size[1] - 45
 
     def clear(self):
         """Leaves no menu, sheet or panel open, and the sidebar shown."""
@@ -1534,7 +1534,7 @@ class Album:
                 self.cap("settings-" + section.lower().replace(" ", "-"), f"Settings → {section}, after real work")
             h.key("Escape")
             h.wait_gone("Search settings", role="TextInput")
-            h.click("Stats", where=lambda e: e.x < 60)
+            h.click("Stats", where=lambda e: e.y > h.size[1] - 45)
             h.settle(2.0)
             self.cap("stats", "The stats page, counting the real sessions")
             h.key("Escape")

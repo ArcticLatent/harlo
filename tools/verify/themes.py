@@ -119,7 +119,8 @@ def schemes(imported=None):
 
 
 def rail(e):
-    return e.x > SIZE[0] - 176
+    # The row of panel tabs over the chat, or the bar along the bottom.
+    return (40 < e.y < 85 and e.x > 60) or e.y > SIZE[1] - 45
 
 
 def prepare(h):

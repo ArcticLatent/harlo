@@ -70,11 +70,11 @@ pub const HARLO_DARK: &str = "harlo-dark";
 /// The id of Harlo's own light theme.
 pub const HARLO_LIGHT: &str = "harlo-light";
 
-/// The id of the dark theme Harlo starts with: Kanagawa Dragon.
-pub const DEFAULT_DARK: &str = "kanagawa-dragon";
+/// The id of the dark theme Harlo starts with: its own.
+pub const DEFAULT_DARK: &str = HARLO_DARK;
 
-/// The id of the light theme Harlo starts with: GitHub Light.
-pub const DEFAULT_LIGHT: &str = "github";
+/// The id of the light theme Harlo starts with: its own.
+pub const DEFAULT_LIGHT: &str = HARLO_LIGHT;
 
 /// How much lightness a well differs by when a theme read from another
 /// format gives none: lighter in a dark theme, darker in a light one.
@@ -534,6 +534,10 @@ tokens! {
     surface_switch = "surface-switch",
     /// The user's own message.
     surface_prompt = "surface-prompt",
+    /// A tool panel beside the conversation.
+    surface_panel = "surface-panel",
+    /// The strip of tabs over the conversation.
+    surface_bar = "surface-bar",
     /// The wash under a hovered item.
     surface_base_hover = "surface-base-hover",
     /// The wash under a pressed or selected item.

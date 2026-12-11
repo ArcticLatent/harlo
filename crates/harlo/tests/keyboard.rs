@@ -76,39 +76,37 @@ fn f6_goes_round_the_parts_that_show_and_shift_f6_goes_back() {
 }
 
 #[test]
-fn a_rail_is_one_tab_stop_and_the_arrow_keys_move_along_it() {
+fn the_footer_is_one_tab_stop_and_the_arrow_keys_move_along_it() {
     let ui = ui(demo::app());
     ui.f6_to(RAIL);
-    assert_eq!(ui.keyboard_on(), "Toggle sidebar");
-    ui.key(Key::DownArrow);
-    let second = ui.keyboard_on();
-    assert_ne!(second, "Toggle sidebar");
-    ui.key(Key::UpArrow);
-    assert_eq!(ui.keyboard_on(), "Toggle sidebar");
-    ui.key(Key::UpArrow);
-    assert_eq!(ui.keyboard_on(), "Toggle sidebar", "it stops at its end");
-    ui.key(Key::End);
-    assert_eq!(ui.keyboard_on(), "Your avatar");
-    ui.key(Key::UpArrow);
     assert_eq!(ui.keyboard_on(), "Settings");
+    ui.key(Key::RightArrow);
+    assert_eq!(ui.keyboard_on(), "Usage");
+    ui.key(Key::LeftArrow);
+    assert_eq!(ui.keyboard_on(), "Settings");
+    ui.key(Key::LeftArrow);
+    assert_eq!(ui.keyboard_on(), "Settings", "it stops at its end");
+    ui.key(Key::End);
+    assert_eq!(ui.keyboard_on(), "Terminal");
+    ui.key(Key::LeftArrow);
+    assert_eq!(ui.keyboard_on(), "Stats");
     ui.key(Key::Home);
-    assert_eq!(ui.keyboard_on(), "Toggle sidebar");
-    // Tab leaves the rail: its other buttons are no stops of their own.
+    assert_eq!(ui.keyboard_on(), "Settings");
+    // Tab leaves the footer: its other buttons are no stops of their own.
     ui.key(Key::Tab);
     let after = ui.keyboard_on();
     assert!(
-        ![second.as_str(), "Settings", "Your avatar", "Toggle sidebar"].contains(&after.as_str()),
+        !["Usage", "Stats", "Terminal", "Settings"].contains(&after.as_str()),
         "{after}"
     );
     // And Shift+Tab comes back to the button it was on.
     ui.key_with(Key::Shift, Key::Tab);
-    assert_eq!(ui.keyboard_on(), "Toggle sidebar");
-
-    // The right rail, likewise.
+    assert_eq!(ui.keyboard_on(), "Settings");
+    // The tools row, likewise.
     ui.f6_to(PANELS);
     assert_eq!(ui.keyboard_on(), "Context");
     ui.key(Key::End);
-    assert_eq!(ui.keyboard_on(), "Terminal");
+    assert_eq!(ui.keyboard_on(), "Side questions");
     ui.key(Key::Tab);
     assert_ne!(ui.keyboard_on(), "Context");
 }
@@ -116,17 +114,14 @@ fn a_rail_is_one_tab_stop_and_the_arrow_keys_move_along_it() {
 #[test]
 fn enter_and_space_press_what_has_the_keyboard() {
     let ui = ui(demo::app());
-    ui.f6_to(RAIL);
-    let _ = ui.messages();
+    ui.f6_to(PANELS);
+    assert_eq!(ui.keyboard_on(), "Context");
     ui.key(Key::Space);
     assert!(
-        ui.messages()
-            .iter()
-            .any(|m| matches!(m, Message::ToggleSidebar)),
+        ui.app().panel_shown(harlo::app::Panel::Context),
         "Space presses the button"
     );
-    ui.key(Key::End);
-    ui.key(Key::UpArrow);
+    ui.f6_to(RAIL);
     ui.key(Key::Return);
     assert!(ui.app().sheets.open.is_some(), "Enter opens Settings");
 }
@@ -284,19 +279,19 @@ fn what_stays_keeps_the_keyboard() {
     let ui = chatting();
     ui.f6_to(RAIL);
     ui.key(Key::End);
-    assert_eq!(ui.keyboard_on(), "Your avatar");
+    assert_eq!(ui.keyboard_on(), "Terminal");
     // The window asks again and again; the answer may come a turn late,
     // as it does when nothing else wakes the window between two questions.
     for _ in 0..12 {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(WATCH_MS));
         ui.turn();
     }
-    assert_eq!(ui.keyboard_on(), "Your avatar");
-    ui.key(Key::UpArrow);
+    assert_eq!(ui.keyboard_on(), "Terminal");
+    ui.key(Key::LeftArrow);
     assert_eq!(
         ui.keyboard_on(),
-        "Settings",
-        "the rail still has the keyboard"
+        "Stats",
+        "the footer still has the keyboard"
     );
 }
 
@@ -363,7 +358,8 @@ fn the_tabs_are_one_tab_stop() {
 #[test]
 fn an_edge_moves_with_the_arrow_keys() {
     let ui = ui(demo::app());
-    ui.f6_to(PANELS);
+    // The edges come after the footer, the last part of the window.
+    ui.f6_to(RAIL);
     ui.tab_to("Sidebar width");
     let before = ui.app().layout().sidebar_width.expect("a width");
     ui.key(Key::RightArrow);

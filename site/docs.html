@@ -112,7 +112,7 @@
   <li>Press <kbd>Ctrl</kbd>+<kbd>N</kbd>, or the new-session button beside the project.</li>
   <li>Type what you want done and press <kbd>Enter</kbd>.</li>
   <li>The agent starts working. When it wants to run a command, a card asks you: <span class="ui">Allow once</span>, <span class="ui">Always allow</span> or <span class="ui">Deny</span>.</li>
-  <li>Open <span class="ui">Changes</span> in the rail at the right to read what it changed, and commit it when you are happy.</li>
+  <li>Open <span class="ui">Changes</span> in the tabs over the chat to read what it changed, and commit it when you are happy.</li>
 </ol>
 <p>You can close the window at any point. The server keeps the session running, and Harlo shows where it got to when you open it again.</p>
 
@@ -144,8 +144,8 @@
   <dd>Your prompts and the agent’s turns: text, lists, tables, code coloured by language, the tools it used and what they returned, and pictures.</dd>
   <dt>The message box</dt>
   <dd>Where you write. Under it are the permissions shield, the agent, the model and its effort.</dd>
-  <dt>The rails</dt>
-  <dd>The rail at the right opens the panels: Context, Todos, Subagents, Changes, Files, Notes, Side questions and the Terminal. The rail at the left hides and shows the sidebar, and has the phone button, the keyboard shortcuts, Stats, Settings and your avatar.</dd>
+  <dt>The bars</dt>
+  <dd>The tabs over the chat open the panels: Context, Todos, Subagents, Changes, Files, Notes and Side questions. The bar along the bottom has Settings, Usage, the phone button, the keyboard shortcuts and Stats at its start, and how the server stands and the Terminal at its end.</dd>
 </dl>
 <p>A panel can be maximized to fill the window; <kbd>Esc</kbd> puts it back. <kbd>Ctrl</kbd>+<kbd>,</kbd> opens Settings, which has a search field that finds a setting by its name.</p>
 </section>
@@ -288,7 +288,7 @@
 <h2>Changes, Git and undo</h2>
 
 <h3 id="changes-panel">The Changes panel</h3>
-<p>Open <span class="ui">Changes</span> in the rail at the right. It lists files in three groups:</p>
+<p>Open <span class="ui">Changes</span> in the tabs over the chat. It lists files in three groups:</p>
 <ul>
   <li><b>This turn</b>: what the agent changed in its last turn.</li>
   <li><b>This session</b>: everything the session changed.</li>
@@ -485,7 +485,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <li>Your own skills, commands, agents and MCP servers win over a plugin’s of the same name.</li>
   <li>Nobody reviews the published list. Read a plugin before you add it.</li>
 </ul>
-<p>A plugin can set itself up and show what it does. Its page lists the programs it needs on the server’s computer, with buttons that install them, and its settings. It can add panels to the right rail, and show pictures and videos under the calls of its tools, drawn in Harlo’s own controls, on the iPhone too. Videos play on the graphics card where it has a decoder for them.</p>
+<p>A plugin can set itself up and show what it does. Its page lists the programs it needs on the server’s computer, with buttons that install them, and its settings. It can add panels to the tabs over the chat, and show pictures and videos under the calls of its tools, drawn in Harlo’s own controls, on the iPhone too. Videos play on the graphics card where it has a decoder for them.</p>
 <p>The <a href="https://github.com/ArcticLatent/harlo-comfyui">ComfyUI plugin</a> lets agents make pictures, videos and sound with ComfyUI on your computer or on Comfy Cloud, and installs ComfyUI for you. It’s listed under <span class="ui">Harlo Official Plugins</span> at the top of Settings → Plugins, off until you turn its switch on. That fetches it, and its page shows what it asks for, waiting for your yes. The <a href="/plugins/comfyui">ComfyUI plugin's page</a> shows how to set it up and what to ask for.</p>
 <p>To write one, see the <a href="https://github.com/ArcticLatent/harlo/blob/main/docs/plugins.md">plugin guide</a>, which has a starter to copy.</p>
 </section>
@@ -518,7 +518,7 @@ what it is for, how it is used, and what to read next.</code></pre>
 
 <h3 id="pair">Pairing</h3>
 <ol>
-  <li>On the computer, click the phone button in the rail at the left, or open <span class="ui">Settings → Phone</span>, and turn on <span class="ui">Phone access</span>.</li>
+  <li>On the computer, click the phone button in the bar along the bottom, or open <span class="ui">Settings → Phone</span>, and turn on <span class="ui">Phone access</span>.</li>
   <li>Press <span class="ui">Show a code</span>. The QR code works once, for ten minutes.</li>
   <li>Scan it with the Harlo app. A pairing link to paste is there too.</li>
 </ol>
@@ -532,7 +532,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <li>Manage the queue, permission modes and pinned sessions; change the model.</li>
   <li>Watch a run in a Live Activity on the Lock Screen, and see your sessions in a home-screen widget.</li>
 </ul>
-<p>The app takes your desktop’s theme and avatar. The phone button in the rail pauses and resumes notifications to the phone. <span class="ui">Settings → Phone</span> lists paired phones, removes one, and sends a test notification. More help is on the <a href="/support">support page</a>.</p>
+<p>The app takes your desktop’s theme. The phone button in the bar along the bottom pauses and resumes notifications to the phone. <span class="ui">Settings → Phone</span> lists paired phones, removes one, and sends a test notification. More help is on the <a href="/support">support page</a>.</p>
 
 <h3 id="relay">Your own relay</h3>
 <p>The relay stores nothing and can’t read what it passes on. If you would still rather run your own, <code>harlo-relay</code> is in the source; the <a href="https://github.com/ArcticLatent/harlo#running-your-own-relay">README</a> says how. Set <code>HARLO_RELAY=https://…</code> where Harlo and its server start.</p>
@@ -664,7 +664,7 @@ what it is for, how it is used, and what to read next.</code></pre>
 
 <section id="themes">
 <h2>Theme files</h2>
-<p>A theme is one JSON file; comments and trailing commas are allowed. The <a href="/theme-builder">theme builder</a> writes one for you and shows the window in it as you go. <span class="ui">Settings → Appearance → Import…</span> copies the file into <code>~/.config/harlo/themes/</code>, so it is there each time Harlo starts, and puts it to use.</p>
+<p>A theme is one JSON file; comments and trailing commas are allowed. The <a href="/theme-builder">theme builder</a> writes one for you and shows the window in it as you go. <span class="ui">Settings → Appearance → Browse themes → Import…</span> copies the file into <code>~/.config/harlo/themes/</code>, so it is there each time Harlo starts, and puts it to use.</p>
 <pre><code>{
   "name": "Harbour Night",
   "author": "Your name",
@@ -727,9 +727,9 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td><kbd>Esc</kbd></td><td>Close a page or menu, or restore a maximized panel</td></tr>
   <tr><td><kbd>F1</kbd></td><td>Open this documentation, at the part about what’s in view</td></tr>
   <tr><th>Without a mouse</th><th></th></tr>
-  <tr><td><kbd>F6</kbd>, <kbd>Shift</kbd>+<kbd>F6</kbd></td><td>Next or previous part of the window: rails, sidebar, tabs, conversation, message, panel, terminals</td></tr>
-  <tr><td><kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Next or previous control; a list, a rail or a row of tabs is one stop</td></tr>
-  <tr><td><kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Left</kbd>, <kbd>Right</kbd></td><td>Move within a list, a rail, tabs or a group of choices</td></tr>
+  <tr><td><kbd>F6</kbd>, <kbd>Shift</kbd>+<kbd>F6</kbd></td><td>Next or previous part of the window: sidebar, tabs, conversation, message, panel, terminals, the bar along the bottom</td></tr>
+  <tr><td><kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Next or previous control; a list, a bar or a row of tabs is one stop</td></tr>
+  <tr><td><kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Left</kbd>, <kbd>Right</kbd></td><td>Move within a list, a bar, tabs or a group of choices</td></tr>
   <tr><td><kbd>Home</kbd>, <kbd>End</kbd></td><td>The first or last of them</td></tr>
   <tr><td><kbd>Enter</kbd>, <kbd>Space</kbd></td><td>Press what the keyboard is on</td></tr>
   <tr><td><kbd>Page Up</kbd>, <kbd>Page Down</kbd></td><td>Scroll the conversation or a list the keyboard is on</td></tr>

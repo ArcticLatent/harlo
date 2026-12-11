@@ -5,7 +5,7 @@
 
 use harlo_core::config::Experiment;
 
-use super::{note, pair, switch};
+use super::{heading, note, pair, switch};
 use crate::app::{App, Load, Setting};
 use crate::ui::SheetRow;
 
@@ -14,7 +14,7 @@ use crate::ui::SheetRow;
 pub(super) fn experimental_rows(app: &App) -> Vec<SheetRow> {
     let page = &app.sheets.experiments;
     let mut rows = vec![note(
-        "Features still being tried. A change applies to every session on this server.",
+        "Features still being tried. Changes apply to every session on this server.",
     )];
     match &page.on {
         // Another computer's server reads its own config.
@@ -23,15 +23,30 @@ pub(super) fn experimental_rows(app: &App) -> Vec<SheetRow> {
                 "Set under experimental in harlo.json on the server's computer.",
             ));
         }
-        Load::Loaded(on) => rows.extend(Experiment::ALL.into_iter().map(|experiment| {
-            let (name, what) = words(experiment);
-            switch(
-                Setting::Experiment(experiment),
-                name,
-                what,
-                on.contains(&experiment),
-            )
-        })),
+        Load::Loaded(on) => {
+            // What agents get to work with, then what a session is told.
+            let mut context = false;
+            rows.push(heading("Session tools"));
+            for experiment in Experiment::ALL {
+                let told = matches!(
+                    experiment,
+                    Experiment::CachedInstructions
+                        | Experiment::RecentSessions
+                        | Experiment::Recall
+                        | Experiment::RankedNotes
+                );
+                if told && !std::mem::replace(&mut context, true) {
+                    rows.push(heading("Session context"));
+                }
+                let (name, what) = words(experiment);
+                rows.push(switch(
+                    Setting::Experiment(experiment),
+                    name,
+                    what,
+                    on.contains(&experiment),
+                ));
+            }
+        }
         Load::Failed(why) => rows.push(pair("harlo.json", why, 2)),
         Load::Idle | Load::Loading => rows.push(note("Checking…")),
     }

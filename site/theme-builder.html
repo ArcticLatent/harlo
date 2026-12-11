@@ -116,25 +116,24 @@
       <div class="fit" id="fit" role="region" aria-label="The picture of Harlo’s window; it scrolls down to the Settings dialog">
       <div class="preview" id="preview" aria-hidden="true">
         <div class="hw" data-k="workspace">
-          <div class="rail" data-k="sidebar">
-            <span class="ri on" data-k="item.selected"><svg viewBox="0 0 24 24" data-k="icon.selected"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
-            <span class="ri" data-k="icon.muted"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
-            <span class="ri" data-k="icon.muted"><svg viewBox="0 0 24 24"><path d="M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM18 9a9 9 0 0 1-9 9"/></svg></span>
-            <span class="ri end" data-k="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></span>
-          </div>
           <div class="side" data-k="sidebar">
+            <div class="brand"><b data-k="text.strong">Harlo</b><span class="mini" data-k="control"><span data-k="text">+ Project</span></span></div>
+            <div class="where" data-k="border.faint"><span class="ok" data-k="success"></span><span class="muted" data-k="text.muted">This computer</span></div>
+            <div class="new" data-k="primary"><span data-k="primary.foreground">+ New session</span></div>
             <div class="proj"><span class="pm" data-k="accent.subtle"><b data-k="text.accent">h</b></span><b data-k="text.strong">harlo</b><span class="faint" data-k="text.faint">main</span></div>
             <div class="srow sel" data-k="item.selected"><span class="st" data-k="text.accent.selected">Theme import and export</span><span class="faint" data-k="text.faint">now</span></div>
             <div class="srow hov" data-k="item.hover"><span class="st" data-k="text">Update card in the corner</span><span class="faint" data-k="text.faint">4m</span></div>
             <div class="srow"><span class="st strong" data-k="text.strong">Fix the release build</span><span class="dot" data-k="accent"></span></div>
             <div class="srow held" data-k="item.pressed"><span class="st" data-k="text">Plugin view parts</span><span class="faint" data-k="text.faint">1h</span></div>
             <div class="srow"><span class="st muted" data-k="text.muted">Wiki map benchmark</span><span class="faint" data-k="text.faint">2d</span></div>
-            <div class="where" data-k="border.faint"><span class="ok" data-k="success"></span><span class="muted" data-k="text.muted">This computer</span></div>
           </div>
           <div class="main">
-            <div class="tabs" data-k="border.subtle">
+            <div class="tabs" data-k="bar">
               <span class="tab on" data-k="text.strong">Theme import and export</span>
               <span class="tab" data-k="text.muted">appearance.rs</span>
+            </div>
+            <div class="ptabs" data-k="border.subtle">
+              <span data-k="text.muted">Context</span><span data-k="text.muted">Todos</span><span class="on" data-k="text.accent">Changes</span><span data-k="text.muted">Files</span><span data-k="text.muted">Notes</span>
             </div>
             <div class="chat">
               <div class="you" data-k="message.user"><span data-k="text">Can a theme from the builder be imported, and the one in use exported?</span></div>
@@ -179,14 +178,36 @@
 <span class="ansi"><i data-k="terminal.black"></i><i data-k="terminal.red"></i><i data-k="terminal.green"></i><i data-k="terminal.yellow"></i><i data-k="terminal.blue"></i><i data-k="terminal.magenta"></i><i data-k="terminal.cyan"></i><i data-k="terminal.white"></i></span>
 <span class="ansi"><i data-k="terminal.bright_black"></i><i data-k="terminal.bright_red"></i><i data-k="terminal.bright_green"></i><i data-k="terminal.bright_yellow"></i><i data-k="terminal.bright_blue"></i><i data-k="terminal.bright_magenta"></i><i data-k="terminal.bright_cyan"></i><i data-k="terminal.bright_white"></i></span></div>
           </div>
+          <div class="pane" data-k="panel">
+            <p class="pt"><b data-k="text.strong">Changes</b><span class="count" data-k="chip"><span data-k="text.muted">2</span></span></p>
+            <div class="prow sel" data-k="item.selected"><span class="mono" data-k="text">appearance.rs</span><span class="counts"><span data-k="text.added">+1</span> <span data-k="text.removed">−1</span></span></div>
+            <div class="prow"><span class="mono" data-k="text">theme.rs</span><span class="counts"><span data-k="text.added">+12</span></span></div>
+          </div>
+          <div class="foot" data-k="bar">
+            <span class="ri on" data-k="item.selected"><svg viewBox="0 0 24 24" data-k="icon.selected"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></span>
+            <span class="ri" data-k="icon.muted"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+            <span class="ri" data-k="icon.muted"><svg viewBox="0 0 24 24"><path d="M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM18 9a9 9 0 0 1-9 9"/></svg></span>
+            <span class="ri" data-k="icon"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
+            <span class="status"><span class="ok" data-k="success"></span><span class="muted" data-k="text.muted">Server connected</span></span>
+            <span class="tbtn" data-k="text.strong">Terminal</span>
+          </div>
         </div>
 
         <div class="hw settings" data-k="workspace">
           <div class="scrim" data-k="scrim"></div>
           <div class="dialog" data-k="dialog" data-shadow="shadow">
+            <div class="dnav" data-k="border.faint">
+              <p class="dn" data-k="text.strong">Settings</p>
+              <span class="dsec" data-k="text.muted">General</span>
+              <span class="dsec on" data-k="item.selected"><span data-k="text.accent.selected">Appearance</span></span>
+              <span class="dsec" data-k="text.muted">Notifications</span>
+            </div>
+            <div class="dpage">
+            <p class="crumb" data-k="text.faint">Settings / Desktop</p>
             <p class="dt" data-k="text.strong">Appearance</p>
+            <p class="dh" data-k="text.accent">Colour &amp; motion</p>
             <div class="drow">
-              <span><span data-k="text">Glass</span><span class="sub" data-k="text.muted">Translucent menus and dialogs.</span></span>
+              <span><span data-k="text">Glass menus and dialogs</span></span>
               <span class="switch on" data-k="accent"><i data-k="accent.foreground"></i></span>
             </div>
             <div class="drow">
@@ -198,7 +219,7 @@
               <span class="choices" data-k="border.control"><span class="choice on" data-k="accent.subtle">Standard</span><span class="choice" data-k="text.muted">More</span></span>
             </div>
             <div class="drow">
-              <span class="input-mock" data-k="field" data-edge="border.field"><span data-k="text">Kanagawa Dragon</span></span>
+              <span class="input-mock" data-k="field" data-edge="border.field"><span data-k="text">Harlo Dark</span></span>
               <span class="input-mock focus" data-k="focus"><span data-k="text.faint">Search</span></span>
             </div>
             <div class="drow buttons">
@@ -213,6 +234,7 @@
               <span class="pop" data-k="border.popover"><span data-k="text">Menu outline</span></span>
               <span class="accent-fill" data-k="accent.hover"><span data-k="accent.foreground">On</span></span>
               <span class="b" data-k="border.accent.hover"><span data-k="text.accent">Hovered</span></span>
+            </div>
             </div>
           </div>
         </div>

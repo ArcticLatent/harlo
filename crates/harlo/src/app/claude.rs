@@ -69,6 +69,20 @@ pub struct Claude {
     program: OsString,
     /// What the plan's limits did, so a change is told once.
     watch: Watch,
+    /// The page that stepped aside for a step in the terminal, to come
+    /// back to when the step ends.
+    aside: Option<super::Sheet>,
+}
+
+impl Claude {
+    /// Whether the server holds a connection to Claude Code.
+    #[must_use]
+    pub fn connected(&self) -> bool {
+        matches!(
+            &self.agent,
+            Load::Loaded(Some(agent)) if agent.connections.iter().any(|c| c.credential.is_some())
+        )
+    }
 }
 
 impl Default for Claude {
@@ -81,6 +95,7 @@ impl Default for Claude {
             error: None,
             program: claude::program(),
             watch: Watch::default(),
+            aside: None,
         }
     }
 }
@@ -105,6 +120,8 @@ pub enum Action {
 pub enum Event {
     /// The user asked for this.
     Act(Action),
+    /// A step in the terminal ended.
+    StepEnded,
     /// Claude Code was checked.
     Checked(ClaudeCode),
     /// The integration was read, or couldn't be.
@@ -135,6 +152,16 @@ impl App {
     pub(super) fn claude_event(&mut self, event: Event) -> Task<Message> {
         match event {
             Event::Act(Action::Check) => return self.check_claude(),
+            Event::StepEnded => {
+                // Back to the page the step was started from, at the next
+                // step, unless another page was opened meanwhile.
+                if let Some(sheet) = self.claude.aside.take()
+                    && self.sheets.open.is_none()
+                {
+                    self.sheets.open = Some(sheet);
+                }
+                return self.check_claude();
+            }
             Event::Act(Action::Install) => {
                 return self.claude_terminal("Install Claude Code", INSTALL);
             }
@@ -279,14 +306,15 @@ impl App {
         if !self.location.is_local() {
             return Task::none();
         }
-        // The terminal opens under the window, so Settings steps aside.
-        self.sheets.open = None;
+        // The terminal opens under the window, so the page steps aside
+        // until the step ends.
+        self.claude.aside = self.sheets.open.take();
         let program = self.claude.program.to_string_lossy().into_owned();
         self.run_in_terminal(
             title,
             "/bin/sh",
             vec!["-c".to_owned(), format!("{script}; {KEEP_OPEN}"), program],
-            Message::Claude(Event::Act(Action::Check)),
+            Message::Claude(Event::StepEnded),
         )
     }
 

@@ -4,6 +4,8 @@ taken in the real window, for design critiques.
     python3 -I tools/verify/gallery.py [label] [--modes dark,light]
                                        [--sizes wide,narrow] [--only scene,…]
 
+HARLO_GALLERY_THEMES=harlo-dark,harlo-light takes them in those themes.
+
 Each mode and size gets its own Harlo, in its own sandbox (the scripted
 model, a scratch HOME, attached as to the shared server), which walks
 through the scenes below: the start screen and setup guide, a session with
@@ -39,9 +41,15 @@ from _common import close_sheet, composer, open_project_session, send, settings 
 SIZES = {"wide": (1588, 947), "narrow": (1000, 760)}
 MODES = ("dark", "light")
 
-SECTIONS = ["General", "Appearance", "Notifications", "Shortcuts", "Voice", "Projects", "Git",
-            "Providers", "Models", "Local models", "Agents", "Extensions", "Tools for agents",
-            "Schedules", "Server", "Phone", "About"]
+# The themes the pictures are taken in, where HARLO_GALLERY_THEMES names
+# them as "dark-id,light-id"; Harlo's starting themes otherwise.
+THEMES = dict(zip(("dark_theme", "light_theme"),
+                  filter(None, os.environ.get("HARLO_GALLERY_THEMES", "").split(","))))
+
+SECTIONS = ["General", "Appearance", "Notifications", "Shortcuts", "Voice", "About",
+            "Projects", "Git", "Schedules", "Providers", "Models", "Local models",
+            "Agents", "Tools for agents", "Memory", "Experimental", "MCP", "Skills", "Plugins",
+            "Server", "Phone"]
 
 # A reply with every kind of Markdown block the transcript draws.
 MARKDOWN = (
@@ -89,8 +97,9 @@ class Gallery:
                            "what": what})
 
     def rail(self, e):
-        """Whether an element is on the right rail."""
-        return e.x > self.h.size[0] - 176
+        """Whether an element is on the tools row, or the footer: not in the
+        sidebar, a tab or the content."""
+        return (40 < e.y < 85 and e.x > 60) or e.y > self.h.size[1] - 45
 
     def recover(self):
         for _ in range(3):
@@ -111,22 +120,15 @@ def scene_home(g):
     h.wait("Write the release notes", timeout=15)
     h.settle(1)
     g.cap("sidebar", "The start screen with a project and three sessions in the sidebar")
-    # A rail button's name, after the pointer rests on it.
-    h.hover("Context", role="Button")
+    # A footer button's name, after the pointer rests on it.
+    h.hover("Usage", role="Button")
     h.settle(0.8)
-    g.cap("rail-tip", "The pointer resting on a rail button: its name beside it")
+    g.cap("footer-tip", "The pointer resting on a footer button: its name over it")
     h.hover("Settings", role="Button")
     h.settle(0.8)
-    g.cap("rail-tip-keys", "A rail button's name with the keys that do the same")
+    g.cap("footer-tip-keys", "A footer button's name with the keys that do the same")
     h.hover("New session", role="Button")
     h.settle(0.3)
-    # The avatar picker, from the avatar at the rail's foot.
-    if h.find("Your avatar", role="Button"):
-        h.click("Your avatar", role="Button")
-        h.settle(0.6)
-        g.cap("avatar-picker", "The avatar picker: sixteen avatars, the one in use ringed")
-        h.key("Escape")
-        h.settle(0.3)
 
 
 def scene_chat(g):
@@ -417,7 +419,7 @@ def scene_panels(g):
     long_change(h)
     # The chat's session: it has an edit, todos and context to show.
     h.click("Release notes", role=None, where=lambda e: e.y < 34)
-    h.wait(None, role="Text", where=lambda e: e.y < 110 and e.label == "Release notes" and e.y > 34,
+    h.wait(None, role="Text", where=lambda e: e.y < 180 and e.label == "Release notes" and e.y > 80,
            timeout=10)
     h.settle(1)
     for panel, what in (("Context", "The Context panel: how full the context window is, usage and files"),
@@ -433,7 +435,10 @@ def scene_panels(g):
             h.settle(0.8)
             g.cap("changes-diff", "The Changes panel with a file's diff open")
             h.click("Refresh", role="Button", where=lambda e: e.x > h.size[0] / 2)
+            # The files not yet committed, behind the panel's switch.
+            h.click("Uncommitted", role="Button")
             h.wait("release.yml", role=None, where=lambda e: e.x > h.size[0] / 2, timeout=10)
+            g.cap("changes-uncommitted", "The Changes panel's uncommitted files, with the commit foot")
             h.click("release.yml", role=None, where=lambda e: e.x > h.size[0] / 2 and e.role != "Tab")
             h.settle(0.8)
             g.cap("changes-long", "A long file's changes: only the changed lines, long ones wrapped")
@@ -511,26 +516,76 @@ def scene_settings(g):
         settings(h, section)
         h.settle(0.8)
         g.cap(section.lower().replace(" ", "-"), f"Settings → {section}")
+    settings(h, "About")
     h.click("Licence: Colour themes")
     h.settle(0.6)
     g.cap("about-licence", "Settings → About with the colour themes' licence shown")
     h.click("Hide licence: Colour themes")
-    settings(h, "Extensions")
-    h.click("Skills")
-    h.settle(0.8)
-    g.cap("extensions-skills", "Settings → Extensions: the Skills tab")
-    h.click("MCP servers")
-    settings(h, "Notifications")
-    h.click("Change")
-    h.settle(0.8)
-    g.cap("sound-menu", "Settings → Notifications: an event's sound menu")
-    h.key("Escape")
-    h.settle(0.4)
+    # The pages under the sections' own, each by its row.
+    for section, row, name, back, what in [
+        ("Appearance", "Browse themes", "theme-library", "Appearance", "the Theme library"),
+        ("Notifications", "Run finished", "event", "Notifications", "one event's page"),
+        ("Notifications", "Quiet hours", "quiet-hours", "Notifications", "quiet hours"),
+        ("Shortcuts", "Without a mouse", "keyboard-navigation", "Shortcuts", "keyboard navigation"),
+        ("Shortcuts", "Session, editor and terminal", "session-shortcuts", "Shortcuts",
+         "the session's shortcuts"),
+        ("Git", "Accounts", "git-hosting", "Git", "Git hosting"),
+        ("Agents", "Saved approvals", "saved-approvals", "Agents", "saved approvals"),
+    ]:
+        settings(h, section)
+        h.settle(0.5)
+        if not h.find(row, role="Button"):
+            g.skip(name, f"no {row} row on {section}") if hasattr(g, "skip") else None
+            continue
+        h.click(row, role="Button")
+        h.wait(f"Back to {back}", role="Button", timeout=10)
+        h.settle(0.6)
+        g.cap(name, f"Settings → {section}: {what}")
+        if name == "event":
+            h.click("Change")
+            h.settle(0.8)
+            g.cap("sound-menu", "Settings → Notifications: an event's sound menu")
+            h.key("Escape")
+            h.settle(0.4)
+        h.click(f"Back to {back}", role="Button")
+        h.settle(0.3)
     settings(h, "Appearance")
     h.fill("Search settings", "theme")
     h.settle(0.6)
     g.cap("search", "Settings searched for “theme”")
     h.fill("Search settings", "")
+    close_sheet(h)
+
+
+def scene_providers(g):
+    """Settings → Providers: the short list and the pages under it."""
+    h = g.h
+    settings(h, "Providers")
+    h.settle(0.8)
+    g.cap("list", "Settings → Providers: what's connected, and the ways on")
+    for button, name, what in [
+            ("Browse providers", "directory", "The providers to connect"),
+            ("Plan and provider limits", "usage", "What the connected accounts tell of their limits")]:
+        h.click(button)
+        h.settle(0.8)
+        g.cap(name, f"Settings → Providers: {what}")
+        h.click("Back to Providers")
+        h.settle(0.5)
+    h.click("Browse providers")
+    h.click("Connect: Claude plan (Pro or Max)")
+    h.settle(0.8)
+    g.cap("claude", "Settings → Providers: a Claude plan, from the providers to connect")
+    h.click("Back to Providers")
+    for name in ("OpenAI", "Anthropic", "OpenRouter"):
+        h.click(f"Connect: {name}")
+        h.settle(0.8)
+        g.cap(f"connect-{name.lower()}", f"Settings → Providers: connecting {name}")
+        if name == "OpenAI":
+            h.click("Sign-in method: API key")
+            h.settle(0.6)
+            g.cap("connect-openai-key", "Settings → Providers: connecting OpenAI with a key")
+        h.click("Back to Providers")
+        h.settle(0.4)
     close_sheet(h)
 
 
@@ -578,7 +633,7 @@ def scene_fonts(g):
 
 def scene_pages(g):
     h = g.h
-    left = lambda e: e.x < 60
+    left = lambda e: e.y > h.size[1] - 45
     h.click("Keyboard shortcuts", where=left)
     h.settle(1)
     g.cap("shortcuts", "The keyboard shortcuts page")
@@ -602,8 +657,9 @@ def scene_phone(g):
     h.click("Phone access", role="Checkbox")
     h.settle(0.5)
 
-    # A phone saved as paired: the rail's phone button pauses notifications.
-    folder = os.path.join(h.info["gui_root"], "state", "harlo", "phone")
+    # A phone saved as paired, where the server keeps them: the footer's
+    # phone button pauses notifications.
+    folder = os.path.join(h.info["sandbox"], "state", "harlo", "phone")
     os.makedirs(folder, exist_ok=True)
     devices = os.path.join(folder, "devices.json")
     key = base64.b64encode(os.urandom(32)).decode()
@@ -617,7 +673,7 @@ def scene_phone(g):
     h.settle(0.5)
     h.hover("Phone notifications", role="Button")
     h.settle(0.9)
-    g.cap("phone-on", "The rail's phone button with a phone paired: notifications on")
+    g.cap("phone-on", "The footer's phone button with a phone paired: notifications on")
     h.click("Phone notifications", role="Button")
     h.hover("Toggle sidebar", role="Button")
     h.settle(0.3)
@@ -651,7 +707,7 @@ def scene_schedules(g):
            timeout=15)
     h.settle(0.6)
     g.cap("detail", "A schedule just made: when it runs, what it sends, its runs, Pause and Delete")
-    h.click("All schedules")
+    h.click("Back to Schedules")
     h.wait("New schedule", timeout=10)
     h.settle(0.6)
     g.cap("list", "The schedules list")
@@ -719,11 +775,11 @@ def scene_worktrees(g):
     with_sidebar(h)
     settings(h, "Projects")
     h.settle(0.6)
-    h.press("project", where=lambda e: e.x > h.size[0] / 3)
+    h.press("project", where=lambda e: e.x > h.size[0] / 4)
     h.wait("Worktrees", role=None, timeout=10)
-    h.fill("New", "fix-tabs", where=lambda e: e.x > h.size[0] / 3)
+    h.fill("New", "fix-tabs", where=lambda e: e.x > h.size[0] / 4)
     h.press("Make New")
-    h.wait("fix-tabs", role=None, where=lambda e: e.x > h.size[0] / 3 and e.role != "TextInput",
+    h.wait("fix-tabs", role=None, where=lambda e: e.x > h.size[0] / 4 and e.role != "TextInput",
            timeout=90)
     h.settle(1)
     for _ in range(3):
@@ -744,9 +800,7 @@ def scene_worktrees(g):
     h.api("PATCH", f"/api/session/{created['id']}", {"title": "Tab order"})
     h.wait("Tab order", role=None, where=lambda e: e.x < 340, timeout=15)
     h.settle(0.8)
-    h.hover("Worktree fix-tabs", role=None)
-    h.settle(1.2)
-    g.cap("sidebar", "The sidebar: the worktree's session among its project's, its mark naming the worktree")
+    g.cap("sidebar", "The sidebar: the worktree's session among its project's")
     h.click("Tab order", role=None, where=lambda e: e.x < 340)
     h.wait(None, role="TextInput", where=composer, timeout=15)
     ask(h, "Fix the tab order in the settings dialog.",
@@ -878,6 +932,10 @@ def scene_btw(g):
     h.settle(0.6)
     g.cap("menu", "The slash menu offers /btw for a side question")
     h.key("Escape")
+    # Closed again: in a narrow window an open panel takes the sidebar's place.
+    if h.find("Close Side questions", role="Button"):
+        h.click("Close Side questions", role="Button")
+        h.settle(0.5)
 
 
 def scene_shell(g):
@@ -917,11 +975,11 @@ def scene_session_menu(g):
     h.settle(0.6)
     g.cap("menu", "The session's menu under its header")
     h.click("Delete…", role=None)
-    h.wait("Delete for good", role=None, timeout=10)
+    h.wait("Also delete it from the server", role=None, timeout=10)
     h.settle(0.6)
-    g.cap("delete", "Deleting asks first, and says it's for every app using the server")
-    h.click("Keep it", role=None)
-    h.wait_gone("Delete for good", role=None, timeout=10)
+    g.cap("delete", "Deleting asks first: off the lists, or from the server too")
+    h.click("Cancel", role="Button")
+    h.wait_gone("Also delete it from the server", role=None, timeout=10)
 
 
 def keep_reviewer(h, verdict):
@@ -957,28 +1015,97 @@ def scene_goal(g):
     g.cap("reached", "The goal reached, with the reviewer's evidence")
 
 
+def scene_context_row(g):
+    """The row over the composer: the session's totals (tokens read and
+    written, cache reads, cache-hit rate, speed) and the context bar's
+    button with its menu."""
+    h = g.h
+    path = os.path.join(h.info["sandbox"], "scripts.json")
+    try:
+        with open(path) as f:
+            scripts = json.load(f)
+    except (OSError, ValueError):
+        scripts = {}
+    scripts.update({"<prompt_tokens>": 26000, "<cached_tokens>": 24000,
+                    "<completion_tokens>": 540})
+    with open(path, "w") as f:
+        json.dump(scripts, f)
+    open_project_session(h, title="Context row")
+    for prompt, said in (("Read the changelog.", "Read it."),
+                         ("Now list what changed.", "Three fixes and a feature.")):
+        # Paced, so writing takes a while and the speed shows.
+        ask(h, prompt, [[("pace", "400"), ("say", said + " " + "More of the answer. " * 6)]])
+        h.wait_says(said, timeout=40)
+    h.wait(None, role=None, where=lambda e: e.label.startswith("Speed:"), timeout=30)
+    # The second answer is still being written when its first words show.
+    h.wait(None, role=None, where=lambda e: e.label.startswith("Send a message"), timeout=30)
+    h.settle(1)
+    g.cap("row", "The session's totals beside the context bar, over the composer")
+    bar = h.find(None, role="Button", where=lambda e: e.label.startswith("Context:"))
+    if bar:
+        h.click(bar[0].label)
+        h.settle(0.8)
+        g.cap("menu", "The context bar's menu: when the session is summarized")
+        h.key("Escape")
+    for name in ("<prompt_tokens>", "<cached_tokens>", "<completion_tokens>"):
+        scripts.pop(name, None)
+    with open(path) as f:
+        kept = json.load(f)
+    for name in ("<prompt_tokens>", "<cached_tokens>", "<completion_tokens>"):
+        kept.pop(name, None)
+    with open(path, "w") as f:
+        json.dump(kept, f)
+
+
+def scene_tabs(g):
+    """More tabs than the bar holds: the fade at the cut-off end, the
+    button counting the tabs out of sight, and its list of every tab."""
+    h = g.h
+    with_sidebar(h)
+    titles = ["Mark unread sessions", "Parser refactor notes", "Find the flaky test",
+              "Upgrade the editor", "Rate limiting", "Theme preview", "CI cache",
+              "Session row tests", "Changelog for 2.4", "Keyboard focus", "Tidy the imports",
+              "Dictation settings"]
+    for title in titles:
+        created = h.api("POST", "/api/session", {"location": {"directory": h.project}})["data"]
+        h.api("PATCH", f"/api/session/{created['id']}", {"title": title})
+    h.wait(titles[-1], role=None, where=lambda e: e.x < 340, timeout=15)
+    h.settle(0.5)
+    for title in titles:
+        h.click(title, role=None, where=lambda e: e.x < 340)
+        h.settle(0.3)
+    h.settle(0.6)
+    g.cap("full", "A full tab bar: tabs fade at the cut-off end, and a button counts those out of sight")
+    h.click("Open tabs", role="Button")
+    h.wait("Filter tabs", role=None, timeout=10)
+    h.settle(0.6)
+    g.cap("list", "The list of every open tab, with a filter")
+    h.key("Escape")
+
+
 SCENES = [("home", scene_home), ("chat", scene_chat), ("approval", scene_approval),
           ("question", scene_question), ("busy", scene_busy), ("states", scene_states),
           ("menus", scene_menus),
           ("panels", scene_panels), ("terminal", scene_terminal), ("editor", scene_editor),
-          ("settings", scene_settings), ("fonts", scene_fonts), ("pages", scene_pages), ("phone", scene_phone),
+          ("settings", scene_settings), ("providers", scene_providers), ("fonts", scene_fonts), ("pages", scene_pages), ("phone", scene_phone),
           ("pictures", scene_pictures), ("schedules", scene_schedules), ("long-list", scene_long_list),
           ("codemode", scene_codemode), ("btw", scene_btw),
           ("goal", scene_goal), ("shell", scene_shell),
           ("session-menu", scene_session_menu),
           # These two leave a subagent's or a worktree's session open, so they come last.
           ("subagents", scene_subagents), ("worktrees", scene_worktrees),
+          ("tabs", scene_tabs), ("context-row", scene_context_row),
           ("window", scene_window)]
 
 # A sitting of its own: the guide shows only before setup is done.
-GUIDE = ["Server", "Providers", "Git", "Theme"]
+GUIDE = ["Providers", "Git", "Theme"]
 
 
 def guide_sitting(folder, mode, size):
     shots = os.path.join(folder, "setup-guide")
     taken = []
     with Harlo(f"gallery-guide-{mode}", shots, size=size, shared=True,
-               preferences={"setup_done": False, "appearance": mode}) as h:
+               preferences={"setup_done": False, "appearance": mode, **THEMES}) as h:
         h.wait("Set up Harlo", timeout=20)
         for i, step in enumerate(GUIDE):
             if i:
@@ -987,6 +1114,22 @@ def guide_sitting(folder, mode, size):
             path = h.shot(step.lower())
             taken.append({"scene": "setup-guide", "file": os.path.relpath(path, folder),
                           "what": f"The setup guide's {step} step, on first start"})
+            if step == "Providers":
+                # The page of providers to connect, inside the guide.
+                h.click("Browse providers")
+                h.settle(0.8)
+                path = h.shot("providers-directory")
+                taken.append({"scene": "setup-guide", "file": os.path.relpath(path, folder),
+                              "what": "The setup guide's providers to connect"})
+                h.click("Connect: OpenAI")
+                h.settle(0.8)
+                path = h.shot("providers-connect-openai")
+                taken.append({"scene": "setup-guide", "file": os.path.relpath(path, folder),
+                              "what": "The setup guide connecting OpenAI"})
+                h.click("All providers")
+                h.settle(0.5)
+                h.click("All providers")
+                h.settle(0.5)
     return taken
 
 
@@ -999,7 +1142,7 @@ def sitting(folder, mode, size, only):
         failed.append(("setup-guide", str(e)))
     shots = os.path.join(folder, "views")
     with Harlo(f"gallery-{mode}-{size}", shots, size=SIZES[size], shared=True,
-               preferences={"appearance": mode}) as h:
+               preferences={"appearance": mode, **THEMES}) as h:
         g = Gallery(h, folder)
         for name, scene in SCENES:
             if only and name not in only:

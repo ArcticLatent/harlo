@@ -1,7 +1,7 @@
 """A narrow window: the session stays readable with a panel open, and the
 sidebar makes way."""
 
-from _common import open_project_session, send
+from _common import bars, open_project_session, send
 
 SIZE = (1000, 760)
 
@@ -14,7 +14,7 @@ def run(h, s):
     h.shot("narrow")
 
     s.step("with a panel open")
-    h.click("Changes", where=lambda e: e.x > 900 and e.w < 60)
+    h.click("Changes", where=bars(h))
     h.settle(1)
     h.shot("panel")
 

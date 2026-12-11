@@ -204,7 +204,7 @@ fn a_busy_session_queues_steers_and_stops() {
     ))));
     assert!(ui.shows("Then update the changelog"));
 
-    ui.press("Steer");
+    ui.press("Steer now");
     assert!(
         ui.messages()
             .iter()
@@ -229,7 +229,7 @@ fn a_busy_session_queues_steers_and_stops() {
     ));
     assert!(ui.shows("Then update the changelog"));
     assert!(ui.shows("Sends before your next message"));
-    assert!(!ui.shows("Steer"), "steering needs a running session");
+    assert!(!ui.shows("Steer now"), "steering needs a running session");
 }
 
 #[test]
@@ -254,6 +254,7 @@ fn a_stopped_run_offers_to_continue_and_keeps_the_draft() {
                 pictures: Vec::new(),
                 skills: Vec::new(),
                 agent: None,
+                model: None,
             },
             Entry::Stopped {
                 key: "msg_s".into(),
@@ -302,6 +303,7 @@ fn a_failed_run_says_why_beside_continue() {
                 pictures: Vec::new(),
                 skills: Vec::new(),
                 agent: None,
+                model: None,
             },
             Entry::Stopped {
                 key: "msg_f".into(),
@@ -898,6 +900,7 @@ fn files_named_in_a_conversation_show_their_types_icons() {
             pictures: Vec::new(),
             skills: vec!["review".into()],
             agent: None,
+            model: None,
         }]),
     ));
     let prompt = rows(&ui)
@@ -1034,6 +1037,7 @@ fn with_history() -> Ui {
             pictures: Vec::new(),
             skills: Vec::new(),
             agent: None,
+            model: None,
         },
         Entry::Answer {
             key: "msg_a1/text/0".into(),
@@ -1178,6 +1182,7 @@ fn long_history(count: usize) -> Vec<Entry> {
                     pictures: Vec::new(),
                     skills: Vec::new(),
                     agent: None,
+                    model: None,
                 },
                 Entry::Answer {
                     key: format!("msg_a{i}/text/0"),
@@ -1193,6 +1198,15 @@ fn long_history(count: usize) -> Vec<Entry> {
 /// The prompt rail's mark for question `n` of [`long_history`]'s 60.
 fn mark(n: usize) -> String {
     format!("Prompt {} of 60: Question number {n}", n + 1)
+}
+
+/// The question nearest `n` that the rail has a mark for now: it shows as
+/// many as its height has room for, around where the view is.
+fn marked_near(ui: &Ui, n: usize) -> usize {
+    (0..60)
+        .filter(|at| !ui.find(&mark(*at)).is_empty())
+        .min_by_key(|at| at.abs_diff(n))
+        .expect("a mark on the rail")
 }
 
 /// Lets the timeline catch up with its end, as the event loop's next turns would.
@@ -1289,6 +1303,7 @@ fn another_session_opens_at_its_end_after_scrolling_up() {
                 pictures,
                 skills,
                 agent,
+                model,
             } => Entry::Prompt {
                 key,
                 text: text.replace("Question", "Other question"),
@@ -1296,6 +1311,7 @@ fn another_session_opens_at_its_end_after_scrolling_up() {
                 pictures,
                 skills,
                 agent,
+                model,
             },
             entry => entry,
         })
@@ -1361,12 +1377,11 @@ fn a_narrow_chat_keeps_room_for_the_prompt_rail() {
     settle_at_end(&ui, "Question number 59");
 
     // One of the marks around the view: the earliest wait above them.
-    ui.press(&mark(30));
-    settle(&ui, "Question number 30");
-    assert!(
-        in_view(&ui, "Question number 30"),
-        "the rail is there and works"
-    );
+    let at = marked_near(&ui, 30);
+    let question = format!("Question number {at}");
+    ui.press(&mark(at));
+    settle(&ui, &question);
+    assert!(in_view(&ui, &question), "the rail is there and works");
 }
 
 #[test]
@@ -1407,20 +1422,22 @@ fn a_prompt_mark_jumps_down_to_a_later_question() {
     let ui = chatting();
     ui.send(Message::History(PI_UPDATE.into(), Ok(long_history(60))));
     settle_at_end(&ui, "Question number 59");
-    ui.press(&mark(12));
-    settle(&ui, "Question number 12");
+    let early = marked_near(&ui, 12);
+    let earlier = format!("Question number {early}");
+    ui.press(&mark(early));
+    settle(&ui, &earlier);
 
-    ui.press(&mark(40));
-    settle(&ui, "Question number 40");
+    let late = marked_near(&ui, 40);
+    assert!(late > early, "a later mark: {late} after {early}");
+    let later = format!("Question number {late}");
+    ui.press(&mark(late));
+    settle(&ui, &later);
     assert!(
-        (0.0..60.0).contains(&below_top(&ui, "Question number 40")),
+        (0.0..60.0).contains(&below_top(&ui, &later)),
         "at the top, {} below it",
-        below_top(&ui, "Question number 40")
+        below_top(&ui, &later)
     );
-    assert!(
-        !in_view(&ui, "Question number 12"),
-        "the earlier one is gone"
-    );
+    assert!(!in_view(&ui, &earlier), "the earlier one is gone");
 }
 
 #[test]

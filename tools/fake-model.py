@@ -151,10 +151,18 @@ TOOL_PICTURES = "The pictures the tools returned:"
 
 
 def chat_usage():
-    """A step's tokens: 10 in and 5 out, or the prompt's from scripts.json's
-    "<prompt_tokens>" (a context bar with something in it)."""
-    prompt = stored_scripts().get("<prompt_tokens>", 10)
-    return {"prompt_tokens": prompt, "completion_tokens": 5, "total_tokens": prompt + 5}
+    """A step's tokens: 10 in and 5 out, or those from scripts.json's
+    "<prompt_tokens>", "<cached_tokens>" (of the prompt's) and
+    "<completion_tokens>" (a context row with something in it)."""
+    scripts = stored_scripts()
+    prompt = scripts.get("<prompt_tokens>", 10)
+    written = scripts.get("<completion_tokens>", 5)
+    usage = {"prompt_tokens": prompt, "completion_tokens": written,
+             "total_tokens": prompt + written}
+    cached = scripts.get("<cached_tokens>")
+    if cached:
+        usage["prompt_tokens_details"] = {"cached_tokens": cached}
+    return usage
 
 
 def stored_scripts():

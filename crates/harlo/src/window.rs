@@ -22,8 +22,8 @@ use slint::winit_030::{EventResult, WinitWindowAccessor as _, winit::event::Wind
 use crate::app::Load;
 use crate::app::{
     self, App, ChangesEvent, ContextEvent, DialogEvent, DragEvent, Edge, FilesEvent, Message,
-    NotesEvent, Panel, ProjectEvent, ProviderEvent, RowAt, RowEvent, ScheduleEvent, SchedulePage,
-    SheetEvent, TerminalEvent, UpdateEvent,
+    NotesEvent, Panel, ProjectEvent, ProviderEvent, ProviderPage, RowAt, RowEvent, ScheduleEvent,
+    SchedulePage, SheetEvent, TerminalEvent, UpdateEvent,
 };
 use crate::keys::KeyPress;
 use crate::model::{self, Picker};
@@ -659,6 +659,21 @@ pub const REMOVE_CREDENTIAL: i32 = 45;
 /// The Settings button that picks a provider to sign in to.
 pub const ADD_PROVIDER: i32 = 46;
 
+/// The Settings row that opens the page under a section numbered by its
+/// item, in [`app::Under::ALL`].
+pub const OPEN_UNDER: i32 = 123;
+
+/// The Settings button that goes back from such a page to its section's.
+pub const BACK_TO_SECTION: i32 = 124;
+
+/// The Settings rows that open the pages under the list of providers: the
+/// providers to connect, a Claude plan, and what accounts tell of limits.
+pub const BROWSE_PROVIDERS: i32 = 120;
+/// See [`BROWSE_PROVIDERS`].
+pub const OPEN_CLAUDE_PLAN: i32 = 121;
+/// See [`BROWSE_PROVIDERS`].
+pub const OPEN_PROVIDER_USAGE: i32 = 122;
+
 /// The Settings button that opens the shown provider's page numbered by
 /// its item: 0 where keys are made, 1 its prices.
 pub const OPEN_PROVIDER_LINK: i32 = 87;
@@ -1074,6 +1089,9 @@ fn provider_action(app: &App, number: i32, item: i32) -> Option<Message> {
             ProviderEvent::Remove(connection.credential.clone()?)
         }
         ADD_PROVIDER => ProviderEvent::Pick,
+        BROWSE_PROVIDERS => ProviderEvent::Show(ProviderPage::Directory),
+        OPEN_CLAUDE_PLAN => ProviderEvent::Show(ProviderPage::Claude),
+        OPEN_PROVIDER_USAGE => ProviderEvent::Show(ProviderPage::Usage),
         OPEN_PROVIDER_LINK => ProviderEvent::OpenLink(crate::known_providers::link(
             &app.sheets.providers.shown.clone()?,
             item,
@@ -1097,6 +1115,10 @@ fn look_action(number: i32, item: i32) -> Option<Message> {
         IMPORT_THEME => Some(Message::Sheet(SheetEvent::ThemeFile(
             app::ThemeFileEvent::Import,
         ))),
+        BACK_TO_SECTION => Some(Message::Sheet(SheetEvent::Under(None))),
+        OPEN_UNDER => app::Under::ALL
+            .get(usize::try_from(item).ok()?)
+            .map(|under| Message::Sheet(SheetEvent::Under(Some(*under)))),
         TEMPLATE_WORDS => Some(Message::Sheet(SheetEvent::TemplateWords)),
         SOUND_LICENCE => Some(Message::Sheet(SheetEvent::SoundLicence)),
         CHOOSE_SOUND => {
@@ -1168,15 +1190,8 @@ fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
         NEW_SCHEDULE..=CHOOSE_SCHEDULE_FOLDER | OPEN_SCHEDULE_SESSION => {
             schedule_action(app, number, item)
         }
-        OPEN_PROVIDER
-        | ALL_PROVIDERS
-        | USE_SIGN_IN_METHOD
-        | SIGN_IN_PROVIDER
-        | OPEN_PROVIDER_PAGE
-        | FINISH_SIGN_IN
-        | CANCEL_PROVIDER_SIGN_IN
-        | REMOVE_CREDENTIAL
-        | ADD_PROVIDER
+        OPEN_PROVIDER..=ADD_PROVIDER
+        | BROWSE_PROVIDERS..=OPEN_PROVIDER_USAGE
         | OPEN_PROVIDER_LINK => provider_action(app, number, item),
         REMOVE_APPROVAL => Some(Message::Sheet(SheetEvent::Approval(
             app::ApprovalEvent::Remove(usize::try_from(item).ok()?),
@@ -1440,9 +1455,6 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
     send!(on_pin_meter, |provider| Message::Meter(
         crate::app::MeterEvent::Pin(provider.to_string())
     ));
-    send!(on_pick_avatar, |index| Message::PickAvatar(
-        usize::try_from(index).unwrap_or(0)
-    ));
     send_with!(on_retry_aside, |_app, index| usize::try_from(index)
         .ok()
         .map(|index| Message::Aside(crate::app::AsideEvent::Retry(index))));
@@ -1457,6 +1469,9 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
     send!(on_close_sheet, || Message::Sheet(SheetEvent::Close));
     send_with!(on_open_section, |_app, number| section_of(number)
         .map(|section| Message::Sheet(SheetEvent::Open(section))));
+    send!(on_open_limits, || Message::Sheet(SheetEvent::Provider(
+        ProviderEvent::Limits
+    )));
     send!(on_open_about, || Message::Sheet(SheetEvent::Open(
         app::Section::About
     )));
@@ -1691,6 +1706,13 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         .ok()
         .map(|hunk| Message::Changes(ChangesEvent::Hunk(hunk))));
     send!(on_end_review, || Message::Changes(ChangesEvent::EndReview));
+    send!(on_show_uncommitted, |uncommitted| Message::Changes(
+        ChangesEvent::Show(if uncommitted {
+            app::List::Tree
+        } else {
+            app::List::Session
+        })
+    ));
     send!(on_diff_columns, |whole, columns| Message::Changes(
         ChangesEvent::Columns {
             whole,

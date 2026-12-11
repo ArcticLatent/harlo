@@ -63,20 +63,26 @@ impl App {
         documents
     }
 
+    /// The name `document`'s tab carries.
+    #[must_use]
+    pub fn document_title(&self, document: &Document) -> String {
+        match document {
+            Document::Home => "New session".to_owned(),
+            Document::Session(id) => Some(self.title(id))
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| "Untitled session".to_owned()),
+            Document::Editor => self
+                .fs
+                .open
+                .first()
+                .map_or_else(|| "Editor".to_owned(), |f| f.name().to_owned()),
+        }
+    }
+
     /// Which side panels are on screen at the window's width, and how wide.
     #[must_use]
     pub fn shown(&self) -> Shown {
         fit::shown(self.width, self.wanted())
-    }
-
-    /// Whether the right rail names its panels beside their icons: the
-    /// window has the room, and no maximized panel takes it.
-    #[must_use]
-    pub fn names_rail(&self) -> bool {
-        self.maximized.is_none()
-            && self
-                .shown()
-                .names_rail(self.width, self.preferences.chat_width.pixels())
     }
 
     /// The side panels the user wants open, at their widths.
@@ -163,7 +169,11 @@ impl App {
             }
             Message::Resize { edge, by } => self.resize(edge, by),
             Message::ResizeEnd => self.resizing = false,
-            Message::ShowDocument(document) => return self.show_document(document),
+            Message::ShowDocument(document) => {
+                // Chosen from the list of open tabs, which is done with.
+                self.picker = None;
+                return self.show_document(document);
+            }
             Message::CloseDocument(document) => return self.close_document(document),
             Message::CycleTab { back } => return self.cycle_documents(back),
             _ => {}

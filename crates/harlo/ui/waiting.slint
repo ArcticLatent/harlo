@@ -59,6 +59,8 @@ export component CardButton inherits Press {
         spacing: 8px;
         Text {
             text: root.text;
+            // In the middle of a button wider than its words.
+            horizontal-alignment: root.keys == "" ? center : left;
             vertical-alignment: center;
             font-size: Size.label;
             font-weight: 500;

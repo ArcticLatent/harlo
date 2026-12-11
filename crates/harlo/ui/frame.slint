@@ -2,10 +2,11 @@
 // terminals' strip under it, the right panel's header, and the edges the
 // user drags to resize them.
 
-import { Theme, Size } from "theme.slint";
+import { Theme, Size, Space } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Logic, State, Tab, Keyboard } from "data.slint";
-import { Icon, FileIcon, IconButton, Dot, NameInk, FocusRing, Region, Regions, Pulse } from "widgets.slint";
+import { Logic, State, Tab, Keyboard, Requests } from "data.slint";
+import { Pickers } from "composer.slint";
+import { Icon, FileIcon, IconButton, Press, Dot, NameInk, FocusRing, Region, Regions, Pulse } from "widgets.slint";
 
 /// One tab: its icon, title and close button, with the shown one lit and
 /// underlined.
@@ -23,6 +24,8 @@ component TabView inherits Rectangle {
     in property <int> keyed;
     /// Counts up when the strip moves the keyboard to another tab.
     in property <int> grab;
+    /// The shown tab's fill.
+    in property <brush> lit: Theme.background-base;
     callback selected();
     callback closed();
     /// The wheel turned over it, by this much.
@@ -67,7 +70,10 @@ component TabView inherits Rectangle {
         reveal.running = tab.active;
     }
 
-    background: tab.active ? Theme.surface-raised-base
+    // A pill in the strip: the shown tab takes the workspace's colour.
+    height: 32px;
+    border-radius: Size.radius-bar;
+    background: tab.active ? root.lit
         : touch.pressed ? Theme.surface-base-active
         : touch.has-hover ? Theme.surface-base-hover : transparent;
     accessible-role: AccessibleRole.tab;
@@ -143,8 +149,8 @@ component TabView inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: tab.closable ? 6px : 12px;
+        padding-left: 10px;
+        padding-right: tab.closable ? 5px : 10px;
         spacing: 7px;
 
         if tab.file-icon: FileIcon {
@@ -153,8 +159,8 @@ component TabView inherits Rectangle {
         }
         if !tab.file-icon: Icon {
             text: tab.glyph;
-            font-size: 13px;
-            color: tab.active ? Theme.accent-ink : Theme.icon-quiet;
+            font-size: Size.icon-small;
+            color: tab.active ? Theme.text-strong : Theme.icon-quiet;
         }
         // Unsaved changes: an amber dot before the name.
         if tab.modified: VerticalLayout {
@@ -175,7 +181,7 @@ component TabView inherits Rectangle {
             max-width: 220px;
             overflow: elide;
             vertical-alignment: center;
-            font-size: Size.label;
+            font-size: Size.small;
             font-weight: 500;
             color: transparent;
             NameInk {
@@ -201,13 +207,6 @@ component TabView inherits Rectangle {
                 clicked => { root.closed(); }
             }
         }
-    }
-
-    // The shown tab's accent along its bottom.
-    if tab.active: Rectangle {
-        y: parent.height - 2px;
-        height: 2px;
-        background: Theme.accent-ink;
     }
 
     if scope.has-focus: FocusRing { }
@@ -243,10 +242,31 @@ component TabStrip inherits Rectangle {
     property <int> grab;
     /// The part of the window it is for F6 (see `Region`), if one.
     in property <int> region: -1;
+    /// The shown tab's fill: what the strip's content is drawn on.
+    in property <brush> lit: Theme.background-base;
+    /// Whether the sidebar's button leads the strip.
+    in property <bool> leads;
+    /// Whether a button lists every tab once they no longer fit.
+    in property <bool> lists;
+    /// How far the tabs run past the strip, and past each of its ends.
+    property <length> over: max(0, flick.content-width - flick.width);
+    property <length> over-left: -flick.content-x;
+    property <length> over-right: root.over + flick.content-x;
+    /// Whether the tabs no longer fit, and about how many are out of sight
+    /// by a tab's average width. Both are set as the strip's width settles
+    /// rather than bound to it: the button they show takes room itself.
+    property <bool> crowded;
+    property <int> hidden;
+    changed over => {
+        root.crowded = root.over > 0;
+        root.hidden = !root.crowded || root.tabs.length == 0 ? 0
+            : max(1, round(root.over / (flick.content-width / root.tabs.length)));
+    }
     callback selected(int);
     callback closed(int);
 
     height: Size.tab-bar;
+    background: Theme.surface-bar;
     // Tabs past the strip's width scroll rather than widening the window.
     min-width: 0;
     clip: true;
@@ -255,6 +275,19 @@ component TabStrip inherits Rectangle {
         number: root.region;
         entered => { root.grab += 1; }
         HorizontalLayout {
+            padding-left: Space.l;
+            spacing: Space.xs;
+            if root.leads: VerticalLayout {
+                alignment: center;
+                IconButton {
+                    width: 30px;
+                    height: 30px;
+                    label: "Toggle sidebar";
+                    glyph: Icons.sidebar;
+                    glyph-size: 16px;
+                    clicked => { Logic.toggle-sidebar(); }
+                }
+            }
             // The wheel scrolls it and the shown tab is kept in sight; it isn't
             // dragged, so a press on a tab is a press at once.
             flick := Flickable {
@@ -263,10 +296,13 @@ component TabStrip inherits Rectangle {
                 interactive: false;
 
                 HorizontalLayout {
-                    for tab[index] in root.tabs: HorizontalLayout {
+                    spacing: Space.xs;
+                    for tab[index] in root.tabs: VerticalLayout {
                         horizontal-stretch: 0;
+                        alignment: center;
                         TabView {
                             horizontal-stretch: 0;
+                            lit: root.lit;
                             tab: tab;
                             strip-width: flick.width;
                             index: index;
@@ -291,35 +327,85 @@ component TabStrip inherits Rectangle {
                                     max(flick.width - flick.content-width, flick.content-x + by));
                             }
                         }
-                        Rectangle {
-                            width: 1px;
-                            background: Theme.border-weaker-base;
+                    }
+                }
+            }
+            if root.lists && root.crowded: VerticalLayout {
+                alignment: center;
+                all := Press {
+                    label: "Open tabs";
+                    about: root.hidden == 1 ? "1 tab out of sight" : root.hidden + " tabs out of sight";
+                    height: Size.control;
+                    border-radius: Size.radius-bar;
+                    selected: State.picker == Pickers.tabs;
+                    clicked => {
+                        // The menu lines up with the button's right end.
+                        Requests.anchor-x = self.absolute-position.x + self.width - Size.tabs-menu;
+                        Requests.anchor-y = self.absolute-position.y;
+                        Requests.anchor-height = self.height;
+                        Logic.toggle-picker(Pickers.tabs);
+                    }
+                    HorizontalLayout {
+                        padding-left: Space.m;
+                        padding-right: Space.m;
+                        spacing: Space.xs;
+                        Icon {
+                            text: Icons.chevron-down;
+                            font-size: Size.icon-small;
+                            color: all.selected ? Theme.text-strong : Theme.icon-quiet;
+                        }
+                        Text {
+                            text: root.hidden;
+                            vertical-alignment: center;
+                            font-size: Size.small;
+                            font-weight: 500;
+                            color: Theme.accent-ink;
+                            accessible-role: none;
                         }
                     }
                 }
             }
-            Rectangle { horizontal-stretch: 1; }
             HorizontalLayout {
-                padding-left: 6px;
-                padding-right: 6px;
-                spacing: 2px;
+                horizontal-stretch: 1;
+                alignment: start;
+                padding-right: Space.m;
+                spacing: Space.xxs;
                 @children
             }
+        }
+        // Tabs cut off at an end fade into the bar there.
+        if root.over-left > 0: Rectangle {
+            x: flick.x;
+            width: Size.tab-fade;
+            background: @linear-gradient(90deg, root.background 0%, root.background.transparentize(1) 100%);
+        }
+        if root.over-right > 0: Rectangle {
+            x: flick.x + flick.width - self.width;
+            width: Size.tab-fade;
+            background: @linear-gradient(90deg, root.background.transparentize(1) 0%, root.background 100%);
         }
     }
     Rectangle {
         y: parent.height - 1px;
         height: 1px;
-        background: Theme.border-weaker-base;
+        background: Theme.border-weak-base;
     }
 }
 
-/// The center's tabs: the open sessions, the editor and the start screen.
+/// The center's tabs: the open sessions, the editor and the start screen,
+/// after the sidebar's button, and a button for a new session after them.
 export component DocumentTabs inherits TabStrip {
     tabs: State.documents;
     region: Regions.tabs;
+    leads: true;
+    lists: true;
     selected(key) => { Logic.tab-selected(key); }
     closed(key) => { Logic.tab-closed(key); }
+    HeaderButton {
+        label: "New tab";
+        glyph: Icons.plus;
+        clicked => { Logic.new-session(""); }
+    }
 }
 
 /// The terminals under the center: their tabs, a new one, hiding them, and
@@ -359,7 +445,7 @@ export component TerminalStrip inherits Rectangle {
 /// The tool panel on the right, or covering the space between the rails:
 /// its title and buttons over its content, which goes in as children.
 export component PanelFrame inherits Rectangle {
-    background: Theme.background-base;
+    background: Theme.surface-panel;
     clip: true;
 
     // The panel is a part of the window: F6 comes to its header, and Tab
@@ -369,18 +455,18 @@ export component PanelFrame inherits Rectangle {
         entered => { size.take-focus(); }
         VerticalLayout {
             Rectangle {
-                height: Size.tab-bar;
+                height: 53px;
                 HorizontalLayout {
-                    padding-left: 14px;
-                    padding-right: 6px;
-                    spacing: 2px;
+                    padding-left: 16px;
+                    padding-right: 10px;
+                    spacing: Space.xxs;
 
                     Text {
                         horizontal-stretch: 1;
                         text: State.panel-title;
                         overflow: elide;
                         vertical-alignment: center;
-                        font-size: Size.heading;
+                        font-size: Size.panel-title;
                         font-weight: 600;
                         color: Theme.text-strong;
                         accessible-role: AccessibleRole.text;
@@ -410,7 +496,7 @@ export component PanelFrame inherits Rectangle {
                 Rectangle {
                     y: parent.height - 1px;
                     height: 1px;
-                    background: Theme.border-weaker-base;
+                    background: Theme.border-weak-base;
                 }
             }
             Rectangle {

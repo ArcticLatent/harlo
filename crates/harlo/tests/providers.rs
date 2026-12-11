@@ -54,7 +54,7 @@ fn models(sandbox: &Sandbox, tasks: &mut Tasks) -> Ui {
     app.new_folder = Some(sandbox.project_str());
     let ui = ui(app);
     ui.press("Settings");
-    ui.press("Providers");
+    ui.section("Providers");
     assert!(
         tasks.until(&ui, WAIT, |ui| {
             matches!(&ui.app().sheets.providers.list, Load::Loaded(l) if l.len() > 100)
@@ -68,13 +68,18 @@ fn models(sandbox: &Sandbox, tasks: &mut Tasks) -> Ui {
     ui
 }
 
+/// Opens the page of providers to connect, from the list.
+fn browse(ui: &Ui) {
+    if ui.find("Show more").is_empty() {
+        ui.press("Browse providers");
+    }
+    assert!(ui.shows("Provider directory"));
+}
+
 /// Opens the sign-in page of the provider named `name` from the menu.
 fn add(ui: &Ui, filter: &str, name: &str) {
-    // At the end of the page, after the popular ones.
-    if ui.find("Show more providers").is_empty() {
-        ui.wheel("Popular", -10);
-    }
-    ui.press("Show more providers");
+    browse(ui);
+    ui.press_on_page("Show more");
     assert_eq!(ui.app().picker, Some(Picker::Provider));
     ui.fill("Filter providers", filter);
     ui.press(name);
@@ -94,9 +99,16 @@ fn a_provider_signs_in_with_a_key_and_is_removed() {
         "the scripted model's provider"
     );
 
+    // The list is short: what's connected, and the ways on.
+    assert!(ui.find("Connect: Anthropic").is_empty(), "a page away");
+    assert!(ui.shows("Plan and provider limits"));
     // The best-known ones not yet connected, to connect in one press.
+    browse(&ui);
     assert!(ui.shows("Popular"));
-    assert!(ui.shows("Recommended"), "OpenCode Go");
+    assert!(
+        !ui.find("Connect: Claude plan (Pro or Max)").is_empty(),
+        "a plan is one of them"
+    );
     for name in ["OpenAI", "Anthropic", "OpenCode Go", "OpenRouter", "Google"] {
         assert!(
             !ui.find(&format!("Connect: {name}")).is_empty(),
@@ -112,18 +124,19 @@ fn a_provider_signs_in_with_a_key_and_is_removed() {
         ui.app().sheets.providers.shown.as_deref(),
         Some("anthropic")
     );
-    // Its own pages: where keys are made, and its prices.
-    assert!(
-        ui.shows("Claude models, with an API key. A Claude plan connects through Claude Code.")
-    );
+    // One way in, so no choice of one: the key's field, its button, and
+    // where a key is made. Nothing else.
+    assert!(ui.shows("Anthropic"), "the page is named for it");
+    assert!(ui.find("Sign-in method: API key").is_empty());
+    assert!(!ui.find("API key").is_empty());
     assert!(ui.shows("platform.claude.com"));
     assert!(!ui.find("Get a key ↗").is_empty());
-    assert!(!ui.find("Prices ↗").is_empty());
-    ui.press("All providers");
+    assert!(ui.find("Prices ↗").is_empty());
+    assert!(!ui.shows("Connected account"), "nothing to remove yet");
+    ui.press("Back to Providers");
 
     add(&ui, "302", "302.AI");
-    assert!(ui.shows("Sign in with a key"));
-    assert!(ui.shows("Or set 302AI_API_KEY where Harlo's server runs."));
+    assert!(!ui.shows("Or set 302AI_API_KEY where Harlo's server runs."));
     ui.press("Sign in");
     assert!(ui.shows("Paste the key first."));
     ui.fill("API key", "sk-scratch");
@@ -135,8 +148,9 @@ fn a_provider_signs_in_with_a_key_and_is_removed() {
     );
     assert!(ui.shows("Signed in. Its models are in the model menus."));
     assert!(ui.app().sheets.providers.key.is_empty(), "the key is gone");
+    assert!(ui.shows("Connected account"));
 
-    ui.press("All providers");
+    ui.press("Back to Providers");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("302.AI")),
         "in the list"
@@ -186,11 +200,16 @@ fn openrouter_signs_in_in_the_browser_or_with_a_key() {
     let mut tasks = Tasks::new();
     let sandbox = tasks.block_on(Sandbox::start());
     let ui = models(&sandbox, &mut tasks);
+    browse(&ui);
     ui.press("Connect: OpenRouter");
-    assert!(ui.shows("Ways to sign in"));
-    assert!(ui.shows("Sign in with OpenRouter"));
-    assert!(!ui.find("API key").is_empty(), "a key first");
+    // In the browser first: one button, and no key field.
+    assert!(ui.shows("Sign-in method"));
+    assert!(ui.shows("Open the sign-in page"));
+    assert!(!ui.shows("openrouter.ai"));
+    ui.press("Sign-in method: API key");
+    assert!(!ui.find("API key").is_empty(), "the key's field");
     assert!(ui.shows("openrouter.ai"), "its key page");
+    assert!(!ui.shows("Open the sign-in page"));
 }
 
 #[test]
@@ -198,6 +217,7 @@ fn opencode_go_says_where_its_key_comes_from() {
     let mut tasks = Tasks::new();
     let sandbox = tasks.block_on(Sandbox::start());
     let ui = models(&sandbox, &mut tasks);
+    browse(&ui);
     ui.press("Connect: OpenCode Go");
     assert!(ui.shows(
         "A key from an OpenCode Go subscription, made in the OpenCode Console. Each model \
@@ -212,13 +232,10 @@ fn a_provider_with_several_ways_lets_one_be_chosen() {
     let ui = models(&sandbox, &mut tasks);
 
     add(&ui, "openai", "OpenAI");
-    assert!(ui.shows("Ways to sign in"));
-    assert!(ui.shows("Sign in with ChatGPT"));
-    assert!(!ui.find("API key").is_empty(), "a key first");
-    ui.press("Use this");
-    let page = &ui.app().sheets.providers;
+    assert!(ui.shows("Sign-in method"));
+    // The browser's way is the one it starts on.
     assert!(matches!(
-        page.chosen(),
+        ui.app().sheets.providers.chosen(),
         Some(SignInMethod::OAuth { label, .. }) if label == "Sign in with ChatGPT"
     ));
     assert!(
@@ -228,6 +245,19 @@ fn a_provider_with_several_ways_lets_one_be_chosen() {
         "no key field"
     );
     assert!(ui.shows("Open the sign-in page"));
+
+    ui.press("Sign-in method: API key");
+    assert!(
+        matches!(
+            ui.app().sheets.providers.chosen(),
+            Some(SignInMethod::Key { .. })
+        ),
+        "{:?} of {:?}",
+        ui.app().sheets.providers.method,
+        ui.app().sheets.providers.methods()
+    );
+    assert!(!ui.shows("Open the sign-in page"), "one way at a time");
+    assert!(!ui.find("Get a key ↗").is_empty());
 }
 
 /// `event` as the app's message.
@@ -240,7 +270,7 @@ fn a_browser_sign_in_shows_its_page_takes_a_code_and_ends() {
     // No server: the sign-in's steps are fed in, and no page opens.
     let ui = ui(demo::new_app());
     ui.press("Settings");
-    ui.press("Providers");
+    ui.section("Providers");
     let service = Integration {
         id: "scratch".into(),
         name: "Scratch AI".into(),
@@ -260,7 +290,7 @@ fn a_browser_sign_in_shows_its_page_takes_a_code_and_ends() {
     };
     ui.send(provider(ProviderEvent::Loaded(Ok(vec![service]))));
     ui.send(provider(ProviderEvent::Open("scratch".into())));
-    assert!(ui.shows("Ways to sign in"));
+    assert!(ui.shows("Sign-in method"));
     assert!(ui.shows("Open the sign-in page"));
 
     ui.send(provider(ProviderEvent::OAuthStarted(Ok(OAuthAttempt {
@@ -287,7 +317,7 @@ fn a_browser_sign_in_shows_its_page_takes_a_code_and_ends() {
     assert!(ui.shows("Open the sign-in page"), "it can start again");
 
     // A program's words show as it runs; Cancel stops it.
-    ui.press("Use this");
+    ui.press("Sign-in method: Scratch CLI");
     ui.send(provider(ProviderEvent::CommandStarted(Ok("att_2".into()))));
     ui.send(provider(ProviderEvent::Status(AttemptStatus::Pending(
         Some("Enter ABCD-1234 at scratch.invalid/device".into()),

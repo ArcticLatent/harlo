@@ -1,5 +1,6 @@
-// The main window: the rails, the sidebar, the center with the terminals
-// under it, the tool panel on the right, and the popovers over them.
+// The main window: the sidebar, the center with its tabs and tools row, the
+// terminals under it and the tool panel on its right, the footer under
+// them all, and the popovers over them.
 
 import { Palette } from "std-widgets.slint";
 import { TerminalView } from "terminal.slint";
@@ -8,12 +9,12 @@ import { SheetLayer } from "sheets.slint";
 import { Theme, Size, Space, Fonts, Motion, Curves } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Requests, Keyboard, Content, Tips } from "data.slint";
-import { LeftRail, RightRail, RailTip } from "rails.slint";
+import { Footer, ToolsBar, Tip, Bars } from "bars.slint";
 import { Sidebar, Locations } from "sidebar.slint";
 import { DocumentTabs, TerminalStrip, PanelFrame, Grip } from "frame.slint";
 import { PanelBody } from "panels.slint";
 import { Home } from "home.slint";
-import { Region, Regions } from "widgets.slint";
+import { Region, Regions, HLine } from "widgets.slint";
 import { PickerMenu, Pickers } from "composer.slint";
 import { SessionView } from "session.slint";
 import { Column } from "timeline.slint";
@@ -145,18 +146,10 @@ export component AppWindow inherits Window {
         easing: Curves.glide;
     }
     property <length> panel-room: State.maximized ? 0 : State.panel-width * root.panel-open;
-    /// How far the right rail is widened to name its panels, from 0 to 1,
-    /// sliding as the panel beside it does: a panel that opens takes the
-    /// names' room, and the two move as one.
-    property <float> rail-open: State.rail-named ? 1 : 0;
-    // While the window opens and finds its size, the rail takes its width
-    // at once: nothing slides before there's something to look at.
-    property <bool> settled;
-    animate rail-open {
-        duration: root.settled ? Motion.slide : 0ms;
-        easing: Curves.glide;
-    }
-    property <length> right-rail: Size.rail + (Size.rail-named - Size.rail) * root.rail-open;
+    /// Where the center's content starts, under its tabs and tools row,
+    /// and where it ends, over the footer and its line.
+    property <length> content-top: Size.tab-bar + Bars.tools;
+    property <length> content-bottom: root.height - Bars.footer - Size.hairline;
     /// The panel shown: the open one, or the last one while it slides away.
     property <int> last-panel: -1;
     property <int> open-panel: State.panel;
@@ -194,13 +187,6 @@ export component AppWindow inherits Window {
         Logic.resized(self.width, self.height);
     }
 
-    Timer {
-        // Longer than the window takes to report its first size.
-        interval: 250ms;
-        running: !root.settled;
-        triggered => { root.settled = true; }
-    }
-
     // F6 was pressed in a part of the window: the keyboard goes to the
     // next part that is showing, or the one before it.
     property <int> leave: Keyboard.leave;
@@ -211,7 +197,7 @@ export component AppWindow inherits Window {
 
     /// Whether part `region` of the window is showing.
     pure function showing(region: int) -> bool {
-        region == Regions.sidebar ? State.sidebar-shown && !State.maximized
+        region == Regions.sidebar ? State.sidebar-shown
             : region == Regions.content ? State.content != Content.quiet
             : region == Regions.composer || region == Regions.controls
                 ? State.content == Content.session || State.content == Content.home
@@ -344,114 +330,126 @@ export component AppWindow inherits Window {
             reject
         }
 
-        HorizontalLayout {
-            LeftRail { }
-            if State.sidebar-shown || root.sidebar-open > 0: Rectangle {
-                width: root.sidebar-room;
-                clip: true;
-                Sidebar {
-                    x: parent.width - self.width;
+        VerticalLayout {
+            HorizontalLayout {
+                vertical-stretch: 1;
+                if State.sidebar-shown || root.sidebar-open > 0: Rectangle {
+                    width: root.sidebar-room;
+                    clip: true;
+                    Sidebar {
+                        x: parent.width - self.width;
+                    }
                 }
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-                background: Theme.background-base;
-                clip: true;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.background-base;
+                    clip: true;
 
-                VerticalLayout {
-                    DocumentTabs { }
-                    Rectangle {
-                        vertical-stretch: 1;
-                        if State.content == Content.home: Home { }
-                        if State.content == Content.session: SessionView { }
-                        if State.content == Content.quiet: Quiet {
-                            text: State.quiet;
-                        }
-                        // Tab indents in the file; F6 leaves it.
-                        if State.content == Content.editor: Region {
-                            number: Regions.content;
-                            EditorView { }
-                        }
-                    }
-                    // The strip keeps its full height as it rises, so the
-                    // shell isn't resized on every frame of the slide.
-                    if State.terminals-shown || root.terminal-open > 0: Rectangle {
-                        height: root.terminal-room;
-                        clip: true;
-                        TerminalStrip {
-                            y: 0;
-                            width: parent.width;
-                            height: State.terminal-height;
-                            TerminalView { }
+                    VerticalLayout {
+                        DocumentTabs { }
+                        ToolsBar { }
+                        HorizontalLayout {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                Rectangle {
+                                    vertical-stretch: 1;
+                                    if State.content == Content.home: Home { }
+                                    if State.content == Content.session: SessionView { }
+                                    if State.content == Content.quiet: Quiet {
+                                        text: State.quiet;
+                                    }
+                                    // Tab indents in the file; F6 leaves it.
+                                    if State.content == Content.editor: Region {
+                                        number: Regions.content;
+                                        EditorView { }
+                                    }
+                                }
+                                // The strip keeps its full height as it rises, so the
+                                // shell isn't resized on every frame of the slide.
+                                if State.terminals-shown || root.terminal-open > 0: Rectangle {
+                                    height: root.terminal-room;
+                                    clip: true;
+                                    TerminalStrip {
+                                        y: 0;
+                                        width: parent.width;
+                                        height: State.terminal-height;
+                                        TerminalView { }
+                                    }
+                                }
+                            }
+                            // The panel keeps its full width as it slides, so its
+                            // content doesn't reflow on every frame.
+                            if (State.panel >= 0 || root.panel-open > 0) && !State.maximized: Rectangle {
+                                width: root.panel-room;
+                                clip: true;
+                                PanelFrame {
+                                    x: 0;
+                                    width: State.panel-width;
+                                    height: parent.height;
+                                    PanelBody {
+                                        panel: root.shown-panel;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-            // The panel keeps its full width as it slides, so its content
-            // doesn't reflow on every frame.
-            if (State.panel >= 0 || root.panel-open > 0) && !State.maximized: Rectangle {
-                width: root.panel-room;
-                clip: true;
-                PanelFrame {
-                    x: 0;
-                    width: State.panel-width;
-                    height: parent.height;
-                    PanelBody {
-                        panel: root.shown-panel;
-                    }
-                }
-            }
-            RightRail {
-                width: root.right-rail;
-                named: State.rail-named;
-            }
+            HLine { }
+            Footer { }
         }
 
         // The edges to drag, over the lines between the parts.
         if State.sidebar-shown && !State.maximized: Grip {
             edge: 0;
             label: "Sidebar width";
-            x: Size.rail + root.sidebar-room - self.width / 2;
+            x: root.sidebar-room - self.width / 2;
+            y: 0;
             width: 7px;
-            height: root.height;
+            height: root.content-bottom;
         }
         if State.panel >= 0 && !State.maximized: Grip {
             edge: 1;
             label: "Panel width";
-            x: root.width - root.right-rail - root.panel-room - self.width / 2;
+            x: root.width - root.panel-room - self.width / 2;
+            y: root.content-top;
             width: 7px;
-            height: root.height;
+            height: root.content-bottom - root.content-top;
         }
         if State.terminals-shown && !State.maximized: Grip {
             edge: 2;
             across: true;
             label: "Terminal height";
-            x: Size.rail + root.sidebar-room;
-            y: root.height - root.terminal-room - self.height / 2;
-            width: root.width - Size.rail - root.right-rail - root.sidebar-room - root.panel-room;
+            x: root.sidebar-room;
+            y: root.content-bottom - root.terminal-room - self.height / 2;
+            width: root.width - root.sidebar-room - root.panel-room;
             height: 7px;
         }
 
-        // A maximized panel covers the space between the rails.
+        // A maximized panel covers the center under its tools row.
         if State.panel >= 0 && State.maximized: PanelFrame {
-            x: Size.rail;
-            width: root.width - 2 * Size.rail;
-            height: root.height;
+            x: root.sidebar-room;
+            y: root.content-top;
+            width: root.width - root.sidebar-room;
+            height: root.content-bottom - root.content-top;
             PanelBody { }
         }
 
-        // A new Harlo, in the corner beside the right rail; menus open
-        // over it, and Settings, which says the same, puts it away.
+        // A new Harlo, in the corner over the footer; menus open over it,
+        // and Settings, which says the same, puts it away.
         if State.update-card.shown && State.sheet == 0: UpdateCard {
-            x: root.width - root.right-rail - self.width - Space.l;
-            y: root.height - self.height - Space.l;
+            x: root.width - self.width - Space.l;
+            y: root.content-bottom - self.height - Space.l;
         }
         if State.picking-location: Locations { }
         if State.picker >= 0 && State.picker != Pickers.finder
             && (State.picker < Pickers.first-in-settings
             || State.picker >= Pickers.session-menu): PickerMenu { }
-        // Over the whole window; the rail buttons still switch pages.
-        if State.sheet > 0: SheetLayer { }
+        // Over the window but its footer, whose buttons still switch pages.
+        if State.sheet > 0: SheetLayer {
+            height: root.content-bottom;
+        }
         // Opened from Settings, so over it.
         if State.picker >= Pickers.first-in-settings
             && State.picker < Pickers.session-menu: PickerMenu { }
@@ -459,8 +457,18 @@ export component AppWindow inherits Window {
         if State.picker == Pickers.finder: PickerMenu { }
         // Renaming or deleting from the sidebar waits for an answer.
         if State.dialog.shown: Dialog { }
-        // A rail button's name, over everything.
-        if Tips.text != "": RailTip { room: root.width; }
+        // A button's name, over everything.
+        if Tips.text != "": Tip {
+            room: root.width;
+            // A button that goes away under the pointer never says the
+            // pointer left: its name goes when its panel or page does.
+            property <int> panel: State.panel;
+            property <bool> maximized: State.maximized;
+            property <int> sheet: State.sheet;
+            changed panel => { Tips.text = ""; }
+            changed maximized => { Tips.text = ""; }
+            changed sheet => { Tips.text = ""; }
+        }
     }
 }
 

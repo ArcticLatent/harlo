@@ -910,6 +910,9 @@ export component Field inherits Rectangle {
     in property <length> text-size: Size.text;
     /// Hides what's typed, as for a token.
     in property <bool> secret;
+    /// Drawn as a line of what it is on: no fill, and an outline only
+    /// while the keyboard is in it.
+    in property <bool> bare;
     in-out property <string> text <=> input.text;
     out property <bool> has-focus: input.has-focus;
     callback edited(string);
@@ -929,8 +932,8 @@ export component Field inherits Rectangle {
     if input.has-focus: Pulse { }
 
     border-radius: Size.radius;
-    background: root.fill;
-    border-width: 1px;
+    background: root.bare ? transparent : root.fill;
+    border-width: root.bare && !input.has-focus ? 0px : 1px;
     border-color: input.has-focus ? Theme.border-interactive-focus : root.idle-edge;
     min-height: 34px;
     accessible-role: none;
@@ -941,14 +944,14 @@ export component Field inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: Space.l;
+        padding-right: Space.l;
         spacing: 9px;
 
         if root.glyph != "": Icon {
             text: root.glyph;
-            font-size: 15px;
-            color: Theme.icon-quiet;
+            font-size: Size.icon;
+            color: root.bare ? Theme.text-weak : Theme.icon-quiet;
         }
 
         Rectangle {
@@ -961,7 +964,7 @@ export component Field inherits Rectangle {
                 width: 100%;
                 text: root.placeholder;
                 visible: input.text == "";
-                color: Theme.text-weaker;
+                color: root.bare ? Theme.text-weak : Theme.text-weaker;
                 font-size: root.text-size;
                 vertical-alignment: center;
                 overflow: elide;

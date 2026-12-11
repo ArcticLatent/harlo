@@ -1,7 +1,7 @@
 """Notes: the Notes panel keeps a note per project, with todos; the note is
 still there after Harlo restarts."""
 
-from _common import open_project_session, send
+from _common import bars, open_project_session, send
 
 
 def run(h, s):
@@ -10,7 +10,7 @@ def run(h, s):
     h.wait_says("ready", timeout=30)
 
     s.step("a note is written")
-    h.click("Notes", where=lambda e: e.x > 1400)
+    h.click("Notes", where=bars(h))
     h.wait("Note", role="TextInput", timeout=10)
     h.fill("Note", "Check the release checklist\n- [ ] update the changelog\n")
     h.settle(1.5)
@@ -22,7 +22,7 @@ def run(h, s):
     # The panel comes back as it was: open.
     s.expect(h.find("Note", role="TextInput"), "the Notes panel open again")
     if not h.find("Note", role="TextInput"):
-        h.click("Notes", where=lambda e: e.x > 1400)
+        h.click("Notes", where=bars(h))
         h.settle(1)
     note = h.find("Note", role="TextInput")
     s.expect(note and "release checklist" in note[0].value, "the note's text",

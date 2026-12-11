@@ -42,7 +42,7 @@ SIZES = {"wide": (1440, 900), "narrow": (760, 940)}
 SCALE = 2
 
 # The colour theme each mode's pictures are taken in.
-THEMES = {"dark": "kanagawa-dragon", "light": "github"}
+THEMES = {"dark": "harlo-dark", "light": "harlo-light"}
 
 # The model the sample sessions name. The scripted model answers for it.
 MODEL = "GPT-6.2 Sol"
@@ -211,7 +211,8 @@ def leave_settings(h):
 
 
 def rail(h):
-    return lambda e: e.x > h.size[0] - 176
+    # The row of panel tabs over the chat, or the bar along the bottom.
+    return lambda e: (40 < e.y < 85 and e.x > 60) or e.y > h.size[1] - 45
 
 
 class Sitting:

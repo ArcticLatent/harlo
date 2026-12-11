@@ -83,7 +83,7 @@ fn agents_and_saved_approvals_are_shown_and_an_approval_removed() {
     app.new_folder = Some(sandbox.project_str());
     let ui = ui(app);
     ui.press("Settings");
-    ui.press("Agents");
+    ui.section("Agents");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.app().catalog().is_some()
             && matches!(ui.app().sheets.approvals.list, Load::Loaded(_))),
@@ -100,6 +100,9 @@ fn agents_and_saved_approvals_are_shown_and_an_approval_removed() {
         other => panic!("{other:?}"),
     };
     assert_eq!(approvals.len(), 1);
+    // The approvals are a page of their own, which the row counts.
+    assert_eq!(ui.described("Saved approvals"), "1 saved");
+    ui.press("Saved approvals");
     let label = format!("Edit: {}", approvals[0].resource);
     assert!(ui.shows(&label), "{approvals:#?}");
     assert!(ui.shows("project"), "its project's name");
@@ -136,7 +139,7 @@ fn the_sandbox_for_agents_commands_is_turned_off_in_harlos_config() {
     app.new_folder = Some(sandbox.project_str());
     let ui = ui(app);
     ui.press("Settings");
-    ui.press("Agents");
+    ui.section("Agents");
     assert!(
         tasks.until(&ui, WAIT, |ui| matches!(
             ui.app().sheets.approvals.sandbox,
@@ -144,9 +147,9 @@ fn the_sandbox_for_agents_commands_is_turned_off_in_harlos_config() {
         )),
         "on unless the config turns it off"
     );
-    assert!(ui.shows("Commands"));
+    assert!(ui.shows("Permissions"));
 
-    ui.find("Sandbox")
+    ui.find("Sandbox commands")
         .into_iter()
         .find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
         .expect("the switch")

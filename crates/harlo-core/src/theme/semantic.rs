@@ -246,6 +246,8 @@ const KEYS: &[Key] = &[
     ("icon.selected", &["icon-selected"], false),
     ("scrim", &["scrim"], false),
     ("shadow", &["shadow-base"], false),
+    ("panel", &["surface-panel"], false),
+    ("bar", &["surface-bar"], false),
     ("shadow.subtle", &["shadow-weak"], false),
 ];
 
@@ -1115,6 +1117,9 @@ fn given(style: &Style, mode: Mode, look: Look) -> Tokens {
         // names it.
         surface_switch: e("surface-switch").unwrap_or(border),
         surface_prompt: e("surface-prompt").unwrap_or_else(|| accent.over(page, PROMPT_TINT)),
+        // A theme that names neither keeps one background behind all three.
+        surface_panel: e("surface-panel").unwrap_or(page),
+        surface_bar: e("surface-bar").unwrap_or(page),
         surface_base_hover: hover_wash,
         surface_base_active: active_wash,
         surface_brand_base: primary,

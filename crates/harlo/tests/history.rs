@@ -27,6 +27,7 @@ fn prompt(n: usize) -> Entry {
         pictures: Vec::new(),
         skills: Vec::new(),
         agent: None,
+        model: None,
     }
 }
 

@@ -57,12 +57,34 @@ def send(h, script, composer_label=None):
     h.key("Return")
 
 
+# Settings' groups, and the sections each one lists.
+SETTINGS_GROUPS = {
+    "Desktop": ("General", "Appearance", "Notifications", "Shortcuts", "Voice", "About"),
+    "Projects & Git": ("Projects", "Git", "Schedules"),
+    "Models & providers": ("Providers", "Models", "Local models"),
+    "Agent behavior": ("Agents", "Tools for agents", "Memory", "Experimental"),
+    "Extensions": ("MCP", "Skills", "Plugins"),
+    "Connections": ("Server", "Phone"),
+}
+
+
+def bars(h):
+    """Matches what is on the row of panel tabs over the chat or on the bar
+    along the bottom: not in the sidebar, a session's tab or the content."""
+    return lambda e: (40 < e.y < 85 and e.x > 60) or e.y > h.size[1] - 45
+
+
 def settings(h, section):
-    """Opens Settings at `section`."""
+    """Opens Settings at `section`, opening its group first when it's folded."""
     if not h.find("Search settings", role="TextInput"):
-        h.click("Settings", where=lambda e: e.x < 60)
+        h.click("Settings", where=lambda e: e.y > h.size[1] - 45)
         h.wait("Search settings", role="TextInput")
-    h.click(section, where=lambda e: e.x > 60 and e.w > 100)
+    listed = lambda e: e.x > 20 and e.w > 100 and e.h <= 32
+    if not h.find(section, role="Button", where=listed):
+        group = next(g for g, sections in SETTINGS_GROUPS.items() if section in sections)
+        h.click(group, role="Button")
+        h.wait(section, role="Button", where=listed)
+    h.click(section, role="Button", where=listed)
 
 
 def close_sheet(h):

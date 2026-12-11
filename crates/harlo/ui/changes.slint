@@ -5,7 +5,8 @@
 // the left and the selected file's diff fills the right, its lit hunk marked.
 
 import { ListView } from "std-widgets.slint";
-import { Theme, Size, Fonts } from "theme.slint";
+import { Theme, Size, Space, Fonts } from "theme.slint";
+import { Bars } from "bars.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Requests, ChangeRow, Keyboard } from "data.slint";
 import { Icon, FileIcon, Press, IconButton, Field, HLine, VLine, QuietBar, ListKeys, FocusRing } from "widgets.slint";
@@ -481,7 +482,29 @@ component Foot inherits VerticalLayout {
             color: Theme.text-weak;
         }
         if State.changes-foot.commit: HorizontalLayout {
-            spacing: 8px;
+            // As tall as its words: the room goes to the files.
+            max-height: takes.preferred-height;
+            spacing: Space.m;
+            takes := Text {
+                horizontal-stretch: 1;
+                text: State.changes-foot.takes;
+                font-size: Size.small;
+                color: Theme.text-weak;
+                overflow: elide;
+                accessible-role: AccessibleRole.text;
+            }
+            Text {
+                horizontal-stretch: 0;
+                text: State.changes-foot.branch;
+                font-family: Fonts.mono;
+                font-size: Size.small;
+                color: Theme.text-weak;
+                overflow: elide;
+                accessible-role: AccessibleRole.text;
+            }
+        }
+        if State.changes-foot.commit: HorizontalLayout {
+            spacing: 6px;
             message := Field {
                 horizontal-stretch: 1;
                 min-height: 30px;
@@ -512,12 +535,15 @@ component Foot inherits VerticalLayout {
                 enabled: State.changes-foot.can-write;
                 clicked => { Logic.write-commit-message(); }
             }
-            CardButton {
-                text: State.changes-foot.committing ? "Committing…" : "Commit";
-                main: true;
-                enabled: State.changes-foot.ready;
-                clicked => { Logic.commit(); }
-            }
+        }
+        // The whole foot's width, under the message it commits with.
+        if State.changes-foot.commit: CardButton {
+            height: Bars.button;
+            text: State.changes-foot.committing ? "Committing…" : "Commit changes";
+            label: State.changes-foot.committing ? "Committing…" : "Commit";
+            main: true;
+            enabled: State.changes-foot.ready;
+            clicked => { Logic.commit(); }
         }
         if State.changes-foot.push != "": HorizontalLayout {
             spacing: 8px;
@@ -561,8 +587,68 @@ component Foot inherits VerticalLayout {
     }
 }
 
+/// One side of the switch between the panel's two lists.
+component ScopeButton inherits Press {
+    in property <string> text;
+    in property <string> count;
+    height: Bars.button;
+    border-radius: Size.radius-bar;
+    horizontal-stretch: 1;
+    label: root.text;
+    about: root.count;
+    lit: Theme.surface-raised-base;
+    HorizontalLayout {
+        alignment: center;
+        spacing: Space.s;
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            font-size: Size.small;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Theme.text-strong : Theme.text-weak;
+            accessible-role: none;
+        }
+        if root.count != "": Text {
+            text: root.count;
+            vertical-alignment: center;
+            font-size: Size.small;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Theme.text-strong : Theme.text-weak;
+            accessible-role: none;
+        }
+    }
+}
+
 /// The lists over their foot.
 component Lists inherits VerticalLayout {
+    // Which list shows: the open session's changes, or everything not
+    // yet committed.
+    if State.changes-scoped && State.changes-note == "": VerticalLayout {
+        padding-top: Space.l;
+        padding-left: Sides.padding;
+        padding-right: Sides.padding;
+        Rectangle {
+            height: Bars.button + 2 * Space.xxs + Space.xxs;
+            border-radius: Size.radius;
+            background: Theme.background-stronger;
+            HorizontalLayout {
+                padding: Space.xxs;
+                spacing: Space.xxs;
+                ScopeButton {
+                    text: "This session";
+                    count: State.changes-session-count;
+                    selected: !State.changes-uncommitted;
+                    clicked => { Logic.show-uncommitted(false); }
+                }
+                ScopeButton {
+                    text: "Uncommitted";
+                    count: State.changes-tree-count;
+                    selected: State.changes-uncommitted;
+                    clicked => { Logic.show-uncommitted(true); }
+                }
+            }
+        }
+    }
     if State.changes-note != "": VerticalLayout {
         vertical-stretch: 1;
         padding-top: 20px;

@@ -26,7 +26,9 @@ fn agent(connections: Vec<Connection>) -> Integration {
 fn models(app: App, code: Option<ClaudeCode>, integration: Integration) -> Ui {
     let ui = ui(app);
     ui.press("Settings");
-    ui.press("Providers");
+    ui.section("Providers");
+    ui.press("Browse providers");
+    ui.press("Connect: Claude plan (Pro or Max)");
     if let Some(code) = code {
         ui.send(Message::Claude(ClaudeEvent::Checked(code)));
     }
@@ -37,11 +39,40 @@ fn models(app: App, code: Option<ClaudeCode>, integration: Integration) -> Ui {
 #[test]
 fn a_missing_claude_code_offers_to_install_it() {
     let ui = models(demo::app(), Some(ClaudeCode::Missing), agent(Vec::new()));
-    assert!(ui.shows("Claude subscription"));
+    assert!(ui.shows("Claude plan"));
+    // The one step that comes next, and nothing of the later ones.
+    assert!(ui.shows("Step 1 of 3"));
     assert!(ui.shows("Not installed"));
     ui.button("Install");
-    assert!(ui.shows("Not connected"));
+    assert!(!ui.shows("Not connected") && !ui.shows("Not signed in"));
+    assert!(ui.find("Connect").is_empty() && ui.find("Sign in").is_empty());
+}
+
+#[test]
+fn each_step_shows_alone_until_the_plan_is_connected() {
+    let installed = |login| ClaudeCode::Installed {
+        version: "2.1.330".into(),
+        login,
+    };
+    // Installed, signed out: signing in is next.
+    let ui = models(
+        demo::app(),
+        Some(installed(Login::SignedOut)),
+        agent(Vec::new()),
+    );
+    assert!(ui.shows("Step 2 of 3") && ui.shows("Not signed in"));
+    ui.button("Sign in");
+    assert!(ui.find("Connect").is_empty() && !ui.shows("2.1.330"));
+
+    // Signed in to a plan: connecting the server is next.
+    let ui = models(
+        demo::app(),
+        Some(installed(Login::Subscription(Account::default()))),
+        agent(Vec::new()),
+    );
+    assert!(ui.shows("Step 3 of 3") && ui.shows("Not connected"));
     ui.button("Connect");
+    assert!(ui.find("Switch account").is_empty() && ui.find("Sign in").is_empty());
 }
 
 #[test]
@@ -157,7 +188,12 @@ fn a_plans_usage_shows_each_limit_and_when_it_resets() {
             version: "2.1.330".into(),
             login: Login::Subscription(Account::default()),
         }),
-        agent(Vec::new()),
+        agent(vec![Connection {
+            credential: Some("crd_1".into()),
+            label: "Claude Agent".into(),
+            method: Some("external".into()),
+            needs_sign_in: None,
+        }]),
     );
     assert!(ui.shows("Plan usage"), "asked once signed in to a plan");
     ui.send(Message::Claude(ClaudeEvent::Usage(Ok(Some(vec![

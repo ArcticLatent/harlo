@@ -140,6 +140,13 @@ impl App {
                 .map_or(0, |i| i + 1),
             SettingChoice::ProjectSessions => usize::from(self.sheets.projects.archive),
             // The page brings its own options, with which is taken.
+            SettingChoice::SignInMethod => {
+                let page = &self.sheets.providers;
+                page.methods()
+                    .iter()
+                    .position(|(at, _)| *at == page.method)
+                    .unwrap_or(0)
+            }
             SettingChoice::SignInAnswer(_)
             | SettingChoice::LocalEngine
             | SettingChoice::LocalContext => 0,
@@ -200,6 +207,7 @@ impl App {
             | SettingChoice::ScheduleWhen
             | SettingChoice::ScheduleDoes
             | SettingChoice::SignInAnswer(_)
+            | SettingChoice::SignInMethod
             | SettingChoice::McpKind
             | SettingChoice::LocalContext
             | SettingChoice::PluginTab => false,

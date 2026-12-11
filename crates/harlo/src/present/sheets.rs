@@ -29,8 +29,8 @@ use harlo_core::theme::{Mode, Scheme};
 
 use crate::app::VERSION;
 use crate::app::{
-    App, ClaudeAction, Field, Load, Range, Section, SetUp, Setting, SettingChoice, Sheet, Status,
-    Step, epoch_seconds, resets_in,
+    App, ClaudeAction, Field, Load, ProviderPage, Range, Section, SetUp, Setting, SettingChoice,
+    Sheet, Status, Step, Under, epoch_seconds, resets_in,
 };
 use crate::model::{compact as tokens_text, dollars as money};
 use crate::theme::color;
@@ -76,15 +76,15 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             (
                 "F6, Shift+F6",
-                "Next or previous part of the window: rails, sidebar, tabs, conversation, message, panel, terminals",
+                "Next or previous part of the window: sidebar, tabs, conversation, message, panel, terminals, the bar along the bottom",
             ),
             (
                 "Tab, Shift+Tab",
-                "Next or previous control; a list, a rail or a row of tabs is one stop",
+                "Next or previous control; a list, a bar or a row of tabs is one stop",
             ),
             (
                 "Up, Down, Left, Right",
-                "Move within a list, a rail, tabs or a group of choices",
+                "Move within a list, a bar, tabs or a group of choices",
             ),
             ("Home, End", "The first or last of them"),
             ("Enter, Space", "Press what the keyboard is on"),
@@ -192,8 +192,9 @@ impl Sheets {
             .iter()
             .map(|section| SettingsSection {
                 title: section.title().into(),
-                group: section.group().unwrap_or_default().into(),
+                group: section.group().into(),
                 glyph: glyph(section_icon(*section)),
+                group_glyph: glyph(group_icon(*section)),
             })
             .collect();
         state.set_settings_sections(ModelRc::from(Rc::new(VecModel::from(sections))));
@@ -206,6 +207,7 @@ impl Sheets {
                 .and_then(|i| i32::try_from(i).ok())
                 .unwrap_or_default()
         };
+        state.set_about_section(place(Section::About));
         state.set_shortcuts_section(place(Section::Shortcuts));
         state.set_phone_section(place(Section::Phone));
         state.set_providers_section(place(Section::Providers));
@@ -276,22 +278,14 @@ impl Sheets {
                 if state.get_settings_query().as_str() != app.sheets.query {
                     state.set_settings_query(app.sheets.query.as_str().into());
                 }
+                let title = page_title(app, state, section);
                 if app.sheets.query.trim().is_empty() {
-                    state.set_sheet_title(section.title().into());
-                    state.set_sheet_page(
-                        format!(
-                            "{section:?} {:?} {:?} {:?} {:?}",
-                            app.sheets.providers.shown,
-                            app.sheets.projects.shown,
-                            app.sheets.mcp.view,
-                            app.sheets.plugins.shown,
-                        )
-                        .into(),
-                    );
+                    state.set_sheet_title(title.into());
+                    state.set_sheet_page(page_key(app, section).into());
                     let rows = if section == Section::Projects {
                         project_rows(app, &self.marks)
                     } else {
-                        section_rows(app, section)
+                        section_rows(app, section, app.sheets.under)
                     };
                     let rows = carded(rows);
                     // A button that takes the person to a row scrolls there.
@@ -310,6 +304,7 @@ impl Sheets {
             }
             Sheet::Setup => {
                 state.set_sheet(3);
+                state.set_sheet_above("".into());
                 let step = app.sheets.step;
                 state.set_setup_step(int(step.index()));
                 state.set_sheet_title(step.title().into());
@@ -337,30 +332,30 @@ impl Sheets {
         sync(
             &self.tiles,
             vec![
-                tile(stats.sessions.to_string(), "sessions"),
+                tile(stats.sessions.to_string(), "Sessions"),
                 // Counted apart: the sessions' own subagents aren't sessions
                 // the person started.
                 tile(
                     stats.subagents.to_string(),
                     if stats.subagents == 1 {
-                        "subagent session"
+                        "Subagent session"
                     } else {
-                        "subagent sessions"
+                        "Subagent sessions"
                     },
                 ),
-                tile(stats.prompts.to_string(), "prompts"),
-                tile(stats.steps.to_string(), "model steps"),
-                tile(tokens_text(stats.tokens.total()), "tokens"),
-                tile(money(stats.cost), "cost"),
+                tile(stats.prompts.to_string(), "Prompts"),
+                tile(stats.steps.to_string(), "Model steps"),
+                tile(tokens_text(stats.tokens.total()), "Tokens"),
+                tile(money(stats.cost), "Cost"),
                 tile(
                     stats.active_days.to_string(),
                     if stats.active_days == 1 {
-                        "active day"
+                        "Active day"
                     } else {
-                        "active days"
+                        "Active days"
                     },
                 ),
-                tile(stats.streak.to_string(), "day streak"),
+                tile(stats.streak.to_string(), "Day streak"),
             ],
         );
         sync(&self.days, days(stats));
@@ -419,26 +414,123 @@ fn section_icon(section: Section) -> Icon {
     }
 }
 
-/// A section's rows.
-fn section_rows(app: &App, section: Section) -> Vec<SheetRow> {
+/// The icon of the group a section is listed under.
+fn group_icon(section: Section) -> Icon {
+    match section {
+        Section::General
+        | Section::Appearance
+        | Section::Notifications
+        | Section::Shortcuts
+        | Section::Voice
+        | Section::About => Icon::Settings,
+        Section::Projects | Section::Git | Section::Schedules => Icon::GitBranch,
+        Section::Providers | Section::Models | Section::LocalModels => Icon::Cpu,
+        Section::Agents | Section::Tools | Section::Memory | Section::Experimental => Icon::Bot,
+        Section::Mcp | Section::Skills | Section::Plugins => Icon::Files,
+        Section::Server | Section::Phone => Icon::Smartphone,
+    }
+}
+
+/// What tells one page of `section` from another, so that a new page
+/// starts at its top.
+fn page_key(app: &App, section: Section) -> String {
+    let sheets = &app.sheets;
+    format!(
+        "{section:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        sheets.under,
+        sheets.schedules.page,
+        sheets.providers.page,
+        sheets.providers.shown,
+        sheets.projects.shown,
+        sheets.mcp.view,
+        sheets.plugins.shown,
+    )
+}
+
+/// The title of the page `section` shows, telling the window which page
+/// is above it when that's one under the section's own.
+fn page_title(app: &App, state: &State<'_>, section: Section) -> String {
+    let under = detail(app, section);
+    state.set_sheet_above(if under.is_some() { section.title() } else { "" }.into());
+    state.set_sheet_above_step(under.as_ref().map_or(0, |(_, back)| *back));
+    under.map_or_else(|| section.title().to_owned(), |(title, _)| title)
+}
+
+/// The page under `section`'s own that shows, if one does: its title, and
+/// the step that goes back to the section's.
+fn detail(app: &App, section: Section) -> Option<(String, i32)> {
+    use crate::app::{McpView, SchedulePage};
+    use crate::window::{ALL_MCP, ALL_PLUGINS, ALL_PROJECTS, ALL_PROVIDERS, ALL_SCHEDULES};
+    let sheets = &app.sheets;
+    let page = match section {
+        Section::Providers => (providers::under(app)?, ALL_PROVIDERS),
+        Section::Projects => {
+            let folder = sheets.projects.shown.as_deref()?;
+            let project = app.projects.iter().find(|p| p.directory == folder)?;
+            (project.name.clone(), ALL_PROJECTS)
+        }
+        Section::Mcp => match &sheets.mcp.view {
+            McpView::List => return None,
+            McpView::Add => ("Add an MCP server".to_owned(), ALL_MCP),
+            McpView::Shown(name) => (name.clone(), ALL_MCP),
+        },
+        Section::Plugins => (sheets.plugins.plugin()?.called().to_owned(), ALL_PLUGINS),
+        Section::Schedules => match &sheets.schedules.page {
+            SchedulePage::List => return None,
+            SchedulePage::New => ("New schedule".to_owned(), ALL_SCHEDULES),
+            SchedulePage::Shown(id) => (sheets.schedules.get(id)?.name.clone(), ALL_SCHEDULES),
+        },
+        _ => {
+            let under = sheets.under.filter(|u| u.section() == section)?;
+            (under.title().to_owned(), crate::window::BACK_TO_SECTION)
+        }
+    };
+    Some(page)
+}
+
+/// The rows of a section's own page, or of the page `under` it.
+fn section_rows(app: &App, section: Section, under: Option<Under>) -> Vec<SheetRow> {
+    let under = under.filter(|u| u.section() == section);
     match section {
         Section::General => general_rows(app),
-        Section::Appearance => appearance_rows(app),
-        Section::Notifications => notification_rows(app),
-        Section::Shortcuts => shortcuts(),
+        Section::Appearance => appearance_rows(app, under),
+        Section::Notifications => notification_rows(app, under),
+        Section::Shortcuts => shortcuts(under),
         Section::Voice => voice::voice_rows(app),
         Section::LocalModels => local_models::local_rows(app),
         // Searched without their icons.
         Section::Projects => project_rows(app, &Marks::default()),
-        Section::Git => git_settings_rows(app),
+        Section::Git => git_settings_rows(app, under),
         Section::Providers => {
             // A provider's sign-in page shows alone.
             if app.sheets.providers.shown.is_some() {
                 return providers::sign_in_rows(app);
             }
-            let mut after = server_usage_rows(app);
-            after.extend(claude_rows(app));
-            providers::provider_rows(app, after)
+            // The guide has no line saying where a page is: its pages
+            // start with their name and the way back.
+            let mut rows: Vec<SheetRow> = providers::under(app)
+                .filter(|_| app.sheets.open == Some(Sheet::Setup))
+                .map(|title| providers::back(&title))
+                .into_iter()
+                .collect();
+            match app.sheets.providers.page {
+                ProviderPage::List => {
+                    // The guide says what the step is for in its own words.
+                    if app.sheets.open != Some(Sheet::Setup) {
+                        rows.push(note(
+                            "Accounts are stored on the server and shared by its sessions.",
+                        ));
+                    }
+                    rows.extend(providers::provider_rows(app));
+                }
+                ProviderPage::Directory => rows.extend(providers::directory_rows(app)),
+                ProviderPage::Claude => rows.extend(claude_rows(app)),
+                ProviderPage::Usage => {
+                    rows.extend(server_usage_rows(app));
+                    rows.extend(plan_usage_rows(app));
+                }
+            }
+            rows
         }
         Section::Models => menu_model_rows(app),
         Section::Mcp => {
@@ -468,7 +560,7 @@ fn section_rows(app: &App, section: Section) -> Vec<SheetRow> {
             Load::Loaded(setup) => tool_rows(app, setup),
             Load::Idle | Load::Loading | Load::Failed(_) => Vec::new(),
         },
-        Section::Agents => agents::agent_rows(app),
+        Section::Agents => agents::agent_rows(app, under),
         Section::Schedules => schedules::schedule_rows(app),
         Section::Server => server_rows(app),
         Section::Phone => phone::phone_rows(app),
@@ -495,18 +587,28 @@ fn setup_note(app: &App, section: Section) -> String {
 fn found(app: &App, query: &str) -> (String, Vec<SheetRow>) {
     let needle = query.trim().to_lowercase();
     let matches = |row: &SheetRow| {
-        matches!(row.kind, 1 | 3 | 4 | SHORTCUT | LINK)
+        (matches!(row.kind, 1 | 3 | 4 | SHORTCUT | LINK) || (row.kind == PROJECT && row.plain))
             && (row.name.to_lowercase().contains(&needle)
                 || row.value.to_lowercase().contains(&needle))
     };
     let mut rows = Vec::new();
     for section in Section::ALL {
         let titled = section.title().to_lowercase().contains(&needle);
-        let hits: Vec<SheetRow> = section_rows(app, section)
-            .into_iter()
+        // The section's own page, then the pages under it.
+        let pages = core::iter::once(None).chain(
+            Under::ALL
+                .into_iter()
+                .filter(|u| u.section() == section)
+                .map(Some),
+        );
+        let mut hits: Vec<SheetRow> = pages
+            .flat_map(|under| section_rows(app, section, under))
             .filter(|row| titled || matches(row))
             .filter(|row| row.kind != 0 && row.kind != THEMES)
             .collect();
+        // A row on two of the section's pages is found once.
+        let mut seen = std::collections::HashSet::new();
+        hits.retain(|row| seen.insert((row.kind, row.name.clone(), row.value.clone())));
         if !hits.is_empty() {
             rows.push(heading(section.title()));
             rows.extend(hits);
@@ -545,37 +647,37 @@ fn font_row(name: &str, chosen: &str, own: &str, setting: i32) -> SheetRow {
 }
 
 /// Light or dark and the themes for it, then the colours, text and motion.
-fn appearance_rows(app: &App) -> Vec<SheetRow> {
-    let mut rows = vec![
+fn appearance_rows(app: &App, under: Option<Under>) -> Vec<SheetRow> {
+    let mode_choice = || {
         choice(
             app,
             SettingChoice::Appearance,
-            "Light or dark",
+            "Mode",
             "System follows the desktop.",
-        ),
-        themes_row(app.mode()),
-    ];
-    own_theme_rows(app, &mut rows);
-    rows.extend([
-        heading("Colours"),
-        choice(
-            app,
-            SettingChoice::Contrast,
-            "Contrast",
-            "How far text stands out from the background.",
-        ),
-        choice(
-            app,
-            SettingChoice::DiffColors,
-            "Diff colours",
-            "Added and removed lines.",
-        ),
-        switch(
-            Setting::Glass,
-            "Glass",
-            "Translucent menus and dialogs.",
-            app.preferences.glass,
-        ),
+        )
+    };
+    if under == Some(Under::ThemeLibrary) {
+        // The mode chooses which themes show, so it's here too.
+        let mut rows = vec![mode_choice(), themes_row(app.mode())];
+        own_theme_rows(app, &mut rows);
+        return rows;
+    }
+    let mode = app.mode();
+    let mut theme = pair(
+        &app.theme_for(mode).name,
+        match mode {
+            Mode::Dark => "Current dark theme",
+            Mode::Light => "Current light theme",
+        },
+        3,
+    );
+    theme.action = "Browse themes".into();
+    theme.setting = crate::window::OPEN_UNDER;
+    theme.choice = under_at(Under::ThemeLibrary);
+    vec![
+        heading("Theme"),
+        mode_choice(),
+        theme,
         heading("Text"),
         font_row(
             "Interface font",
@@ -589,33 +691,38 @@ fn appearance_rows(app: &App) -> Vec<SheetRow> {
             crate::model::OWN_CODE_FONT,
             crate::window::CHOOSE_CODE_FONT,
         ),
-        choice(
-            app,
-            SettingChoice::TextSize,
-            "Text size",
-            "The interface and the chat.",
+        choice(app, SettingChoice::TextSize, "Text size", ""),
+        choice(app, SettingChoice::CodeSize, "Code size", ""),
+        choice(app, SettingChoice::ChatWidth, "Chat width", ""),
+        heading("Colour & motion"),
+        choice(app, SettingChoice::Contrast, "Contrast", ""),
+        choice(app, SettingChoice::DiffColors, "Diff colours", ""),
+        switch(
+            Setting::Glass,
+            "Glass menus and dialogs",
+            "",
+            app.preferences.glass,
         ),
-        choice(
-            app,
-            SettingChoice::CodeSize,
-            "Code size",
-            "Code, diffs and the terminal.",
-        ),
-        choice(
-            app,
-            SettingChoice::ChatWidth,
-            "Chat width",
-            "How long the chat's lines get in a wide window.",
-        ),
-        heading("Motion"),
-        choice(
-            app,
-            SettingChoice::Motion,
-            "Animation",
-            "Sliding panels and fades.",
-        ),
-    ]);
-    rows
+        choice(app, SettingChoice::Motion, "Animation", ""),
+    ]
+}
+
+/// The place of `under` among the pages under sections, as a row's item.
+fn under_at(under: Under) -> i32 {
+    Under::ALL.iter().position(|u| *u == under).map_or(0, int)
+}
+
+/// A row that opens `under`, with `about` beneath its name.
+fn opens_under(name: &str, about: &str, under: Under) -> SheetRow {
+    SheetRow {
+        kind: PROJECT,
+        name: name.into(),
+        value: about.into(),
+        setting: crate::window::OPEN_UNDER,
+        choice: under_at(under),
+        plain: true,
+        ..SheetRow::default()
+    }
 }
 
 /// Themes of the user's own: the builder on the website, importing a file,
@@ -766,7 +873,7 @@ fn general_rows(app: &App) -> Vec<SheetRow> {
         switch(
             Setting::ReopenTabs,
             "Reopen tabs",
-            "Open the sessions that were open when Harlo last closed.",
+            "Restore the sessions open when Harlo last closed.",
             app.preferences.reopen_tabs,
         ),
     ]);
@@ -837,7 +944,7 @@ fn update_rows(app: &App, rows: &mut Vec<SheetRow>) {
         rows.push(switch(
             Setting::CheckUpdates,
             "Check for updates",
-            "Looks for a new Harlo when it opens and every 6 hours.",
+            "At startup and every six hours.",
             app.preferences.check_updates,
         ));
         phase_rows(app, rows);
@@ -967,7 +1074,7 @@ fn model_rows(app: &App) -> Vec<SheetRow> {
             )
         },
     );
-    let mut row = pair("Model", &model, 0);
+    let mut row = pair("Default model", &model, 0);
     if app.global_config().is_some() {
         row.action = "Change".into();
         row.setting = crate::window::CHOOSE_DEFAULT_MODEL;
@@ -984,45 +1091,85 @@ fn model_rows(app: &App) -> Vec<SheetRow> {
     rows
 }
 
-/// The Claude subscription: Claude Code on this computer, its account, and
-/// The server's connection, each with the next step.
+/// The Claude plan's limits, on the page of what accounts tell of theirs.
+fn plan_usage_rows(app: &App) -> Vec<SheetRow> {
+    let limits = usage_rows(app);
+    if limits.is_empty() {
+        return Vec::new();
+    }
+    let mut rows = vec![heading("Claude subscription")];
+    rows.extend(limits);
+    rows
+}
+
+/// A Claude plan, which connects through Claude Code on this computer.
+///
+/// Until it's connected the page shows the one step that comes next:
+/// install Claude Code, sign it in to a plan, connect the server to it.
+/// Once it is, or when the connection needs attention, it shows how each
+/// of the three stands.
 fn claude_rows(app: &App) -> Vec<SheetRow> {
-    let claude = &app.claude;
-    let mut rows = vec![
-        heading("Claude subscription"),
-        note("A Claude Pro or Max plan, through Claude Code."),
-    ];
-    let local = app.location.is_local();
-    if local {
-        match &claude.code {
-            Load::Idle | Load::Loading => rows.push(pair("Claude Code", "Checking…", 3)),
-            Load::Failed(why) | Load::Loaded(ClaudeCode::Failed(why)) => {
-                rows.push(acting(pair("Claude Code", why, 2), ClaudeAction::Check));
-            }
-            Load::Loaded(ClaudeCode::Missing) => {
-                rows.push(acting(
-                    pair("Claude Code", "Not installed", 3),
-                    ClaudeAction::Install,
-                ));
-            }
-            Load::Loaded(ClaudeCode::Installed { version, login }) => {
-                rows.push(acting(pair("Claude Code", version, 0), ClaudeAction::Check));
-                rows.push(account_row(login));
-                rows.extend(usage_rows(app));
-            }
-        }
-    }
-    rows.push(connection_row(app));
-    if let Some(error) = &claude.error {
-        rows.push(note(&format!("That didn't work: {error}")));
-    }
-    if !local {
+    let mut rows = Vec::new();
+    if app.location.is_local() {
+        local_claude_rows(app, &mut rows);
+    } else {
+        // Another computer's Claude Code isn't this one's to show.
+        rows.push(heading("Connection"));
+        rows.push(connection_row(app));
         rows.push(note(
             "This server runs on another computer, which uses its own Claude Code. Sign in \
              there with `claude auth login`.",
         ));
     }
+    if let Some(error) = &app.claude.error {
+        rows.push(note(&format!("That didn't work: {error}")));
+    }
     rows
+}
+
+/// A Claude plan on this computer: the next step, or how each part stands.
+fn local_claude_rows(app: &App, rows: &mut Vec<SheetRow>) {
+    let claude = &app.claude;
+    // The server holds something of a connection: working, or in need
+    // of signing in again.
+    let held = matches!(&claude.agent, Load::Loaded(Some(a)) if !a.connections.is_empty());
+    match &claude.code {
+        Load::Idle | Load::Loading => rows.push(pair("Claude Code", "Checking…", 3)),
+        Load::Failed(why) | Load::Loaded(ClaudeCode::Failed(why)) => {
+            rows.push(acting(pair("Claude Code", why, 2), ClaudeAction::Check));
+        }
+        Load::Loaded(ClaudeCode::Missing) => {
+            rows.push(heading("Step 1 of 3"));
+            rows.push(acting(
+                pair("Claude Code", "Not installed", 3),
+                ClaudeAction::Install,
+            ));
+        }
+        Load::Loaded(ClaudeCode::Installed { version, login }) if held => {
+            rows.push(heading("Claude Code"));
+            rows.push(acting(pair("Claude Code", version, 0), ClaudeAction::Check));
+            rows.push(account_row(login));
+            rows.push(connection_row(app));
+            let limits = usage_rows(app);
+            if !limits.is_empty() {
+                rows.push(heading("Plan limits"));
+                rows.extend(limits);
+            }
+        }
+        Load::Loaded(ClaudeCode::Installed { login, .. }) => {
+            if matches!(login, Login::Subscription(_)) {
+                rows.push(heading("Step 3 of 3"));
+                // Whose plan it is; switching accounts comes after.
+                let mut account = account_row(login);
+                account.action = SharedString::new();
+                rows.push(account);
+                rows.push(connection_row(app));
+            } else {
+                rows.push(heading("Step 2 of 3"));
+                rows.push(account_row(login));
+            }
+        }
+    }
 }
 
 /// What people call the way Claude Code is signed in, from the word its
@@ -1110,13 +1257,13 @@ fn server_usage_rows(app: &App) -> Vec<SheetRow> {
 
     let readings = app.server_readings();
     if readings.is_empty() {
-        return Vec::new();
+        return vec![
+            heading("Usage"),
+            note("No connected account reports a limit yet."),
+        ];
     }
     let now = epoch_seconds(app.now);
-    let mut rows = vec![
-        heading("Usage"),
-        note("What each provider tells an app of its limits, read again as turns end."),
-    ];
+    let mut rows = vec![heading("Usage")];
     for reading in &readings {
         let title = reading.title();
         for window in &reading.windows {
@@ -1249,13 +1396,34 @@ fn acting(mut row: SheetRow, action: ClaudeAction) -> SheetRow {
 const SHORTCUT: i32 = 11;
 
 /// The shortcuts, by section.
-fn shortcuts() -> Vec<SheetRow> {
+fn shortcuts(under: Option<Under>) -> Vec<SheetRow> {
+    // The window's own keys show first; the rest are a page each.
+    let shown = |group: &str| match under {
+        None => group == "Window",
+        Some(Under::KeyboardNavigation) => group == "Without a mouse",
+        Some(_) => group != "Window" && group != "Without a mouse",
+    };
     let mut rows = Vec::new();
-    for (section, keys) in SHORTCUTS {
+    for (section, keys) in SHORTCUTS.iter().filter(|(group, _)| shown(group)) {
         rows.push(heading(section));
         for (key, what) in *keys {
             rows.push(shortcut(key, what));
         }
+    }
+    if under.is_none() {
+        rows.extend([
+            heading("Keyboard navigation"),
+            opens_under(
+                "Without a mouse",
+                "Focus regions, controls and lists",
+                Under::KeyboardNavigation,
+            ),
+            opens_under(
+                "Session, editor and terminal",
+                "Messaging, approvals, notes and the shell",
+                Under::SessionShortcuts,
+            ),
+        ]);
     }
     rows
 }
@@ -1311,7 +1479,11 @@ fn server_rows(app: &App) -> Vec<SheetRow> {
         Location::Ssh { target, .. } => format!("ssh {target}"),
         other => other.label(),
     };
-    let mut rows = vec![pair("Address", &address, 0), status_row(app)];
+    let mut rows = vec![
+        heading("Current connection"),
+        pair("Server", &address, 0),
+        status_row(app),
+    ];
     // What installing does stands in for what the server is, while there
     // is none.
     if !install_rows(app, &mut rows) {
@@ -1491,11 +1663,19 @@ fn status_row(app: &App) -> SheetRow {
 
 /// A step of the setup guide.
 fn step_rows(app: &App, step: Step) -> Vec<SheetRow> {
-    match step {
-        Step::Server => server_status_rows(app),
+    // The server runs the agents: a step can do little without it, so
+    // each says when it isn't there.
+    let mut rows = Vec::new();
+    if !matches!(app.status, Status::Connected { .. }) {
+        rows.push(status_row(app));
+    }
+    rows.extend(match step {
         Step::Providers => {
-            let mut rows = model_rows(app);
-            rows.extend(section_rows(app, Section::Providers));
+            let mut rows = section_rows(app, Section::Providers, None);
+            // The guide connects; limits are Settings' to show.
+            if let Some(at) = rows.iter().position(|r| r.kind == 0 && r.name == "Usage") {
+                rows.truncate(at);
+            }
             let loading = setup_note(app, Section::Providers);
             if !loading.is_empty() {
                 rows.push(note(&loading));
@@ -1511,42 +1691,39 @@ fn step_rows(app: &App, step: Step) -> Vec<SheetRow> {
             choice(
                 app,
                 SettingChoice::Appearance,
-                "Light or dark",
+                "Mode",
                 "System follows the desktop.",
             ),
             themes_row(app.mode()),
         ],
-    }
-}
-
-/// The server, and how the connection stands.
-fn server_status_rows(app: &App) -> Vec<SheetRow> {
-    let mut rows = vec![pair("Server", &app.location.label(), 0), status_row(app)];
-    if matches!(app.location, Location::Local) {
-        rows.push(note(
-            "Harlo starts its own server when none runs and leaves it running when it closes.",
-        ));
-    } else {
-        rows.push(note(
-            "Harlo follows this server and leaves it running when it closes.",
-        ));
-    }
+    });
     rows
 }
 
 /// Settings → Git: git and the name on commits, undo's snapshots, and
 /// the model that writes commit messages.
-fn git_settings_rows(app: &App) -> Vec<SheetRow> {
+fn git_settings_rows(app: &App, under: Option<Under>) -> Vec<SheetRow> {
+    if under == Some(Under::GitHosting) {
+        // The page's title says what the heading would.
+        let mut rows = hosting_rows(app);
+        rows.retain(|row| !(row.kind == 0 && row.name == "Git hosting"));
+        return rows;
+    }
     let mut rows = git_rows(app);
-    rows.extend(hosting_rows(app));
-    rows.push(heading("Undo a turn"));
+    // Which Git it is goes last, with where it pushes.
+    let version = (rows.len() > 2 && rows[0].name == "Git").then(|| {
+        let mut version = rows.remove(0);
+        version.name = "Git version".into();
+        version
+    });
+    rows.push(heading("Working with changes"));
     let shared = app.global_config().is_some();
     match &app.sheets.git_settings.snapshots {
         _ if !shared => rows.push(note("Set in harlo.json on the server's computer.")),
         Load::Loaded(on) => rows.push(switch(
             Setting::Snapshots,
             "Keep snapshots",
-            "Undo restores files too, not only the conversation.",
+            "Undoing a turn can also restore files. Shared on this server.",
             *on,
         )),
         Load::Failed(why) => rows.push(pair("Snapshots", why, 2)),
@@ -1556,10 +1733,9 @@ fn git_settings_rows(app: &App) -> Vec<SheetRow> {
         rows.push(pair("Not changed", why, 2));
     }
 
-    rows.push(heading("Commit messages"));
     let chosen = app.commit_model_choice();
     let mut model = pair(
-        "Model",
+        "Commit message model",
         &chosen.as_ref().map_or_else(
             || "The server's default".to_owned(),
             |m| {
@@ -1584,6 +1760,17 @@ fn git_settings_rows(app: &App) -> Vec<SheetRow> {
     rows.push(note(
         "Writes them from the diffs, with the ✦ button in Changes. A small, fast model is enough.",
     ));
+    if app.hosting.is_some() || version.is_some() {
+        rows.push(heading("Git hosting"));
+    }
+    if app.hosting.is_some() {
+        rows.push(opens_under(
+            "Accounts",
+            "GitHub, GitLab and Forgejo",
+            Under::GitHosting,
+        ));
+    }
+    rows.extend(version);
     rows
 }
 
@@ -1734,7 +1921,7 @@ fn git_rows(app: &App) -> Vec<SheetRow> {
     };
     let mut rows = vec![
         code_pair("Git", version, 1),
-        heading("Your name on commits"),
+        heading("Commit identity"),
         note("Saved in your global Git config."),
         field(
             Field::Identity(Identity::Name),
@@ -1797,10 +1984,12 @@ fn project_rows(app: &App, marks: &Marks) -> Vec<SheetRow> {
         return project_list(app, marks);
     };
     let server = app.server_project(&project.directory);
-    let mut back = pair(&project.name, &home_relative(app, &project.directory), 3);
-    back.action = "All projects".into();
-    back.setting = crate::window::ALL_PROJECTS;
-    let mut rows = vec![back];
+    // The way back is in the line that says where the page is.
+    let mut rows = vec![pair(
+        &project.name,
+        &home_relative(app, &project.directory),
+        3,
+    )];
     if let Some(why) = &page.error {
         rows.push(pair("Not changed", why, 2));
     }
@@ -1959,7 +2148,10 @@ fn project_list(app: &App, marks: &Marks) -> Vec<SheetRow> {
         }
         return rows;
     }
-    let mut rows = vec![note("Choose a project to change its settings.")];
+    let mut rows = vec![
+        note("Choose a project to manage its settings and worktrees."),
+        heading("Your projects"),
+    ];
     // The group of sessions without a project isn't one; indexes stay
     // those of the sidebar's list.
     for (index, project) in app.projects.iter().enumerate().filter(|(_, p)| !p.other) {
@@ -2009,44 +2201,141 @@ fn home_relative(app: &App, folder: &str) -> String {
 }
 
 /// Settings → Notifications: delivery, events, quiet hours and templates.
-fn notification_rows(app: &App) -> Vec<SheetRow> {
+fn notification_rows(app: &App, under: Option<Under>) -> Vec<SheetRow> {
     let notices = &app.preferences.notifications;
-    let mut rows = vec![switch(
-        Setting::Notify,
-        "Notifications",
-        "When a run ends or an agent needs you.",
-        notices.enabled,
-    )];
-    let mut test = pair(
-        "Test notification",
-        "Preview a notification on this desktop",
-        3,
-    );
-    test.action = "Try it".into();
-    test.setting = crate::window::TEST_NOTICE;
+    match under {
+        Some(Under::Event(kind)) => return event_rows(app, kind),
+        Some(Under::QuietHours) => return quiet_rows(app),
+        _ => {}
+    }
+    let mut rows = vec![
+        heading("Desktop"),
+        switch(
+            Setting::Notify,
+            "Desktop notifications",
+            "When a run ends or an agent needs you.",
+            notices.enabled,
+        ),
+    ];
     // Off, only the desktop's notifications stop: sounds still play.
     if notices.enabled {
-        rows.extend(desktop_rows(notices, test));
+        let mut test = pair("Test notification", "", 3);
+        test.action = "Try it".into();
+        test.setting = crate::window::TEST_NOTICE;
+        rows.extend([
+            switch(
+                Setting::NotifyFocused,
+                "While Harlo is focused",
+                "Skip the session you are currently viewing.",
+                notices.while_focused,
+            ),
+            test,
+        ]);
     }
-    rows.push(heading("Sounds"));
-    for (number, kind) in (0..).zip(Kind::ALL) {
-        let (name, _) = event_name(kind);
-        let sound = notices.sounds.of(kind).unwrap_or_default();
-        let mut row = pair(name, &sound_name(sound), 0);
-        row.action = "Change".into();
-        row.setting = crate::window::CHOOSE_SOUND;
-        row.choice = number;
-        rows.push(row);
+    rows.push(heading("Events"));
+    for kind in Kind::ALL {
+        let sound = sound_name(notices.sounds.of(kind).unwrap_or_default());
+        let shows = if !notices.enabled {
+            "Sound only"
+        } else if notices.template(kind).on {
+            "On"
+        } else {
+            "Off"
+        };
+        rows.push(opens_under(
+            event_name(kind).0,
+            &format!("{shows} · {sound}"),
+            Under::Event(kind),
+        ));
     }
+    if notices.enabled {
+        rows.push(switch(
+            Setting::NotifyLimits,
+            "Plan limits",
+            "A Claude plan limit is reached, or a nearly used limit resets.",
+            notices.limits,
+        ));
+    }
+    let quiet = if notices.quiet.on {
+        format!(
+            "{} to {}",
+            clock(notices.quiet.from),
+            clock(notices.quiet.to)
+        )
+    } else {
+        "Off".to_owned()
+    };
     rows.extend([
-        heading("Quiet hours"),
+        heading("Delivery"),
+        opens_under("Quiet hours", &quiet, Under::QuietHours),
+    ]);
+    rows
+}
+
+/// One event's page: whether it notifies, its sound, and its words.
+fn event_rows(app: &App, kind: Kind) -> Vec<SheetRow> {
+    let notices = &app.preferences.notifications;
+    let (event, what) = event_name(kind);
+    let mut rows = vec![heading("Delivery")];
+    if notices.enabled {
+        let mut shows = switch(
+            Setting::NotifyOn(kind),
+            "Desktop notification",
+            what,
+            notices.template(kind).on,
+        );
+        shows.label = event.into();
+        rows.push(shows);
+    }
+    let mut sound = pair(
+        "Sound",
+        &sound_name(notices.sounds.of(kind).unwrap_or_default()),
+        0,
+    );
+    sound.action = "Change".into();
+    sound.setting = crate::window::CHOOSE_SOUND;
+    sound.choice = Kind::ALL.iter().position(|k| *k == kind).map_or(0, int);
+    rows.push(sound);
+    if !notices.enabled {
+        return rows;
+    }
+    let template = notices.template(kind);
+    let (title, message) = kind.defaults();
+    let mut title_row = field(Field::Title(kind), "Title", &template.title, title);
+    title_row.label = format!("{event} title").into();
+    let mut message_row = field(Field::Message(kind), "Message", &template.message, message);
+    message_row.label = format!("{event} message").into();
+    rows.extend([
+        heading("Message template"),
+        title_row,
+        message_row,
+        note("Leave a field empty to use its default."),
+    ]);
+    // The names stay folded: most people never write a template.
+    let shown = app.sheets.template_words;
+    let mut words = pair("Names in braces", "Filled in when it's sent", 3);
+    words.action = if shown { "Hide" } else { "Show" }.into();
+    words.setting = crate::window::TEMPLATE_WORDS;
+    rows.push(words);
+    if shown {
+        let variables: Vec<String> = VARIABLES.iter().map(|v| format!("{{{v}}}")).collect();
+        rows.push(note(&variables.join(" ")));
+    }
+    rows
+}
+
+/// The quiet hours' page: the switch, and with it on, the times.
+fn quiet_rows(app: &App) -> Vec<SheetRow> {
+    let notices = &app.preferences.notifications;
+    let mut rows = vec![
+        heading("Schedule"),
         switch(
             Setting::Quiet,
             "Quiet hours",
-            "Pause notifications and sounds between these times.",
+            "Pause desktop notifications and sounds.",
             notices.quiet.on,
         ),
-    ]);
+    ];
     if notices.quiet.on {
         rows.extend([
             field(
@@ -2063,12 +2352,9 @@ fn notification_rows(app: &App) -> Vec<SheetRow> {
         rows.push(switch(
             Setting::QuietQuestions,
             "Let questions through",
-            "Questions and approvals still notify.",
+            "Questions and approval requests can still notify.",
             notices.quiet.questions,
         ));
-    }
-    if notices.enabled {
-        rows.extend(template_rows(app));
     }
     rows
 }
@@ -2077,7 +2363,7 @@ fn notification_rows(app: &App) -> Vec<SheetRow> {
 /// that shows or hides it in the model menus.
 fn menu_model_rows(app: &App) -> Vec<SheetRow> {
     let mut rows = vec![
-        note("Choose which models the model menus offer. Current ones show until you choose."),
+        note("Choose which models appear in your model menus. Current ones show until you choose."),
         live_field(
             Field::ModelFilter,
             "Search models",
@@ -2168,71 +2454,6 @@ fn menu_model_rows(app: &App) -> Vec<SheetRow> {
     }
     if provider.is_none() {
         rows.push(note("No model matches."));
-    }
-    rows
-}
-
-/// Notifications' desktop rows: while focused, a test, and each event's
-/// switch.
-fn desktop_rows(
-    notices: &harlo_core::notifications::Notifications,
-    test: SheetRow,
-) -> Vec<SheetRow> {
-    let mut rows = vec![
-        switch(
-            Setting::NotifyFocused,
-            "While Harlo is focused",
-            "Skip the session you're currently viewing.",
-            notices.while_focused,
-        ),
-        test,
-        heading("Desktop notifications"),
-    ];
-    for kind in Kind::ALL {
-        let (name, what) = event_name(kind);
-        rows.push(switch(
-            Setting::NotifyOn(kind),
-            name,
-            what,
-            notices.template(kind).on,
-        ));
-    }
-    rows.push(switch(
-        Setting::NotifyLimits,
-        "Plan limits",
-        "A Claude plan limit is reached, or a nearly used limit resets.",
-        notices.limits,
-    ));
-    rows
-}
-
-/// Notifications' templates: how to fill them in, and a title and message
-/// for each event.
-fn template_rows(app: &App) -> Vec<SheetRow> {
-    let notices = &app.preferences.notifications;
-    let mut rows = vec![
-        heading("Templates"),
-        note("Leave one empty for the default."),
-    ];
-    // The names stay folded: most people never write a template.
-    let shown = app.sheets.template_words;
-    let mut words = pair("Names in braces", "Filled in when it's sent", 3);
-    words.action = if shown { "Hide" } else { "Show" }.into();
-    words.setting = crate::window::TEMPLATE_WORDS;
-    rows.push(words);
-    if shown {
-        let variables: Vec<String> = VARIABLES.iter().map(|v| format!("{{{v}}}")).collect();
-        rows.push(note(&variables.join(" ")));
-    }
-    for kind in Kind::ALL {
-        let template = notices.template(kind);
-        let (title, message) = kind.defaults();
-        let event = event_name(kind).0;
-        let mut title_row = field(Field::Title(kind), "Title", &template.title, title);
-        title_row.label = format!("{event} title").into();
-        let mut message_row = field(Field::Message(kind), "Message", &template.message, message);
-        message_row.label = format!("{event} message").into();
-        rows.extend([heading(event), title_row, message_row]);
     }
     rows
 }
@@ -2362,13 +2583,13 @@ fn tool_rows(app: &App, setup: &SetUp) -> Vec<SheetRow> {
 
 /// The skills agents can load in the current folder, and how to add more.
 fn skill_rows(app: &App, rows: &mut Vec<SheetRow>) {
-    rows.push(heading("Your skills"));
     rows.push(note(
-        "Instructions an agent loads when a task calls for them, from SKILL.md files.",
+        "Harlo loads a skill's instructions from its SKILL.md when a task calls for them.",
     ));
+    rows.push(heading("Installed skills"));
     match app.catalog() {
         None => rows.push(note("Loading…")),
-        Some(catalog) if catalog.skills.is_empty() => rows.push(note("None yet.")),
+        Some(catalog) if catalog.skills.is_empty() => rows.push(note("No skills installed.")),
         Some(catalog) => rows.extend(catalog.skills.iter().map(|skill| {
             SheetRow {
                 kind: LINK,
@@ -2550,7 +2771,7 @@ fn tokens_summary(tokens: Tokens) -> String {
     format!(
         "{} in, {} out",
         tokens_text(tokens.input + tokens.cache_read + tokens.cache_write),
-        tokens_text(tokens.output + tokens.reasoning)
+        tokens_text(tokens.output)
     )
 }
 

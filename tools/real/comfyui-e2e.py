@@ -842,22 +842,22 @@ class Run:
     # ---- the window's views --------------------------------------------------
 
     def panel(self):
-        """Opens the ComfyUI panel from the right rail, unless it's open."""
+        """Opens the ComfyUI panel from the tabs over the chat, unless it's open."""
         h = self.h
         if not h.find("Close ComfyUI", role="Button"):
-            h.click("ComfyUI", role="Button", where=lambda e: e.x > h.size[0] - 176)
+            h.click("ComfyUI", role="Button", where=lambda e: 40 < e.y < 85 and e.x > 60)
             h.until("the ComfyUI panel", lambda: h.find("Close ComfyUI", role="Button"), timeout=20)
         h.settle(3)
 
     def panel_right(self):
-        """Where the open panel ends: by its own Close button (the rail beside it shrinks to icons)."""
+        """Where the open panel ends: by its own Close button, or the window's edge."""
         close = self.h.find("Close ComfyUI", role="Button")
-        return close[0].x + close[0].w + 8 if close else self.h.size[0] - 170
+        return close[0].x + close[0].w + 8 if close else self.h.size[0]
 
     def panel_edge(self):
-        """Where the open panel begins, or the rail when none is open."""
+        """Where the open panel begins, or the window's edge when none is open."""
         grips = self.h.find("Panel width")
-        return grips[0].x if grips else self.h.size[0] - 170
+        return grips[0].x if grips else self.h.size[0]
 
 def sha256(path):
     digest = hashlib.sha256()

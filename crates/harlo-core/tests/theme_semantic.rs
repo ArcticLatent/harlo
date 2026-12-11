@@ -202,22 +202,22 @@ fn a_bundled_themes_colours_are_used_exactly_as_written() {
     assert_eq!(t.surface_base_hover, rgb("#cdd6f4").alpha(0.08));
 }
 
-/// Harlo's own two themes resolve to the colours they have always had,
-/// which the phone app's palettes and every picture were made of.
+/// Harlo's own two themes resolve to the colours of the workspace's
+/// design, which the pictures of it are made of.
 #[test]
 fn harlos_own_themes_are_the_colours_they_were() {
     let dark = theme::harlo(Mode::Dark).tokens();
     for (what, color, was) in [
-        ("the workspace", dark.background_base, "#201c29"),
-        ("the sidebar", dark.background_stronger, "#1d1925"),
-        ("a dialog", dark.surface_dialog, "#2e2938"),
-        ("a user's message", dark.surface_prompt, "#292838"),
-        ("text", dark.text_base, "#e2d8da"),
-        ("muted text", dark.text_weaker, "#9c8da6"),
-        ("the accent", dark.surface_brand_base, "#9cb9f0"),
-        ("a field's outline", dark.border_input, "#897c93"),
-        ("a button's outline", dark.border_control, "#484152"),
-        ("a switch turned off", dark.surface_switch, "#57505f"),
+        ("the workspace", dark.background_base, "#191b20"),
+        ("the sidebar", dark.background_stronger, "#15171b"),
+        ("a dialog", dark.surface_dialog, "#1d2025"),
+        ("a user's message", dark.surface_prompt, "#26292f"),
+        ("text", dark.text_base, "#d4d7df"),
+        ("muted text", dark.text_weaker, "#979eac"),
+        ("the accent", dark.surface_brand_base, "#ccc0fc"),
+        ("a field's outline", dark.border_input, "#737882"),
+        ("a button's outline", dark.border_control, "#3c4048"),
+        ("a switch turned off", dark.surface_switch, "#4a4f5a"),
         (
             "the terminal's bright red",
             dark.terminal_bright_red,
@@ -228,17 +228,17 @@ fn harlos_own_themes_are_the_colours_they_were() {
     }
     let light = theme::harlo(Mode::Light).tokens();
     for (what, color, was) in [
-        ("the workspace", light.background_base, "#faf5ef"),
-        ("the composer", light.surface_composer, "#fdfbf9"),
-        ("a user's message", light.surface_prompt, "#ece9e9"),
-        ("text", light.text_base, "#3f3543"),
+        ("the workspace", light.background_base, "#fbfafd"),
+        ("the composer", light.surface_composer, "#ffffff"),
+        ("a user's message", light.surface_prompt, "#f0edf6"),
+        ("text", light.text_base, "#423d4f"),
         (
             "a count on a selected item",
             light.text_added_selected,
-            "#236440",
+            "#296447",
         ),
-        ("the scrim", light.scrim, "#18141a42"),
-        ("a menu's outline", light.border_card, "#e4e2e1"),
+        ("the scrim", light.scrim, "#1f1b2a42"),
+        ("a menu's outline", light.border_card, "#d9d6e1"),
     ] {
         assert_eq!(color.to_string(), was, "light: {what}");
     }
@@ -247,8 +247,8 @@ fn harlos_own_themes_are_the_colours_they_were() {
         diff: DiffColors::BlueOrange,
         ..Look::default()
     });
-    assert_eq!(other.diff_added, rgb("#9cb9f0"), "blue");
-    assert_eq!(other.diff_removed, rgb("#e7b18d"), "orange");
+    assert_eq!(other.diff_added, rgb("#a7c5ea"), "blue");
+    assert_eq!(other.diff_removed, rgb("#efb893"), "orange");
     assert_eq!(other.icon_success_base, dark.icon_success_base);
 }
 
@@ -861,10 +861,12 @@ fn every_bundled_themes_surfaces_and_outlines_show() {
                 1.02,
             ),
             (
+                // Harlo Light's white card on its near-white workspace
+                // stands 1.036, and wears an outline.
                 "a card from the workspace",
                 t.surface_raised_base,
                 page,
-                1.04,
+                1.03,
             ),
             (
                 "a card from a dialog",

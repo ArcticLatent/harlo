@@ -52,6 +52,20 @@ impl App {
             .session(session)
             .and_then(|s| self.catalogs.get(&s.directory))
         {
+            // Without a model of its own, a session runs the server's
+            // default.
+            crew.current_model = self
+                .workspace
+                .session(session)
+                .and_then(|s| s.model.clone())
+                .or_else(|| {
+                    let model = catalog.default_model.as_ref()?;
+                    Some(harlo_core::workspace::ModelRef {
+                        provider_id: model.provider_id.clone(),
+                        id: model.id.clone(),
+                        variant: None,
+                    })
+                });
             // Without a choice of its own, a session runs the first
             // primary agent, as the server does.
             if crew.current.is_none() {

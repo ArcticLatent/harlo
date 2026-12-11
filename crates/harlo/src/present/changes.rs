@@ -101,8 +101,13 @@ impl Lists {
         } else {
             SharedString::new()
         });
+        let scoped = app.active.is_some();
+        state.set_changes_scoped(scoped);
+        state.set_changes_uncommitted(changes.listed == List::Tree);
+        state.set_changes_session_count(loaded_count(changes.session.as_ref()));
+        state.set_changes_tree_count(loaded_count(changes.tree.as_ref()));
         let mut list = Builder::new(app, wide);
-        list.sections(app.active.is_some());
+        list.sections(scoped);
         mark_blocks(&mut list.rows);
         state.set_change_rows_y(list.reveal.unwrap_or(0.0));
         sync(&self.rows, list.rows);
@@ -163,17 +168,20 @@ impl<'a> Builder<'a> {
                 "This turn didn't change any files.",
             );
         }
-        if session {
-            let count = match &changes.session {
-                Some(Ok(files)) if !files.is_empty() => files_count(files.len()),
-                _ => String::new(),
+        // With a session open the panel shows one list at a time, picked
+        // by the switch over them, which says how many files each holds.
+        if session && changes.listed != List::Tree {
+            let files = match &changes.session {
+                Some(Ok(files)) if !files.is_empty() => changed_count(files.len()),
+                _ => "Changed files".to_owned(),
             };
-            self.title("This session", count, false, false);
+            self.title(&files, String::new(), false, false);
             self.files(
                 List::Session,
                 changes.session.as_ref(),
                 "The agent hasn't changed any files.",
             );
+            return;
         }
         let branch = changes
             .status
@@ -181,7 +189,12 @@ impl<'a> Builder<'a> {
             .and_then(|s| s.branch.clone())
             .unwrap_or_default();
         let has_branch = !branch.is_empty();
-        self.title("Uncommitted", branch, has_branch, false);
+        let title = match (&changes.tree, session) {
+            (Some(Ok(files)), true) if !files.is_empty() => changed_count(files.len()),
+            (_, true) => "Changed files".to_owned(),
+            (_, false) => "Uncommitted".to_owned(),
+        };
+        self.title(&title, branch, has_branch, false);
         self.files(List::Tree, changes.tree.as_ref(), "Nothing to commit.");
     }
 
@@ -596,6 +609,13 @@ fn foot(app: &App) -> ChangesFoot {
     match &changes.status {
         Some(status) => {
             foot.commit = files > 0;
+            foot.takes = if files == 1 {
+                "The 1 uncommitted file".to_owned()
+            } else {
+                format!("All {files} uncommitted files")
+            }
+            .into();
+            foot.branch = status.branch.as_deref().unwrap_or_default().into();
             foot.ready = !changes.message.trim().is_empty() && changes.running.is_none();
             foot.committing = changes.running == Some(GitAction::Commit);
             foot.writing = changes.writing;
@@ -632,12 +652,20 @@ fn foot(app: &App) -> ChangesFoot {
     foot
 }
 
-/// "1 file" or "3 files".
-fn files_count(n: usize) -> String {
+/// A list's title: how many files changed.
+fn changed_count(n: usize) -> String {
     if n == 1 {
-        "1 file".to_owned()
+        "1 changed file".to_owned()
     } else {
-        format!("{n} files")
+        format!("{n} changed files")
+    }
+}
+
+/// How many files a list holds, for the switch; empty until it's loaded.
+fn loaded_count(files: Option<&Result<Vec<ChangedFile>, String>>) -> SharedString {
+    match files {
+        Some(Ok(files)) => files.len().to_string().into(),
+        _ => SharedString::new(),
     }
 }
 

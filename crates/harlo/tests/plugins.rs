@@ -204,7 +204,7 @@ fn a_plugin_is_added_allowed_turned_off_and_removed() {
     let ui = window(&sandbox);
 
     ui.press("Settings");
-    ui.press("Plugins");
+    ui.section("Plugins");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("None yet.")),
         "the server's empty list"
@@ -241,8 +241,11 @@ fn a_plugin_is_added_allowed_turned_off_and_removed() {
     // About agrees: it isn't in use until it's allowed, and can't be
     // turned off before.
     show_tab(&ui, PluginTab::About);
+    assert!(!ui.shows("Turn off"));
+    ui.scroll_page(-10);
     assert!(ui.shows("Not until you allow it"));
     assert!(!ui.shows("Turn off"));
+    ui.scroll_page(10);
     ui.press("Allow");
     assert!(
         tasks.until(&ui, WAIT, |ui| state(ui, "helper")
@@ -321,7 +324,7 @@ fn turned_off_on_and_removed(ui: &Ui, tasks: &mut Tasks) {
     let stands = |ui: &Ui, wanted: PluginState| {
         !ui.app().sheets.plugins.busy && state(ui, "helper") == Some(wanted)
     };
-    ui.press("Turn off");
+    ui.press_on_page("Turn off");
     assert!(
         tasks.until(ui, WAIT, |ui| stands(ui, PluginState::Off)),
         "turned off"
@@ -333,9 +336,9 @@ fn turned_off_on_and_removed(ui: &Ui, tasks: &mut Tasks) {
     );
     assert_eq!(row_value(ui, "State").as_deref(), Some("Turned off"));
     // Turning it on again is at hand on every tab, by how it stands.
-    ui.press("Setup");
+    ui.press_on_page("Setup");
     assert!(ui.shows("What it needs and its tasks show here while it's on."));
-    ui.press("Turn on");
+    ui.press_on_page("Turn on");
     assert!(
         tasks.until(ui, WAIT, |ui| stands(ui, PluginState::Active)),
         "turned on again"
@@ -344,18 +347,18 @@ fn turned_off_on_and_removed(ui: &Ui, tasks: &mut Tasks) {
 
     // Removing asks once, and can be called off.
     show_tab(ui, PluginTab::About);
-    ui.press("Remove");
+    ui.press_on_page("Remove");
     assert!(ui.shows("Remove it from the server?"));
-    ui.press("Keep it");
+    ui.press_on_page("Keep it");
     assert!(!ui.shows("Remove it from the server?"));
     // Escape calls it off too, and leaves Settings open.
-    ui.press("Remove");
+    ui.press_on_page("Remove");
     ui.key(slint::platform::Key::Escape);
     assert!(!ui.shows("Remove it from the server?"));
     assert!(ui.app().sheets.open.is_some(), "Settings stays open");
-    ui.press("Remove");
+    ui.press_on_page("Remove");
     assert_eq!(state(ui, "helper"), Some(PluginState::Active));
-    ui.press("Remove for good");
+    ui.press_on_page("Remove for good");
     assert!(
         tasks.until(ui, WAIT, |ui| ui.shows("Removed helper.")
             && ui.shows("None yet.")),
@@ -371,7 +374,7 @@ fn a_published_plugin_is_added_from_the_list_once_its_asked_for() {
     let ui = window(&sandbox);
 
     ui.press("Settings");
-    ui.press("Plugins");
+    ui.section("Plugins");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("Published plugins")),
         "the list is offered, not fetched"
@@ -437,7 +440,7 @@ fn an_official_plugin_shows_off_and_is_turned_on_and_off_by_its_switch() {
     let ui = window(&sandbox);
 
     ui.press("Settings");
-    ui.press("Plugins");
+    ui.section("Plugins");
     // The server lists its official plugins from the start, asking no one.
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("Harlo Official Plugins")),
@@ -476,7 +479,7 @@ fn an_official_plugin_shows_off_and_is_turned_on_and_off_by_its_switch() {
 
     // Back on the list, it's under its switch, which is on, and not among
     // the others.
-    ui.press("All plugins");
+    ui.press("Back to Plugins");
     assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Harlo Official Plugins")));
     assert!(official_switch(&ui, "Helper").1);
     assert!(ui.shows("None yet."), "it's not listed twice");
@@ -578,7 +581,7 @@ fn a_plugin_sets_up_what_it_needs_from_its_page() {
         .expect("the server's events");
     let ui = window(&sandbox);
     ui.press("Settings");
-    ui.press("Plugins");
+    ui.section("Plugins");
     assert!(tasks.until(&ui, WAIT, |ui| ui.shows("None yet.")));
     ui.fill(SOURCE, &repo.to_string_lossy());
     ui.press("Add Plugin");
@@ -635,6 +638,9 @@ fn a_plugin_sets_up_what_it_needs_from_its_page() {
     assert!(ui.shows(waits));
     assert!(ui.find("Run: Link").is_empty());
     ui.wheel(waits, 2);
+    if ui.find("Graphics: NVIDIA").is_empty() {
+        ui.scroll_page(-3);
+    }
     ui.press("Graphics: NVIDIA");
     ui.press("Run: Set up");
     let mut found = false;

@@ -114,6 +114,7 @@ fn preferences_load_back_beside_the_layout() {
 
     store.save(&sample()).expect("the layout");
     let chosen = Preferences {
+        own_themes: true,
         reopen_tabs: false,
         keep_in_tray: false,
         tray_icon: harlo_core::layout::TrayIcon::White,
@@ -183,8 +184,44 @@ fn older_preferences_load_with_defaults() {
         Preferences {
             reopen_tabs: false,
             appearance: Appearance::Light,
+            // Saved before Harlo's own themes were the ones it starts with.
+            own_themes: false,
             ..Preferences::default()
         }
+    );
+}
+
+/// Preferences saved while Harlo started with other themes move on to its
+/// own, once: a theme that was chosen stays, and so does an earlier
+/// starting theme chosen again afterwards.
+#[test]
+fn earlier_starting_themes_move_on_to_harlos_own_once() {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    let store = Store::new(dir.path().join("harlo.db"));
+    let earlier = Preferences {
+        dark_theme: "kanagawa-dragon".into(),
+        light_theme: "solarized-light".into(),
+        own_themes: false,
+        ..Preferences::default()
+    };
+    store.save_preferences(&earlier).expect("saved");
+    let loaded = store.load_preferences().expect("loaded");
+    assert_eq!(
+        loaded.dark_theme, "harlo-dark",
+        "the earlier start moves on"
+    );
+    assert_eq!(loaded.light_theme, "solarized-light", "a chosen one stays");
+    assert!(loaded.own_themes);
+
+    let again = Preferences {
+        dark_theme: "kanagawa-dragon".into(),
+        ..loaded
+    };
+    store.save_preferences(&again).expect("saved");
+    assert_eq!(
+        store.load_preferences().expect("loaded").dark_theme,
+        "kanagawa-dragon",
+        "chosen again, it stays"
     );
 }
 

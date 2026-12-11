@@ -13,7 +13,7 @@ use harlo::app::{Asking, DialogEvent, Message, Section, Sheet, SheetEvent};
 use harlo::model::Picker;
 use slint::platform::Key;
 use support::part::SIDEBAR;
-use support::{Ui, demo, ui};
+use support::{Ui, demo, ui_at};
 
 /// The demo's project the tests right-click.
 const HARLO: &str = "/home/burce/code/harlo";
@@ -43,7 +43,8 @@ fn tick(ui: &Ui, label: &str) {
 
 /// The demo, its requests to the server so far thrown away.
 fn demo_ui() -> Ui {
-    let ui = ui(demo::app());
+    // Tall enough for every project's row to be in sight.
+    let ui = ui_at(demo::app(), (harlo::fit::WINDOW.0, 1500.0));
     drop(ui.driver.take_tasks());
     ui
 }

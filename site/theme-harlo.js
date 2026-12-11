@@ -291,6 +291,8 @@
       "surface-control": controlWash,
       "surface-switch": or("surface-switch", border),
       "surface-prompt": or("surface-prompt", () => over(accent, page, PROMPT_TINT)),
+      "surface-panel": or("surface-panel", () => page),
+      "surface-bar": or("surface-bar", () => page),
       "surface-base-hover": hoverWash,
       "surface-base-active": activeWash,
       "surface-brand-base": primary,

@@ -99,7 +99,9 @@ pub use phone::{Host as PhoneHost, Paired, PhoneEvent, PhoneState, Shown};
 pub use pictures::{PictureEvent, PicturesState, Pixels, Sent, Thumb, Viewing};
 pub use plugins::{Flip, PluginEvent, PluginTab, Plugins, SaidAt, same_source, typed_inputs};
 pub use projects::{ProjectEvent, Projects, icon_url};
-pub use providers::{Attempt as SignInAttempt, FORM_FIELDS, ProviderEvent, Providers};
+pub use providers::{
+    Attempt as SignInAttempt, FORM_FIELDS, Page as ProviderPage, ProviderEvent, Providers,
+};
 pub use schedules::{
     Draft as ScheduleDraft, Page as SchedulePage, ScheduleEvent, Schedules,
     session_of as schedule_session,
@@ -107,7 +109,7 @@ pub use schedules::{
 pub use session_menu::SessionAction;
 pub use sheets::{
     Autostart, Event as SheetEvent, Field, Load, Range, Section, SetUp, Setting, SettingChoice,
-    Sheet, Sheets, Step,
+    Sheet, Sheets, Step, Under,
 };
 pub use sidebar_menu::{
     Asking, Dialog, DialogEvent, DragEvent, DropPlace, Landing, RowAt, RowEvent, Shift,
@@ -132,22 +134,12 @@ pub(crate) use waiting::capitalized;
 /// How often session ages are refreshed.
 const TICK: Duration = Duration::from_secs(30);
 
-/// The avatars the user can pick, by name, in the order the picker shows
-/// them; the rail's `Avatars` list holds the pictures in the same order.
+/// The avatars a phone can pick from, by name. The window shows none: it
+/// keeps the phone's choice, which the phone's theme carries.
 pub const AVATARS: [&str; 16] = harlo_core::phone::theme::AVATARS;
 
 impl App {
-    /// The user's avatar, as its place in [`AVATARS`]; the first when the
-    /// saved name is unknown.
-    #[must_use]
-    pub fn avatar(&self) -> usize {
-        AVATARS
-            .iter()
-            .position(|name| *name == self.preferences.avatar)
-            .unwrap_or(0)
-    }
-
-    /// Uses the avatar at `index` in [`AVATARS`], and saves the choice.
+    /// Keeps the avatar at `index` in [`AVATARS`], picked on a phone.
     fn pick_avatar(&mut self, index: usize) -> Task<Message> {
         let Some(name) = AVATARS.get(index) else {
             return Task::none();
@@ -319,8 +311,6 @@ struct PerSession {
 pub enum Message {
     /// Show or hide the sidebar.
     ToggleSidebar,
-    /// Use the avatar at this place in [`AVATARS`] as the user's picture.
-    PickAvatar(usize),
     /// The session filter changed.
     Filter(String),
     /// Show all of a folder's sessions, or fewer again, by folder.
@@ -1124,7 +1114,6 @@ impl App {
     fn apply(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Quit => return Task::effect(Effect::Quit),
-            Message::PickAvatar(index) => return self.pick_avatar(index),
             message @ (Message::ToggleSidebar
             | Message::Resized(..)
             | Message::OpenPanel(_)
@@ -1836,6 +1825,7 @@ impl App {
                     pictures,
                     skills,
                     agent: None,
+                    model: None,
                 };
                 timeline.pend(entry);
                 let fading = timeline.take_fading();

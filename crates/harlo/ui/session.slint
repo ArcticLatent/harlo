@@ -197,8 +197,8 @@ component Header inherits Rectangle {
     height: body.preferred-height;
 
     body := HorizontalLayout {
-        padding-top: 14px;
-        padding-bottom: 14px;
+        padding-top: 18px;
+        padding-bottom: 16px;
         padding-left: (root.width - root.column) / 2;
         padding-right: (root.width - root.column) / 2;
         spacing: 16px;
@@ -231,34 +231,35 @@ component Header inherits Rectangle {
                     }
                 }
             }
-            Text {
-                text: State.session-title;
-                overflow: elide;
-                font-size: Size.session-title;
-                font-weight: 600;
-                color: Theme.text-strong;
-            }
+            // Where it works, then who answers, in one quiet line over
+            // its name.
             HorizontalLayout {
                 spacing: 7px;
                 alignment: start;
-                Icon {
-                    text: State.session-agent-glyph;
-                    font-size: 13px;
-                    color: State.session-agent-color;
+                if State.place != "": Text {
+                    text: State.place;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    font-size: Size.tiny;
+                    font-weight: 500;
+                    color: Theme.text-weak;
                 }
                 if State.session-agent != "": Text {
-                    text: State.session-agent;
-                    font-size: Size.small;
-                    color: Theme.text-base;
+                    text: State.place != "" ? "·  " + State.session-agent : State.session-agent;
+                    vertical-alignment: center;
+                    font-size: Size.tiny;
+                    color: Theme.text-weak;
                 }
                 if State.session-read-only: Text {
                     text: "read-only";
-                    font-size: Size.small;
+                    vertical-alignment: center;
+                    font-size: Size.tiny;
                     color: Theme.text-weaker;
                 }
                 if State.session-model != "": Text {
-                    text: State.session-agent != "" ? "·  " + State.session-model : State.session-model;
-                    font-size: Size.small;
+                    text: "·  " + State.session-model;
+                    vertical-alignment: center;
+                    font-size: Size.tiny;
                     color: Theme.text-weak;
                 }
                 // Running without asking is said where the session is named,
@@ -267,12 +268,13 @@ component Header inherits Rectangle {
                     spacing: 4px;
                     Icon {
                         text: Icons.shield-off;
-                        font-size: 12px;
+                        font-size: 11px;
                         color: Theme.icon-warning-base;
                     }
                     Text {
                         text: "Don't ask";
-                        font-size: Size.small;
+                        vertical-alignment: center;
+                        font-size: Size.tiny;
                         color: Theme.icon-warning-base;
                     }
                 }
@@ -281,10 +283,18 @@ component Header inherits Rectangle {
                     Text {
                         text: "·  Working";
                         accessible-label: "Working";
-                        font-size: Size.small;
+                        vertical-alignment: center;
+                        font-size: Size.tiny;
                         color: Theme.text-weak;
                     }
                 }
+            }
+            Text {
+                text: State.session-title;
+                overflow: elide;
+                font-size: Size.session-title;
+                font-weight: 600;
+                color: Theme.text-strong;
             }
         }
 
@@ -299,11 +309,6 @@ component Header inherits Rectangle {
                     about: "\{State.pictures-count}";
                     selected: State.pictures-grid;
                     clicked => { Logic.toggle-pictures(); }
-                }
-                HeaderLink {
-                    text: "Changes";
-                    glyph: Icons.git-compare;
-                    clicked => { Logic.open-panel(Panels.changes); }
                 }
                 // Fork, move, export or delete the session.
                 HeaderLink {
@@ -470,19 +475,13 @@ export component SessionView inherits Rectangle {
                 composer := Composer {
                     placeholder: State.session-placeholder;
                     busy: State.session-busy;
-                    for chip in State.chips: VerticalLayout {
-                        alignment: center;
-                        PickerChip {
-                            chip: chip;
-                            compact: true;
-                            // Below 500px all three names push Send out of
-                            // the box. The effort's goes first, then the
-                            // agent's, and the model's last: the header
-                            // names the agent, and which model answers is
-                            // what the person most needs beside Send.
-                            bare: root.column < 380px + chip.rank * 60px;
-                        }
-                    }
+                    picks: true;
+                    // Below 500px all three names push Send out of the
+                    // box. The effort's goes first, then the agent's, and
+                    // the model's last: the header names the agent, and
+                    // which model answers is what the person most needs
+                    // beside Send.
+                    room: root.column;
                 }
                 if State.send-error != "": ErrorLine {
                     text: State.send-error;

@@ -14,7 +14,6 @@ use harlo_core::notifications::{Kind, local_minute};
 use harlo_core::server::Update;
 use harlo_core::workspace::{Event, EventKind, Permission};
 
-use i_slint_backend_testing::AccessibleRole;
 use support::tasks::Tasks;
 use support::{Ui, demo, ui};
 
@@ -234,20 +233,23 @@ fn settings_change_templates_times_and_send_a_test() {
         "a test, though the window has focus"
     );
 
-    // A template, saved from its field further down.
-    ui.wheel("Run finished", -20);
+    // A template, saved from its field on the event's own page.
+    assert_eq!(ui.described("Run finished"), "On · Staplebops 01");
+    ui.press("Run finished");
+    assert!(ui.shows("Message template"));
     ui.enter("Run finished title", "{model_name} is done");
     assert_eq!(
         ui.app().preferences.notifications.finished.title,
         "{model_name} is done"
     );
+    ui.press("Back to Notifications");
 
-    // Quiet hours, back up, with a time that isn't one.
-    ui.wheel("Questions", 20);
+    // Quiet hours, on their page, with a time that isn't one.
+    ui.press_on_page("Quiet hours");
+    assert!(!ui.shows("From"), "off");
     ui.send(Message::Sheet(SheetEvent::Switch(
         harlo::app::Setting::Quiet,
     )));
-    ui.wheel("Sounds", -6);
     assert!(ui.shows("From"));
     ui.send(Message::Sheet(SheetEvent::Text(
         Field::QuietFrom,
@@ -260,6 +262,10 @@ fn settings_change_templates_times_and_send_a_test() {
     )));
     assert_eq!(ui.app().preferences.notifications.quiet.from, 7 * 60 + 30);
     assert!(!ui.shows("“7:5” isn't a time; use one like 22:00."));
+    ui.press("Back to Notifications");
+    ui.scroll_page(-40);
+    assert_eq!(ui.described("Quiet hours"), "07:30 to 08:00");
+    ui.scroll_page(40);
 
     // Off hides the desktop's rows; sounds stay.
     ui.send(Message::Sheet(SheetEvent::Switch(
@@ -284,17 +290,17 @@ fn each_event_plays_its_sound_and_one_is_heard_as_its_chosen() {
     )));
     ui.send(Message::Sheet(SheetEvent::Open(Section::Notifications)));
     assert!(!ui.shows("While Harlo is focused"));
-    assert!(ui.shows("Staplebops 02"), "the approvals' sound");
-    // Each sound's Change button, in the events' order.
-    let change = |n: usize| {
-        ui.find("Change")
-            .into_iter()
-            .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
-            .nth(n)
-            .expect("a Change button")
-            .invoke_accessible_default_action();
+    assert_eq!(
+        ui.described("Approvals"),
+        "Sound only · Staplebops 02",
+        "the approvals' sound"
+    );
+    // Each event's page has its sound's Change button.
+    let change = |event: &str| {
+        ui.press(event);
+        ui.press("Change");
     };
-    change(1);
+    change("Approvals");
     assert_eq!(
         ui.app().picker,
         Some(harlo::model::Picker::Sound(Kind::Approval))
@@ -308,13 +314,14 @@ fn each_event_plays_its_sound_and_one_is_heard_as_its_chosen() {
         "heard as it's chosen"
     );
     assert!(ui.shows("Alert 03"));
+    ui.press("Back to Notifications");
     assert_eq!(
         ui.app().preferences.notifications.sounds.approval,
         "alert-03"
     );
 
     // None is silent.
-    change(0);
+    change("Run finished");
     ui.press("None");
     run(&ui, SESSION, "Done", "succeeded");
     assert_eq!(ui.app().last_sound, Some("alert-03"), "nothing new played");

@@ -203,7 +203,7 @@ impl Rows {
         let looks: Vec<u64> = (next.iter().zip(&turns).enumerate())
             .map(|(at, (item, turn))| {
                 let caret = live && at == last;
-                item_look(item, turn.as_deref(), caret, crew)
+                item_look(item, named(turn.as_ref()), caret, crew)
             })
             .collect();
 
@@ -251,7 +251,7 @@ impl Rows {
             let rows = match reusable.remove(key) {
                 Some(old) if old.look == look => old.rows,
                 _ => (self
-                    .item_rows(t, item, turn.as_deref(), caret, crew)
+                    .item_rows(t, item, named(turn.as_ref()), caret, crew)
                     .into_iter())
                 .map(built)
                 .collect(),
@@ -330,13 +330,13 @@ impl Rows {
         &mut self,
         t: &Tokens,
         item: Next<'_>,
-        turn: Option<&str>,
+        turn: Option<(&str, &str)>,
         caret: bool,
         crew: &Crew,
     ) -> Vec<TimelineRow> {
         let mut rows = self.item_rows_alone(t, item, caret, crew);
-        if let Some(agent) = turn {
-            start_turn(t, &mut rows, agent, crew);
+        if let Some(turn) = turn {
+            start_turn(t, &mut rows, turn, crew);
         }
         rows
     }
@@ -478,13 +478,31 @@ fn next_items(timeline: &Timeline) -> Vec<Next<'_>> {
 /// Which items start an agent's turn, by the agent's ID: the first after
 /// each prompt, answered by the prompt's agent, or while it's still
 /// streaming by the one the session runs now.
-fn turns(next: &[Next<'_>], crew: &Crew) -> Vec<Option<String>> {
-    let mut pending: Option<String> = None;
+///
+/// Each comes with the name of the model that answered, when the prompt
+/// knows it.
+fn turns(next: &[Next<'_>], crew: &Crew) -> Vec<Option<(String, String)>> {
+    let mut pending: Option<(String, String)> = None;
+    // The last prompt may still be streaming its answer: the session's
+    // model gives it.
+    let last = next.iter().rposition(
+        |item| matches!(item, Next::Shown(Shown::Row(view), _) if matches!(view.entry, Entry::Prompt { .. })),
+    );
     next.iter()
-        .map(|item| match item {
+        .enumerate()
+        .map(|(at, item)| match item {
             Next::Shown(Shown::Row(view), _) => {
-                if let Entry::Prompt { agent, .. } = view.entry {
-                    pending = agent.clone().or_else(|| crew.current.clone());
+                if let Entry::Prompt { agent, model, .. } = view.entry {
+                    let running = crew.current_model.as_ref().filter(|_| Some(at) == last);
+                    let model = model
+                        .as_ref()
+                        .or(running)
+                        .map(|model| crew.model_name(model))
+                        .unwrap_or_default();
+                    pending = agent
+                        .clone()
+                        .or_else(|| crew.current.clone())
+                        .map(|agent| (agent, model));
                     None
                 } else {
                     pending.take()
@@ -496,25 +514,23 @@ fn turns(next: &[Next<'_>], crew: &Crew) -> Vec<Option<String>> {
         .collect()
 }
 
-/// Names `agent` at the start of `rows`: on the first one when it's a
-/// line, otherwise on a line of its own above them.
-fn start_turn(t: &Tokens, rows: &mut Vec<TimelineRow>, agent: &str, crew: &Crew) {
+/// A turn's agent and model, borrowed.
+fn named(turn: Option<&(String, String)>) -> Option<(&str, &str)> {
+    turn.map(|(agent, model)| (agent.as_str(), model.as_str()))
+}
+
+/// Names `agent` at the start of `rows`, on a line of its own above them.
+fn start_turn(t: &Tokens, rows: &mut Vec<TimelineRow>, (agent, model): (&str, &str), crew: &Crew) {
+    let Some(first) = rows.first_mut() else {
+        return;
+    };
     let tone = crew.color(agent).map_or(t.text_accent, |c| t.ink(c));
-    let (name, tone) = (crew.name(agent), color(tone));
-    match rows.first_mut() {
-        Some(first) if matches!(first.shape, Shape::Line | Shape::Group) => {
-            first.turn = name.into();
-            first.turn_color = tone;
-        }
-        Some(first) => {
-            let mut row = blank(Shape::Line, &format!("{}/turn", first.key), first.gap);
-            row.turn = name.into();
-            row.turn_color = tone;
-            first.gap = TURN_GAP;
-            rows.insert(0, row);
-        }
-        None => {}
-    }
+    let mut row = blank(Shape::Line, &format!("{}/turn", first.key), first.gap);
+    row.turn = crew.name(agent).into();
+    row.turn_color = color(tone);
+    row.turn_model = model.into();
+    first.gap = TURN_GAP;
+    rows.insert(0, row);
 }
 
 /// What an item's rows depend on, as one number.
@@ -532,7 +548,7 @@ fn live_end(timeline: &Timeline, next: &[Next<'_>]) -> bool {
     }
 }
 
-fn item_look(item: &Next<'_>, turn: Option<&str>, caret: bool, crew: &Crew) -> u64 {
+fn item_look(item: &Next<'_>, turn: Option<(&str, &str)>, caret: bool, crew: &Crew) -> u64 {
     let mut hasher = DefaultHasher::new();
     (turn, caret).hash(&mut hasher);
     match item {

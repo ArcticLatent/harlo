@@ -51,10 +51,8 @@ pub(super) fn page_rows(app: &App) -> Option<Vec<SheetRow>> {
         .as_deref()
         .map(|release| format!("Version {release}"))
         .unwrap_or_default();
-    let mut back = pair(plugin.called(), &version, 3);
-    back.action = "All plugins".into();
-    back.setting = window::ALL_PLUGINS;
-    let mut rows = vec![back];
+    // The way back is in the line that says where the page is.
+    let mut rows = vec![pair(plugin.called(), &version, 3)];
     if let Some(description) = &plugin.description {
         rows.push(note(description));
     }

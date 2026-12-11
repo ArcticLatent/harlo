@@ -13,8 +13,9 @@ def run(h, s):
         s.step(f"Settings → {section}")
         settings(h, section)
         h.settle(0.8)
-        s.expect(h.find(section, role="Text", where=lambda e: e.x > 560 and e.y < 200)
-                 or h.find(section, where=lambda e: e.x > 560 and e.y < 200),
+        # The page's title, right of the list of sections.
+        titled = lambda e: e.x > h.size[0] * 0.3 and e.h > 24
+        s.expect(h.find(section, role="Text", where=titled) or h.find(section, where=titled),
                  f"{section}'s heading")
         h.shot(section.lower().replace(" ", "-"))
 

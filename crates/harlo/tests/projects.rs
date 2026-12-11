@@ -52,9 +52,9 @@ fn the_sidebar_opens_a_projects_settings() {
     assert!(ui.shows("Worktrees"));
 
     // Back to the list, and into another.
-    ui.press("All projects");
+    ui.press("Back to Projects");
     assert_eq!(ui.app().sheets.projects.shown, None);
-    assert!(ui.shows("Choose a project to change its settings."));
+    assert!(ui.shows("Choose a project to manage its settings and worktrees."));
     ui.press("ArcticLatent.github.io");
     assert_eq!(
         ui.app().sheets.projects.shown.as_deref(),
@@ -174,6 +174,7 @@ fn removing_a_project_hides_it_and_can_archive_its_sessions() {
     let ui = ui(demo::app());
     ui.press("Settings for burce");
     drop(ui.driver.take_tasks());
+    ui.scroll_page(-4);
     ui.press("Its sessions: Archive them");
     // The button ends the page.
     ui.wheel("Its sessions", -10);
@@ -251,7 +252,7 @@ fn sessions_without_a_project_are_other_sessions_not_a_project() {
     // still has the group.
     let in_sidebar = ui.find("Other sessions").len();
     ui.press("Settings for harlo");
-    ui.press("All projects");
-    assert!(ui.shows("Choose a project to change its settings."));
+    ui.press("Back to Projects");
+    assert!(ui.shows("Choose a project to manage its settings and worktrees."));
     assert_eq!(ui.find("Other sessions").len(), in_sidebar);
 }

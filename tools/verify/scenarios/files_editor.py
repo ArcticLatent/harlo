@@ -1,7 +1,7 @@
 """Files and the editor: the Files panel lists the project, a file opens
 in an editor tab, an edit marks it unsaved, and Ctrl+S saves it to disk."""
 
-from _common import open_project_session, send
+from _common import bars, open_project_session, send
 
 
 def run(h, s):
@@ -10,7 +10,7 @@ def run(h, s):
     h.wait_says("ready", timeout=30)
 
     s.step("the Files panel lists the project")
-    h.click("Files", where=lambda e: e.x > 1400)
+    h.click("Files", where=bars(h))
     h.wait("b.txt", timeout=15)
     s.expect(not h.shows(".git"), "git's own folder left out")
     h.shot("listed")

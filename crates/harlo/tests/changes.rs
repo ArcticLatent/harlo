@@ -94,6 +94,9 @@ fn panel_at(loaded: ChangesLoaded, size: (f32, f32)) -> Ui {
     ui.open("Changes");
     // Opening it starts the first load.
     ui.send(Message::Changes(ChangesEvent::Loaded(1, Box::new(loaded))));
+    // The session's changes show first; most of these tests are about the
+    // uncommitted files.
+    ui.press("Uncommitted");
     ui
 }
 
@@ -153,11 +156,15 @@ fn the_panel_lists_the_session_and_uncommitted_files() {
         ],
         2,
     ))));
+    // One list shows at a time, picked by the switch over them.
     assert!(ui.shows("This session"));
     assert!(ui.shows("Uncommitted"));
+    assert!(ui.shows("notes.md"));
+    ui.press("This session");
     assert!(ui.shows("check.py"), "the file's name");
     assert!(ui.shows("src"), "and its folder");
-    assert!(ui.shows("notes.md"));
+    assert!(!ui.shows("notes.md"));
+    ui.press("Uncommitted");
     assert!(ui.shows("main"), "the branch");
     assert!(
         !ui.shows("Stage all"),
@@ -374,6 +381,7 @@ fn a_failed_load_says_why_on_one_line() {
         None,
     );
     let ui = panel(loaded);
+    ui.press("This session");
     assert!(
         ui.shows("Couldn't load them: the server answered 500: no such session"),
         "a message's lines are joined, so none spills over the rows below"
@@ -412,6 +420,7 @@ fn a_finished_run_reloads_and_a_late_answer_is_ignored() {
     assert!(ui.shows("notes.md"));
     ui.send(Message::Changes(ChangesEvent::Loaded(2, Box::new(fresh))));
     assert!(ui.shows("fresh.rs"));
+    ui.press("This session");
     assert!(ui.shows("The agent hasn't changed any files."));
 }
 
@@ -457,6 +466,7 @@ fn an_edit_opens_its_turn_on_the_hunk_it_changed() {
             pictures: Vec::new(),
             skills: Vec::new(),
             agent: None,
+            model: None,
         },
         Entry::Tool {
             key: "msg_2/0".into(),
@@ -650,6 +660,7 @@ fn only_changed_lines_show_with_a_break_where_unchanged_ones_are_left_out() {
         None,
     );
     let ui = panel(loaded);
+    ui.press("This session");
     ui.button("src/two.py").invoke_accessible_default_action();
     assert!(ui.shows("first new") && ui.shows("last old"));
     assert!(!ui.shows("kept one") && !ui.shows("kept two"));

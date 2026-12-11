@@ -4,7 +4,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, Size, Space, Fonts, Motion, Curves, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, Requests, Keyboard, Chip, MenuItem, AttachedChip, ContextStrip } from "data.slint";
+import { State, Logic, Requests, Keyboard, Chip, MenuItem, AttachedChip, ContextStrip, ContextStat } from "data.slint";
 import { Icon, FileIcon, IconButton, Press, Dot, Breathing, Spinner, Field, HoverTip, QuietBar, Region, Regions } from "widgets.slint";
 import { PictureThumb } from "pictures.slint";
 
@@ -41,6 +41,8 @@ export global Pickers {
     out property <int> project-look: 105;
     /// The context bar's menu: the auto-compact window.
     out property <int> context: 106;
+    /// Every open tab, from the tab bar once its tabs no longer fit.
+    out property <int> tabs: 107;
 }
 
 /// An attached file or image, with a button to remove it. A new one
@@ -143,15 +145,19 @@ component Attachments inherits HorizontalLayout {
 /// A chip showing a picker's current choice, which opens its menu.
 export component PickerChip inherits Press {
     in property <Chip> chip;
-    /// Small and flat, for the composer's tool row.
+    /// Small, for the composer's tool row.
     in property <bool> compact;
+    /// Flat: no outline of its own, as inside a group that has one.
+    in property <bool> flat;
     /// Only the icon, for a narrow column; the name stays its label for
     /// screen readers, and the session's header names the agent and model.
     in property <bool> bare;
 
     label: chip.label;
+    border-radius: root.compact ? Size.radius-control : Size.radius;
     rest: root.compact ? transparent : Theme.control-fill;
-    outlined: !root.compact;
+    outlined: !root.flat;
+    height: root.compact ? Size.control : self.preferred-height;
     hover: Theme.chip-hover;
     lit: Theme.chip-hover;
     selected: State.picker == chip.picker;
@@ -174,15 +180,15 @@ export component PickerChip inherits Press {
     }
 
     HorizontalLayout {
-        padding-top: root.compact ? 3px : 6px;
-        padding-bottom: root.compact ? 3px : 6px;
-        padding-left: root.bare ? 5px : root.compact ? 7px : 12px;
-        padding-right: root.bare ? 5px : root.compact ? 6px : 10px;
+        padding-top: root.compact ? 7px : 6px;
+        padding-bottom: root.compact ? 7px : 6px;
+        padding-left: root.bare ? 9px : root.compact ? 9px : 12px;
+        padding-right: root.bare ? 9px : root.compact ? 8px : 10px;
         spacing: root.compact ? 6px : 8px;
         Icon {
             text: chip.glyph;
             color: chip.glyph-color;
-            font-size: root.compact ? 13px : 14px;
+            font-size: 14px;
         }
         if !root.bare: Text {
             text: chip.label;
@@ -211,8 +217,10 @@ export component PickerChip inherits Press {
 component ShieldButton inherits Press {
     label: "Permissions";
     about: State.shield-label;
-    min-width: 24px;
-    height: 24px;
+    min-width: Size.control;
+    height: Size.control;
+    border-radius: Size.radius-control;
+    outlined: true;
     selected: State.picker == Pickers.shield;
     clicked => {
         Requests.anchor-x = self.absolute-position.x;
@@ -232,78 +240,134 @@ component ShieldButton inherits Press {
         button-height: root.height;
     }
     HorizontalLayout {
-        padding-left: State.shield-label == "" ? 0 : 4px;
-        padding-right: State.shield-label == "" ? 0 : 6px;
-        spacing: 4px;
+        padding-left: 9px;
+        padding-right: 8px;
+        spacing: 6px;
         Icon {
-            width: State.shield-label == "" ? 24px : 18px;
+            width: 16px;
             text: State.shield-glyph;
-            font-size: 17px;
+            font-size: 16px;
             color: State.shield-color;
         }
-        if State.shield-label != "": Text {
-            text: State.shield-label;
+        // The agent's own rules ask before anything that changes.
+        Text {
+            text: State.shield-label == "" ? "Ask first" : State.shield-label;
             vertical-alignment: center;
             font-size: Size.small;
-            color: State.shield-color;
+            font-weight: 500;
+            color: State.shield-label == "" ? Theme.text-base : State.shield-color;
+        }
+        Icon {
+            text: Icons.chevron-down;
+            font-size: 11px;
         }
     }
 }
 
-/// How full the open session's context is: a slim bar the composer's
-/// width, green, then amber and red as it nears where the session is
-/// summarized, with that place marked and the stretch past it shaded when
-/// a window was chosen; the count beside it. The count is the button: a
-/// click offers the windows for the model the next prompt uses.
+/// One of the session's totals in the context row: an icon in its own
+/// tint, the number, and what it counts where there's room. Hovering says
+/// all of it.
+component StatChip inherits Rectangle {
+    in property <ContextStat> stat;
+    /// Whether the word after the number shows.
+    in property <bool> words;
+    /// Whether it shows at all: the narrowest composer keeps only some.
+    in property <bool> shown: true;
+    property <color> tint: stat.kind == 0 ? Theme.icon-info-base
+        : stat.kind == 1 ? Theme.icon-success-base
+        : stat.kind == 2 ? Theme.agent-ink
+        : stat.kind == 3 ? Theme.accent-ink : Theme.icon-warning-base;
+
+    width: root.shown ? self.preferred-width : 0;
+    horizontal-stretch: 0;
+    visible: root.shown;
+    clip: true;
+    accessible-role: text;
+    accessible-label: stat.label;
+
+    touch := TouchArea { }
+
+    HoverTip {
+        text: stat.label;
+        above: true;
+        hovered: touch.has-hover;
+        pressed: touch.pressed;
+        button-x: root.absolute-position.x;
+        button-y: root.absolute-position.y;
+        button-width: root.width - Space.l;
+        button-height: root.height;
+    }
+
+    HorizontalLayout {
+        // The gap to the next one, which goes with it when it's hidden.
+        padding-right: Space.l;
+        spacing: Space.xs;
+        Icon {
+            text: stat.kind == 0 ? Icons.arrow-up
+                : stat.kind == 1 ? Icons.arrow-down
+                : stat.kind == 2 ? Icons.database
+                : stat.kind == 3 ? Icons.target : Icons.zap;
+            font-size: Size.tiny;
+            color: root.tint;
+        }
+        Text {
+            text: stat.value;
+            vertical-alignment: center;
+            font-family: Fonts.mono;
+            font-size: Size.small;
+            font-weight: 500;
+            color: Theme.text-base;
+            accessible-role: none;
+        }
+        // The speed's unit stays: the number alone says too little.
+        if root.words || stat.kind == 4: Text {
+            text: stat.word;
+            vertical-alignment: center;
+            font-size: Size.small;
+            color: Theme.text-weaker;
+            accessible-role: none;
+        }
+    }
+}
+
+/// The row over the composer: the open session's totals on the left
+/// (tokens read and written, what came from the cache, how fast the model
+/// wrote), and on the right how full its context is. That is a short bar,
+/// green, then amber and red as it nears where the session is summarized,
+/// with that place marked and the stretch past it shaded when a window was
+/// chosen, and the share beside it. Bar and share are one button: a click
+/// offers the windows for the model the next prompt uses.
+///
+/// A narrower composer drops the words after the numbers, and the
+/// narrowest keeps only the tokens read and written beside a shorter bar.
 export component ContextBar inherits Rectangle {
     property <ContextStrip> strip: State.context-strip;
     property <color> tint: strip.tone == 2 ? Theme.icon-critical-base
         : strip.tone == 1 ? Theme.icon-warning-base : Theme.icon-success-base;
     property <color> ink: count.hovered || count.selected ? Theme.text-base : Theme.text-weak;
+    property <bool> roomy: root.width >= Size.composer-roomy;
+    property <bool> snug: root.width < Size.context-snug;
 
     height: Size.context-bar;
 
     HorizontalLayout {
         padding-left: Space.m + Space.xxs;
-        spacing: Space.s;
-        VerticalLayout {
-            alignment: center;
+        for stat in State.context-stats: StatChip {
+            stat: stat;
+            words: root.roomy;
+            shown: !root.snug || stat.kind < 2;
+        }
+        Rectangle {
             horizontal-stretch: 1;
-            Rectangle {
-                height: Size.meter;
-                border-radius: Size.meter / 2;
-                background: Theme.border-weak-base;
-                // Past where it's summarized.
-                if strip.mark > 0: Rectangle {
-                    x: parent.width * strip.mark;
-                    width: parent.width * (1 - strip.mark);
-                    border-radius: parent.border-radius;
-                    background: Theme.border-base;
-                }
-                // Even a sliver shows, so a little reads as more than none.
-                if strip.fill > 0: Rectangle {
-                    x: 0;
-                    width: max(parent.height, parent.width * strip.fill);
-                    border-radius: parent.border-radius;
-                    background: root.tint;
-                }
-                if strip.mark > 0: Rectangle {
-                    x: parent.width * strip.mark - Space.xxs / 2;
-                    y: -Space.xxs;
-                    width: Space.xxs;
-                    height: parent.height + 2 * Space.xxs;
-                    border-radius: Space.xxs / 2;
-                    background: Theme.text-weak;
-                }
-            }
         }
         count := Press {
+            horizontal-stretch: 0;
             label: strip.label;
             hover: Theme.chip-hover;
             lit: Theme.chip-hover;
             selected: State.picker == Pickers.context;
             clicked => {
-                // The menu lines up with the count's right end.
+                // The menu lines up with the button's right end.
                 Requests.anchor-x = self.absolute-position.x + self.width - Size.context-menu;
                 Requests.anchor-y = self.absolute-position.y;
                 Requests.anchor-height = self.height;
@@ -322,9 +386,41 @@ export component ContextBar inherits Rectangle {
             HorizontalLayout {
                 padding-left: Space.s;
                 padding-right: Space.s;
-                spacing: Space.xs;
+                spacing: Space.s;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: root.roomy ? Size.context-meter
+                            : root.snug ? Size.context-meter-tight : Size.context-meter-snug;
+                        height: Size.meter;
+                        border-radius: Size.meter / 2;
+                        background: Theme.border-weak-base;
+                        // Past where it's summarized.
+                        if strip.mark > 0: Rectangle {
+                            x: parent.width * strip.mark;
+                            width: parent.width * (1 - strip.mark);
+                            border-radius: parent.border-radius;
+                            background: Theme.border-base;
+                        }
+                        // Even a sliver shows, so a little reads as more than none.
+                        if strip.fill > 0: Rectangle {
+                            x: 0;
+                            width: max(parent.height, parent.width * strip.fill);
+                            border-radius: parent.border-radius;
+                            background: root.tint;
+                        }
+                        if strip.mark > 0: Rectangle {
+                            x: parent.width * strip.mark - Space.xxs / 2;
+                            y: -Space.xxs;
+                            width: Space.xxs;
+                            height: parent.height + 2 * Space.xxs;
+                            border-radius: Space.xxs / 2;
+                            background: Theme.text-weak;
+                        }
+                    }
+                }
                 Text {
-                    text: strip.text;
+                    text: root.roomy ? strip.text : strip.brief;
                     vertical-alignment: center;
                     font-family: Fonts.mono;
                     font-size: Size.small;
@@ -518,6 +614,12 @@ export component Composer inherits Rectangle {
     in property <string> hint;
     /// Whether the session works, so Stop is offered.
     in property <bool> busy;
+    /// Whether the session's choices stand in its tool row: the agent and
+    /// its effort after the permissions, the model before Send.
+    in property <bool> picks;
+    /// The width the names are weighed against: narrower, and the choices
+    /// show their icons alone, the effort's first and the model's last.
+    in property <length> room: 10000px;
 
     forward-focus: input;
 
@@ -556,7 +658,7 @@ export component Composer inherits Rectangle {
     background: Theme.surface-composer;
     border-radius: Size.composer-radius;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.border-interactive-base : Theme.input-edge;
+    border-color: input.has-focus ? Theme.border-interactive-base : Theme.border-weak-base;
     drop-shadow-color: Theme.shadow-weak;
     drop-shadow-offset-y: 6px;
     drop-shadow-blur: 22px;
@@ -564,16 +666,16 @@ export component Composer inherits Rectangle {
 
     body := VerticalLayout {
         padding-top: 16px;
-        padding-bottom: 12px;
-        padding-left: 18px;
-        padding-right: 14px;
-        spacing: 10px;
+        padding-bottom: 10px;
+        padding-left: 16px;
+        padding-right: 10px;
+        spacing: 6px;
 
         if State.attached.length > 0 || State.pasting: Attachments { }
 
         Region {
             number: Regions.composer;
-            height: 56px;
+            height: 46px;
             entered => { input.focus(); }
             keys := FocusScope {
                 capture-key-pressed(event) => {
@@ -615,17 +717,20 @@ export component Composer inherits Rectangle {
 
         Region {
             number: Regions.controls;
-            height: 26px;
+            height: Size.control;
             entered => { attach.take-focus(); }
             HorizontalLayout {
-                spacing: 14px;
+                // The buttons' own room sets them apart.
+                spacing: 6px;
 
                 VerticalLayout {
                     alignment: center;
                     attach := Press {
                         label: "Attach files";
-                        width: 24px;
-                        height: 24px;
+                        width: Size.control;
+                        height: Size.control;
+                        border-radius: Size.radius-control;
+                        outlined: true;
                         clicked => { Logic.attach(); }
                         HoverTip {
                             text: "Attach files or pictures";
@@ -639,14 +744,43 @@ export component Composer inherits Rectangle {
                             button-height: parent.height;
                         }
                         Icon {
-                            text: Icons.circle-plus;
-                            font-size: 17px;
+                            text: Icons.plus;
+                            font-size: 16px;
                         }
                     }
                 }
                 VerticalLayout {
                     alignment: center;
                     ShieldButton { }
+                }
+                // The agent and its effort, as one control in two parts.
+                if root.picks: VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    Rectangle {
+                        height: Size.control;
+                        border-radius: Size.radius-control;
+                        border-width: 1px;
+                        border-color: Theme.control-edge;
+                        HorizontalLayout {
+                            for chip[index] in State.chips: HorizontalLayout {
+                                if chip.picker != Pickers.model && index > 0: VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 1px;
+                                        height: 16px;
+                                        background: Theme.control-edge;
+                                    }
+                                }
+                                if chip.picker != Pickers.model: PickerChip {
+                                    chip: chip;
+                                    compact: true;
+                                    flat: true;
+                                    bare: root.room < 380px + chip.rank * 60px;
+                                }
+                            }
+                        }
+                    }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 if State.voice-note != "": Text {
@@ -662,12 +796,25 @@ export component Composer inherits Rectangle {
                     color: Theme.text-weak;
                 }
                 @children
+                if root.picks: HorizontalLayout {
+                    horizontal-stretch: 0;
+                    for chip in State.chips: VerticalLayout {
+                        alignment: center;
+                        if chip.picker == Pickers.model: PickerChip {
+                            chip: chip;
+                            compact: true;
+                            flat: true;
+                            bare: root.room < 380px + chip.rank * 60px;
+                        }
+                    }
+                }
                 if State.voice > 0: VerticalLayout {
                     alignment: center;
                     Press {
                         label: State.voice == 2 ? "Stop dictating" : "Dictate";
-                        width: 24px;
-                        height: 24px;
+                        width: Size.control;
+                        height: Size.control;
+                        border-radius: Size.radius-control;
                         clicked => { Logic.dictate(); }
                         HoverTip {
                             text: parent.label;
@@ -698,8 +845,8 @@ export component Composer inherits Rectangle {
                     alignment: center;
                     Press {
                         label: "Stop";
-                        width: 24px;
-                        height: 24px;
+                        height: Size.control;
+                        border-radius: Size.radius-control;
                         rest: Theme.control-fill;
                         outlined: true;
                         clicked => { Logic.stop(); }
@@ -714,23 +861,40 @@ export component Composer inherits Rectangle {
                             button-width: parent.width;
                             button-height: parent.height;
                         }
-                        Icon {
-                            text: Icons.square;
-                            font-size: 13px;
+                        HorizontalLayout {
+                            padding-left: Space.l;
+                            padding-right: Space.l;
+                            spacing: Space.s;
+                            Icon {
+                                text: Icons.square;
+                                font-size: 12px;
+                                color: Theme.icon-critical-base;
+                            }
+                            // Its square alone where the card is narrow.
+                            if root.width >= Size.composer-roomy: Text {
+                                text: "Stop";
+                                vertical-alignment: center;
+                                font-size: Size.small;
+                                font-weight: 500;
+                                color: Theme.icon-critical-base;
+                                accessible-role: none;
+                            }
                         }
                     }
                 }
                 VerticalLayout {
                     alignment: center;
                     // Filled with the brand colour once there's something to send.
-                    Press {
+                    send-button := Press {
                         property <bool> ready: State.can-send && !State.sending;
+                        // While the session works a message waits its turn.
+                        property <bool> queues: root.busy && !State.sending;
                         label: "Send";
-                        width: 28px;
-                        height: 28px;
-                        border-radius: self.height / 2;
+                        width: self.queues ? queue-words.preferred-width : Size.control + Space.xxs;
+                        height: Size.control;
+                        border-radius: Size.radius-control;
                         enabled: self.ready;
-                        rest: self.ready ? Theme.surface-brand-base : transparent;
+                        rest: self.ready ? Theme.surface-brand-base : Theme.control-fill;
                         hover: Theme.surface-brand-hover;
                         lit: Theme.surface-brand-hover;
                         clicked => { Logic.send(); }
@@ -738,10 +902,29 @@ export component Composer inherits Rectangle {
                             size: 15px;
                             tint: Theme.icon-selected;
                         }
-                        if !State.sending: Icon {
-                            text: Icons.send;
-                            font-size: 15px;
+                        if !State.sending && !self.queues: Icon {
+                            text: Icons.arrow-up;
+                            font-size: 16px;
                             color: parent.ready ? Theme.text-on-brand-base : Theme.text-weaker;
+                        }
+                        queue-words := HorizontalLayout {
+                            visible: parent.queues;
+                            padding-left: Space.l;
+                            padding-right: Space.m;
+                            spacing: Space.xs;
+                            Text {
+                                text: "Queue";
+                                vertical-alignment: center;
+                                font-size: Size.small;
+                                font-weight: 500;
+                                color: send-button.ready ? Theme.text-on-brand-base : Theme.text-weaker;
+                                accessible-role: none;
+                            }
+                            Icon {
+                                text: Icons.arrow-up;
+                                font-size: 14px;
+                                color: send-button.ready ? Theme.text-on-brand-base : Theme.text-weaker;
+                            }
                         }
                     }
                 }
@@ -762,6 +945,12 @@ export component Composer inherits Rectangle {
 export component PickerMenu inherits Rectangle {
     /// The finder: a wide card in the middle, over a dimmed window.
     property <bool> finding: State.picker == Pickers.finder;
+    /// The name over the list, for the composer's own pickers.
+    property <string> heading: State.picker == Pickers.agent ? "Agent"
+        : State.picker == Pickers.model ? "Model"
+        : State.picker == Pickers.variant ? "Reasoning effort"
+        : State.picker == Pickers.shield ? "Session permissions"
+        : State.picker == Pickers.tabs ? "Open tabs · " + State.documents.length : "";
     /// A sidebar row's right-click menu, which shows all it has.
     property <bool> row-menu: State.picker >= Pickers.project-menu
         && State.picker <= Pickers.project-look;
@@ -775,6 +964,7 @@ export component PickerMenu inherits Rectangle {
         : State.picker == Pickers.agent || State.picker == Pickers.folder
         || State.picker == Pickers.session-menu ? 260px
         : State.picker == Pickers.context ? Size.context-menu
+        : State.picker == Pickers.tabs ? Size.tabs-menu
         : root.row-menu ? Size.row-menu
         : root.finding ? min(620px, root.width - 40px) : 320px;
 
@@ -787,13 +977,8 @@ export component PickerMenu inherits Rectangle {
 
     card := Rectangle {
         property <length> below: Requests.anchor-y + Requests.anchor-height + 6px;
-        // A composer menu stays off the right rail; one over Settings may
-        // use the whole window.
         x: root.finding ? (root.width - self.width) / 2
-            : Requests.anchor-x.clamp(8px, root.width - self.width - 8px
-            - (State.picker < Pickers.first-in-settings
-            || State.picker >= Pickers.session-menu
-            ? (State.rail-named ? Size.rail-named : Size.rail) : 0));
+            : Requests.anchor-x.clamp(8px, root.width - self.width - 8px);
         // The finder keeps its field in one place as its list grows.
         y: root.finding ? max(8px, min(root.height * 12%, root.height - self.height - 8px))
             : self.below + self.height > root.height - 8px
@@ -815,17 +1000,32 @@ export component PickerMenu inherits Rectangle {
             padding: 6px;
             spacing: 6px;
 
+            // What the composer's pickers choose, named over their lists.
+            if root.heading != "": HorizontalLayout {
+                padding-left: 10px;
+                padding-top: Space.xs;
+                Text {
+                    text: root.heading;
+                    font-size: Size.small;
+                    font-weight: 600;
+                    color: Theme.text-weak;
+                    accessible-role: AccessibleRole.text;
+                }
+            }
+
             if State.picker == Pickers.model || State.picker == Pickers.default-model
                 || State.picker == Pickers.project-model
                 || State.picker == Pickers.commit-model
                 || State.picker == Pickers.provider
                 || State.picker == Pickers.interface-font
                 || State.picker == Pickers.code-font
+                || State.picker == Pickers.tabs
                 || root.finding: Field {
                 height: root.finding ? 36px : 32px;
                 glyph: Icons.search;
                 placeholder: root.finding ? "Find a session, a setting or something to do"
                     : State.picker == Pickers.provider ? "Filter providers"
+                    : State.picker == Pickers.tabs ? "Filter tabs"
                     : State.picker >= Pickers.interface-font ? "Filter fonts" : "Filter models";
                 text-size: root.finding ? Size.text : Size.label;
                 text: State.menu-filter;

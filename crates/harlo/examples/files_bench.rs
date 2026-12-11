@@ -483,7 +483,7 @@ fn scroll(window: &AppWindow, delta: f32) {
         .window()
         .size()
         .to_logical(window.window().scale_factor());
-    let x = size.width - harlo::fit::RAIL - state.get_panel_width() / 2.0;
+    let x = size.width - state.get_panel_width() / 2.0;
     let _ = window
         .window()
         .dispatch_event_with_result(WindowEvent::PointerScrolled {

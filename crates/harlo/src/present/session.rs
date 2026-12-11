@@ -19,9 +19,40 @@ use crate::ui::{InboxRow, State};
 const SYNTHETIC: &str = "synthetic";
 
 /// What the composer says while the session works, and while it waits.
-const PLACEHOLDER_BUSY: &str =
-    "Enter queues a message for when it's done · Ctrl+Enter steers it now";
+const PLACEHOLDER_BUSY: &str = "Queue a message…";
 const PLACEHOLDER: &str = "Send a message to continue this session…";
+
+/// Where the open session works, as the footer and its heading say it:
+/// its project, then the branch checked out there, as `webapp / main`.
+///
+/// Empty with no session open; the folder's name where it's no project,
+/// and no branch outside a repository.
+#[must_use]
+pub fn place(app: &App) -> String {
+    let Some(folder) = app.active.as_deref().and_then(|id| app.session_folder(id)) else {
+        return String::new();
+    };
+    let project = app
+        .projects
+        .iter()
+        .find(|p| p.directory == folder)
+        .map(|p| p.name.clone())
+        .or_else(|| {
+            std::path::Path::new(&folder)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or(folder);
+    match app
+        .changes
+        .status
+        .as_ref()
+        .and_then(|s| s.branch.as_deref())
+    {
+        Some(branch) if !branch.is_empty() => format!("{project} / {branch}"),
+        _ => project,
+    }
+}
 
 /// Shows session `id`'s header and composer placeholder.
 pub fn header(app: &App, id: &str, state: &State<'_>) {
@@ -163,6 +194,7 @@ pub fn inbox(app: &App, id: &str) -> Vec<InboxRow> {
                 Icon::Clock
             }),
             glyph_color: color(t.icon_base),
+            strong: if steering { "Steering" } else { "Queued" }.into(),
             text: item
                 .text
                 .clone()
@@ -180,7 +212,7 @@ pub fn inbox(app: &App, id: &str) -> Vec<InboxRow> {
                 // Once it stops, the server holds what's waiting until the next prompt.
                 row.note = "Sends before your next message".into();
             } else if !steering {
-                row.action = "Steer".into();
+                row.action = "Steer now".into();
             }
         }
         rows.push(row);

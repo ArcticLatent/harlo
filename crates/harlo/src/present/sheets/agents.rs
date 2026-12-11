@@ -7,25 +7,35 @@
 use harlo_core::server::{Agent, Catalog};
 use lucide_icons::Icon;
 
-use super::{heading, int, note, pair, switch};
-use crate::app::{App, Load, Setting, Status};
+use super::{heading, int, note, opens_under, pair, switch};
+use crate::app::{App, Load, Setting, Status, Under};
 use crate::present::glyph;
 use crate::ui::SheetRow;
 use crate::window;
 
 /// The agents, the sandbox for their commands, then the saved approvals.
-pub(super) fn agent_rows(app: &App) -> Vec<SheetRow> {
+pub(super) fn agent_rows(app: &App, under: Option<Under>) -> Vec<SheetRow> {
     let mut rows = Vec::new();
+    if under == Some(Under::Approvals) {
+        approvals(app, &mut rows);
+        return rows;
+    }
+    rows.push(note("Permissions apply to every session on this server."));
     agents(app, &mut rows);
     commands(app, &mut rows);
-    approvals(app, &mut rows);
+    let saved = match &app.sheets.approvals.list {
+        Load::Loaded(list) if list.is_empty() => "None saved".to_owned(),
+        Load::Loaded(list) => format!("{} saved", list.len()),
+        _ => "Remove an approval to be asked again.".to_owned(),
+    };
+    rows.push(opens_under("Saved approvals", &saved, Under::Approvals));
     rows
 }
 
 /// Whether agents' commands run in the sandbox, with its switch where
 /// Harlo may change the server's config.
 fn commands(app: &App, rows: &mut Vec<SheetRow>) {
-    rows.push(heading("Commands"));
+    rows.push(heading("Permissions"));
     let page = &app.sheets.approvals;
     match &page.sandbox {
         _ if app.global_config().is_none() => {
@@ -33,8 +43,8 @@ fn commands(app: &App, rows: &mut Vec<SheetRow>) {
         }
         Load::Loaded(on) => rows.push(switch(
             Setting::Sandbox,
-            "Sandbox",
-            "Agents' commands change only their project and can't read keys or sign-ins.",
+            "Sandbox commands",
+            "Limits agent commands to the project and protects sign-ins.",
             *on,
         )),
         Load::Failed(why) => rows.push(pair("Sandbox", why, 2)),
@@ -47,7 +57,7 @@ fn commands(app: &App, rows: &mut Vec<SheetRow>) {
 
 /// The open project's agents, as the server defines them.
 fn agents(app: &App, rows: &mut Vec<SheetRow>) {
-    rows.push(heading("Agents"));
+    rows.push(heading("Available agents"));
     rows.push(note(
         "Tab in the composer switches primary agents. Add your own in an agents folder.",
     ));
@@ -107,7 +117,6 @@ fn agent_words(agent: &Agent, catalog: &Catalog) -> String {
 /// What "Always allow" saved, each with its project and Remove.
 fn approvals(app: &App, rows: &mut Vec<SheetRow>) {
     let page = &app.sheets.approvals;
-    rows.push(heading("Saved approvals"));
     rows.push(note(
         "From \u{201c}Always allow\u{201d}. Remove one to be asked again.",
     ));

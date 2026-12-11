@@ -22,8 +22,8 @@ use crate::markdown;
 use crate::model::{TODO_SETTING, compact, dollars};
 use crate::theme::color;
 use crate::ui::{
-    AsideRow, ContextCard, ContextStrip, Fact, InstructionFile, State, SubagentRow, TodoRow,
-    TodosCard,
+    AsideRow, ContextCard, ContextStat, ContextStrip, Fact, InstructionFile, State, SubagentRow,
+    TodoRow, TodosCard,
 };
 
 /// How full the window gets before its bar warns, from 0 to 1.
@@ -39,6 +39,7 @@ pub struct Lists {
     todos: Rc<VecModel<TodoRow>>,
     subagents: Rc<VecModel<SubagentRow>>,
     asides: Rc<VecModel<AsideRow>>,
+    stats: Rc<VecModel<ContextStat>>,
 }
 
 impl std::fmt::Debug for Lists {
@@ -56,7 +57,9 @@ impl Lists {
             todos: Rc::new(VecModel::default()),
             subagents: Rc::new(VecModel::default()),
             asides: Rc::new(VecModel::default()),
+            stats: Rc::new(VecModel::default()),
         };
+        state.set_context_stats(Rc::clone(&lists.stats).into());
         state.set_aside_rows(Rc::clone(&lists.asides).into());
         state.set_subagent_rows(Rc::clone(&lists.subagents).into());
         state.set_context_facts(Rc::clone(&lists.facts).into());
@@ -67,6 +70,8 @@ impl Lists {
 
     /// Fills the panel on screen.
     pub fn show(&self, app: &App, state: &State<'_>) {
+        // Beside the context bar, whichever panel is open.
+        sync(&self.stats, context_stats(app));
         if app.panel_shown(Panel::Context) {
             self.context(app, state);
         }
@@ -239,13 +244,16 @@ pub(super) fn context_strip(app: &App) -> ContextStrip {
     let mut strip = ContextStrip {
         shown: true,
         text: compact(used).into(),
+        brief: compact(used).into(),
         ..ContextStrip::default()
     };
     let mut label = format!("Context: {}", compact(used));
     if let Some(limit) = limit {
         let percent = used.saturating_mul(100) / limit;
+        let brief = format!("{}%", tenths(per_mille(used, limit)));
         strip.fill = share(used, limit);
-        strip.text = format!("{} ({percent}%)", compact(used)).into();
+        strip.text = format!("{brief} of {}", compact(limit)).into();
+        strip.brief = brief.into();
         label = format!("{label} of {} ({percent}%)", compact(limit));
     }
     // How near it is to being summarized: to the window chosen, or to the
@@ -265,6 +273,103 @@ pub(super) fn context_strip(app: &App) -> ContextStrip {
     strip.tone = if way > 0.85 { 2 } else { i32::from(way > 0.6) };
     strip.label = format!("{label}. Choose when it's summarized").into();
     strip
+}
+
+/// A count of tenths as a number with one decimal, which whole numbers go
+/// without: `25` is "2.5", `150` is "15".
+fn tenths(n: u64) -> String {
+    if n.is_multiple_of(10) {
+        (n / 10).to_string()
+    } else {
+        format!("{}.{}", n / 10, n % 10)
+    }
+}
+
+/// Returns `n` as thousandths of `of`, rounded to the nearest.
+fn per_mille(n: u64, of: u64) -> u64 {
+    (n.saturating_mul(1_000) + of / 2) / of
+}
+
+/// The open session's totals beside the context bar: tokens read and
+/// written, what came from the provider's cache, and how fast the model
+/// wrote. Those a provider doesn't count, or that aren't known yet, are
+/// left out.
+fn context_stats(app: &App) -> Vec<ContextStat> {
+    let Some(facts) = app.context_facts() else {
+        return Vec::new();
+    };
+    if app.current_model_choice().is_none() {
+        return Vec::new();
+    }
+    let stat = |kind: i32, value: String, word: &str, label: String| ContextStat {
+        kind,
+        value: value.into(),
+        word: word.into(),
+        label: label.into(),
+    };
+    let Tokens {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        ..
+    } = facts.tokens;
+    let mut stats = vec![
+        stat(
+            0,
+            compact(input),
+            "in",
+            format!(
+                "Tokens in: {} read fresh by the model in this session",
+                compact(input)
+            ),
+        ),
+        stat(
+            1,
+            compact(output),
+            "out",
+            format!(
+                "Tokens out: {} written by the model in this session",
+                compact(output)
+            ),
+        ),
+    ];
+    if cache_read > 0 {
+        stats.push(stat(
+            2,
+            compact(cache_read),
+            "cached",
+            format!(
+                "Cached: {} read from the provider's cache instead of fresh",
+                compact(cache_read)
+            ),
+        ));
+        let read = input + cache_read + cache_write;
+        let hit = tenths(per_mille(cache_read, read));
+        stats.push(stat(
+            3,
+            format!("{hit}%"),
+            "cache hit",
+            format!("Cache hit rate: {hit}% of what the model read came from the provider's cache"),
+        ));
+    }
+    if let Some(speed) = facts
+        .context
+        .and_then(harlo_core::server::SessionContext::speed)
+    {
+        let speed = if speed >= 100.0 {
+            format!("{speed:.0}")
+        } else {
+            format!("{speed:.1}")
+        };
+        stats.push(stat(
+            4,
+            speed.clone(),
+            "tok/s",
+            format!("Speed: {speed} tokens a second, across the replies since the last summary"),
+        ));
+    }
+    stats
 }
 
 /// How full the context window is, when it's known.

@@ -115,7 +115,18 @@ impl Page {
 
     /// Waits until the window shows `text`.
     fn shows(&mut self, text: &str) {
-        self.until(text, |ui| ui.shows(text));
+        // What the page cuts off isn't found: it's scrolled through, a
+        // step at a time, and from its top again.
+        let steps = std::cell::Cell::new(0);
+        self.until(text, |ui| {
+            if ui.shows(text) {
+                return true;
+            }
+            let step = steps.get();
+            steps.set(step + 1);
+            ui.scroll_page(if step % 12 == 11 { 40 } else { -1 });
+            false
+        });
     }
 
     /// Takes the engine called `name` for the models.
@@ -167,7 +178,7 @@ impl Drop for Page {
 #[test]
 fn basalt_is_built_given_a_pack_and_served_from_settings() {
     let mut page = Page::open(&standins::big_computer(), Location::Local);
-    assert!(page.ui.shows("This computer"));
+    assert!(page.ui.shows("Hardware"));
     page.shows("NVIDIA GeForce RTX 5090 · 32 GB");
     page.shows("96 GB");
     // Every engine suits this computer: each has its tab.
@@ -175,8 +186,11 @@ fn basalt_is_built_given_a_pack_and_served_from_settings() {
     for name in ["llama.cpp", "vLLM", "Strata", "Basalt", "NInfer"] {
         assert!(page.ui.shows(name), "{name}");
     }
-    assert!(page.ui.shows("The other engines"));
+    // (Under the engine's models, further down the page.)
+    page.shows("The other engines");
+    page.ui.scroll_page(-80);
     assert!(!page.ui.shows("Not for this computer"));
+    page.ui.scroll_page(80);
 
     // Basalt is built from its source: the button names the version.
     page.choose_engine("Basalt");
@@ -201,7 +215,7 @@ fn basalt_is_built_given_a_pack_and_served_from_settings() {
 
     // Its packs, a context, then one of them got and served.
     page.shows("Qwen3.8-Flash-Next GSQ-RCO-IQ3_S");
-    assert!(page.ui.shows("Qwen3.8-Flash-Next GSQ-RCO-IQ4_XS"));
+    page.shows("Qwen3.8-Flash-Next GSQ-RCO-IQ4_XS");
     assert!(page.ui.shows("Each is tens of GB to download."));
     assert!(page.ui.shows("Context"));
     let contexts = SettingChoice::LocalContext;
@@ -311,11 +325,12 @@ fn engines_a_computer_cant_run_say_why_and_arent_offered() {
     // The reasons are further down the page; how far depends on the text's
     // size, so each is scrolled to from the one above it.
     let reach = |from: &str, text: &str| {
-        for _ in 0..12 {
-            if page.ui.shows(text) || !page.ui.shows(from) {
+        assert!(page.ui.shows(from), "{from:?} shows first");
+        for _ in 0..40 {
+            if page.ui.shows(text) {
                 break;
             }
-            page.ui.wheel(from, -1);
+            page.ui.scroll_page(-1);
         }
         assert!(page.ui.shows(text), "{text:?} shows further down");
     };
@@ -345,9 +360,10 @@ fn a_server_on_another_computer_sets_up_that_computer() {
             target: "buildbox".to_owned(),
         },
     );
-    page.shows("The server's computer");
+    page.shows("Hardware");
     page.shows("NVIDIA GeForce RTX 5090 · 32 GB");
-    assert!(!page.ui.shows("This computer"));
+    // Where things are kept is said last.
+    page.ui.scroll_page(-80);
     let kept = page.sandbox.root().join("data/harlo");
     assert!(
         page.ui.shows(&format!(
@@ -358,6 +374,7 @@ fn a_server_on_another_computer_sets_up_that_computer() {
         )),
         "where they're kept"
     );
+    page.ui.scroll_page(80);
     // The same page works it: an engine installs on the server's side.
     page.choose_engine("Strata");
     page.shows("Install 0.2.9");
