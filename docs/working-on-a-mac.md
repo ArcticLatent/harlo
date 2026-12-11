@@ -131,5 +131,84 @@ and tell the user what happened at each step.
 
 ## Releasing the iPhone app
 
-From the Mac, with its own version (it doesn't follow the desktop's):
-`packaging/app-store/README.md` and `tools/ios/`.
+The iPhone app has its own version, which doesn't follow the desktop's. It
+is tested on this Mac and then built, signed and uploaded by GitHub, on its
+Mac with the App Store Connect key it holds: nothing is signed here, and no
+Apple key needs to be here. Nothing below runs by itself; a push never
+starts it. Every `gh workflow run` here uses Mac minutes of the plan and
+some of them publish, so ask the user before each.
+
+### 1. Get it ready on the Mac
+
+1. Pull `main` and test what changed:
+
+   ```bash
+   (cd ios/HarloKit && swift test)
+   tools/ios/build.sh tests
+   tools/ios/ui-tests.sh quick      # full: three phones and a large text size
+   ```
+
+   Look at the pictures the UI tests leave (`target/ios-ui-tests`, with
+   `INDEX.md`). When the desktop or the server changed what the phone
+   shows, record the tour again first (`tools/ios-record.sh`), which uses a
+   sandbox server and never the real one.
+2. Try the app in the simulator, and on a real phone when the change is to
+   pairing, notifications, the camera or anything else the simulator
+   can't show.
+3. Set the version. `MARKETING_VERSION` is in `ios/Harlo/project.yml` once
+   for each target: change them all to the same new version. The build
+   number is not set by hand: the upload uses the workflow run's number.
+4. Write what's new for the App Store in
+   `packaging/app-store/en-US/whats-new.txt`, and update the other texts
+   there if the app's page should change (`packaging/app-store/README.md`
+   has the fields and their limits).
+5. If screens changed, take the App Store's screenshots again and put them
+   in `packaging/app-store/en-US/screenshots/`:
+
+   ```bash
+   tools/ios/screenshots.sh --store
+   ```
+
+6. Commit and push to `main` (only when the user asks, as always).
+
+### 2. Upload to TestFlight
+
+```bash
+gh workflow run ios.yml -f testflight=true
+gh run watch "$(gh run list --workflow ios.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
+```
+
+It runs HarloKit's tests, archives `main`, signs it and uploads it. The run
+ends with a notice naming the build's number; note it. When App Store
+Connect refuses the upload (a version already released, a build number
+already used), the run says why.
+
+TestFlight shows the build after Apple has processed it, some minutes
+later. Have the user install that build from TestFlight on a real phone and
+try it before going on.
+
+### 3. Send it to the App Store
+
+```bash
+gh workflow run app-store.yml -f action=status
+gh workflow run app-store.yml -f action=prepare -f version=<version> -f build=<build number>
+gh workflow run app-store.yml -f action=submit -f version=<version>
+```
+
+- `status` only reads: what is live, what is in review.
+- `prepare` makes the version on the App Store from what
+  `packaging/app-store` holds (texts, screenshots) and attaches the build.
+  Nothing is sent yet: have the user look at the page in App Store Connect.
+- `submit` sends it to Apple for review. It can't be taken back from here
+  (a submission is cancelled in App Store Connect), so it needs the user's
+  word each time.
+
+A new version is released the way the live one was: by itself once Apple
+approves it, unless the user set that version to wait for them in App
+Store Connect.
+
+### What to report
+
+The version and build number, each run's address and how it ended, what the
+user tried on the phone, and where the version stands (uploaded, prepared,
+in review, released).
