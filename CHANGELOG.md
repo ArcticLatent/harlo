@@ -4,6 +4,36 @@ What's new in each Harlo release, newest first. `packaging/release.sh`
 releases the version at the top: each section starts with `## <version>`,
 and its text becomes the release's notes.
 
+## 2.3.1
+
+- A new look for the window. The side rails are gone: open sessions, files
+  and terminals are tabs along the top, the panels (Context, Todos,
+  Subagents, Changes, Files, Notes, Side questions) sit in a row under
+  them, and a bar at the bottom holds Settings, Usage, Phone, Shortcuts
+  and Stats. When the tabs don't all fit, a button lists every open tab,
+  with a filter.
+- Harlo Dark and Harlo Light are the new default themes, drawn for this
+  look. A Harlo still on the earlier defaults moves to them once; a theme
+  you chose stays.
+- The row over the message box shows the session's totals: tokens in and
+  out, tokens read from the provider's cache, the cache-hit rate and how
+  fast the model writes. The context bar at its right still sets when the
+  session is summarized.
+- Settings is regrouped, with pages of their own for the theme library,
+  each notification, quiet hours, shortcuts, Git hosting and saved
+  approvals, each with a way back at the top.
+- Connecting a provider is one short list, a directory of the rest, and a
+  page with one way to sign in. The first-start guide is three steps:
+  Providers, Git and Theme.
+- While the agent works, the message box says Queue, with Stop beside it,
+  and a queued message can be sent at once with Steer now. Each answer
+  names the model that wrote it.
+- Projects and sessions have right-click menus, and projects can be
+  dragged into the order you want.
+- The context bar counted reasoning tokens twice, so it read too full with
+  models that reason. It counts them once.
+- The avatar picker is gone from the window.
+
 ## 2.3.0
 
 - Settings → Plugins starts with Harlo Official Plugins. ComfyUI is listed
