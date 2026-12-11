@@ -1,7 +1,9 @@
 # Releasing
 
-One command releases Harlo: the .deb, .rpm and Arch packages, the AppImage,
-the signed update manifest and the GitHub release with its notes.
+One command releases Harlo for Linux: the .deb, .rpm and Arch packages, the
+AppImage, the signed update manifest and the GitHub release with its notes.
+Harlo for macOS and the iPhone app are built and released from a Mac;
+nothing here starts their builds.
 
 ## Making a release
 
@@ -44,8 +46,8 @@ version doesn't follow this one.
 | --- | --- | --- |
 | linux | `ubuntu-22.04` | Builds harlo and harlo-server, the AppImage and the .deb, .rpm and Arch packages (`packaging/linux/bundle.sh`, nfpm) |
 | install | Ubuntu 22.04 and 24.04, Debian 12, Fedora 42, openSUSE Tumbleweed, Arch containers | Installs each package with its system's package manager, and the AppImage, then starts the server and the window there (`packaging/linux/check-start.sh`) |
-| macos | `macos-15` (Apple silicon) | Builds harlo and harlo-server, puts them and the video player's libraries in `Harlo.app` and packs it in a disk image (`packaging/macos/bundle.sh`); checks that the app is whole and needs nothing of Homebrew's |
-| publish | `ubuntu-22.04` | Checks the tag against `Cargo.toml`, writes and signs `linux-release.json` and `macos-release.json`, writes `SHA256SUMS`, publishes the release |
+| macos | `macos-15` (Apple silicon) | Only when the workflow is started by hand, never for a tag: builds `Harlo.app` in a disk image (`packaging/macos/bundle.sh`) as the run's artifact |
+| publish | `ubuntu-22.04` | Checks the tag against `Cargo.toml`, writes and signs `linux-release.json`, writes `SHA256SUMS`, publishes the release |
 
 The publish job signs `linux-release.json` with the update-signing key and
 checks it against the public key built into Harlo, so a wrong key stops the
