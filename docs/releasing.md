@@ -2,8 +2,9 @@
 
 One command releases Harlo for Linux: the .deb, .rpm and Arch packages, the
 AppImage, the signed update manifest and the GitHub release with its notes.
-Harlo for macOS and the iPhone app are built and released from a Mac;
-nothing here starts their builds.
+Harlo for macOS is added to that release afterwards, by hand, once the
+version has been tried on a Mac ([The Mac app](#the-mac-app)). The iPhone
+app is built and released from a Mac. No tag or push starts either.
 
 ## Making a release
 
@@ -46,7 +47,8 @@ version doesn't follow this one.
 | --- | --- | --- |
 | linux | `ubuntu-22.04` | Builds harlo and harlo-server, the AppImage and the .deb, .rpm and Arch packages (`packaging/linux/bundle.sh`, nfpm) |
 | install | Ubuntu 22.04 and 24.04, Debian 12, Fedora 42, openSUSE Tumbleweed, Arch containers | Installs each package with its system's package manager, and the AppImage, then starts the server and the window there (`packaging/linux/check-start.sh`) |
-| macos | `macos-15` (Apple silicon) | Only when the workflow is started by hand, never for a tag: builds `Harlo.app` in a disk image (`packaging/macos/bundle.sh`) as the run's artifact |
+| macos | `macos-15` (Apple silicon) | Only when the workflow is started by hand, never for a tag: builds `Harlo.app` in a disk image (`packaging/macos/bundle.sh`), signed and notarized, and checks that the app is whole and needs nothing of Homebrew's |
+| publish-macos | `ubuntu-22.04` | Only when started by hand with a version: signs `macos-release.json` and adds it and the disk image to that version's release, with their checksums in `SHA256SUMS` |
 | publish | `ubuntu-22.04` | Checks the tag against `Cargo.toml`, writes and signs `linux-release.json`, writes `SHA256SUMS`, publishes the release |
 
 The publish job signs `linux-release.json` with the update-signing key and
@@ -85,6 +87,19 @@ public half in `PUBLIC_KEY_B64` and release that Harlo signed with the
 after it.
 
 ### The Mac app
+
+Once a version is released and has been tried on a Mac
+([Working on the Mac](working-on-a-mac.md)), add its disk image to the
+release:
+
+```bash
+gh workflow run release.yml -f mac_release=2.3.1
+```
+
+It builds the tag `v2.3.1`, whatever `main` has moved on to, and stops if
+that version has no release yet or already has its disk image. Without
+`mac_release` the workflow is a test: it builds everything and publishes
+nothing.
 
 The disk image is for Apple silicon, and for the runner's macOS and later:
 Homebrew's libraries inside it are built for the system that makes it. It is

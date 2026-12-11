@@ -5,14 +5,21 @@
 # update manifest Harlo reads (linux-release.json) and the notes from
 # CHANGELOG.md.
 #
-# Harlo for macOS is built and released from a Mac, not by a tag. Its job
-# here runs only when this workflow is started by hand, and leaves the disk
-# image as the run's artifact.
+# Harlo for macOS is never built by a tag or a push. Once a version is
+# released and tried on a Mac, its disk image is built here and added to
+# that release, started by hand:
+#
+#   gh workflow run release.yml -f mac_release=<version>
+#
+# That builds the tag v<version> on an Apple silicon Mac, signs and
+# notarizes the app, and adds the disk image and the signed
+# macos-release.json to the version's GitHub Release.
 #
 # A release: packaging/release.sh (it tags v<version> and pushes; see
 # docs/releasing.md).
-# A test (the packages as the run's artifact, nothing published): push a
-# branch named release-check…, or `gh workflow run release.yml`.
+# A test (the packages and the disk image as the run's artifacts, nothing
+# published): push a branch named release-check… (Linux only), or
+# `gh workflow run release.yml`.
 name: release
 
 on:
@@ -20,6 +27,11 @@ on:
     tags: ["v*"]
     branches: ["release-check*"]
   workflow_dispatch:
+    inputs:
+      mac_release:
+        description: "Add the Mac disk image to this released version (such as 2.3.1). Empty: a test build of everything, nothing published"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -33,6 +45,8 @@ env:
 
 jobs:
   linux:
+    # Not when only the Mac's disk image is being added to a release.
+    if: ${{ !inputs.mac_release }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -143,11 +157,15 @@ jobs:
   # Mac opens the download without objecting. (Where the certificate's
   # secrets aren't set, as in a fork, it is signed with no identity.)
   macos:
+    # By hand only: never for a tag or a branch.
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 120
     steps:
+      # The released version's tag, or this commit for a test build.
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.mac_release && format('v{0}', inputs.mac_release) || github.sha }}
 
       - name: Tools
         run: brew install gstreamer librsvg
@@ -165,6 +183,10 @@ jobs:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
         run: |
           if [ -z "$P12" ]; then
+            if [ -n "${{ inputs.mac_release }}" ]; then
+              echo "A release needs the Developer ID certificate (MACOS_CERTIFICATE_P12)" >&2
+              exit 1
+            fi
             echo "No certificate here: the app is signed with no identity."
             exit 0
           fi
@@ -232,6 +254,56 @@ jobs:
         with:
           name: harlo-macos
           path: dist/*.dmg
+
+  # Adds the Mac's disk image and its signed update manifest to a version
+  # already released, when started by hand with that version.
+  publish-macos:
+    needs: macos
+    if: ${{ inputs.mac_release }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.mac_release }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: v${{ inputs.mac_release }}
+      - uses: actions/download-artifact@v6
+        with:
+          name: harlo-macos
+          path: dist
+
+      - name: Check the version and its release
+        run: |
+          cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          if [[ "$VERSION" != "$cargo_version" ]]; then
+            echo "The tag v$VERSION has version $cargo_version in Cargo.toml" >&2
+            exit 1
+          fi
+          # The release must be there already, made by the tag's own run.
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null
+          # Its checksums, which the Mac's files are added to.
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir dist
+          if grep -q 'arm64\.dmg$' dist/SHA256SUMS; then
+            echo "Harlo $VERSION already has its Mac disk image" >&2
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Signed, and checked against the public key built into Harlo.
+      - name: Sign the update manifest
+        env:
+          HARLO_UPDATE_SIGNING_KEY: ${{ secrets.HARLO_UPDATE_SIGNING_KEY }}
+        run: packaging/macos/release-manifest.sh dist "$VERSION" "$GITHUB_REPOSITORY"
+
+      - name: Add them to the release
+        run: |
+          gh release upload "v$VERSION" "dist/Harlo-$VERSION-arm64.dmg" dist/macos-release.json \
+            --repo "$GITHUB_REPOSITORY"
+          gh release upload "v$VERSION" dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:
     needs: [linux, install]
