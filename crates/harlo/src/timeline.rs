@@ -225,6 +225,7 @@ impl Timeline {
     }
 
     /// Returns the rows' entries, oldest first.
+    #[must_use]
     pub fn entries(&self) -> impl DoubleEndedIterator<Item = &Entry> {
         self.rows.iter().map(|row| &row.entry)
     }
