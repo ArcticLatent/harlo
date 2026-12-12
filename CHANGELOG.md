@@ -4,6 +4,12 @@ What's new in each Harlo release, newest first. `packaging/release.sh`
 releases the version at the top: each section starts with `## <version>`,
 and its text becomes the release's notes.
 
+## 2.3.2
+
+- Settings → Local models shows the whole name of an engine that doesn't
+  suit the computer, with the reason on its own line under it. The reason
+  used to squeeze the name to a letter or two.
+
 ## 2.3.1
 
 - A new look for the window. The side rails are gone: open sessions, files
