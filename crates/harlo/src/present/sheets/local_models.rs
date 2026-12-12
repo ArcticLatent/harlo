@@ -123,7 +123,14 @@ fn other_rows(app: &App, shown: &str, rows: &mut Vec<SheetRow>) {
     if !unsuited.is_empty() {
         rows.push(heading("Not for this computer"));
         for engine in unsuited {
-            rows.push(pair(&engine.name, &engine.why, 3));
+            // The reason is a sentence or two: on a line of its own under
+            // the name, where it wraps, so it doesn't squeeze the name.
+            rows.push(SheetRow {
+                kind: 13,
+                name: engine.name.as_str().into(),
+                value: engine.why.as_str().into(),
+                ..SheetRow::default()
+            });
         }
     }
 }
