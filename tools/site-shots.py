@@ -151,6 +151,14 @@ def name_model(sandbox):
         json.dump(config, f, indent=2)
 
 
+# A step's tokens as the scripted model reports them: what it read, how much
+# of that came from the provider's cache, and what it wrote.
+USAGE = {"<prompt_tokens>": 11800, "<cached_tokens>": 10200, "<completion_tokens>": 220}
+# The delay between an answer's pieces in the session the pictures read, so
+# its speed is a model's and not a script's.
+PACE = ("pace", "250")
+
+
 def script(h, prompt, steps):
     """Keeps the scripted model's answer to `prompt` (tools/fake-model.py)."""
     path = os.path.join(h.info["sandbox"], "scripts.json")
@@ -160,6 +168,9 @@ def script(h, prompt, steps):
     except (OSError, ValueError):
         scripts = {}
     scripts[prompt] = [[list(part) for part in step] for step in steps]
+    # What each step says it read and wrote, so the row over the composer
+    # shows a session's figures and not a test's.
+    scripts.update(USAGE)
     with open(path, "w") as f:
         json.dump(scripts, f)
 
@@ -278,25 +289,25 @@ def scene_hero(s):
     open_session(h, "Fix the login redirect loop", s.narrow)
     first = "After signing in, the login page sends me back to itself. Find out why."
     script(h, first, [
-        [("think", "The redirect is built in the auth guard, so that's where to look."),
+        [PACE, ("think", "The redirect is built in the auth guard, so that's where to look."),
          ("tool", 'grep {"pattern":"returnTo"}')],
-        [("tool", 'read {"path":"src/auth/guard.ts"}')],
-        [("say", FOUND)]])
+        [PACE, ("tool", 'read {"path":"src/auth/guard.ts"}')],
+        [PACE, ("say", FOUND)]])
     send(h, first)
-    h.wait_says("do both.", timeout=60)
+    h.wait_says("do both.", timeout=90)
     second = "Do both, and add tests for it."
     script(h, second, [
-        [("think", "Decode first, then keep only this site's paths. Then a test for each."),
+        [PACE, ("think", "Decode first, then keep only this site's paths. Then a test for each."),
          ("tool", "edit " + json.dumps({"path": "src/auth/guard.ts", "oldString": GUARD_OLD,
                                         "newString": GUARD_NEW}))],
-        [("tool", "write " + json.dumps({"path": "test/return-to.test.ts", "content": GUARD_TEST}))],
-        [("tool", 'shell {"command":"npm test -- auth","description":"Run the auth tests"}')],
-        [("say", FIXED)]])
+        [PACE, ("tool", "write " + json.dumps({"path": "test/return-to.test.ts", "content": GUARD_TEST}))],
+        [PACE, ("tool", 'shell {"command":"npm test -- auth","description":"Run the auth tests"}')],
+        [PACE, ("say", FIXED)]])
     send(h, second)
-    h.wait("Allow once", role="Button", timeout=60)
+    h.wait("Allow once", role="Button", timeout=120)
     s.cap("approval")
     h.click("Allow once")
-    h.wait_says("Both tests pass.", timeout=60)
+    h.wait_says("Both tests pass.", timeout=90)
     # Another session at work while this one is read.
     ask(h, s.limits, "Add rate limiting to the API client, with a test.",
         [[("think", "Where requests are sent from."), ("pace", "900"), ("long", "40")]])
@@ -325,7 +336,7 @@ def scene_diff(s):
     s.cap("diff-wide")
     h.click("Restore")
     h.settle(0.6)
-    h.click("Close Changes", where=lambda e: e.y < 40) if h.find("Close Changes") else h.click(
+    h.click("Close Changes", where=lambda e: e.y < 140) if h.find("Close Changes") else h.click(
         "Changes", where=rail(h))
     h.settle(0.6)
 
@@ -336,9 +347,17 @@ def scene_settings(s):
         settings(h, section)
         h.settle(1.2)
         s.cap("settings-" + section.lower().replace(" ", "-"))
+        if section == "Providers":
+            # The providers there are to connect.
+            h.click("Browse providers")
+            h.wait("OpenRouter", role=None, timeout=10)
+            h.settle(1.0)
+            s.cap("settings-providers-browse")
+            h.key("Escape")
+            h.settle(0.6)
         if section == "Local models":
             # The list of models that fit, further down the page.
-            h.scroll("Graphics", -150 if s.narrow else -440)
+            h.scroll("gemma-4-12B-it", -1, role=None)
             h.settle(1.0)
             s.cap("settings-local-models-list")
     leave_settings(h)
@@ -444,31 +463,34 @@ def sitting(mode, size, only, keep):
 # The site's pictures: (file, size, shot, the part of the window in its own
 # points or None for all of it, the widths to write or None for the cut's own).
 # Each is written dark (`name.webp`) and light (`name-light.webp`).
-PANE = (498, 1160)       # Settings' page, wide
-SHEET = (271, 1169)      # Settings' whole sheet, wide
-PANE_NARROW = (282, 656)  # and narrow
-CHAT_NARROW = (100, 660)  # the conversation in the narrow window, without its rails and empty edges
+PANE = (462, 1210)        # Settings' page, wide, with a little of the sheet around its rows
+PANE_NARROW = (264, 719)  # and narrow
+CHAT_NARROW = (36, 724)   # the conversation in the narrow window, without its empty edges
 CUTS = [
     ("desktop-hero", "wide", "hero", None, {"": 1102, "-2x": 2204}),
-    ("crop-diff", "wide", "diff-wide", (437, 36, 1384, 310), None),
-    ("crop-approval", "wide", "approval", (456, 111, 1272, 760), None),
-    ("crop-providers", "wide", "settings-providers", (PANE[0], 426, PANE[1], 776), None),
+    # The maximized Changes panel's diff alone.
+    ("crop-diff", "wide", "diff-wide", (653, 134, 1440, 410), None),
+    # The agent's new file and the question under it.
+    ("crop-approval", "wide", "approval", (456, 172, 1256, 708), None),
+    # The providers there are to connect: Settings -> Providers -> Browse providers.
+    ("crop-providers", "wide", "settings-providers-browse", (PANE[0], 207, PANE[1], 585), None),
     # The front page's feature cards: each opens on the feature itself, without Settings' list
     # of pages. The Models card pairs `crop-providers` with `card-models`, cut to the same size.
-    ("card-diff", "wide", "diff-wide", (56, 0, 1384, 364), None),
-    ("card-models", "wide", "settings-local-models-list", (PANE[0], 244, PANE[1], 594), None),
+    ("card-diff", "wide", "diff-wide", (272, 81, 1440, 445), None),
+    ("card-models", "wide", "settings-local-models-list", (PANE[0], 135, PANE[1], 513), None),
     # The sidebar's top with its menu open on the servers Harlo follows.
-    ("card-servers", "wide", "servers", (56, 52, 344, 446), None),
+    ("card-servers", "wide", "servers", (0, 56, 271, 450), None),
     # The whole approval card from the narrow window, for the text's column in its feature card.
-    ("card-approval-col", "narrow", "approval", (106, 565, 654, 794), None),
+    ("card-approval-col", "narrow", "approval", (48, 540, 712, 748), None),
     # On a phone, the approval alone: the question, the command and the answers.
-    ("card-approval-narrow", "narrow", "approval", (114, 573, 496, 722), None),
-    ("card-memory", "wide", "settings-memory", (PANE[0], 252, PANE[1], 572), None),
-    ("card-memory-narrow", "narrow", "settings-memory", (PANE_NARROW[0], 205, PANE_NARROW[1], 668), None),
-    ("crop-hero-narrow", "narrow", "chat", (CHAT_NARROW[0], 36, CHAT_NARROW[1], 936), None),
-    ("crop-approval-narrow", "narrow", "approval", (CHAT_NARROW[0], 536, CHAT_NARROW[1], 800), None),
-    ("crop-diff-narrow", "narrow", "diff", (352, 36, 698, 690), None),
-    ("crop-providers-narrow", "narrow", "settings-providers", (PANE_NARROW[0], 448, PANE_NARROW[1], 789), None),
+    ("card-approval-narrow", "narrow", "approval", (56, 549, 578, 689), None),
+    ("card-memory", "wide", "settings-memory", (PANE[0], 328, PANE[1], 648), None),
+    ("card-memory-narrow", "narrow", "settings-memory", (PANE_NARROW[0], 346, PANE_NARROW[1], 704), None),
+    ("crop-hero-narrow", "narrow", "chat", (CHAT_NARROW[0], 42, CHAT_NARROW[1], 940), None),
+    ("crop-approval-narrow", "narrow", "approval", (CHAT_NARROW[0], 512, CHAT_NARROW[1], 748), None),
+    ("crop-diff-narrow", "narrow", "diff", (410, 81, 760, 770), None),
+    ("crop-providers-narrow", "narrow", "settings-providers-browse",
+     (PANE_NARROW[0], 224, PANE_NARROW[1], 556), None),
 ]
 
 
@@ -488,10 +510,10 @@ README_SHOTS = [
 # title bar belongs to the window under it: the sidebar's background, the
 # border, quiet text, and the three dots in its red, yellow and green.
 FRAME = {
-    "dark": {"bg": "#12120f", "rule": "#302f2d", "muted": "#a6a69c",
-             "lights": ("#c4746e", "#c4b28a", "#87a987")},
-    "light": {"bg": "#f6f8fa", "rule": "#d1d9e0", "muted": "#59636e",
-              "lights": ("#cf222e", "#9a6700", "#1a7f37")},
+    "dark": {"bg": "#15171b", "rule": "#343840", "muted": "#a4aab8",
+             "lights": ("#f0a8b0", "#f3cc85", "#a6dab4")},
+    "light": {"bg": "#f1f0f5", "rule": "#d9d6e1", "muted": "#5d586b",
+              "lights": ("#9b4151", "#805518", "#296447")},
 }
 FRAME_DESIGN = 1102  # the width the website's frame is designed at: its sizes below are for it
 FRAME_TITLE = ("Harlo", "·", "Workspace")
