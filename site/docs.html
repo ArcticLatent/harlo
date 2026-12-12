@@ -139,11 +139,11 @@
   <dt>Sidebar</dt>
   <dd>Your projects and their sessions. The menu at its top switches between servers, when you follow more than one. <span class="ui">Filter sessions</span> narrows the list as you type. Right-click a project for a new session in it, its settings, a name or colour of its own, its folder, a terminal there, or to delete it; right-click a session to rename, fork, archive or delete it. Deleting asks first, and a box in that question deletes the sessions from the server for good too. Drag a project by its name to change the order.</dd>
   <dt>Tabs</dt>
-  <dd>Each session, file and picture you open gets a tab. <kbd>Ctrl</kbd>+<kbd>Tab</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> move between them; <kbd>Ctrl</kbd>+<kbd>W</kbd> closes one.</dd>
+  <dd>Each session, file and picture you open gets a tab. <kbd>Ctrl</kbd>+<kbd>Tab</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> move between them; <kbd>Ctrl</kbd>+<kbd>W</kbd> closes one. When there are more tabs than fit, a button at the end of the row lists them all.</dd>
   <dt>The conversation</dt>
   <dd>Your prompts and the agent’s turns: text, lists, tables, code coloured by language, the tools it used and what they returned, and pictures.</dd>
   <dt>The message box</dt>
-  <dd>Where you write. Under it are the permissions shield, the agent, the model and its effort.</dd>
+  <dd>Where you write. Along its foot are the button that attaches files, the permissions shield, the agent, the effort and the model, and the button that sends. The row over it has the session’s figures: the tokens the model read and wrote, how many it read from the provider’s cache and what share that is, how fast it writes, and how full its context is.</dd>
   <dt>The bars</dt>
   <dd>The tabs over the chat open the panels: Context, Todos, Subagents, Changes, Files, Notes and Side questions. The bar along the bottom has Settings, Usage, the phone button, the keyboard shortcuts and Stats at its start, and how the server stands and the Terminal at its end.</dd>
 </dl>
@@ -223,7 +223,7 @@
 <p>Your own commands and your skills are in the same list. See <a href="#own-commands">Commands</a> and <a href="#skills">Skills</a>.</p>
 
 <h3 id="agent-model">The agent, the model and its effort</h3>
-<p>The chips under the message box choose who answers. <b>Build</b> does the work. <b>Plan</b> reads and plans but changes no files other than its plans. The model menu lists the models you chose in <span class="ui">Settings → Models</span>; the effort chip picks how hard a model thinks, where the model has levels. A session keeps its choices.</p>
+<p>The chips in the message box choose who answers. <b>Build</b> does the work. <b>Plan</b> reads and plans but changes no files other than its plans. The model menu lists the models you chose in <span class="ui">Settings → Models</span>; the effort chip picks how hard a model thinks, where the model has levels. A session keeps its choices.</p>
 
 <h3 id="dictation">Dictation</h3>
 <p>Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> or the microphone and speak; press again to stop, and the words are put into the message. Speech is recognised on your computer. <span class="ui">Settings → Voice</span> downloads a speech model (the larger one is more accurate and slower) and sets the language and the microphone.</p>
@@ -259,7 +259,7 @@
 </figure>
 
 <h3 id="modes">Permission modes</h3>
-<p>The shield under the message box sets how much a session may do without asking:</p>
+<p>The shield in the message box sets how much a session may do without asking. It reads <span class="ui">Ask first</span> under the agent’s own rules, and names any other mode:</p>
 <table>
   <tr><th>Mode</th><th>Meaning</th></tr>
   <tr><td>Agent’s own rules</td><td>The agent decides. Commands usually ask. This is the default.</td></tr>
@@ -335,7 +335,7 @@
   <dt>Files</dt>
   <dd>The session’s folder as a tree. Click a file to open it in an editor tab; <kbd>Ctrl</kbd>+<kbd>S</kbd> saves. If the file changes on disk while you have unsaved edits, Harlo asks which version to keep.</dd>
   <dt>Context</dt>
-  <dd>How full the model’s context is, the tokens the session used (input, output, reasoning, cache) and what they cost, and which instruction files (<code>AGENTS.md</code>) apply to the session.</dd>
+  <dd>How full the model’s context is, the tokens the session used (input, output, reasoning, cache) and what they cost, and which instruction files (<code>AGENTS.md</code>) apply to the session. The row over the message box shows the main figures all the time; its bar at the right opens a menu that sets the size at which the model’s sessions are summarized.</dd>
   <dt>Todos</dt>
   <dd>The agent’s working list for a task with several steps: each step, and whether it is waiting, under way or done. The current step also shows above the message box. It is off until you turn on <span class="ui">Todo list</span> in <a href="#experimental">Settings → Experimental</a>.</dd>
   <dt>Notes</dt>
@@ -356,7 +356,7 @@
 <h2>Models</h2>
 
 <h3 id="providers">Providers</h3>
-<p><span class="ui">Settings → Providers</span> lists the providers Harlo knows, the popular ones first. Press <span class="ui">Connect</span> on one and choose how to sign in:</p>
+<p><span class="ui">Settings → Providers</span> lists the providers you have connected. <span class="ui">Browse providers</span> opens the directory of the ones Harlo knows, the popular ones first. Press <span class="ui">Connect</span> on one and choose how to sign in:</p>
 <ul>
   <li><b>An API key.</b> Paste it; Harlo checks it as you add it. <span class="ui">Get a key ↗</span> opens the provider’s page for making one.</li>
   <li><b>In the browser.</b> OpenAI with your ChatGPT plan, and OpenRouter, sign in on their own pages.</li>
@@ -381,10 +381,10 @@
 </figure>
 
 <h3 id="claude-plan">A Claude subscription</h3>
-<p>A Claude Pro or Max plan works through Claude Code. In <span class="ui">Settings → Providers → Claude subscription</span>, install Claude Code if it isn’t there, sign in, and connect. The page then shows how much of the plan’s limits you have used and when they reset.</p>
+<p>A Claude Pro or Max plan works through Claude Code. In <span class="ui">Settings → Providers → Browse providers</span>, press <span class="ui">Connect</span> on <span class="ui">Claude plan (Pro or Max)</span>: install Claude Code if it isn’t there, sign in, and connect. <span class="ui">Plan and provider limits</span> on the Providers page then shows how much of the plan’s limits you have used and when they reset.</p>
 
 <h3 id="model-menu">Which models you see</h3>
-<p>Providers list many models. <span class="ui">Settings → Models</span> chooses which of them the model menus offer; until you choose, the ones you used recently show. The model new sessions start with is set in <span class="ui">Settings → General</span>, and a project can have its own in <span class="ui">Settings → Projects</span>. A model picked under the message box wins over both.</p>
+<p>Providers list many models. <span class="ui">Settings → Models</span> chooses which of them the model menus offer; until you choose, the ones you used recently show. The model new sessions start with is set in <span class="ui">Settings → General</span>, and a project can have its own in <span class="ui">Settings → Projects</span>. A model picked in the message box wins over both.</p>
 
 <h3 id="local-models">Models on your own computer</h3>
 <p><span class="ui">Settings → Local models</span> sets up a model that runs on your own computer, with no account and nothing sent anywhere:</p>
@@ -392,7 +392,7 @@
   <li>Choose the engine that runs models. <b>Ollama</b> is the easiest: it gets a model by name and does the rest. <b>llama.cpp</b> runs one model file, the quickest way on one computer. <b>vLLM</b> is the fastest when several sessions run at once, on an NVIDIA card. <b>Strata</b>, <b>Basalt</b> and <b>NInfer</b> are each made for particular models and cards; the page lists the ones that don’t suit your computer apart. On a Mac the page has Ollama, llama.cpp, vLLM and <b>MLX</b>, which use the graphics of Apple’s processors. vLLM and MLX there run models in MLX’s format and need a Mac with an Apple processor: MLX is the lightest, vLLM the one for several sessions at once. The others are made for PCs’ cards. Press <span class="ui">Install</span>.</li>
   <li>The page reads your graphics card and memory and lists the models that fit, the most capable first. Press <span class="ui">Get</span> on one.</li>
   <li>Press <span class="ui">Serve</span> on the model, or <span class="ui">Start</span> on the engine’s server.</li>
-  <li>Its models are in the model menu by themselves: pick one under the message box.</li>
+  <li>Its models are in the model menu by themselves: pick one in the message box.</li>
 </ol>
 <p>A model server belongs to Harlo’s server, not to the window: it keeps running after Harlo closes, until you press <span class="ui">Stop</span> on this page, and everything that follows the same server sees its models. When you follow a server on another computer, the page sets up that computer’s models.</p>
 </section>
@@ -463,7 +463,7 @@ what it is for, how it is used, and what to read next.</code></pre>
 <p>A search lists what has every word asked for first, then what has some of the words, so something is found even when it was said in other words than the agent asks with. Notes are matched by whole words, and the best five are listed. Only this project’s sessions are searched; looking in every project’s is something the agent has to ask you for.</p>
 
 <h3 id="websearch">Web search</h3>
-<p>The first time an agent wants to search the web, Harlo asks whether to allow it. <span class="ui">Settings → Tools</span> chooses the search service: Exa, Firecrawl, Parallel, Tavily or TinyFish. Each works without a key within its free limits, and a key of yours lifts them. While the service you chose is at its limit, a search goes to one of the others, and the result says which answered. With a Claude subscription connected, searches can go through it instead.</p>
+<p>The first time an agent wants to search the web, Harlo asks whether to allow it. <span class="ui">Settings → Tools for agents</span> chooses the search service: Exa, Firecrawl, Parallel, Tavily or TinyFish. Each works without a key within its free limits, and a key of yours lifts them. While the service you chose is at its limit, a search goes to one of the others, and the result says which answered. With a Claude subscription connected, searches can go through it instead.</p>
 </section>
 
 <section id="extensions">
@@ -540,7 +540,7 @@ what it is for, how it is used, and what to read next.</code></pre>
 
 <section id="settings">
 <h2>Settings, page by page</h2>
-<p><kbd>Ctrl</kbd>+<kbd>,</kbd> opens Settings. Settings that belong to the server apply to every window and phone that uses that server, and the page says so.</p>
+<p><kbd>Ctrl</kbd>+<kbd>,</kbd> opens Settings. Its pages are in six groups at the left, one open at a time: Desktop, Projects &amp; Git, Models &amp; providers, Agent behavior, Extensions and Connections. The table below goes through them in that order. The search field over the groups finds a setting by its name on any page. This guide names a page as <span class="ui">Settings → Git</span>, whichever group it is in. Settings that belong to the server apply to every window and phone that uses that server, and the page says so.</p>
 <div class="scroll">
 <table>
   <tr><th>Page</th><th>What is there</th></tr>
@@ -549,22 +549,22 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td>Notifications</td><td>Which events notify you (a run finished or failed, an approval, a question), a sound for each, quiet hours that can still let questions through, your own wording for each notification, and a test.</td></tr>
   <tr><td>Shortcuts</td><td>Every key, by where it works.</td></tr>
   <tr><td>Voice</td><td>The speech model, language and microphone for dictation.</td></tr>
+  <tr><td>About</td><td>The version, the source, release notes, and licences.</td></tr>
   <tr><td>Projects</td><td>Each project’s name, colour, icon and model; its worktrees; removing a project.</td></tr>
   <tr><td>Git</td><td>Your name and email, snapshots for undo, the model for commit messages, and sign-in to GitHub, GitLab and Forgejo.</td></tr>
-  <tr><td>Providers</td><td>Connecting providers, and a Claude subscription.</td></tr>
+  <tr><td>Schedules</td><td>Prompts and commands on a timer.</td></tr>
+  <tr><td>Providers</td><td>The providers you connected, the directory of the others, a Claude plan, and what your accounts report of their limits.</td></tr>
   <tr><td>Models</td><td>Which models the model menus offer.</td></tr>
-  <tr><td>Local models</td><td>Ollama and llama.cpp, their servers, and models that fit this computer.</td></tr>
+  <tr><td>Local models</td><td>The engine that runs models here, its server, and the models that fit this computer.</td></tr>
   <tr><td>Agents</td><td>The sandbox, the agents, and your saved approvals.</td></tr>
+  <tr><td>Tools for agents</td><td>The web search service and its key.</td></tr>
+  <tr><td>Memory</td><td>The notes the agent keeps between sessions.</td></tr>
+  <tr><td>Experimental</td><td>Features still being tried, each with a switch.</td></tr>
   <tr><td>MCP</td><td>MCP servers: adding one, signing in, and each one’s tools.</td></tr>
   <tr><td>Skills</td><td>The skills agents can load in this folder.</td></tr>
   <tr><td>Plugins</td><td>Adding plugins, allowing what they ask, setting them up.</td></tr>
-  <tr><td>Tools</td><td>The web search service and its key.</td></tr>
-  <tr><td>Memory</td><td>The notes the agent keeps between sessions.</td></tr>
-  <tr><td>Experimental</td><td>Features still being tried, each with a switch.</td></tr>
-  <tr><td>Schedules</td><td>Prompts and commands on a timer.</td></tr>
   <tr><td>Server</td><td>The server Harlo follows, and your other computers.</td></tr>
   <tr><td>Phone</td><td>Phone access, the relay, pairing, and paired phones.</td></tr>
-  <tr><td>About</td><td>The version, the source, release notes, and licences.</td></tr>
 </table>
 </div>
 
