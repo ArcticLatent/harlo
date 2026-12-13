@@ -231,7 +231,8 @@ fn a_long_line_wraps_inside_the_panel() {
     );
     let ui = panel(loaded);
     ui.press("wide.txt");
-    ui.wait(50);
+    // The width is sent once it has held still.
+    ui.wait(100);
     let columns = ui.app().changes.columns[0];
     assert!(columns > 8, "the panel measured its width: {columns}");
     let rows = slint::ComponentHandle::global::<harlo::ui::State>(&ui.window).get_change_rows();

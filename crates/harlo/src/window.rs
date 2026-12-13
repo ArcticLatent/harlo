@@ -160,7 +160,14 @@ impl Shell {
                 }
             }
             if let Some(window) = self.window.upgrade() {
+                let began = TRACE.then(std::time::Instant::now);
                 self.presenter.present(&self.app, &window);
+                if let Some(began) = began {
+                    eprintln!(
+                        "harlo: shown in {:.1} ms",
+                        began.elapsed().as_secs_f64() * 1e3
+                    );
+                }
             }
             if let Some(tray) = &mut self.tray {
                 tray.show(
@@ -175,8 +182,9 @@ impl Shell {
     }
 }
 
-/// Whether to print each message's kind to stderr (`HARLO_TRACE=1`), to see
-/// what the window was doing around Slint's own warnings.
+/// Whether to print each message's kind to stderr (`HARLO_TRACE=1`), and how
+/// long showing the app took after it, to see what the window was doing
+/// around Slint's own warnings or while it felt slow.
 static TRACE: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("HARLO_TRACE").is_some_and(|v| v == "1"));
 

@@ -337,6 +337,11 @@ export global Motion {
     /// How long a small change of state takes, such as a scroll bar
     /// widening under the pointer.
     out property <duration> quick: 120ms * root.speed;
+    /// How long a size holds still before Rust hears of it. A sliding
+    /// panel changes the sizes beside it with every frame; a terminal or a
+    /// diff told of each would be laid out again that often. A wait, not
+    /// motion, so the motion setting leaves it alone.
+    out property <duration> still: 60ms;
     /// How long the pointer rests on a button before its name shows.
     /// A wait, not motion, so the motion setting leaves it alone.
     out property <duration> tip-delay: 450ms;
@@ -363,6 +368,8 @@ export global Motion {
 export global Curves {
     /// Something new slows as it settles: an ease-out cubic.
     out property <easing> settle: cubic-bezier(0.33, 1, 0.68, 1);
-    /// A slide speeds up, then slows: an ease-in-out cubic.
-    out property <easing> glide: cubic-bezier(0.65, 0, 0.35, 1);
+    /// A slide starts at once and slows as it arrives: an ease-out quart.
+    /// It moves most in its first frames, so a press shows straight away,
+    /// also one that turns a slide round in its middle.
+    out property <easing> glide: cubic-bezier(0.25, 1, 0.5, 1);
 }

@@ -5,7 +5,7 @@
 // each run is placed by the cell grid, so the font's own spacing never
 // pushes text out of its column.
 
-import { Theme, Size, Fonts } from "theme.slint";
+import { Theme, Size, Fonts, Motion } from "theme.slint";
 import { State, Logic, Requests, Keyboard, TermLine } from "data.slint";
 import { Regions, Pulse } from "widgets.slint";
 
@@ -68,23 +68,29 @@ export component TerminalView inherits Rectangle {
     property <int> columns: max(2, floor((root.width - 2 * Cells.pad) / root.cell-width));
     property <int> lines: max(1, floor((root.height - 2 * Cells.pad) / root.cell-height));
 
-    // Sizes go to Rust after the layout settles, not in its middle.
+    // Sizes go to Rust once they hold still, not with every frame of a
+    // sliding panel: each one resizes the shell's terminal, and the shell
+    // draws its prompt again.
     report := Timer {
-        interval: 0ms;
+        interval: Motion.still;
         running: false;
         triggered => {
             self.running = false;
             Logic.terminal-resized(root.columns, root.lines);
         }
     }
-    changed columns => {
+    function report-later() {
         report.running = true;
+        report.restart();
+    }
+    changed columns => {
+        root.report-later();
     }
     changed lines => {
-        report.running = true;
+        root.report-later();
     }
     init => {
-        report.running = true;
+        root.report-later();
     }
 
     property <int> focus-serial: Requests.focus-serial;

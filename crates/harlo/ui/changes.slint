@@ -5,7 +5,7 @@
 // the left and the selected file's diff fills the right, its lit hunk marked.
 
 import { ListView } from "std-widgets.slint";
-import { Theme, Size, Space, Fonts } from "theme.slint";
+import { Theme, Size, Space, Fonts, Motion } from "theme.slint";
 import { Bars } from "bars.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Requests, ChangeRow, Keyboard } from "data.slint";
@@ -364,20 +364,25 @@ component Rows inherits Rectangle {
     // Rust takes each file's digits from it.
     property <int> columns: max(12, floor((root.width - 2 * Sides.padding - 4px
         - 38px - (root.marks ? 3px : 0) - 8px) / root.cell-width));
-    // Sent after the layout settles, not in its middle.
+    // Sent once the width holds still, not with every frame of a sliding
+    // panel: Rust wraps the diff again for each.
     report := Timer {
-        interval: 0ms;
+        interval: Motion.still;
         running: false;
         triggered => {
             self.running = false;
             Logic.diff-columns(root.marks, root.columns);
         }
     }
-    changed columns => {
+    function report-later() {
         report.running = true;
+        report.restart();
+    }
+    changed columns => {
+        root.report-later();
     }
     init => {
-        report.running = true;
+        root.report-later();
     }
 
     property <int> scroll-serial: Requests.scroll-serial;

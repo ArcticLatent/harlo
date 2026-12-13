@@ -137,7 +137,9 @@ fn a_shell_answers_what_is_typed_into_the_window() {
         "the window draws it"
     );
 
-    // The shell knows the strip's size, not the size it started at.
+    // The shell knows the strip's size, not the size it started at: the
+    // window sends it once it has held still.
+    ui.wait(100);
     type_text(&ui, "stty size\n");
     let size = |ui: &Ui| {
         lines(ui).iter().find_map(|line| {
