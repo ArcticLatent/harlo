@@ -14,6 +14,11 @@
 //!
 //! The conditions match the M0 test of the first timeline, so the numbers
 //! compare.
+//!
+//! With `STRESS_TOGGLE` set to `terminal`, `sidebar` or `changes`, it
+//! neither scrolls nor types: it opens and closes that part of the window
+//! every `STRESS_TOGGLE_MS` (120) instead, faster than a slide takes, and
+//! the three phases time the same thing. `STRESS_STREAM=0` goes with it.
 
 // Rust guideline compliant 2026-10-09
 
@@ -25,7 +30,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use harlo::Driver;
-use harlo::app::{App, Message};
+use harlo::app::{App, Message, Panel, TerminalEvent};
 use harlo::ui::{AppWindow, Content, State};
 use harlo_core::layout::Layout;
 use harlo_core::server::{Client, Connected, Endpoint, Location, Update};
@@ -50,6 +55,25 @@ fn rows() -> usize {
 /// Whether the reply streams; `STRESS_STREAM=0` stops it, to tell costs apart.
 fn streams() -> bool {
     std::env::var("STRESS_STREAM").map_or(true, |v| v != "0")
+}
+
+/// The part of the window to open and close over and over, if any.
+fn toggled() -> Option<Message> {
+    match std::env::var("STRESS_TOGGLE").ok()?.as_str() {
+        "terminal" => Some(Message::Terminal(TerminalEvent::Toggle)),
+        "sidebar" => Some(Message::ToggleSidebar),
+        "changes" => Some(Message::TogglePanel(Panel::Changes)),
+        _ => None,
+    }
+}
+
+/// How long it waits between two toggles.
+fn toggle_every() -> Duration {
+    let ms = std::env::var("STRESS_TOGGLE_MS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(120);
+    Duration::from_millis(ms)
 }
 
 /// How often the streaming reply grows.
@@ -116,11 +140,11 @@ impl Phase {
     }
 
     fn scrolls(self) -> bool {
-        matches!(self, Self::Scroll | Self::Both)
+        matches!(self, Self::Scroll | Self::Both) && toggled().is_none()
     }
 
     fn types(self) -> bool {
-        matches!(self, Self::Type | Self::Both)
+        matches!(self, Self::Type | Self::Both) && toggled().is_none()
     }
 }
 
@@ -203,6 +227,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _stream = stream_reply(&driver, &bench);
     let _keys = type_keys(&window, &bench);
     let _progress = progress(&bench);
+    let _toggles = toggle(&driver);
 
     slint::run_event_loop()?;
     let typed = bench.borrow().typed;
@@ -321,6 +346,20 @@ fn type_keys(window: &AppWindow, bench: &Rc<RefCell<Bench>>) -> Timer {
         bench.record_update(began.elapsed());
     });
     key_timer
+}
+
+/// Opens and closes a part of the window, when asked to.
+fn toggle(driver: &Driver) -> Timer {
+    let timer = Timer::default();
+    if toggled().is_some() {
+        let driver = driver.clone();
+        timer.start(TimerMode::Repeated, toggle_every(), move || {
+            if let Some(message) = toggled() {
+                driver.send(message);
+            }
+        });
+    }
+    timer
 }
 
 /// Prints a line a second on how it goes.

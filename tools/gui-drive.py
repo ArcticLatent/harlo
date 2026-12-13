@@ -136,10 +136,18 @@ def spawn(argv, env, log):
 def x_env(state):
     env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY",)}
     env["DISPLAY"] = state["display"]
+    # A headless Wayland compositor's display, to measure the window as a
+    # Wayland session draws it (with HARLO_GUI_DISPLAY for its X side).
+    wayland = os.environ.get("HARLO_GUI_WAYLAND")
+    if wayland:
+        env["WAYLAND_DISPLAY"] = wayland
     return env
 
 
 def xdotool(state, *args):
+    if None in args:
+        # A Wayland window (HARLO_GUI_WAYLAND) isn't X's to move or size.
+        return
     subprocess.run(["xdotool", *args], env=x_env(state), check=True)
 
 
@@ -263,6 +271,11 @@ def start_harlo(state):
         mac.wait_window(state, lambda: fail(
             f"the Harlo window didn't appear; see {state['gui_root']}/harlo.log"))
         return
+    if os.environ.get("HARLO_GUI_WAYLAND"):
+        # A Wayland window isn't X's to find: its MCP server says it's up.
+        time.sleep(4)
+        state["window"] = None
+        return
     # Wait for the window to map.
     for _ in range(100):
         found = subprocess.run(
@@ -334,17 +347,23 @@ def cmd_start(args):
         # Several drivers may start at once: one at a time picks a free display
         # and holds it until its Xvfb has taken it.
         import fcntl
-        with open("/tmp/harlo-gui-display.lock", "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            state["display"] = free_display()
-            state["xvfb_pid"] = spawn(
-                ["Xvfb", state["display"], "-screen", "0", f"{width}x{height}x24", "-nolisten", "tcp"],
-                dict(os.environ), f"{gui_root}/xvfb.log",
-            )
-            for _ in range(50):
-                if os.path.exists(f"/tmp/.X11-unix/X{state['display'][1:]}"):
-                    break
-                time.sleep(0.1)
+        given = os.environ.get("HARLO_GUI_DISPLAY")
+        if given:
+            # A display that is already there, such as a headless compositor's
+            # that draws with the graphics card: for measuring real frames.
+            state["display"] = given
+        else:
+            with open("/tmp/harlo-gui-display.lock", "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                state["display"] = free_display()
+                state["xvfb_pid"] = spawn(
+                    ["Xvfb", state["display"], "-screen", "0", f"{width}x{height}x24", "-nolisten", "tcp"],
+                    dict(os.environ), f"{gui_root}/xvfb.log",
+                )
+                for _ in range(50):
+                    if os.path.exists(f"/tmp/.X11-unix/X{state['display'][1:]}"):
+                        break
+                    time.sleep(0.1)
         # A private session bus: notifications and portals never reach the desktop.
         # It starts no services, so asking for one (a portal, the keyring) fails
         # instead of starting the desktop's own with the real home and screen.

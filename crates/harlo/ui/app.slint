@@ -281,6 +281,15 @@ export component AppWindow inherits Window {
     }
 
     keys := FocusScope {
+        // Sized by the window, not the other way round: the window's own
+        // smallest and preferred sizes are set above. Left to the layout
+        // inside, they'd follow every frame of a sliding panel, and Slint
+        // sets the window's title and limits again with each change, which
+        // on Wayland draws the title bar again and stalls the slide.
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
         // F6 with the keyboard in no part of the window starts at the
         // composer, or what follows it.
         key-pressed(event) => {
