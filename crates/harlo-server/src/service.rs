@@ -236,6 +236,18 @@ fn begin(program: &Path, folder: &Path) -> Result<Option<u32>, String> {
     spawn(program, folder).map(Some)
 }
 
+/// What [`spawn`] starts the service with: a port of its own choosing, its
+/// password on standard input, registered for clients to find, with the
+/// login shell's `PATH`.
+const SPAWN_ARGUMENTS: [&str; 6] = [
+    "serve",
+    "--port",
+    "0",
+    "--register",
+    "--password-stdin",
+    "--login-path",
+];
+
 /// Starts `program` as a process of its own that outlives this one, and
 /// returns its process ID.
 fn spawn(program: &Path, folder: &Path) -> Result<u32, String> {
@@ -250,7 +262,11 @@ fn spawn(program: &Path, folder: &Path) -> Result<u32, String> {
     let mut child = {
         use std::os::unix::process::CommandExt as _;
         std::process::Command::new(program)
-            .args(["serve", "--port", "0", "--register", "--password-stdin"])
+            // With the login shell's `PATH`: a window opened from the
+            // desktop's launcher hands down the session's, which on some
+            // systems lacks the user's own folders (`~/.local/bin`), so
+            // the programs they installed there wouldn't be found.
+            .args(SPAWN_ARGUMENTS)
             .stdin(std::process::Stdio::piped())
             .stdout(log)
             .stderr(errors)
@@ -337,6 +353,14 @@ mod tests {
             login_path(&chatty).as_deref(),
             Some("/opt/tools/bin:/usr/bin")
         );
+    }
+
+    #[test]
+    fn a_service_started_by_hand_takes_the_login_shells_path() {
+        // A window opened from the desktop's launcher has the session's
+        // `PATH`, which can lack `~/.local/bin`.
+        assert!(SPAWN_ARGUMENTS.contains(&"--login-path"));
+        assert!(SPAWN_ARGUMENTS.contains(&"--password-stdin"));
     }
 
     #[test]

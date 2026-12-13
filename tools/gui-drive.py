@@ -177,7 +177,7 @@ def harlo_env(state):
     env.update(
         # Harlo checks and runs the sandbox's Claude Code, as the sandbox
         # server does: nothing is there unless a stand-in is put in place.
-        HARLO_CLAUDE_PATH=f"{state['sandbox']}/bin/claude",
+        HARLO_CLAUDE_PATH=os.environ.get("HARLO_GUI_CLAUDE", f"{state['sandbox']}/bin/claude"),
         HOME=f"{root}/home",
         XDG_CONFIG_HOME=f"{root}/config",
         XDG_DATA_HOME=f"{root}/data",

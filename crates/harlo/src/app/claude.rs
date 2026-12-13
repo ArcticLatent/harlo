@@ -65,8 +65,10 @@ pub struct Claude {
     pub busy: Option<Action>,
     /// Why the last change failed.
     pub error: Option<String>,
-    /// The `claude` program to check and run.
-    program: OsString,
+    /// The `claude` program to check and run, when a test names one;
+    /// else the one found at each check, so one installed while the window
+    /// is open is found too.
+    program: Option<OsString>,
     /// What the plan's limits did, so a change is told once.
     watch: Watch,
     /// The page that stepped aside for a step in the terminal, to come
@@ -93,7 +95,7 @@ impl Default for Claude {
             usage: Load::Idle,
             busy: None,
             error: None,
-            program: claude::program(),
+            program: None,
             watch: Watch::default(),
             aside: None,
         }
@@ -138,14 +140,14 @@ impl App {
     /// Uses `program` as Claude Code instead of the one the server would run.
     #[must_use]
     pub fn with_claude_program(mut self, program: impl Into<OsString>) -> Self {
-        self.claude.program = program.into();
+        self.claude.program = Some(program.into());
         self
     }
 
     /// The Claude Code this window asks, which phones' plan limits come
     /// from too.
     pub(super) fn claude_program(&self) -> OsString {
-        self.claude.program.clone()
+        (self.claude.program.clone()).unwrap_or_else(claude::program)
     }
 
     /// Applies something that happened to the subscription.
@@ -225,7 +227,7 @@ impl App {
         if !matches!(self.claude.code, Load::Loaded(_)) {
             self.claude.code = Load::Loading;
         }
-        let program = self.claude.program.clone();
+        let program = self.claude_program();
         Task::future(async move { Message::Claude(Event::Checked(claude::check(program).await)) })
     }
 
@@ -271,7 +273,7 @@ impl App {
         if !matches!(self.claude.usage, Load::Loaded(_)) {
             self.claude.usage = Load::Loading;
         }
-        let program = self.claude.program.clone();
+        let program = self.claude_program();
         Task::future(async move { Message::Claude(Event::Usage(claude::usage(program).await)) })
     }
 
@@ -309,7 +311,7 @@ impl App {
         // The terminal opens under the window, so the page steps aside
         // until the step ends.
         self.claude.aside = self.sheets.open.take();
-        let program = self.claude.program.to_string_lossy().into_owned();
+        let program = self.claude_program().to_string_lossy().into_owned();
         self.run_in_terminal(
             title,
             "/bin/sh",

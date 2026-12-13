@@ -16,12 +16,10 @@ use tokio_util::sync::CancellationToken;
 use crate::server::{Server, lock};
 use crate::store::Session;
 
-/// The `claude` program: `HARLO_CLAUDE_PATH`, or
-/// `claude` on the path.
+/// The `claude` program: `HARLO_CLAUDE_PATH`, or `claude` on the path, or
+/// the one an installer put in the home folder.
 pub(crate) fn program() -> PathBuf {
-    std::env::var_os("HARLO_CLAUDE_PATH")
-        .filter(|p| !p.is_empty())
-        .map_or_else(|| PathBuf::from("claude"), PathBuf::from)
+    PathBuf::from(harlo_core::claude::program())
 }
 
 /// The setting that keeps a session's Claude Code session.

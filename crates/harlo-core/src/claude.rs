@@ -14,7 +14,8 @@
 // Rust guideline compliant 2026-10-09
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -54,13 +55,38 @@ const BUSY_TRIES: u32 = 20;
 /// How long it waits between those tries.
 const BUSY_PAUSE: Duration = Duration::from_millis(50);
 
-/// The `claude` program the server runs: the one [`PROGRAM_VARIABLE`] names,
-/// else `claude` on the `PATH`.
+/// The folders under the home folder where Claude Code's installers put
+/// `claude`: its own installer's, the earlier one's, and npm's when it keeps
+/// its packages in the home folder.
+const HOME_FOLDERS: [&str; 4] = [".local/bin", ".claude/local", "bin", ".npm-global/bin"];
+
+/// The `claude` program to run: the one [`PROGRAM_VARIABLE`] names, else
+/// `claude` on the `PATH`, else the one an installer put in the home folder.
+///
+/// A window opened from the desktop's launcher has the session's `PATH`,
+/// which on some systems leaves out `~/.local/bin`, where Claude Code
+/// installs itself: looking there too finds a Claude Code that a terminal
+/// would find.
 #[must_use]
 pub fn program() -> OsString {
-    std::env::var_os(PROGRAM_VARIABLE)
-        .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| OsString::from("claude"))
+    if let Some(named) = std::env::var_os(PROGRAM_VARIABLE).filter(|p| !p.is_empty()) {
+        return named;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    in_home(&path, dirs::home_dir().as_deref())
+        .map_or_else(|| OsString::from("claude"), PathBuf::into_os_string)
+}
+
+/// The `claude` an installer put under `home`, when `path` has none.
+fn in_home(path: &OsStr, home: Option<&Path>) -> Option<PathBuf> {
+    if std::env::split_paths(path).any(|folder| folder.join("claude").is_file()) {
+        return None;
+    }
+    let home = home?;
+    HOME_FOLDERS
+        .iter()
+        .map(|folder| home.join(folder).join("claude"))
+        .find(|program| program.is_file())
 }
 
 /// How Claude Code stands on this computer.
@@ -468,5 +494,42 @@ impl Watch {
             })
             .map(Alert::Reset)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder with an empty `claude` in it.
+    fn with_claude(folder: &Path) {
+        std::fs::create_dir_all(folder).expect("a folder");
+        std::fs::write(folder.join("claude"), "").expect("a program");
+    }
+
+    #[test]
+    fn a_claude_in_the_home_folder_is_found_when_the_path_has_none() {
+        let home = tempfile::tempdir().expect("a home");
+        let system = tempfile::tempdir().expect("a system folder");
+        let path = std::env::join_paths([system.path()]).expect("a path");
+        assert_eq!(in_home(&path, Some(home.path())), None, "none installed");
+
+        with_claude(&home.path().join(".local/bin"));
+        assert_eq!(
+            in_home(&path, Some(home.path())),
+            Some(home.path().join(".local/bin/claude")),
+            "a launcher's short PATH leaves out ~/.local/bin"
+        );
+        assert_eq!(in_home(&path, None), None, "no home folder to look in");
+    }
+
+    #[test]
+    fn a_claude_on_the_path_is_run_by_its_name() {
+        let home = tempfile::tempdir().expect("a home");
+        let system = tempfile::tempdir().expect("a system folder");
+        with_claude(&home.path().join(".local/bin"));
+        with_claude(system.path());
+        let path = std::env::join_paths([system.path()]).expect("a path");
+        assert_eq!(in_home(&path, Some(home.path())), None);
     }
 }
