@@ -77,7 +77,7 @@ async fn usage_and_context_follow_the_steps() {
         })
     );
     assert_eq!(context.agent.as_deref(), Some("build"));
-    assert!(context.loaded.is_empty());
+    assert_eq!(context.loaded, [] as [String; 0]);
 }
 
 /// A subfolder's `AGENTS.md`, loaded once the agent reads a file there,
@@ -210,7 +210,7 @@ async fn commands_say_how_they_run() {
             .then_some(commands)
     })
     .await;
-    assert!(!commands.is_empty());
+    assert_ne!(commands, [] as [harlo_client::Command; 0]);
 
     let setup = client.setup(&folder).await.expect("setup");
     assert!(setup.todo_tool, "experimental.todo");

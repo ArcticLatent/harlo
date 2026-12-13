@@ -169,7 +169,7 @@ fn a_provider_signs_in_with_a_key_and_is_removed() {
         .block_on(sandbox.client().integration("302ai"))
         .expect("an answer")
         .expect("302.AI");
-    assert!(left.connections.is_empty());
+    assert_eq!(left.connections, [] as [harlo_client::Connection; 0]);
 }
 
 #[test]

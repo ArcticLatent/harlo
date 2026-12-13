@@ -701,7 +701,7 @@ async fn a_phone_reads_a_script_and_gets_a_sessions_pictures() {
             .await;
         assert_eq!(picture["width"], 1, "{picture}");
         assert_eq!(picture["type"], "image/jpeg");
-        assert!(!picture["data"].as_str().unwrap_or_default().is_empty());
+        assert_ne!(picture["data"].as_str().unwrap_or_default(), "");
     }
     let missing = p
         .call(
@@ -1039,7 +1039,7 @@ async fn a_phone_draws_a_plugins_panel_with_its_pictures_and_videos() {
         .call(json!({ "op": "viewPicture", "key": key, "plugin": "studio", "src": src, "size": "thumb" }))
         .await;
     assert_eq!(picture["width"], 1, "{picture}");
-    assert!(!picture["data"].as_str().unwrap_or_default().is_empty());
+    assert_ne!(picture["data"].as_str().unwrap_or_default(), "");
 
     // Its video, a piece at a time, as the plugin's or as a folder's file.
     let src = view[2]["src"].as_str().expect("a video's source");

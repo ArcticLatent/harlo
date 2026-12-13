@@ -194,3 +194,7 @@ id = "engine"
 title = "Harlo's server (harlo-server on harlo-engine): one turn with an approved edit, its diff, a restart; events replayed after a reconnect"
 checks = ["unit:harlo-engine", "unit:harlo-server", "window:turn", "window:phone_handoff", "window:undo", "window:reconnect", "window:answers", "window:memory", "window:questions", "window:agents", "window:composer", "window:files_editor", "window:approvals", "window:queue", "window:changes", "window:restart", "window:sessions", "window:compaction", "window:commands_skills", "window:todos", "window:subagents", "window:shell_jobs", "window:session_menu", "window:goals", "window:schedules"]
 
+[[item]]
+id = "videos"
+title = "Videos: the first frame in its own colours, playing to the end and again, moving, converting on the processor and without OpenGL"
+checks = ["unit:harlo-video:player"]

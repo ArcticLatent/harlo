@@ -312,12 +312,9 @@ async fn claude_code_compacts_at_the_window_chosen_for_its_model() {
         .set_compaction_window("claude-agent", "opus", None)
         .await
         .expect("default back");
-    assert!(
-        client
-            .compaction_windows()
-            .await
-            .expect("listed")
-            .is_empty()
+    assert_eq!(
+        client.compaction_windows().await.expect("listed"),
+        [] as [harlo_client::CompactionWindow; 0]
     );
     client
         .prompt(&session.id, &Prompt::new("again", Delivery::Queue))

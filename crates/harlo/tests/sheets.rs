@@ -278,7 +278,7 @@ fn the_reopen_tabs_switch_turns_off_reopening() {
         let _ = app.update(demo::connected(demo::snapshot()));
         app.tabs.clone()
     };
-    assert!(opened(false).is_empty());
+    assert_eq!(opened(false), [] as [String; 0]);
     assert_eq!(opened(true), vec!["ses_demo_03".to_owned()]);
 }
 

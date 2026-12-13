@@ -52,7 +52,7 @@ fn a_computer_is_added_followed_over_ssh_and_removed() {
     ui.fill(HINT, "\"unclosed");
     ui.press("Add and follow Computer");
     assert!(ui.shows("Not added"), "a bad target is refused");
-    assert!(ui.app().preferences.computers.is_empty());
+    assert_eq!(ui.app().preferences.computers, [] as [String; 0]);
 
     ui.fill(HINT, &remote.target);
     ui.press("Add and follow Computer");
@@ -82,7 +82,7 @@ fn a_computer_is_added_followed_over_ssh_and_removed() {
 
     ui.press("Remove");
     assert_eq!(ui.app().location, here, "back to the first location");
-    assert!(ui.app().preferences.computers.is_empty());
+    assert_eq!(ui.app().preferences.computers, [] as [String; 0]);
     assert!(!ui.app().locations.contains(&there));
     assert!(
         !ui.app()

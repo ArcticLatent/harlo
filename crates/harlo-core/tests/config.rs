@@ -221,7 +221,10 @@ fn mcp_servers_are_added_turned_off_and_removed_under_mcp_servers() {
     let folder = scratch.path();
     let before = "{\n  // mine\n  \"theme\": \"dracula\"\n}\n";
     fs::write(folder.join("harlo.json"), before).expect("a file");
-    assert!(config::mcp_servers(folder).expect("read").is_empty());
+    assert_eq!(
+        config::mcp_servers(folder).expect("read"),
+        [] as [harlo_core::config::McpEntry; 0]
+    );
 
     let remote = McpEntry {
         name: "docs".into(),
@@ -306,7 +309,7 @@ fn the_catalog_entries_are_valid_servers() {
                 assert!(url.starts_with("https://"), "{url}");
             }
             harlo_core::config::McpRun::Local { command, .. } => {
-                assert!(!command.is_empty());
+                assert_ne!(command, [] as [String; 0]);
             }
         }
     }

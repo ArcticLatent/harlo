@@ -234,10 +234,13 @@ mod tests {
 
     #[test]
     fn models_without_reasoning_offer_none_and_configured_ones_three() {
-        assert!(catalog("@ai-sdk/openai", &json!({ "reasoning": false })).is_empty());
+        assert_eq!(
+            catalog("@ai-sdk/openai", &json!({ "reasoning": false })).len(),
+            0
+        );
         let v = configured("@ai-sdk/openai-compatible");
         assert_eq!(ids(&v), ["low", "medium", "high"]);
         assert_eq!(v[2].body["reasoning_effort"], "high");
-        assert!(configured("@ai-sdk/anthropic").is_empty());
+        assert_eq!(configured("@ai-sdk/anthropic").len(), 0);
     }
 }

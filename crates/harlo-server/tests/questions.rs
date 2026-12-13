@@ -108,7 +108,10 @@ async fn a_question_is_answered_once_and_the_agent_reads_the_answers() {
         "User has answered your questions: \"Which colour?\"=\"Blue\", \"Which sizes?\"=\"S, L\". \
          You can now continue with the user's answers in mind."
     );
-    assert!(client.forms(&session.id).await.expect("forms").is_empty());
+    assert_eq!(
+        client.forms(&session.id).await.expect("forms"),
+        [] as [harlo_client::Form; 0]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

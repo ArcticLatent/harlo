@@ -192,7 +192,7 @@ fn removing_a_project_hides_it_and_can_archive_its_sessions() {
     assert!(gone(&ui));
     ui.send(Message::ProjectChosen(Some(demo::HOME.into())));
     assert!(!gone(&ui));
-    assert!(ui.app().hidden_projects().is_empty());
+    assert_eq!(ui.app().hidden_projects().len(), 0);
 }
 
 #[test]

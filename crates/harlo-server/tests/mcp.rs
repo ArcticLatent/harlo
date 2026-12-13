@@ -78,12 +78,9 @@ async fn a_projects_servers_connect_and_their_tools_answer() {
     } } });
     std::fs::write(project.join("harlo.json"), config.to_string()).expect("config");
     // A project's servers start once the person allowed them.
-    assert!(
-        client
-            .mcp_servers(&folder)
-            .await
-            .expect("listed")
-            .is_empty()
+    assert_eq!(
+        client.mcp_servers(&folder).await.expect("listed"),
+        [] as [harlo_client::McpServer; 0]
     );
     support::allow_project_settings(&client, &folder).await;
 

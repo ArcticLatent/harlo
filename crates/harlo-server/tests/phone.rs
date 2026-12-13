@@ -240,7 +240,7 @@ async fn reads_the_folder(phone: &mut test_phone::TestPhone, key: &str) {
     assert_eq!(changes["files"][0]["path"], "a.txt", "{changes}");
     assert_eq!(changes["files"][0]["status"], "M");
     let branch = changes["branch"].as_str().expect("a branch").to_owned();
-    assert!(!branch.is_empty());
+    assert_ne!(branch, "");
     let diff = phone
         .call(json!({ "op": "diff", "key": key, "path": "a.txt" }))
         .await;

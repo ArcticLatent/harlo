@@ -112,7 +112,7 @@ async fn an_exported_session_imports_where_it_isnt_yet() {
         .import_session(&transcript, &sandbox.project_str())
         .await
         .expect_err("already there");
-    assert!(!refused.to_string().is_empty());
+    assert_ne!(refused.to_string(), "");
 
     // Once it's gone, it comes back whole, as it was.
     client.delete_session(&id).await.expect("deleted");

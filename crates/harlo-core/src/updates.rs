@@ -786,7 +786,7 @@ mod tests {
             .filter_map(|l| l.strip_prefix("## "))
             .filter_map(|l| l.split_whitespace().next())
             .collect();
-        assert!(!versions.is_empty());
+        assert_ne!(versions, [] as [&str; 0]);
         // Newest first: each against the one before it (the first against 0).
         for (i, v) in versions.iter().enumerate() {
             let before = versions.get(i + 1).copied().unwrap_or("0");

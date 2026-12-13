@@ -105,7 +105,7 @@ fn the_slash_menu_lists_commands_compact_btw_and_skills() {
     assert_eq!(labels("r"), ["/review", "/browser"], "prefix matches first");
     assert_eq!(labels("bt"), ["/btw"]);
     assert_eq!(labels("COMP"), ["/compact"]);
-    assert!(labels("zzz").is_empty());
+    assert_eq!(labels("zzz"), [] as [String; 0]);
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn a_leading_slash_runs_a_command_compacts_or_loads_a_skill() {
         panic!("an unknown slash word is plain text");
     };
     assert_eq!(prompt.text, "/etc/hosts is broken");
-    assert!(prompt.skills.is_empty());
+    assert_eq!(prompt.skills, [] as [String; 0]);
 }
 
 #[test]

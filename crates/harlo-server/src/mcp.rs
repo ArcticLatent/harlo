@@ -1786,7 +1786,7 @@ mod tests {
                 "1.png <comfy://outputs/1.png>: The first render\ncomfy://outputs/2.png <comfy://outputs/2.png>\n(file file:///out/a.wav audio/wav)"
             ))
         );
-        assert!(pictures(&result).is_empty());
+        assert_eq!(pictures(&result).len(), 0);
     }
 
     #[test]

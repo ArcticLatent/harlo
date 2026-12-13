@@ -187,7 +187,10 @@ async fn a_correction_the_agent_missed_is_proposed_and_kept_only_when_accepted()
     assert_eq!(kept.len(), 1, "{kept:?}");
     let redis = kept[0]["id"].as_str().expect("id").to_owned();
     looked(&sandbox, 1).await;
-    assert!(listed(&sandbox, "proposals", &project).await.is_empty());
+    assert_eq!(
+        listed(&sandbox, "proposals", &project).await,
+        [] as [serde_json::Value; 0]
+    );
 
     // The person corrects it and the agent carries on without keeping it.
     script(
@@ -277,7 +280,10 @@ async fn a_correction_the_agent_missed_is_proposed_and_kept_only_when_accepted()
     assert_eq!(now.len(), 2, "{now:?}");
     let old = now.iter().find(|n| n["id"] == redis.as_str()).expect("old");
     assert_eq!(old["supersededBy"], note["id"], "{now:?}");
-    assert!(listed(&sandbox, "proposals", &project).await.is_empty());
+    assert_eq!(
+        listed(&sandbox, "proposals", &project).await,
+        [] as [serde_json::Value; 0]
+    );
     // Decided, it can't be decided again.
     let again = reqwest::Client::new()
         .delete(format!("{}/harlo/proposals/{id}", sandbox.url()))
@@ -337,8 +343,14 @@ async fn a_dismissed_proposal_stays_away_and_notes_off_means_no_look() {
         None,
     )
     .await;
-    assert!(listed(&sandbox, "proposals", &project).await.is_empty());
-    assert!(listed(&sandbox, "notes", &project).await.is_empty());
+    assert_eq!(
+        listed(&sandbox, "proposals", &project).await,
+        [] as [serde_json::Value; 0]
+    );
+    assert_eq!(
+        listed(&sandbox, "notes", &project).await,
+        [] as [serde_json::Value; 0]
+    );
 
     // The session goes on and is read again; the model proposes the same
     // thing from a later message. It stays dismissed.
@@ -354,7 +366,10 @@ async fn a_dismissed_proposal_stays_away_and_notes_off_means_no_look() {
         ),
         "{asked}"
     );
-    assert!(listed(&sandbox, "proposals", &project).await.is_empty());
+    assert_eq!(
+        listed(&sandbox, "proposals", &project).await,
+        [] as [serde_json::Value; 0]
+    );
 
     // Something else is still proposed.
     let mut scripts: Value = serde_json::from_str(
@@ -476,7 +491,10 @@ async fn what_was_said_with_notes_off_is_never_read() {
     for unread in ["tulip", "Tulip", "deploy by hand", &hidden] {
         assert!(!second.contains(unread), "{unread}\n{second}");
     }
-    assert!(listed(&sandbox, "proposals", &project).await.is_empty());
+    assert_eq!(
+        listed(&sandbox, "proposals", &project).await,
+        [] as [serde_json::Value; 0]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -598,7 +616,10 @@ async fn of_two_decisions_on_a_proposal_at_once_one_wins() {
         assert_eq!(notes_of_it, usize::from(accepted), "{now:?}");
         kept += usize::from(accepted);
     }
-    assert!(listed(&sandbox, "proposals", &project).await.is_empty());
+    assert_eq!(
+        listed(&sandbox, "proposals", &project).await,
+        [] as [serde_json::Value; 0]
+    );
     assert_eq!(listed(&sandbox, "notes", &project).await.len(), kept);
 }
 
@@ -737,7 +758,10 @@ async fn a_turn_that_ends_during_a_look_is_read_after_it() {
     // The second turn ends while the first look still waits.
     turn(&client, &a.id, "Format with rustfmt's defaults.").await;
     assert_eq!(looks(&sandbox).len(), 1, "the first look had ended already");
-    assert!(listed(&sandbox, "proposals", &project).await.is_empty());
+    assert_eq!(
+        listed(&sandbox, "proposals", &project).await,
+        [] as [serde_json::Value; 0]
+    );
 
     // No third message: the second turn is read once the first look ends.
     let second = asked(&sandbox, 2).await;
@@ -787,7 +811,10 @@ async fn a_stretch_whose_answer_was_cut_short_is_read_again() {
     turn(&client, &a.id, "Run the tests with nextest.").await;
     let cut = looked(&sandbox, 2).await;
     assert!(cut.contains("Run the tests with nextest."), "{cut}");
-    assert!(listed(&sandbox, "proposals", &project).await.is_empty());
+    assert_eq!(
+        listed(&sandbox, "proposals", &project).await,
+        [] as [serde_json::Value; 0]
+    );
 
     turn(&client, &a.id, "And keep the output short.").await;
     let again = looked(&sandbox, 3).await;

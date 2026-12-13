@@ -807,7 +807,7 @@ mod tests {
                 && why.contains("tools.<namespace>.<tool>"),
             "{why}"
         );
-        assert!(ran.calls.is_empty());
+        assert_eq!(ran.calls.len(), 0);
     }
 
     #[test]

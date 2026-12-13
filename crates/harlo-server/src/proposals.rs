@@ -833,7 +833,10 @@ mod tests {
         assert!(!read.excerpts.contains_key("msg_4") && !read.excerpts.contains_key("msg_6"));
         let named = json!([{ "text": "Write b.txt first.", "message": "msg_4" }]);
         let named = named.as_array().expect("a list");
-        assert!(admitted(named, &session(), &read.excerpts, &[], &[], false).is_empty());
+        assert_eq!(
+            admitted(named, &session(), &read.excerpts, &[], &[], false).len(),
+            0
+        );
 
         // A prompt the server wrote for something else says nothing.
         let other = Message::Synthetic {
@@ -843,7 +846,7 @@ mod tests {
             description: None,
             metadata: Some(json!({ "source": "subagent" })),
         };
-        assert!(stretch(&[other]).said.is_empty());
+        assert_eq!(stretch(&[other]).said.len(), 0);
     }
 
     #[test]
@@ -938,7 +941,7 @@ mod tests {
         assert_eq!(first.len(), 1);
         first[0].state = State::Dismissed;
         // The same answer again, as when the session is looked at again.
-        assert!(
+        assert_eq!(
             admitted(
                 &listed(answer).expect("a list"),
                 &session(),
@@ -947,12 +950,13 @@ mod tests {
                 &first,
                 false,
             )
-            .is_empty()
+            .len(),
+            0
         );
         // Other words about the same message.
         let reworded =
             r#"[{"text":"Use SQLite for the cache.","kind":"decision","message":"msg_2"}]"#;
-        assert!(
+        assert_eq!(
             admitted(
                 &listed(reworded).expect("a list"),
                 &session(),
@@ -961,12 +965,13 @@ mod tests {
                 &first,
                 false,
             )
-            .is_empty()
+            .len(),
+            0
         );
         // The same words from a later message.
         let later =
             r#"[{"text":"cache in SQLite, one file","kind":"correction","message":"msg_5"}]"#;
-        assert!(
+        assert_eq!(
             admitted(
                 &listed(later).expect("a list"),
                 &session(),
@@ -975,7 +980,8 @@ mod tests {
                 &first,
                 false,
             )
-            .is_empty()
+            .len(),
+            0
         );
         // Something else from a later message is proposed.
         let other = r#"[{"text":"Tests run with nextest.","kind":"decision","message":"msg_5"}]"#;

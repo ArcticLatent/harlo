@@ -1819,7 +1819,7 @@ mod tests {
         assert_eq!(short_columns(&[5, 8, 4]), [true, true, true]);
         // Several middling columns: the shortest stay while they fit.
         assert_eq!(short_columns(&[26, 12, 20]), [false, true, true]);
-        assert!(short_columns(&[]).is_empty());
+        assert_eq!(short_columns(&[]), [] as [bool; 0]);
     }
 
     #[test]

@@ -581,7 +581,7 @@ mod tests {
 
         // Taken up while the cache still holds it, nothing changes.
         let mut warm = history.clone();
-        assert!(clear_cold(&mut warm, 6 * MINUTE, COLD_AFTER).is_empty());
+        assert_eq!(clear_cold(&mut warm, 6 * MINUTE, COLD_AFTER).len(), 0);
         assert_eq!(warm, history);
 
         // Past that, the results before the newest 40,000 tokens go: the
@@ -607,7 +607,7 @@ mod tests {
 
         // Once cleared it stays as it is: every later request reads the same.
         let again = cold.clone();
-        assert!(clear_cold(&mut cold, 60 * MINUTE, COLD_AFTER).is_empty());
+        assert_eq!(clear_cold(&mut cold, 60 * MINUTE, COLD_AFTER).len(), 0);
         assert_eq!(cold, again);
     }
 
@@ -619,7 +619,7 @@ mod tests {
             tool_step("a2", "read", 45_000, 0),
         ];
         let mut cold = history.clone();
-        assert!(clear_cold(&mut cold, COLD_AFTER, COLD_AFTER).is_empty());
+        assert_eq!(clear_cold(&mut cold, COLD_AFTER, COLD_AFTER).len(), 0);
         assert_eq!(cold, history);
     }
 

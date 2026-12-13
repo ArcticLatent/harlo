@@ -142,7 +142,7 @@ fn status_reads_branch_counts_and_each_kind_of_entry() {
 fn a_detached_head_has_no_branch() {
     let status = parse_status("# branch.oid 0123\0# branch.head (detached)\0");
     assert_eq!(status.branch, None);
-    assert!(status.files.is_empty());
+    assert_eq!(status.files, [] as [harlo_core::git::FileState; 0]);
 }
 
 #[test]
@@ -236,11 +236,11 @@ fn failures_carry_what_git_said() {
     let err = rt
         .block_on(scratch.repo().commit("Nothing"))
         .expect_err("nothing staged");
-    assert!(!err.message.is_empty());
+    assert_ne!(err.message, "");
     assert!(!err.needs_identity(), "{err}");
     // No upstream to push to.
     let err = rt.block_on(scratch.repo().push()).expect_err("no upstream");
-    assert!(!err.message.is_empty());
+    assert_ne!(err.message, "");
 
     let outside = tempfile::tempdir().expect("scratch folder");
     let err = rt
@@ -461,7 +461,10 @@ fn branches_are_listed_switched_and_a_files_diff_read() {
     assert!(said.contains("fix"), "{said}");
     let branches = rt.block_on(repo.branches()).expect("branches");
     assert_eq!(branches.current.as_deref(), Some("fix"));
-    assert!(rt.block_on(repo.status()).expect("status").files.is_empty());
+    assert_eq!(
+        rt.block_on(repo.status()).expect("status").files,
+        [] as [harlo_core::git::FileState; 0]
+    );
     rt.block_on(repo.switch("-x", false, false))
         .expect_err("not a branch");
 }

@@ -37,7 +37,7 @@ async fn a_compacted_session_carries_on_from_its_summary() {
         _ => None,
     })
     .await;
-    assert!(!summary.is_empty());
+    assert_ne!(summary, "");
     done(&mut events).await;
 
     let messages = client.messages(&session.id).await.expect("messages");

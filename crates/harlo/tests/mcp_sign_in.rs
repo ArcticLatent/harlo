@@ -97,7 +97,7 @@ fn a_remote_server_signs_in_from_its_page() {
     };
     assert!(ui.shows(&attempt.url), "the page's address shows");
     let (_, page) = tasks.block_on(oauth_guard::browse(&attempt.url));
-    assert!(!page.is_empty());
+    assert_ne!(page, "");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.app().sheets.providers.attempt.is_none()
             && ui.app().sheets.providers.done.is_some()),

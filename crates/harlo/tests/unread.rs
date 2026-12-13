@@ -153,7 +153,7 @@ fn unread_marks_come_back_after_a_restart() {
     assert_eq!(again.find("New answer").len(), 1);
     again.send(Message::OpenSession(SECOND.to_owned()));
     assert!(!again.shows("New answer"));
-    assert!(kept(&again.app().layout()).unread.is_empty());
+    assert_eq!(kept(&again.app().layout()).unread, [] as [String; 0]);
 
     // A marked session deleted meanwhile leaves no mark behind.
     let mut layout = demo::layout();

@@ -54,7 +54,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 HERE = os.path.join(ROOT, "tools", "verify")
 SCENARIOS = os.path.join(HERE, "scenarios")
 RUNS = os.environ.get("VERIFY_RUNS") or os.path.join(ROOT, "target", "verify")
-CRATES = ["harlo-client", "harlo-core", "harlo", "harlo-engine", "harlo-server"]
+CRATES = ["harlo-client", "harlo-core", "harlo", "harlo-engine", "harlo-server", "harlo-video"]
 KINDS = ["build", "lint", "unit", "window", "real"]
 
 sys.path.insert(0, HERE)
@@ -292,13 +292,20 @@ def t_build(run, p):
     return True
 
 
+# The Rust version .github/workflows/tests.yml pins.
+LINT_TOOLCHAIN = "1.98.1"
+
+
 def t_lint(run, names):
     for n in names:
         if n == "fmt":
             run.step("lint:fmt", ["cargo", "fmt", "--all", "--check"], timeout=600,
                      fail_lines=r"^Diff in")
         else:
-            cmd = ["cargo", "clippy", "-q", "-j", "6", "--all-targets", "--all-features"]
+            # The toolchain the tests workflow lints with, in a build folder
+            # of its own: a newer one has lints the workflow doesn't.
+            cmd = ["cargo", f"+{LINT_TOOLCHAIN}", "clippy", "-q", "-j", "6", "--all-targets",
+                   "--all-features", "--target-dir", "target/ci-clippy"]
             for c in CRATES:
                 cmd += ["-p", c]
             run.step("lint:clippy", scoped(cmd + ["--", "-D", "warnings"]), timeout=3600,

@@ -62,7 +62,7 @@ async fn a_sessions_rules_decide_what_asks_first() {
         .await
         .expect("rules");
     let read = client.session(&session.id).await.expect("session");
-    assert!(read.permissions.is_empty());
+    assert_eq!(read.permissions, [] as [harlo_client::Rule; 0]);
 }
 
 /// An edit's approval carries the patch, and a refusal can tell the agent why.
@@ -114,12 +114,9 @@ async fn an_edit_approval_shows_its_patch_and_can_be_refused_with_a_reason() {
         "one\ntwo\n",
         "refused, so unchanged"
     );
-    assert!(
-        client
-            .permissions(&session.id)
-            .await
-            .expect("list")
-            .is_empty()
+    assert_eq!(
+        client.permissions(&session.id).await.expect("list"),
+        [] as [harlo_client::Permission; 0]
     );
 }
 
@@ -180,7 +177,10 @@ async fn questions_arrive_typed_and_can_be_answered_or_dismissed() {
         .await
         .expect("answer");
     wait_idle(&client, &session.id).await;
-    assert!(client.forms(&session.id).await.expect("forms").is_empty());
+    assert_eq!(
+        client.forms(&session.id).await.expect("forms"),
+        [] as [harlo_client::Form; 0]
+    );
 
     // Asked again, and dismissed this time.
     client
@@ -196,7 +196,10 @@ async fn questions_arrive_typed_and_can_be_answered_or_dismissed() {
         .await
         .expect("dismiss");
     wait_idle(&client, &session.id).await;
-    assert!(client.forms(&session.id).await.expect("forms").is_empty());
+    assert_eq!(
+        client.forms(&session.id).await.expect("forms"),
+        [] as [harlo_client::Form; 0]
+    );
     let stale = client
         .cancel_form(&session.id, &form.id)
         .await

@@ -708,7 +708,7 @@ async fn llama_cpp_and_ollama_serve_through_the_server_too() {
         .local_offers("llamacpp", "")
         .await
         .expect("its models");
-    assert!(!models.is_empty());
+    assert_ne!(models, [] as [harlo_client::LocalModel; 0]);
     let model = &models[0];
     local.get("llamacpp", &model.id).await;
     client

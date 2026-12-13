@@ -138,7 +138,7 @@ fn events_keep_the_sidebar_current() {
         },
         NOW_MS,
     );
-    assert!(fetch.is_empty());
+    assert_eq!(fetch.len(), 0);
     let app = ws
         .sidebar(now())
         .into_iter()
@@ -406,7 +406,7 @@ fn a_loaded_inbox_follows_events_and_agents_change() {
 
     // Not loaded yet: events don't build a partial inbox.
     workspace.apply(&added("m0"), 0.0);
-    assert!(workspace.inbox("s1").is_empty());
+    assert_eq!(workspace.inbox("s1").len(), 0);
 
     workspace.fetched(Fetched::Inbox("s1".into(), vec![queued("m1")]));
     workspace.apply(&added("m2"), 0.0);
@@ -448,7 +448,7 @@ fn a_loaded_inbox_follows_events_and_agents_change() {
 
     // A resync forgets inboxes; they're loaded again when shown.
     workspace.resync(snapshot());
-    assert!(workspace.inbox("s1").is_empty());
+    assert_eq!(workspace.inbox("s1").len(), 0);
 }
 
 #[test]
@@ -470,8 +470,8 @@ fn a_copy_from_before_the_agent_and_model_were_chosen_does_not_undo_the_choice()
         session_id: "s1".into(),
         model: chosen.clone(),
     };
-    assert!(workspace.apply(&agent, later).is_empty());
-    assert!(workspace.apply(&model, later).is_empty());
+    assert_eq!(workspace.apply(&agent, later).len(), 0);
+    assert_eq!(workspace.apply(&model, later).len(), 0);
 
     // The session as it was read before the choices, arriving after them.
     workspace.upsert(before);
@@ -561,7 +561,7 @@ fn requests_waiting_for_approval_follow_events_and_end_with_the_run() {
         },
         NOW_MS,
     );
-    assert!(ws.permissions("s1").is_empty());
+    assert_eq!(ws.permissions("s1").len(), 0);
 }
 
 #[test]
@@ -600,7 +600,7 @@ fn questions_follow_events_and_end_with_the_run() {
         },
         NOW_MS,
     );
-    assert!(ws.forms("s1").is_empty());
+    assert_eq!(ws.forms("s1").len(), 0);
 }
 
 #[test]
@@ -679,7 +679,7 @@ fn children_load_with_their_parent_and_flag_it_when_they_ask() {
         ..session("later", "p_app", "/code/app", 0.05)
     };
     let more = ws.fetched(Fetched::Children("s1".into(), vec![later]));
-    assert!(more.is_empty());
+    assert_eq!(more.len(), 0);
     let children: Vec<&str> = ws.children("s1").iter().map(|c| c.id.as_str()).collect();
     assert_eq!(children, ["child", "later"], "in the order they started");
 
@@ -724,7 +724,7 @@ fn a_hidden_project_stays_hidden_until_added_again() {
 
     // Adding it again does.
     ws.add_project("/code/web".into());
-    assert!(ws.hidden().is_empty());
+    assert_eq!(ws.hidden().len(), 0);
     assert!(ws.order().iter().any(|d| d == "/code/web"));
 }
 

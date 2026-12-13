@@ -115,7 +115,10 @@ async fn a_command_in_the_background_is_listed_reported_and_stopped() {
         .set_permissions(id, &[Rule::any("shell", Effect::Allow)])
         .await
         .expect("rules");
-    assert!(client.jobs(id).await.expect("none yet").is_empty());
+    assert_eq!(
+        client.jobs(id).await.expect("none yet"),
+        [] as [harlo_client::Job; 0]
+    );
     let mut events = client.events().await.expect("the event stream");
 
     let script = r#"tool shell {"command":"sleep 60","background":true} ;; say started"#;

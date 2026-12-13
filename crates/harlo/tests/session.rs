@@ -1151,7 +1151,7 @@ fn a_cancelled_undo_leaves_the_composer_alone() {
     assert!(
         !ui.shows("No files change. Undo permanently removes this prompt and all later messages.")
     );
-    assert!(ui.app().composer.text().trim().is_empty());
+    assert_eq!(ui.app().composer.text().trim(), "");
 }
 
 #[test]

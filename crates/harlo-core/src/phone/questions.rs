@@ -202,7 +202,7 @@ mod tests {
                      "note": "Answering…", "action": "", "working": true })
             ]
         );
-        assert!(questions.rows("ses_2").is_empty());
+        assert_eq!(questions.rows("ses_2"), [] as [serde_json::Value; 0]);
 
         questions.answer("ses_1", id, Answer::Given("Port **7872**.".to_owned()));
         let rows = questions.rows("ses_1");
@@ -218,7 +218,7 @@ mod tests {
             questions.dismiss("ses_1", &format!("aside:{id}")),
             Some(true)
         );
-        assert!(questions.rows("ses_1").is_empty());
+        assert_eq!(questions.rows("ses_1"), [] as [serde_json::Value; 0]);
     }
 
     #[test]

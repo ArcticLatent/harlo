@@ -499,7 +499,7 @@ fn suggestions_fit_the_memory_there_is() {
             .with_ram_override(96.0),
     );
     let small = suggest(&specs.with_gpu_memory_override(6.0).with_ram_override(8.0));
-    assert!(!big.is_empty());
+    assert_ne!(big, [] as [harlo_core::local_models::Suggestion; 0]);
     assert!(big.len() > small.len(), "{} vs {}", big.len(), small.len());
     assert_eq!(big[0].title, "Qwen3.6-35B-A3B", "the most capable first");
     for s in big.iter().chain(&small) {

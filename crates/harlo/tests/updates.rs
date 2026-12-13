@@ -158,7 +158,7 @@ fn nothing_new_and_failed_looks() {
     update(&ui, UpdateEvent::Check { asked: true });
     update(&ui, UpdateEvent::Checked(Ok(release("0.0.1"))));
     assert!(ui.shows("This is the newest version."));
-    assert!(ui.app().preferences.update_announced.is_empty());
+    assert_eq!(ui.app().preferences.update_announced, "");
     // A timed look that fails stays quiet; one asked for says why.
     update(&ui, UpdateEvent::Check { asked: false });
     update(&ui, UpdateEvent::Checked(Err("offline".into())));

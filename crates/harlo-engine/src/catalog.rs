@@ -320,7 +320,7 @@ mod tests {
         let anthropic = catalog.get("anthropic").expect("Anthropic");
         assert_eq!(anthropic.wire, Wire::Messages);
         assert_eq!(anthropic.env, ["ANTHROPIC_API_KEY"]);
-        assert!(!anthropic.models.is_empty());
+        assert_ne!(anthropic.models.len(), 0);
         assert_eq!(catalog.get("openai").expect("OpenAI").wire, Wire::Responses);
         let ai302 = catalog.get("302ai").expect("302.AI");
         assert_eq!(ai302.wire, Wire::Chat);

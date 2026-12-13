@@ -409,7 +409,7 @@ async fn phones_reach_harlo_through_a_relay_and_get_notifications() {
     // Off the relay: offers stop naming it.
     drop(hosting);
     phone.leave_relay();
-    assert!(phone.offer().relay.is_empty());
+    assert_eq!(phone.offer().relay, "");
     tokio::time::sleep(Duration::from_millis(50)).await;
 }
 

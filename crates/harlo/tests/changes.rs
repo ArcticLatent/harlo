@@ -551,7 +551,7 @@ fn a_line_number_takes_a_comment_and_send_sends_them_as_one_message() {
         "and gone from the panel"
     );
     assert!(!ui.shows("Send to the agent"));
-    assert!(ui.app().composer.text().is_empty());
+    assert_eq!(ui.app().composer.text(), "");
 }
 
 #[test]
@@ -609,7 +609,10 @@ fn a_comment_stays_with_its_line_and_can_be_removed_or_discarded() {
     assert!(ui.shows("1 comment"));
     ui.press("Discard");
     assert!(!ui.shows("Read the port from the config") && !ui.shows("Unused import"));
-    assert!(ui.app().changes.comments.is_empty());
+    assert_eq!(
+        ui.app().changes.comments,
+        [] as [harlo::app::LineComment; 0]
+    );
 }
 
 #[test]

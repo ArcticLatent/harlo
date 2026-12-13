@@ -24,6 +24,10 @@ fn allow_automations(sandbox: &Sandbox, on: bool) {
     std::fs::write(&config, settings.to_string()).expect("config");
 }
 
+/// No automations: what the list is before one is made and after the last
+/// is deleted.
+const NONE: [harlo_client::Automation; 0] = [];
+
 #[tokio::test(flavor = "multi_thread")]
 async fn automations_are_created_paused_resumed_run_and_deleted() {
     let sandbox = Sandbox::start().await;
@@ -53,7 +57,7 @@ async fn automations_are_created_paused_resumed_run_and_deleted() {
         refused.to_string().contains("Automations are disabled"),
         "{refused}"
     );
-    assert!(client.automations().await.expect("the list").is_empty());
+    assert_eq!(client.automations().await.expect("the list"), NONE);
 
     allow_automations(&sandbox, true);
     let weekday = wait_for("automations on", || async {
@@ -250,5 +254,5 @@ async fn an_event_trigger_is_refused_with_what_is_possible() {
     let said = refused.to_string();
     assert!(said.contains("at, every or cron"), "{said}");
     assert!(!said.contains("none is connected"), "{said}");
-    assert!(client.automations().await.expect("the list").is_empty());
+    assert_eq!(client.automations().await.expect("the list"), NONE);
 }

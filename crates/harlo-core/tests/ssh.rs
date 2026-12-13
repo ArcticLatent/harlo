@@ -456,7 +456,7 @@ async fn a_server_harlo_didnt_put_there_is_left_alone() {
     let (_, done) = update(&remote.target, &here).await;
     let why = done.expect_err("nothing to update");
     assert!(why.contains("Harlo installed no server there"), "{why}");
-    assert!(in_local_bin(&remote).is_empty());
+    assert_eq!(in_local_bin(&remote), [] as [String; 0]);
 
     // A newer one there is never replaced with this computer's older one.
     put_there(&remote, says_version("2.6.0").as_bytes());

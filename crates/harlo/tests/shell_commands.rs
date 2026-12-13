@@ -109,7 +109,7 @@ fn a_shell_command_shows_what_it_printed_and_a_background_one_stops() {
     // `!` runs the rest in the session's folder, and the composer empties.
     ui.fill(COMPOSER, "!printf 'one\\ntwo\\n'; exit 2");
     ui.send(Message::Send);
-    assert!(ui.app().composer.as_str().is_empty());
+    assert_eq!(ui.app().composer.as_str(), "");
     forward(
         &mut tasks,
         &ui,

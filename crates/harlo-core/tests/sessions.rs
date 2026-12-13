@@ -74,7 +74,10 @@ fn the_filter_ignores_case_and_shows_every_match() {
     let list = rows(&titles);
     let (shown, hidden) = visible(&list, "  retry ", false);
     assert_eq!((shown.len(), hidden), (20, 0));
-    assert!(visible(&list, "nothing like it", false).0.is_empty());
+    assert_eq!(
+        visible(&list, "nothing like it", false).0,
+        [] as [&harlo_core::sessions::SessionSummary; 0]
+    );
 }
 
 #[test]

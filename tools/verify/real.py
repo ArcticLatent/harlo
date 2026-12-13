@@ -29,6 +29,13 @@ MODEL = "Haiku"
 WRAPPER = """#!/bin/sh
 # Real Claude Code for a verify sandbox: scratch HOME, no keyring, and only
 # the current access token (read-only), so it can't refresh the sign-in.
+# Asked who is signed in, it answers as the sign-in the token comes from,
+# a plan's: with only the token, Claude Code calls it a token, and Harlo
+# connects plans.
+if [ "$1" = auth ] && [ "$2" = status ]; then
+    echo '{{"loggedIn": true, "authMethod": "claude.ai"}}'
+    exit 0
+fi
 token=$(python3 -I - <<'EOF'
 import json, sys, time
 data = json.load(open({credentials!r}))["claudeAiOauth"]
@@ -55,6 +62,10 @@ def minutes_left():
         return (data["expiresAt"] / 1000 - time.time()) / 60
     except (OSError, ValueError, KeyError):
         return None
+
+
+# What Settings → Providers calls a Claude plan.
+PLAN = "Claude plan (Pro or Max)"
 
 
 class Setup:
@@ -97,11 +108,17 @@ class Setup:
         os.chmod(path, 0o700)
 
         from _common import close_sheet, settings
+        # A plan that isn't connected is among the providers to connect,
+        # and connects on a page of its own.
         settings(h, "Providers")
-        h.wait_says("Signed in", timeout=60)
-        if not h.find("Disconnect"):
-            h.click("Connect", where=lambda e: e.x > 560)
-        h.wait("Disconnect", timeout=60)
+        h.click("Browse providers")
+        h.wait(f"Connect: {PLAN}", timeout=60)
+        h.click(f"Connect: {PLAN}")
+        h.wait_says("Step 3 of 3", timeout=60)
+        connect = lambda e: e.label.startswith("Connect")
+        h.wait(None, role="Button", where=connect, timeout=60)
+        h.click(None, where=connect)
+        h.wait(None, role="Button", where=lambda e: e.label.startswith("Disconnect"), timeout=60)
         h.shot("claude-connected")
         close_sheet(h)
 
@@ -114,6 +131,8 @@ def pick_model(h, name=MODEL):
     h.click("Fake Coder", where=lambda e: e.y > 600)
     h.fill("Filter models", name.lower())
     match = lambda e: name.lower() in e.label.lower() and e.role == "Button"
-    row = h.wait(None, role="Button", where=lambda e: match(e) and e.y < 880, timeout=30)
-    h.click(None, where=lambda e: match(e) and e.y < 880)
-    h.wait(None, role="Button", where=lambda e: match(e) and e.y > 880, timeout=10)
+    # The chip sits in the composer's last row; the list opens above it.
+    chip = h.size[1] - 100
+    row = h.wait(None, role="Button", where=lambda e: match(e) and e.y < chip, timeout=30)
+    h.click(None, where=lambda e: match(e) and e.y < chip)
+    h.wait(None, role="Button", where=lambda e: match(e) and e.y > chip, timeout=10)

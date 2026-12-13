@@ -112,11 +112,11 @@ fn agents_and_saved_approvals_are_shown_and_an_approval_removed() {
         "removed: {:?}",
         ui.app().sheets.approvals.error
     );
-    assert!(
+    assert_eq!(
         tasks
             .block_on(sandbox.client().saved_approvals())
-            .expect("list")
-            .is_empty()
+            .expect("list"),
+        [] as [harlo_client::SavedApproval; 0]
     );
 }
 

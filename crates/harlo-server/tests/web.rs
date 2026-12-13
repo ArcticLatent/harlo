@@ -290,7 +290,10 @@ async fn pages_are_fetched_and_the_first_search_asks_which_service() {
     send(&sandbox, &session.id, SEARCH).await;
     let seen = seen_after(&seen, 1).await;
     assert_eq!(seen[1], ("tavily".to_owned(), true));
-    assert!(client.forms(&session.id).await.expect("forms").is_empty());
+    assert_eq!(
+        client.forms(&session.id).await.expect("forms"),
+        [] as [harlo_client::Form; 0]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -320,7 +323,10 @@ async fn at_random_a_limited_service_hands_the_search_on() {
     send(&sandbox, &session.id, SEARCH).await;
     let after = seen_after(&seen, tries.len()).await;
     assert_eq!(after[tries.len()..], [("tinyfish".to_owned(), false)]);
-    assert!(client.forms(&session.id).await.expect("forms").is_empty());
+    assert_eq!(
+        client.forms(&session.id).await.expect("forms"),
+        [] as [harlo_client::Form; 0]
+    );
 }
 
 /// A service the config names is the one searched with; limited, it hands

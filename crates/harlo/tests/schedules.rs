@@ -166,11 +166,11 @@ fn a_schedule_is_allowed_made_paused_resumed_and_deleted() {
         tasks.until(&ui, WAIT, |ui| ui.shows("No schedules yet.")),
         "deleted"
     );
-    assert!(
+    assert_eq!(
         tasks
             .block_on(sandbox.client().automations())
-            .expect("the list")
-            .is_empty()
+            .expect("the list"),
+        [] as [harlo_client::Automation; 0]
     );
 }
 

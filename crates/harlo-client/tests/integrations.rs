@@ -159,5 +159,5 @@ async fn a_provider_signs_in_with_a_key_and_is_removed() {
         .await
         .expect("an answer")
         .expect("302.AI");
-    assert!(removed.connections.is_empty());
+    assert_eq!(removed.connections, [] as [harlo_client::Connection; 0]);
 }

@@ -33,5 +33,8 @@ fn named_hosts_are_offered_once_with_includes_and_without_patterns() {
 #[test]
 fn a_missing_config_offers_none() {
     let home = tempfile::tempdir().expect("a scratch home");
-    assert!(config_hosts(&home.path().join(".ssh").join("config")).is_empty());
+    assert_eq!(
+        config_hosts(&home.path().join(".ssh").join("config")),
+        [] as [String; 0]
+    );
 }

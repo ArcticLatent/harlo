@@ -74,7 +74,7 @@ async fn a_remote_server_signs_in_in_the_browser_and_connects() {
         .expect("read")
         .expect("listed");
     assert_eq!(integration.name, "guarded");
-    assert!(integration.connections.is_empty());
+    assert_eq!(integration.connections, [] as [harlo_client::Connection; 0]);
     let Some(harlo_client::SignInMethod::OAuth { id: method, .. }) =
         integration.methods.first().cloned()
     else {

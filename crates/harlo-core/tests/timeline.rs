@@ -524,7 +524,7 @@ fn events_it_cannot_place_ask_for_a_reload() {
         }),
         0.0,
     );
-    assert!(changes.is_empty());
+    assert_eq!(changes, [] as [harlo_core::timeline::Change; 0]);
 }
 
 #[test]
@@ -1169,7 +1169,7 @@ fn a_running_script_shows_its_calls_and_files_as_they_come() {
         }),
         1_600.0,
     );
-    assert!(stray.is_empty());
+    assert_eq!(stray, [] as [harlo_core::timeline::Change; 0]);
 }
 
 fn step(id: &str, model: &str, parts: Vec<Part>) -> Message {
@@ -1223,13 +1223,19 @@ fn a_step_by_another_model_is_marked() {
             }),
         })
     };
-    assert!(live.apply(&started("msg_2", "gpt"), 0.0).is_empty());
+    assert_eq!(
+        live.apply(&started("msg_2", "gpt"), 0.0),
+        [] as [harlo_core::timeline::Change; 0]
+    );
     let changed = live.apply(&started("msg_3", "opus"), 0.0);
     assert!(
         matches!(&*changed, [Change::Put(Entry::Model { key, .. })] if key == "msg_3/model"),
         "{changed:?}"
     );
-    assert!(live.apply(&started("msg_4", "opus"), 0.0).is_empty());
+    assert_eq!(
+        live.apply(&started("msg_4", "opus"), 0.0),
+        [] as [harlo_core::timeline::Change; 0]
+    );
 }
 
 #[test]

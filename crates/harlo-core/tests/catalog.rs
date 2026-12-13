@@ -33,5 +33,5 @@ async fn the_first_catalog_for_a_new_folder_has_its_agents() {
         "agents: {:?}",
         catalog.agents.iter().map(|a| &a.id).collect::<Vec<_>>()
     );
-    assert!(!catalog.models.is_empty());
+    assert_ne!(catalog.models, [] as [harlo_client::Model; 0]);
 }

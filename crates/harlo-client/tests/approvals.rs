@@ -15,7 +15,10 @@ use support::{Sandbox, wait_for, wait_idle};
 async fn allow_always_saves_an_approval_that_can_be_removed() {
     let sandbox = Sandbox::start().await;
     let client = sandbox.client();
-    assert!(client.saved_approvals().await.expect("list").is_empty());
+    assert_eq!(
+        client.saved_approvals().await.expect("list"),
+        [] as [harlo_client::SavedApproval; 0]
+    );
     let session = client
         .create_session(&sandbox.project_str())
         .await
@@ -50,7 +53,7 @@ async fn allow_always_saves_an_approval_that_can_be_removed() {
     assert_eq!(saved.len(), 1, "{saved:#?}");
     let approval = &saved[0];
     assert_eq!(approval.action, "edit");
-    assert!(!approval.resource.is_empty());
+    assert_ne!(approval.resource, "");
     let project = client
         .projects()
         .await
@@ -67,5 +70,8 @@ async fn allow_always_saves_an_approval_that_can_be_removed() {
         .remove_saved_approval(&approval.id)
         .await
         .expect("removed");
-    assert!(client.saved_approvals().await.expect("list").is_empty());
+    assert_eq!(
+        client.saved_approvals().await.expect("list"),
+        [] as [harlo_client::SavedApproval; 0]
+    );
 }

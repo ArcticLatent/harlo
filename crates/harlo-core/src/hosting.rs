@@ -264,7 +264,7 @@ impl Hosting {
 
     /// Signs in to GitHub or GitLab at `host` with a one-time code, then
     /// sets git up to ask the tool. Dropping the stream stops the tool.
-    #[must_use]
+    #[must_use = "the sign-in runs only while its stream is polled"]
     pub fn sign_in(&self, service: Service, host: &str) -> BoxStream<'static, Progress> {
         let this = self.clone();
         let host = host.to_owned();

@@ -90,9 +90,9 @@ mod tests {
         assert_eq!(found("appear", &names), ["Settings: Appearance"]);
         assert_eq!(found("stapp", &names), ["Settings: Appearance"]);
         assert_eq!(found("PARSER", &names), ["Fix the parser's tests"]);
-        assert!(found("zzz", &names).is_empty());
+        assert_eq!(found("zzz", &names), [] as [&str; 0]);
         // Letters out of order aren't a match.
-        assert!(found("tsta", &["Stats"]).is_empty());
+        assert_eq!(found("tsta", &["Stats"]), [] as [&str; 0]);
     }
 
     #[test]

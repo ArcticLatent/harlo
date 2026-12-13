@@ -181,7 +181,10 @@ fn ones_own_server_is_added_connected_turned_off_and_removed() {
         ui.app().sheets.mcp.error
     );
     assert_eq!(ui.app().sheets.mcp.view, McpView::List);
-    assert!(config::mcp_servers(&folder).expect("config").is_empty());
+    assert_eq!(
+        config::mcp_servers(&folder).expect("config"),
+        [] as [harlo_core::config::McpEntry; 0]
+    );
 }
 
 #[test]

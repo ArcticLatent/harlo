@@ -135,7 +135,7 @@ async fn a_lost_server_reconnects_with_a_fresh_snapshot() {
         _ => None,
     })
     .await;
-    assert!(!reason.is_empty());
+    assert_ne!(reason, "");
     let created = sandbox
         .client()
         .create_session(&sandbox.project_str())
