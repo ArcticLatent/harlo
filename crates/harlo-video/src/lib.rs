@@ -586,9 +586,18 @@ fn video_sink(conversion: Conversion, shared: &Arc<Shared>) -> Result<gst::Eleme
                 .property("caps", rgba)
                 .build()
                 .map_err(|e| missing("capsfilter", &e))?;
+            // The upload offers decoders memory of its own to write frames
+            // into, which some graphics drivers then read as empty: every
+            // frame came out one flat green. Without the offer a decoder
+            // keeps its own memory, and the upload copies from it.
+            let own = gst::ElementFactory::make("identity")
+                .property("drop-allocation", true)
+                .build()
+                .map_err(|e| missing("identity", &e))?;
             (
                 GL_SINK,
                 vec![
+                    own,
                     element("glupload")?,
                     element("glcolorconvert")?,
                     filter,
