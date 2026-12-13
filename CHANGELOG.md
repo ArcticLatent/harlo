@@ -4,6 +4,12 @@ What's new in each Harlo release, newest first. `packaging/release.sh`
 releases the version at the top: each section starts with `## <version>`,
 and its text becomes the release's notes.
 
+## 2.3.4
+
+- Opening and closing the sidebar, a panel or the terminal quickly no
+  longer stutters on Wayland. The window's title bar was drawn again with
+  every frame of a slide, which stalled it.
+
 ## 2.3.3
 
 - Harlo finds Claude Code when it's installed in the home folder, such as
