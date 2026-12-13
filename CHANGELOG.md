@@ -4,6 +4,20 @@ What's new in each Harlo release, newest first. `packaging/release.sh`
 releases the version at the top: each section starts with `## <version>`,
 and its text becomes the release's notes.
 
+## 2.3.3
+
+- Harlo finds Claude Code when it's installed in the home folder, such as
+  `~/.local/bin`, also when Harlo was opened from the desktop's launcher,
+  whose `PATH` can leave that folder out. It used to say "Not installed".
+- On Linux, the server Harlo starts takes the `PATH` of your login shell,
+  so the commands agents run find the programs a terminal finds.
+- The Usage button shows a ChatGPT plan, with the way to its usage page,
+  and opens the limits page when there's nothing to show. It used to open
+  whichever Providers page was open last.
+- The sidebar, the panels and the terminal start sliding at once when
+  toggled, and a terminal or a diff beside them is laid out once the slide
+  ends instead of with every frame.
+
 ## 2.3.2
 
 - Settings → Local models shows the whole name of an engine that doesn't
