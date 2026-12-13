@@ -4,6 +4,22 @@ What's new in each Harlo release, newest first. `packaging/release.sh`
 releases the version at the top: each section starts with `## <version>`,
 and its text becomes the release's notes.
 
+## 2.3.5
+
+- Videos decoded on the processor keep their colours on NVIDIA cards. With
+  GStreamer 1.28 such a video could show as one flat green picture.
+- A file's outline, which agents read to find their way in a long file,
+  lists what the file imports on one line, and each declaration's lines
+  start at the comments above it.
+- `subagent_model` in `harlo.jsonc` names the model subagents run on when
+  neither the task nor the agent names one. A model that costs more than
+  the session's is left aside, and without the key subagents use the
+  session's model as before.
+- Settings → Agent behavior → Experimental has a new switch, Progress
+  notes: Claude Opus and Sonnet 5.5, Fable 5 and later, reached with an
+  Anthropic API key, show short notes between tool calls instead of
+  thought summaries. It's off by default.
+
 ## 2.3.4
 
 - Opening and closing the sidebar, a panel or the terminal quickly no
