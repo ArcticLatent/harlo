@@ -131,6 +131,7 @@ fn turn(model: &Model, cwd: &Path, prompt: &str, careful: bool) -> Turn {
         code: None,
         script_tools: false,
         outline: false,
+        progress_updates: false,
         search: None,
         subagents: None,
         subagent_agents: Vec::new(),
@@ -480,6 +481,16 @@ async fn questions_wait_for_answers_and_a_dismissal_stops_the_turn() {
         &tool_results(&dismissed)[0],
         ToolState::Error { error, .. } if error.message == "The user dismissed this question"
     ));
+}
+
+/// The beta each request to the scripted model named, oldest first.
+fn betas(dir: &Path) -> Vec<Option<String>> {
+    std::fs::read_to_string(dir.join("model.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .map(|request| request["beta"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// The bodies of the requests the scripted model got, oldest first.
@@ -915,7 +926,7 @@ async fn a_command_asks_once_to_leave_the_sandbox_whatever_else_runs_unasked() {
     let inside = r#"tool shell {"command":"echo in"} ;; say Ran."#;
     let stop = CancellationToken::new();
     run(confined(inside, trusting()), &events, &nobody, &stop).await;
-    assert!(asked_for(&nobody).is_empty());
+    assert_eq!(asked_for(&nobody), [] as [String; 0]);
     let result = first_result(&events);
     assert!(result.contains("Couldn't start"), "{result}");
     assert!(offers_leaving(&requests(dir.path())[0]));
@@ -952,7 +963,67 @@ async fn a_command_asks_once_to_leave_the_sandbox_whatever_else_runs_unasked() {
     let mut open = self::turn(&model, &project, leave, false);
     open.rules.push(("session".to_owned(), trusting()));
     run(open, &events, &nobody, &stop).await;
-    assert!(asked_for(&nobody).is_empty());
+    assert_eq!(asked_for(&nobody), [] as [String; 0]);
     assert_eq!(first_result(&events).trim(), "out");
     assert!(!offers_leaving(&requests(dir.path())[sent]));
+}
+
+/// A turn asking a model that writes notes between tool calls, over
+/// Anthropic's API, with those notes asked for.
+fn noting_turn(model: &Model, cwd: &Path, prompt: &str) -> Turn {
+    let mut turn = turn(model, cwd, prompt, false);
+    turn.model.model = "claude-opus-5-5".into();
+    turn.provider.models[0].id = "claude-opus-5-5".into();
+    turn.provider.wire = harlo_engine::catalog::Wire::Messages;
+    turn.progress_updates = true;
+    turn
+}
+
+// One test for all of it: what a refusal turns off is turned off for the
+// whole process, so the order of the three turns matters.
+#[tokio::test]
+async fn progress_notes_are_asked_for_until_a_server_refuses_them() {
+    const BETA: &str = "thinking-display-updates-2026-08-18";
+    let dir = tempfile::tempdir().expect("dir");
+    let model = Model::start(dir.path());
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).expect("project");
+    let person = Person {
+        answer: Answer::Once,
+        asked: Mutex::default(),
+    };
+    let ask = async |prompt: &str| {
+        let turn = noting_turn(&model, &project, prompt);
+        let events = Events::default();
+        let outcome = run(turn, &events, &person, &CancellationToken::new()).await;
+        assert!(matches!(outcome, Outcome::Succeeded), "{outcome:?}");
+    };
+    let display = |request: &serde_json::Value| request["thinking"]["display"].clone();
+
+    // A server that knows the display is asked for it, with its beta.
+    ask("say First.").await;
+    let sent = requests(dir.path());
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["thinking"]["type"], "adaptive");
+    assert_eq!(display(&sent[0]), "updates");
+    assert_eq!(betas(dir.path()), [Some(BETA.to_owned())]);
+
+    // One that refuses it is asked again without, and the reply comes.
+    ask("nonotes | say Second.").await;
+    let sent = requests(dir.path());
+    assert_eq!(sent.len(), 3, "the refused request, then the one without");
+    assert_eq!(display(&sent[1]), "updates");
+    assert!(
+        sent[2].get("thinking").is_none(),
+        "as it was before: {}",
+        sent[2]
+    );
+    assert_eq!(betas(dir.path())[2], None);
+
+    // From then on the display isn't asked for at all.
+    ask("say Third.").await;
+    let sent = requests(dir.path());
+    assert_eq!(sent.len(), 4, "no request is spent on a second refusal");
+    assert!(sent[3].get("thinking").is_none());
+    assert_eq!(betas(dir.path())[3], None);
 }

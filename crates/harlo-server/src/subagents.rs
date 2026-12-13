@@ -26,6 +26,29 @@ const AT_ONCE: usize = 8;
 /// from the configuration that may.
 const DEEPEST: usize = 2;
 
+/// The model for a subagent of a session on `session`'s model, when
+/// neither its task nor its agent names one: the configuration's
+/// (`subagent_model`).
+///
+/// None when the configuration names none or one it doesn't have, and
+/// when that model costs more than the session's own: a person who chose a
+/// cheaper model for a session isn't billed a dearer one for its
+/// subagents. Prices are compared by the output token, and only when both
+/// are known.
+fn default_model(
+    config: &harlo_engine::Config,
+    session: Option<&harlo_engine::ModelRef>,
+) -> Option<harlo_engine::ModelRef> {
+    let model = config.subagent_model.clone()?;
+    let (_, spec) = config.resolve(&model)?;
+    let own = session.cloned().or_else(|| config.default_model());
+    let dearer = own
+        .and_then(|own| config.resolve(&own)?.1.output_price())
+        .zip(spec.output_price())
+        .is_some_and(|(own, default)| default > own);
+    (!dearer).then_some(model)
+}
+
 /// Where a running session's subagents start.
 #[derive(Debug)]
 pub(crate) struct SessionSubagents {
@@ -96,6 +119,7 @@ impl Server {
                 .clone()
                 .or_else(|| agent.model.clone())
                 .or(small)
+                .or_else(|| default_model(&folder.config, parent.model.as_ref()))
                 .or_else(|| parent.model.clone());
             if let Some(model) = model
                 .as_ref()

@@ -301,6 +301,71 @@ async fn a_search_is_handed_to_the_small_model_when_there_is_one() {
     assert_eq!(models, ["fake-small", "fake-coder", "fake-coder"]);
 }
 
+/// The models subagents of a new session ran on, each handed the task of
+/// that name: a search, a task of several steps, and one whose call names
+/// a model.
+async fn models_handed(sandbox: &Sandbox) -> Vec<String> {
+    let client = sandbox.client();
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    let session = client.create_session(&folder).await.expect("session");
+    let hand = |agent: &str, prompt: &str, model: Option<&str>| {
+        let mut call =
+            serde_json::json!({ "agent": agent, "description": "Look", "prompt": prompt });
+        if let Some(model) = model {
+            call["model"] = model.into();
+        }
+        format!("tool subagent {call}")
+    };
+    let script = [
+        hand("explore", "say Searched.", None),
+        hand("general", "say Worked.", None),
+        hand("general", "say Named.", Some("fake/fake-coder")),
+    ]
+    .join(" | ");
+    client
+        .prompt(
+            &session.id,
+            &Prompt::new(format!("{script} ;; say Parent done."), Delivery::Queue),
+        )
+        .await
+        .expect("prompt");
+    models_of(sandbox, &["say Searched.", "say Worked.", "say Named."]).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_runs_on_the_model_for_subagents_when_nothing_names_another() {
+    let sandbox = Sandbox::start().await;
+    configure(&sandbox, |config| {
+        config["subagent_model"] = "fake/fake-helper".into();
+        config["small_model"] = "fake/fake-small".into();
+        config["providers"]["fake"]["models"]["fake-helper"] =
+            serde_json::json!({ "name": "Fake Helper" });
+        config["providers"]["fake"]["models"]["fake-small"] =
+            serde_json::json!({ "name": "Fake Small" });
+    });
+    // A search still goes to the small model, and a call's own model wins.
+    assert_eq!(
+        models_handed(&sandbox).await,
+        ["fake-small", "fake-helper", "fake-coder"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_for_subagents_dearer_than_the_sessions_is_left_aside() {
+    let sandbox = Sandbox::start().await;
+    configure(&sandbox, |config| {
+        config["subagent_model"] = "fake/fake-helper".into();
+        config["providers"]["fake"]["models"]["fake-helper"] =
+            serde_json::json!({ "name": "Fake Helper", "cost": { "input": 5, "output": 25 } });
+        config["providers"]["fake"]["models"]["fake-coder"]["cost"] =
+            serde_json::json!({ "input": 1, "output": 5 });
+    });
+    assert_eq!(
+        models_handed(&sandbox).await,
+        ["fake-coder", "fake-coder", "fake-coder"]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_search_runs_on_the_sessions_model_without_a_small_one() {
     let sandbox = Sandbox::start().await;

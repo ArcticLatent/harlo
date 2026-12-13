@@ -31,6 +31,9 @@ by " | " and run in order:
                           kind reported inside a stream that began with 200
     flaky <n> <code> <text>  that error for the step's first n requests, then
                           the rest of the step
+    nonotes               the request is refused when it asks for progress
+                          notes (`thinking.display` of `updates`), as a
+                          server that doesn't know that display refuses it
 
 A subagent's prompt starts with the server's line telling it it's one, and a
 side question (/btw) with the lines asking for a quick answer; the
@@ -238,7 +241,7 @@ def plan(messages):
     ):
         return [("say", SUMMARY)]
     steps = [s.strip() for s in script.split(";;") if s.strip()]
-    known = ("think ", "say ", "tool ", "long ", "pace ", "fail ", "flaky ", "cut")
+    known = ("think ", "say ", "tool ", "long ", "pace ", "fail ", "flaky ", "cut", "nonotes")
     if not steps or not any(steps[0].startswith(k) for k in known):
         return [("say", "ok.")]
     done = sum(1 for m in messages[last_user + 1 :] if m.get("role") == "tool")
@@ -334,7 +337,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         with open(LOG, "a") as f:
-            f.write(json.dumps({"path": self.path, "body": body, "t": time.time()}) + "\n")
+            f.write(json.dumps({"path": self.path, "body": body, "t": time.time(),
+                                "beta": self.headers.get("anthropic-beta")}) + "\n")
         path = self.path.rstrip("/")
         wire = next((w for w in ("chat/completions", "messages", "responses") if path.endswith("/" + w)), None)
         if wire is None:
@@ -356,6 +360,11 @@ class Handler(BaseHTTPRequestHandler):
             if FLAKY[key] <= int(times):
                 failed = error
             parts = [(w, r) for w, r in parts if w != "flaky"]
+        if any(word == "nonotes" for word, _ in parts):
+            thinking = body.get("thinking")
+            if isinstance(thinking, dict) and thinking.get("display") == "updates":
+                failed = "400 thinking.display: Input should be 'summarized' or 'omitted'"
+            parts = [(w, r) for w, r in parts if w != "nonotes"]
         if failed is not None:
             code, _, message = failed.partition(" ")
             if code == "stream":

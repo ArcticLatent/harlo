@@ -153,6 +153,17 @@ pub struct ModelSpec {
 }
 
 impl ModelSpec {
+    /// What a million output tokens cost, in US dollars, at the base
+    /// prices; none when no price is known.
+    #[must_use]
+    pub fn output_price(&self) -> Option<f64> {
+        self.prices
+            .iter()
+            .find(|p| p.from.is_none())
+            .map(|p| p.output)
+            .filter(|price| *price > 0.0)
+    }
+
     /// What `tokens` of one step cost: at the prices for the step's
     /// context (all its input), or nothing when no prices are known.
     #[must_use]
@@ -238,6 +249,10 @@ pub struct Config {
     /// A cheaper model for small jobs such as naming a session
     /// (`small_model`), when the file names one.
     pub small_model: Option<ModelRef>,
+    /// The model a subagent runs on when neither its task nor its agent
+    /// names one (`subagent_model`), when the file names one. Without it,
+    /// such a subagent runs on its session's model.
+    pub subagent_model: Option<ModelRef>,
     /// Whether the system prompt opens the conversation on models that
     /// charge a request's own instructions whole every time
     /// (`experimental.cachedInstructions`, off unless turned on).
@@ -248,6 +263,11 @@ pub struct Config {
     /// small jobs it cost 12% more prompt tokens with a shell and 35%
     /// more without one, and with a shell no script used it).
     pub script_tools: bool,
+    /// Whether models that write notes between tool calls are asked for
+    /// those in place of summaries of their reasoning
+    /// (`experimental.progressUpdates`, off unless turned on: the display
+    /// is a beta of Anthropic's API).
+    pub progress_updates: bool,
     /// Whether `read` can list what a source file declares instead of its
     /// text (`experimental.outline`, on unless turned off: over four jobs
     /// in long files it halved the tokens sent, with the same work done).
@@ -384,9 +404,11 @@ impl Config {
             providers,
             cached_instructions,
             script_tools: value["experimental"]["scriptTools"] == true,
+            progress_updates: value["experimental"]["progressUpdates"] == true,
             outline: value["experimental"]["outline"].as_bool().unwrap_or(true),
             model: model_ref(&value["model"]),
             small_model: model_ref(&value["small_model"]),
+            subagent_model: model_ref(&value["subagent_model"]),
             permissions,
             instructions: strings(&value["instructions"]),
             skills: strings(&value["skills"]),

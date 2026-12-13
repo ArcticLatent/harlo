@@ -43,6 +43,7 @@ pub mod subagent;
 pub mod todo;
 pub mod tools;
 mod turn;
+mod updates;
 pub mod web;
 
 pub use config::{

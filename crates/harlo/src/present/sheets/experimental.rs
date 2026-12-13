@@ -34,6 +34,7 @@ pub(super) fn experimental_rows(app: &App) -> Vec<SheetRow> {
                         | Experiment::RecentSessions
                         | Experiment::Recall
                         | Experiment::RankedNotes
+                        | Experiment::ProgressUpdates
                 );
                 if told && !std::mem::replace(&mut context, true) {
                     rows.push(heading("Session context"));
@@ -86,6 +87,10 @@ fn words(experiment: Experiment) -> (&'static str, &'static str) {
         Experiment::RankedNotes => (
             "Notes chosen for the task",
             "With more notes than fit, a session gets the ones that bear on its task.",
+        ),
+        Experiment::ProgressUpdates => (
+            "Progress notes",
+            "Claude Opus and Sonnet 5.5, Fable 5 and later show short notes between tool calls instead of thought summaries.",
         ),
     }
 }

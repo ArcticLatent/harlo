@@ -30,6 +30,10 @@ const MAX_STEPS: usize = 200;
 
 /// Everything a turn needs.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a switch of its own in the configuration file"
+)]
 pub struct Turn {
     /// The project folder tools run in.
     pub cwd: PathBuf,
@@ -69,6 +73,9 @@ pub struct Turn {
     /// Whether `read` can list what a source file declares instead of its
     /// text.
     pub outline: bool,
+    /// Whether a model that writes notes between tool calls is asked for
+    /// those in place of summaries of its reasoning.
+    pub progress_updates: bool,
     /// Where web searches go; none leaves `websearch` out.
     pub search: Option<std::sync::Arc<dyn crate::web::Searcher>>,
     /// Where subagents start; none offers no subagent tool.
@@ -719,15 +726,27 @@ async fn ask_model(
         error: None,
         snapshot: None,
     };
-    let (endpoint, body) = chat::prepare(
-        &turn.provider,
-        &turn.model,
-        &turn.system,
-        &turn.history,
-        definitions,
-    );
+    let prepared = || {
+        chat::prepare(
+            &turn.provider,
+            &turn.model,
+            &turn.system,
+            &turn.history,
+            definitions,
+        )
+    };
+    let (mut endpoint, mut body) = prepared();
+    let updates =
+        turn.progress_updates && crate::updates::ask(&mut endpoint, &mut body, &turn.model.model);
     let mut first_token = None;
-    let reply = stream_retrying(&endpoint, &body, &message, sink, stop, &mut first_token).await;
+    let mut reply = stream_retrying(&endpoint, &body, &message, sink, stop, &mut first_token).await;
+    // A server on the way that doesn't know the notes' display refuses the
+    // request: summaries then, now and until the server is restarted.
+    if updates && reply.as_ref().is_err_and(crate::updates::refused) {
+        crate::updates::give_up();
+        let (endpoint, body) = prepared();
+        reply = stream_retrying(&endpoint, &body, &message, sink, stop, &mut first_token).await;
+    }
     assistant.time.first_token = first_token;
     let reply = match reply {
         Ok(reply) => reply,

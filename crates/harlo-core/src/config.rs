@@ -315,11 +315,14 @@ pub enum Experiment {
     /// The notes a system prompt has no room for are chosen for the
     /// task (`rankedNotes`).
     RankedNotes,
+    /// Models that write notes between tool calls show those in place of
+    /// summaries of their reasoning (`progressUpdates`).
+    ProgressUpdates,
 }
 
 impl Experiment {
     /// Every experimental feature, in the order Settings lists them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Todo,
         Self::Outline,
         Self::ScriptTools,
@@ -327,6 +330,7 @@ impl Experiment {
         Self::RecentSessions,
         Self::Recall,
         Self::RankedNotes,
+        Self::ProgressUpdates,
     ];
 
     /// Its key under `experimental` in the config file.
@@ -340,6 +344,7 @@ impl Experiment {
             Self::RecentSessions => "recentSessions",
             Self::Recall => "recall",
             Self::RankedNotes => "rankedNotes",
+            Self::ProgressUpdates => "progressUpdates",
         }
     }
 

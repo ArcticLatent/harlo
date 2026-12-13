@@ -46,6 +46,8 @@ Each case has a project and a session of its own:
     custom      a project's own agent (its instructions and rules) and its own command
     switches    the optional switches: todo list, outline reads, the session's tools from a script,
                 cached instructions
+    outline     an outline read tells what a file imports, and a declaration's lines take in its comment
+    helpermodel a subagent runs on the model for subagents (`subagent_model`) when nothing names another
     bang        a command the person runs in the session is known to the agent afterwards
     queue       messages sent while a run is busy wait in line, one is cancelled, the rest are answered
     everywhere  a search over every project's sessions, and a note about the person, each asked about first
@@ -335,6 +337,74 @@ def subagent(c):
     c.check("the parent didn't read the file and reported the child's findings",
             not any(p.get("name") == "read" for p in tool_parts(new)) and "mean" in said(new).lower()
             and any(word in said(new).lower() for word in ("2", "two")), said(new)[-300:])
+
+
+def outline(c):
+    functions = "\n\n\n".join(
+        f"def step_{i}(x):\n    \"\"\"Step number {i}.\"\"\"\n" + "\n".join(f"    x = x + {j}" for j in range(10))
+        + "\n    return x" for i in range(40))
+    text = ("import json\nimport statistics\nfrom pathlib import Path\n\n\n" + functions + "\n\n\n"
+            "# Folds the steps' results into one number.\n# Kept last on purpose.\ndef fold_results(values):\n"
+            "    total = 0\n    for value in values:\n        total += value\n    return total\n")
+    (c.project / "pipeline.py").write_text(text)
+    lines = text.splitlines()
+    comment, last = lines.index("# Folds the steps' results into one number.") + 1, len(lines)
+    new = c.turn("Two things about pipeline.py, a long file: which modules does it import, and which lines hold "
+                 "fold_results together with the comment above it? Don't run any command and don't search: use "
+                 "the read tool in whatever way costs the least. Answer as `imports: a, b, c` and `lines: N-M`.")
+    reads = tool_parts(new, "read")
+    asked = [p.get("state", {}).get("input", {}) for p in reads]
+    shown = "".join(json.dumps(p.get("state", {}).get("content")) for p in reads
+                    if p.get("state", {}).get("input", {}).get("outline"))
+    c.say(f"reads: {json.dumps(asked)[:300]}")
+    c.say(f"the agent said: {said(new)[-300:]}")
+    c.check("the agent read the file's outline", any(r.get("outline") for r in asked), json.dumps(asked)[:200])
+    c.check("the outline lists the imports on one line", "imports: json, statistics, pathlib" in shown, shown[:200])
+    c.check("the function's lines start at its comment", f"{comment}-{last}\\tdef fold_results(values)" in shown,
+            shown[-200:])
+    answer = said(new)
+    c.check("the agent named the imports and the lines from the outline",
+            all(word in answer for word in ("json", "statistics", "pathlib")) and f"{comment}-{last}" in answer,
+            answer[-200:])
+
+
+def helpermodel(c):
+    provider, name = c.run.model.split("/", 1)
+    other = "gpt-6.1-terra" if name != "gpt-6.1-terra" else "gpt-6.1-sol"
+
+    def children_models(text):
+        new = c.turn(text)
+        children = [s for s in c.run.call("GET", f"/api/session?parentID={c.session}").get("data", [])
+                    if s.get("parentID") == c.session]
+        deadline = time.monotonic() + 300
+        while children and time.monotonic() < deadline:
+            c.answer_asks()
+            now = c.messages()
+            back = [i for i, m in enumerate(now) if m.get("type") == "synthetic" and "background-result" in texts(m)]
+            if back and now[-1].get("type") == "idle" and any(m.get("type") == "assistant" for m in now[back[-1]:]):
+                new = now
+                break
+            time.sleep(0.5)
+        inside = [step[0] for child in children for step in steps(c.run.messages(child["id"]))]
+        return new, inside
+
+    ask = ("Use the general subagent to count the test methods in test_stats.py. Don't read the file yourself, "
+           "and don't name a model for it. Then tell me the number.")
+    c.configure(extra={"subagent_model": f"{provider}/{other}"})
+    new, inside = children_models(ask)
+    c.say(f"the parent's steps: {steps(new)}; the subagent's models: {inside}")
+    c.check("with a model for subagents, the subagent ran on it", bool(inside) and all(m == other for m in inside),
+            str(inside))
+    c.check("and the session stayed on its own model",
+            all(step[0] == name for step in steps(new)) and bool(steps(new)), str(steps(new)))
+    c.check("the parent reported the subagent's count", any(word in said(new).lower() for word in ("2", "two")),
+            said(new)[-200:])
+    c.configure()
+    c.session = c.run.session(c.project)["id"]
+    new, inside = children_models(ask)
+    c.say(f"without one, the subagent's models: {inside}")
+    c.check("without one, the subagent ran on the session's model", bool(inside) and all(m == name for m in inside),
+            str(inside))
 
 
 def compaction(c):
@@ -1897,7 +1967,8 @@ CASES = {"approvals": approvals, "question": question, "subagent": subagent, "co
          "plugin": plugin, "comfyui": comfyui, "background": background, "worktree": worktree, "websearch": websearch,
          "phone": phone, "searchform": searchform, "events": events, "cron": cron, "schedulecmd": schedulecmd,
          "schedulescript": schedulescript, "scheduleoutside": scheduleoutside, "eventtrigger": eventtrigger, "fork": fork, "always": always,
-         "model": model, "custom": custom, "switches": switches, "bang": bang, "queue": queue,
+         "model": model, "custom": custom, "switches": switches, "outline": outline, "helpermodel": helpermodel,
+         "bang": bang, "queue": queue,
          "everywhere": everywhere, "commit": commit, "mcpremote": mcpremote, "ssh": ssh, "mcpretry": mcpretry,
          "searchover": searchover, "usage": usage}
 

@@ -180,6 +180,7 @@ fn settings_experimental_turns_the_servers_features_on_and_off_in_harlos_config(
         "Recent sessions",
         "Recall",
         "Notes chosen for the task",
+        "Progress notes",
     ] {
         assert!(ui.shows(name), "{name} has its switch");
     }

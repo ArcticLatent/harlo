@@ -383,6 +383,7 @@ mod tests {
             code: None,
             script_tools: false,
             outline: false,
+            progress_updates: false,
             search: None,
             subagents: Some(Arc::new(Children)),
             subagent_agents: vec![("explore".to_owned(), "Finds things.".to_owned())],

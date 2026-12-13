@@ -574,14 +574,15 @@ what it is for, how it is used, and what to read next.</code></pre>
 <table>
   <tr><th>Switch</th><th>At first</th><th>What it does</th></tr>
   <tr><td>Todo list</td><td data-label="At first">Off</td><td>Agents keep a list of a task’s steps, which you watch in the Todos panel and above the message box. Each update of the list is an extra step: on a task of three changes it used about half more tokens.</td></tr>
-  <tr><td>File outlines</td><td data-label="At first">On</td><td>Agents list what a source file declares, its functions and types with their lines, and read only the part they need.</td></tr>
+  <tr><td>File outlines</td><td data-label="At first">On</td><td>Agents list what a source file declares, its imports and its functions and types with their lines, and read only the part they need. The lines start at the comments above a declaration.</td></tr>
   <tr><td>Session tools in scripts</td><td data-label="At first">Off</td><td>The scripts agents write can also read, search, edit and run commands, each under its own rules. On small jobs this cost more tokens.</td></tr>
   <tr><td>Cached instructions</td><td data-label="At first">Off</td><td>For OpenAI’s GPT-6.2 and later: sends the instructions at the start of the conversation, where the provider’s cache keeps them.</td></tr>
   <tr><td>Recent sessions</td><td data-label="At first">Off</td><td>A new session’s instructions list the titles of the project’s last eight sessions, so the agent knows what there is to read. On work that needed no earlier session this used about an eighth more tokens.</td></tr>
   <tr><td>Recall</td><td data-label="At first">Off</td><td>A new session’s instructions carry what you said in one or two earlier sessions of the project, when your request shares enough uncommon words with what you said there: what you asked for and what you said next, where corrections are. A request about something else gets nothing. Each session recalled adds about 170 tokens. In a project whose sessions all use the same words, one can still be recalled that has nothing to do with the request.</td></tr>
   <tr><td>Notes chosen for the task</td><td data-label="At first">On</td><td>With more notes than the instructions have room for, a session gets the notes marked as standing conventions, the newest ones, and the ones that share words with your request, and an agent that keeps a note says whether it is a standing convention. With 116 notes, three times what fits, new sessions followed all 16 decisions only the notes held, against 6 with the newest notes alone. Turned off, a session gets the newest notes and the ones you marked yourself, and agents mark none.</td></tr>
+  <tr><td>Progress notes</td><td data-label="At first">Off</td><td>For Anthropic’s API with Claude Opus and Sonnet 5.5, Fable 5, Mythos 5.1 and later: the short notes these models write between tool calls are shown in place of summaries of their thinking. A server on the way that doesn’t know these notes gets summaries again, until Harlo’s server is restarted.</td></tr>
 </table>
-<p>What the last three add is made once, when a session starts, and stays as it is while the session goes on, so a provider’s cache keeps working. No model is asked for any of it.</p>
+<p>What Recent sessions, Recall and Notes chosen for the task add is made once, when a session starts, and stays as it is while the session goes on, so a provider’s cache keeps working. No model is asked for any of it.</p>
 </div>
 <p>When Harlo follows a server on another computer, these are set in that computer’s <a href="#config">config file</a>.</p>
 
@@ -632,6 +633,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><th>Key</th><th>What it sets</th></tr>
   <tr><td><code>model</code></td><td>The model new sessions use, as <code>"provider/model"</code>, with <code>#variant</code> for an effort level.</td></tr>
   <tr><td><code>small_model</code></td><td>A cheaper model for small jobs, such as naming a session.</td></tr>
+  <tr><td><code>subagent_model</code></td><td>The model a subagent runs on when neither its task nor its agent names one. Without it, and when it costs more than the session’s own model, the subagent runs on the session’s model. A search still goes to <code>small_model</code>.</td></tr>
   <tr><td><code>providers</code></td><td>Providers with an OpenAI-compatible API: a name, <code>settings.baseURL</code>, <code>settings.apiKey</code>, and their models. A project’s file can’t set these.</td></tr>
   <tr><td><code>permissions</code></td><td>Rules: an <code>action</code> (<code>read</code>, <code>edit</code>, <code>shell</code>, <code>webfetch</code>, <code>websearch</code>, … or <code>*</code>), a <code>resource</code> pattern (a path or a command; <code>*</code> matches anything) and an <code>effect</code>.</td></tr>
   <tr><td><code>instructions</code></td><td>More instruction files: paths and <code>*</code> patterns.</td></tr>
@@ -643,7 +645,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td><code>snapshots</code></td><td><code>false</code> stops recording the files for undo.</td></tr>
   <tr><td><code>automations</code></td><td><code>false</code> turns schedules off.</td></tr>
   <tr><td><code>compaction</code></td><td><code>limit</code>: the context size, in tokens, at which a session is summarized.</td></tr>
-  <tr><td><code>experimental</code></td><td>The switches of <a href="#experimental">Settings → Experimental</a>: <code>todo</code>, <code>outline</code>, <code>scriptTools</code>, <code>cachedInstructions</code>, <code>recentSessions</code>, <code>recall</code> and <code>rankedNotes</code>, each <code>true</code> or <code>false</code>.</td></tr>
+  <tr><td><code>experimental</code></td><td>The switches of <a href="#experimental">Settings → Experimental</a>: <code>todo</code>, <code>outline</code>, <code>scriptTools</code>, <code>cachedInstructions</code>, <code>recentSessions</code>, <code>recall</code>, <code>rankedNotes</code> and <code>progressUpdates</code>, each <code>true</code> or <code>false</code>.</td></tr>
 </table>
 </div>
 

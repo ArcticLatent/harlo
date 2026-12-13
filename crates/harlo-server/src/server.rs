@@ -1247,6 +1247,7 @@ impl Server {
             subagent_agents: folder.subagents(),
             script_tools: folder.config.script_tools,
             outline: folder.config.outline,
+            progress_updates: folder.config.progress_updates,
             search: self.searcher(&session.id, &session.location.directory),
             code: Some(Arc::new(crate::code::ServerCatalog::new(
                 Arc::clone(self),
