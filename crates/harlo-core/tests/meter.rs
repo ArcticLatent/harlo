@@ -162,5 +162,11 @@ fn the_meter_shows_the_pinned_provider_then_the_last_used_then_the_fullest() {
     assert_eq!(pick("gone", "xai"), Some(("xai".to_owned(), Why::Last)));
     // Nothing used yet: the fullest of those with a limit.
     assert_eq!(pick("", ""), Some(("openrouter".to_owned(), Why::Fullest)));
-    assert_eq!(shown(&all[2..], "", ""), None, "nothing to show a ring for");
+    // None tells how full it is: the first still shows, for what its
+    // menu leads to.
+    assert_eq!(
+        shown(&all[2..], "", "").map(|s| (s.reading.provider.as_str(), s.why)),
+        Some(("xai", Why::Fullest))
+    );
+    assert_eq!(shown(&[], "", ""), None, "nothing to show");
 }

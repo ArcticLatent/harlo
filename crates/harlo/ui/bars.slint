@@ -304,7 +304,7 @@ export component Footer inherits Rectangle {
                 }
             }
             // How much of a provider's limits is used. With none to tell
-            // of, it opens the providers, where limits are listed.
+            // of, it opens the page that lists every account's limits.
             VerticalLayout {
                 alignment: center;
                 meter := FooterButton {
@@ -320,7 +320,7 @@ export component Footer inherits Rectangle {
                         if State.meter-shown {
                             usage.show();
                         } else {
-                            Logic.open-section(State.providers-section);
+                            Logic.open-limits();
                         }
                     }
                     // Nearly or fully used: a dot on its corner says so.

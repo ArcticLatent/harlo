@@ -272,12 +272,17 @@ pub enum Why {
     Pinned,
     /// It was used last.
     Last,
-    /// Nothing was used yet, and it's the fullest.
+    /// Nothing was used yet, and it's the fullest, or the first when none
+    /// tells how full it is.
     Fullest,
 }
 
 /// Picks what the meter shows of `readings`: the provider `pin` names,
-/// else the one `last` names, else the fullest. `None` with nothing to show.
+/// else the one `last` names, else the fullest, else the first. `None`
+/// with nothing to show.
+///
+/// A provider that tells no share of a limit, such as a plan whose use
+/// shows on its own page only, is still shown: its menu leads to that page.
 #[must_use]
 pub fn shown<'a>(readings: &'a [Reading], pin: &str, last: &str) -> Option<Shown<'a>> {
     let named = |id: &str| readings.iter().find(|r| !id.is_empty() && r.provider == id);
@@ -297,7 +302,9 @@ pub fn shown<'a>(readings: &'a [Reading], pin: &str, last: &str) -> Option<Shown
         .iter()
         .filter_map(|r| Some((r, r.fraction()?)))
         .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(reading, _)| Shown {
+        .map(|(reading, _)| reading)
+        .or_else(|| readings.first())
+        .map(|reading| Shown {
             reading,
             why: Why::Fullest,
         })

@@ -7,7 +7,9 @@
 
 mod support;
 
-use harlo::app::{ClaudeEvent, Message, MeterEvent, Section, Sheet, SheetEvent};
+use harlo::app::{
+    ClaudeEvent, Message, MeterEvent, ProviderEvent, ProviderPage, Section, Sheet, SheetEvent,
+};
 use harlo_core::claude::{Account, ClaudeCode, Limit, Login, Severity};
 use harlo_core::server::{ProviderUsage, Update, UsageAmount, UsageLimit};
 use harlo_core::workspace::{Event, EventKind};
@@ -141,6 +143,35 @@ fn a_claude_plan_shows_its_fullest_limit_and_each_in_the_menu() {
     let app = ui.app();
     assert_eq!(app.sheets.open, Some(Sheet::Settings));
     assert_eq!(app.sheets.section, Section::Providers);
+}
+
+#[test]
+fn a_plan_that_tells_no_percentage_still_shows_and_leads_to_its_page() {
+    let ui = ui(demo::app());
+    usage(&ui, vec![chatgpt()]);
+    // The only account connected, before any session ran on it.
+    assert!(reads(&ui, "plan"));
+    ui.press("Usage");
+    assert!(ui.shows("OpenAI · ChatGPT plan"));
+    assert!(ui.shows("Its limits show on its own page only."));
+    assert!(ui.shows("Manage usage…"));
+}
+
+#[test]
+fn with_nothing_to_show_the_button_opens_the_limits_page() {
+    let ui = ui(demo::app());
+    // Settings was left on another of the providers' pages.
+    ui.send(Message::Sheet(SheetEvent::Provider(ProviderEvent::Show(
+        ProviderPage::Claude,
+    ))));
+    assert!(reading(&ui).is_none());
+    ui.press("Usage");
+    let app = ui.app();
+    assert_eq!(app.sheets.open, Some(Sheet::Settings));
+    assert_eq!(app.sheets.section, Section::Providers);
+    assert_eq!(app.sheets.providers.page, ProviderPage::Usage);
+    drop(app);
+    assert!(ui.shows("No connected account reports a limit yet."));
 }
 
 #[test]
