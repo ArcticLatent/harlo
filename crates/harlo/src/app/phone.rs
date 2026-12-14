@@ -22,13 +22,13 @@ use harlo_core::server::{Client, Location, PhoneRelay, PhoneWanted, ServerPhone}
 use harlo_core::layout::Appearance;
 use harlo_core::theme::{Look, Mode};
 
-use super::{AVATARS, App, Message};
+use super::{App, Message};
 use crate::task::{Handle, Task};
 
 /// What the theme phones are given is made from: the dark and light themes'
-/// IDs, the look, which shows, and the avatar.
+/// IDs, the look, and which shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ThemeFrom(String, String, Look, Appearance, String);
+struct ThemeFrom(String, String, Look, Appearance);
 
 /// Something that happened to phone access.
 #[derive(Debug, Clone)]
@@ -130,8 +130,6 @@ pub struct PhoneState {
     sent: Option<PhoneWanted>,
     /// The theme phones were last given, and what it was made from.
     theme: Option<(ThemeFrom, phone::theme::Theme)>,
-    /// The avatar pick from a phone last taken.
-    avatar_taken: Option<(u64, String)>,
     /// Follows the server's phone access while it runs it.
     polling: Option<Handle>,
 }
@@ -186,7 +184,6 @@ impl Default for PhoneState {
             sent: None,
             polling: None,
             theme: None,
-            avatar_taken: None,
         }
     }
 }
@@ -218,7 +215,6 @@ impl App {
             light.id.clone(),
             look,
             self.preferences.appearance,
-            self.preferences.avatar.clone(),
         );
         if let Some((made_from, theme)) = &self.phone.theme
             && *made_from == from
@@ -230,21 +226,9 @@ impl App {
             Appearance::Light => "light",
             Appearance::Dark => "dark",
         };
-        let theme = phone::theme::theme(dark, light, look, appearance, &self.preferences.avatar);
+        let theme = phone::theme::theme(dark, light, look, appearance);
         self.phone.theme = Some((from, theme.clone()));
         theme
-    }
-
-    /// Takes avatar `pick` made on a phone, once.
-    fn take_avatar_pick(&mut self, pick: Option<(u64, String)>) -> Task<Message> {
-        if pick.is_none() || pick == self.phone.avatar_taken {
-            return Task::none();
-        }
-        self.phone.avatar_taken.clone_from(&pick);
-        match pick.and_then(|(_, name)| AVATARS.iter().position(|a| *a == name)) {
-            Some(index) => self.pick_avatar(index),
-            None => Task::none(),
-        }
     }
 
     /// Starts or stops phone access and the relay as the preferences say,
@@ -398,13 +382,8 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Shows what the server reports of its phone access, and takes an
-    /// avatar picked on a phone.
-    fn show_server_phone(&mut self, phone: ServerPhone) -> Task<Message> {
-        let pick = phone
-            .avatar_pick
-            .as_ref()
-            .map(|p| (p.serial, p.name.clone()));
+    /// Shows what the server reports of its phone access.
+    fn show_server_phone(&mut self, phone: ServerPhone) {
         let state = &mut self.phone;
         let before = state.devices.len();
         state.devices = phone
@@ -432,14 +411,13 @@ impl App {
             state.shown = None;
         }
         state.server = Some(phone);
-        self.take_avatar_pick(pick)
     }
 
     /// Handles something the server-hosted phone access did.
     fn server_phone_event(&mut self, event: PhoneEvent) -> Task<Message> {
         let client = self.client.clone();
         match event {
-            PhoneEvent::Server(Ok(phone)) => return self.show_server_phone(*phone),
+            PhoneEvent::Server(Ok(phone)) => self.show_server_phone(*phone),
             PhoneEvent::Server(Err(why)) | PhoneEvent::ServerPaired(Err(why)) => {
                 self.phone.error = Some(why);
             }
@@ -559,11 +537,7 @@ impl App {
                     state.relay_status = Some(status);
                 }
             }
-            PhoneEvent::Changed => {
-                let pick = state.running.as_ref().and_then(|p| p.avatar_pick());
-                self.refresh_phones();
-                return self.take_avatar_pick(pick);
-            }
+            PhoneEvent::Changed => self.refresh_phones(),
             PhoneEvent::Pair => {
                 if let Some(running) = &state.running {
                     state.shown = Some(Shown {

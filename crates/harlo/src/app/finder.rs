@@ -91,7 +91,7 @@ impl Entry {
 /// What a section of Settings holds, in the words people look for it by.
 fn covers(section: Section) -> &'static str {
     match section {
-        Section::General => "start at login tray reopen tabs updates avatar name",
+        Section::General => "start at login tray reopen tabs updates name",
         Section::Appearance => {
             "theme colours colors dark light font size glass import export builder"
         }

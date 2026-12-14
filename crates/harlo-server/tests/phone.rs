@@ -139,7 +139,7 @@ async fn phone_access_lives_in_the_server_and_survives_its_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn phones_draw_in_the_desktops_theme_and_pick_its_avatar() {
+async fn phones_draw_in_the_desktops_theme() {
     let sandbox = Sandbox::start().await;
     let client = sandbox.client();
     let gruvbox = harlo_core::theme::bundled()
@@ -152,7 +152,6 @@ async fn phones_draw_in_the_desktops_theme_and_pick_its_avatar() {
         &light,
         harlo_core::theme::Look::default(),
         "dark",
-        "owl",
     );
     let state = client
         .want_phone(&PhoneWanted {
@@ -173,7 +172,6 @@ async fn phones_draw_in_the_desktops_theme_and_pick_its_avatar() {
     let got = phone.call(json!({ "op": "theme" })).await;
     assert_eq!(got["family"], "Gruvbox", "{got}");
     assert_eq!(got["mode"], "dark");
-    assert_eq!(got["avatar"], "owl");
     assert_eq!(
         got["dark"]["surface"]["background"],
         theme["dark"]["surface"]["background"]
@@ -182,40 +180,6 @@ async fn phones_draw_in_the_desktops_theme_and_pick_its_avatar() {
         got["light"]["syntax"]["base"]["keyword"].is_string(),
         "{got}"
     );
-
-    // An avatar picked on the phone comes back to the desktop, once.
-    let refused = phone
-        .call(json!({ "op": "setAvatar", "avatar": "../x" }))
-        .await;
-    assert!(refused["error"].is_string(), "{refused}");
-    let picked = phone
-        .call(json!({ "op": "setAvatar", "avatar": "fox" }))
-        .await;
-    assert_eq!(picked["avatar"], "fox", "{picked}");
-    let mut state = client.phone_state(None).await.expect("state");
-    for _ in 0..50 {
-        if state.avatar_pick.is_some() {
-            break;
-        }
-        state = client
-            .phone_state(Some(state.version))
-            .await
-            .expect("state");
-    }
-    let pick = state.avatar_pick.expect("the pick");
-    assert_eq!(pick.name, "fox");
-    // The desktop takes it: its theme now has that avatar, and the pick goes.
-    let taken = harlo_core::phone::theme::with_avatar(theme, "fox");
-    let state = client
-        .want_phone(&PhoneWanted {
-            theme: taken,
-            ..wanted()
-        })
-        .await
-        .expect("taken");
-    assert_eq!(state.avatar_pick, None);
-    let got = phone.call(json!({ "op": "theme" })).await;
-    assert_eq!(got["avatar"], "fox");
 }
 
 /// Waits until the phone's session list holds session `key`; returns it.

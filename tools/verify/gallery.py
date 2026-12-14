@@ -195,15 +195,15 @@ def scene_pictures(g):
     h = g.h
     with_sidebar(h)
     shots = os.path.join(ROOT, ".impeccable", "critique", "shots")
-    pasted = os.path.join(ROOT, "crates", "harlo", "ui", "images", "avatars", "owl-128.png")
+    pasted = os.path.join(ROOT, "packaging", "app-store", "en-US", "screenshots", "03-approval.png")
     for root, _, files in os.walk(shots):
         found = [f for f in files if f.endswith("home-empty.png")]
         if found:
             pasted = os.path.join(root, found[0])
             break
     plot = os.path.join(h.project, "plot.png")
-    with open(os.path.join(ROOT, "crates", "harlo", "ui", "images", "avatars",
-                           "penguin-128.png"), "rb") as src, open(plot, "wb") as dst:
+    with open(os.path.join(ROOT, "packaging", "app-store", "en-US", "screenshots",
+                           "07-changes.png"), "rb") as src, open(plot, "wb") as dst:
         dst.write(src.read())
     open_project_session(h, title="Pictures")
     h.gui("clip-image", pasted)

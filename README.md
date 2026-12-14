@@ -117,7 +117,7 @@ The parts of the work you would otherwise leave the app for.
   <img align="right" width="230" src="docs/readme/iphone-dashboard-light.webp" alt="The iPhone app's Dashboard: recent sessions, one running, two that need you and one done.">
 </picture>
 
-**Take Harlo with you.** Follow your sessions live and answer questions and approvals, even from a notification. Watch a run in a Live Activity. Look through changes, diffs, files and branches, undo turns, edit and resend messages, and manage the queue, approval modes and pins. The app takes your desktop's theme and avatar.
+**Take Harlo with you.** Follow your sessions live and answer questions and approvals, even from a notification. Watch a run in a Live Activity. Look through changes, diffs, files and branches, undo turns, edit and resend messages, and manage the queue, approval modes and pins. The app takes your desktop's theme.
 
 Between the phone and your computer everything is end-to-end encrypted: on your Wi-Fi, or through Harlo's relay, which can't read what it passes on. Get it from the [App Store](https://apps.apple.com/app/harlo-coding-agents/id6822811546), then open Settings → Phone on your computer and scan the code. [The iPhone app](https://harlo.run/docs#iphone)
 
@@ -132,7 +132,7 @@ Between the phone and your computer everything is end-to-end encrypted: on your 
 | **Sessions your way** | Fork, move, archive, export and import sessions; side questions with `/btw`, goals with `/goal`, shell commands with `!`, and questions the agent asks you. |
 | **Your other machines** | Harlo follows a Harlo server on another computer over SSH: a GPU box, a build server, a NAS. Settings → Local models then sets up that computer's models. |
 | **And** | A terminal, an editor, notes, schedules that send prompts or run commands, dictation recognised on your computer, and desktop notifications with a sound each. |
-| **Yours to shape** | Harlo's own dark and light themes or one of 38 more on palettes you know (Catppuccin, Gruvbox, Tokyo Night, Nord and others), your own themes from the [theme builder](https://harlo.run/theme-builder), an avatar, contrast, fonts, text sizes, chat width and motion of your choosing. |
+| **Yours to shape** | Harlo's own dark and light themes or one of 38 more on palettes you know (Catppuccin, Gruvbox, Tokyo Night, Nord and others), your own themes from the [theme builder](https://harlo.run/theme-builder), contrast, fonts, text sizes, chat width and motion of your choosing. |
 
 ## Install
 

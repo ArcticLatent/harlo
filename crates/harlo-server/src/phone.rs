@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use harlo_client::{AvatarPick, PhoneDevice, PhoneRelay, PhoneState, PhoneWanted};
+use harlo_client::{PhoneDevice, PhoneRelay, PhoneState, PhoneWanted};
 use harlo_core::phone::{self, Phone, Relay, RelayStatus, Settings};
 use harlo_core::server::Location;
 use tokio::sync::watch;
@@ -88,7 +88,6 @@ impl PhoneHost {
                 relay: PhoneRelay::Off,
                 devices: Vec::new(),
                 connected: Vec::new(),
-                avatar_pick: None,
             }),
         })
     }
@@ -232,11 +231,6 @@ impl PhoneHost {
     /// Rebuilds the state from what runs, and bumps its version.
     async fn refresh(&self) {
         let inner = self.inner.lock().await;
-        let avatar_pick = inner
-            .running
-            .as_ref()
-            .and_then(|p| p.avatar_pick())
-            .map(|(serial, name)| AvatarPick { serial, name });
         let (port, devices, connected) = match &inner.running {
             Some(p) => (Some(p.address().port()), p.devices(), p.connected()),
             None => (
@@ -275,7 +269,6 @@ impl PhoneHost {
                 })
                 .collect(),
             connected,
-            avatar_pick,
         };
     }
 

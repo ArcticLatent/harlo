@@ -1,7 +1,7 @@
 //! The desktop's theme as the phone app reads it.
 //!
 //! The phone draws itself in the desktop's colours: a palette for each of
-//! the dark and light themes, which of them shows, and the user's avatar.
+//! the dark and light themes, and which of them shows.
 //! Each palette is built from the colours the desktop resolves its scheme
 //! to, named the way the phone app reads them (`surface.background`,
 //! `primary.base`, `syntax.base.keyword` and so on).
@@ -14,26 +14,6 @@ use crate::theme::{Look, Mode, Rgba, Scheme, Tokens};
 
 /// A theme as the phone app reads it: JSON, as [`theme`] makes it.
 pub type Theme = Value;
-
-/// The avatars both the desktop and the phone have, the first the default.
-pub const AVATARS: [&str; 16] = [
-    "penguin",
-    "corgi",
-    "red-panda",
-    "retro-robot",
-    "frog",
-    "headphone-bear",
-    "dragon",
-    "rabbit",
-    "friendly-robot",
-    "astronaut",
-    "fox",
-    "black-cat",
-    "raccoon",
-    "owl",
-    "alien",
-    "terminal-ghost",
-];
 
 /// `color` as `#rrggbb`, laid over `base` first when it's see-through, as
 /// the phone takes only opaque colours.
@@ -105,25 +85,19 @@ fn family(scheme: &Scheme) -> String {
 /// The theme a phone shows, made from the desktop's choices.
 ///
 /// It holds the `dark` and `light` schemes as `look` resolves them, which
-/// shows (`appearance`: `system`, `dark` or `light`), and the user's
-/// `avatar`, the default one when it isn't one of [`AVATARS`].
+/// shows (`appearance`: `system`, `dark` or `light`).
 #[must_use]
-pub fn theme(dark: &Scheme, light: &Scheme, look: Look, appearance: &str, avatar: &str) -> Value {
-    let avatar = AVATARS
-        .iter()
-        .find(|a| **a == avatar)
-        .unwrap_or(&AVATARS[0]);
+pub fn theme(dark: &Scheme, light: &Scheme, look: Look, appearance: &str) -> Value {
     json!({
         "family": family(dark),
         "mode": appearance,
         "dark": palette(&dark.tokens_with(look)),
         "light": palette(&light.tokens_with(look)),
-        "avatar": avatar,
     })
 }
 
-/// Harlo's own theme, following the phone's light or dark, with the
-/// default avatar: what a phone gets before a desktop has said.
+/// Harlo's own theme, following the phone's light or dark: what a phone
+/// gets before a desktop has said.
 #[must_use]
 pub fn harlo() -> Value {
     theme(
@@ -131,18 +105,7 @@ pub fn harlo() -> Value {
         &crate::theme::harlo(Mode::Light),
         Look::default(),
         "system",
-        AVATARS[0],
     )
-}
-
-/// `theme` with its avatar set to `avatar`; unchanged when that isn't
-/// one of [`AVATARS`].
-#[must_use]
-pub fn with_avatar(mut theme: Value, avatar: &str) -> Value {
-    if AVATARS.contains(&avatar) {
-        theme["avatar"] = json!(avatar);
-    }
-    theme
 }
 
 #[cfg(test)]
@@ -150,11 +113,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn harlos_own_theme_has_both_variants_and_the_default_avatar() {
+    fn harlos_own_theme_has_both_variants() {
         let t = harlo();
         assert_eq!(t["family"], "Harlo");
         assert_eq!(t["mode"], "system");
-        assert_eq!(t["avatar"], "penguin");
         for variant in ["dark", "light"] {
             let bg = t[variant]["surface"]["background"]
                 .as_str()
@@ -179,7 +141,6 @@ mod tests {
             find("github"),
             Look::default(),
             "system",
-            AVATARS[0],
         );
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -189,17 +150,5 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(path).expect("the fixture"))
                 .expect("JSON");
         assert_eq!(file, sent, "write {path} again as: {sent}");
-    }
-
-    #[test]
-    fn only_known_avatars_are_taken() {
-        assert_eq!(with_avatar(harlo(), "fox")["avatar"], "fox");
-        assert_eq!(with_avatar(harlo(), "../x")["avatar"], "penguin");
-        let dark = crate::theme::harlo(Mode::Dark);
-        let light = crate::theme::harlo(Mode::Light);
-        assert_eq!(
-            theme(&dark, &light, Look::default(), "dark", "nobody")["avatar"],
-            "penguin"
-        );
     }
 }

@@ -194,8 +194,6 @@ pub(crate) struct Hub {
     hidden: Vec<String>,
     /// The theme phones draw in; see [`Settings::theme`].
     theme: Mutex<serde_json::Value>,
-    /// The avatar last picked on a phone, numbered from 1, if one was.
-    avatar_pick: Mutex<Option<(u64, String)>>,
     /// The sessions followed for Live Activities.
     activities: activity::Activities,
     /// The sessions pinned on phones, kept in `pins.json`.
@@ -268,22 +266,6 @@ impl Hub {
         } else {
             theme
         }
-    }
-
-    /// Takes avatar `name` picked on a phone: the theme with it, or `None`
-    /// when it isn't one of [`theme::AVATARS`].
-    pub(crate) fn pick_avatar(&self, name: &str) -> Option<serde_json::Value> {
-        if !theme::AVATARS.contains(&name) {
-            return None;
-        }
-        let picked = theme::with_avatar(self.theme(), name);
-        *lock(&self.theme) = picked.clone();
-        let mut pick = lock(&self.avatar_pick);
-        let serial = pick.as_ref().map_or(0, |(n, _)| *n) + 1;
-        *pick = Some((serial, name.to_owned()));
-        drop(pick);
-        self.bump_devices();
-        Some(picked)
     }
 
     /// Pins session `key` on phones, or unpins it, and keeps that.
@@ -385,7 +367,6 @@ impl Phone {
             paused: AtomicBool::new(settings.paused),
             hidden: settings.hidden,
             theme: Mutex::new(settings.theme),
-            avatar_pick: Mutex::new(None),
             pins: Mutex::new(pins),
             limits: limits::Limits::new(settings.claude),
             questions: questions::Questions::default(),
@@ -527,28 +508,8 @@ impl Phone {
 
     /// Sets the theme phones draw in (see [`Settings::theme`]); phones
     /// take it when they next connect.
-    ///
-    /// A theme with the avatar last picked on a phone means that pick was
-    /// taken, and [`Phone::avatar_pick`] forgets it.
     pub fn set_theme(&self, theme: serde_json::Value) {
-        let mut pick = lock(&self.hub.avatar_pick);
-        if pick
-            .as_ref()
-            .is_some_and(|(_, name)| theme["avatar"] == name.as_str())
-        {
-            *pick = None;
-        }
-        drop(pick);
         *lock(&self.hub.theme) = theme;
-    }
-
-    /// The avatar last picked on a phone and not yet taken (see
-    /// [`Phone::set_theme`]), numbered from 1 so each pick is taken once.
-    ///
-    /// A pick bumps [`Phone::watch`].
-    #[must_use]
-    pub fn avatar_pick(&self) -> Option<(u64, String)> {
-        lock(&self.hub.avatar_pick).clone()
     }
 
     /// Returns the paired phones.

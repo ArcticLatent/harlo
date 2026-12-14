@@ -134,21 +134,6 @@ pub(crate) use waiting::capitalized;
 /// How often session ages are refreshed.
 const TICK: Duration = Duration::from_secs(30);
 
-/// The avatars a phone can pick from, by name. The window shows none: it
-/// keeps the phone's choice, which the phone's theme carries.
-pub const AVATARS: [&str; 16] = harlo_core::phone::theme::AVATARS;
-
-impl App {
-    /// Keeps the avatar at `index` in [`AVATARS`], picked on a phone.
-    fn pick_avatar(&mut self, index: usize) -> Task<Message> {
-        let Some(name) = AVATARS.get(index) else {
-            return Task::none();
-        };
-        (*name).clone_into(&mut self.preferences.avatar);
-        self.save_preferences()
-    }
-}
-
 /// What the button after a stopped run sends.
 const CONTINUE: &str = "Continue";
 

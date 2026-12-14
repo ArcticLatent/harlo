@@ -149,7 +149,6 @@ fn preferences_load_back_beside_the_layout() {
         phone: true,
         phone_relay: true,
         phone_paused: true,
-        avatar: "fox".to_owned(),
         meter_pin: "openrouter".to_owned(),
         meter_last: "claude-agent".to_owned(),
         appearance: Appearance::Light,

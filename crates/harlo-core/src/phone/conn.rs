@@ -722,15 +722,6 @@ impl Conn {
         let (mut reply, after) = match self.hub.current() {
             // The theme is the desktop's, so it's there without the server.
             _ if op == "theme" => (self.hub.theme(), Vec::new()),
-            _ if op == "setAvatar" => {
-                let picked = self
-                    .hub
-                    .pick_avatar(message["avatar"].as_str().unwrap_or_default());
-                (
-                    picked.unwrap_or_else(|| error("Harlo has no such avatar.")),
-                    Vec::new(),
-                )
-            }
             // The limits are this computer's, whatever the server does.
             _ if op == "limits" => {
                 self.wants_limits = true;
