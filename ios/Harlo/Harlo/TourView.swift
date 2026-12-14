@@ -40,13 +40,13 @@ struct TourView: View {
             NavigationStack { PairView() }
                 .environment(unpaired)
         case .demo:
-            MainTabs(tab: .dashboard)
+            MainTabs(tab: .sessions)
                 .environment(demo)
         case .widget:
             WidgetTour()
         case .dashboard, .session, .approval:
             // (An open session shows in the dashboard's tab.)
-            MainTabs(tab: .dashboard)
+            MainTabs(tab: .sessions)
         case .newSession:
             MainTabs(tab: .newSession)
         case .approvals:

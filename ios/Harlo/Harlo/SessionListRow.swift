@@ -1,14 +1,13 @@
 import HarloKit
 import SwiftUI
 
-/// A session's card on the dashboard, with its swipe and long-press
-/// actions.
-struct DashboardRow: View {
+/// A session in the Sessions list, with its swipe and long-press actions.
+struct SessionListRow: View {
     @Environment(HarloModel.self) private var model
     @Environment(\.palette) private var p
     let session: SessionSummary
-    /// Its project shows (the recent ones, or grouped by day).
-    var showProject: Bool
+    /// Its project shows (in a list not grouped by project).
+    var showProject = false
     var rename: (SessionSummary) -> Void
 
     var body: some View {
@@ -17,10 +16,10 @@ struct DashboardRow: View {
         Button {
             model.open(s)
         } label: {
-            SessionCard(session: s, unread: unread, showProject: showProject)
+            SessionRow(session: s, unread: unread, showProject: showProject)
         }
         .buttonStyle(.plain)
-        .plainRow(top: 5, bottom: 5)
+        .plainRow(top: 0, bottom: 0)
         .swipeActions(edge: .trailing) {
             Button {
                 Task { await model.archive(s) }

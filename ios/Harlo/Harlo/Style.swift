@@ -3,25 +3,15 @@ import SwiftUI
 import UIKit
 
 // The desktop's look: its theme's colours (harlo sends the one chosen
-// there; harlo's own, its default, until then), the system font, and
-// Maple Mono for code.
+// there; Harlo Dark and Light until then), the system font, and
+// JetBrains Mono for code.
 /// Small shared looks and words.
 enum Style {
-    /// Maple Mono (bundled, as on the desktop).
+    /// JetBrains Mono (bundled, the desktop's copies): regular, or bold
+    /// from semibold up.
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        let name: String
-        switch weight {
-        case .medium: name = "MapleMono-Medium"
-        case .semibold: name = "MapleMono-SemiBold"
-        case .bold, .heavy, .black: name = "MapleMono-Bold"
-        default: name = "MapleMono-Regular"
-        }
-        return .custom(name, size: size, relativeTo: .body)
-    }
-
-    /// An agent's letters, for its avatar.
-    static func initials(_ id: String) -> String {
-        String(id.prefix(2)).uppercased()
+        let bold = [Font.Weight.semibold, .bold, .heavy, .black].contains(weight)
+        return .custom(bold ? "JetBrainsMono-Bold" : "JetBrainsMono-Regular", size: size, relativeTo: .body)
     }
 
     static func harnessLabel(_ id: String) -> String {
@@ -75,7 +65,7 @@ enum Style {
     }
 
     /// Spans as styled text: `size` for prose (at the default text size,
-    /// grown or shrunk to `typeSize`), Maple Mono for code (which
+    /// grown or shrunk to `typeSize`), JetBrains Mono for code (which
     /// follows the text size itself).
     static func attributed(_ spans: [Span], _ p: Palette, size: CGFloat = 16, inCode: Bool = false,
                            typeSize: DynamicTypeSize = .large) -> AttributedString {

@@ -1,45 +1,47 @@
 import HarloKit
 import SwiftUI
 
-/// Paired: the dashboard (your sessions), a new session, what waits on you
-/// (Approvals) and Settings. An open session shows in the tab it was opened
-/// from (the dashboard's, or the new session's); one opened elsewhere (an
-/// approval, a Live Activity) shows on the dashboard.
+/// Paired: your sessions, a new session, what waits on you (Approvals) and
+/// Settings. An open session shows in the tab it was opened from (the
+/// Sessions list's, or the new session's); one opened elsewhere (an
+/// approval, a Live Activity) shows in Sessions.
 struct MainTabs: View {
     @Environment(HarloModel.self) private var model
     @Environment(\.palette) private var p
     @State private var tab: AppTab
     /// The tab whose stack shows the open session (nil: none open).
     @State private var sessionTab: AppTab?
+    /// A project's + in Sessions: New Session starts there.
+    @State private var newIn: ProjectPick?
 
-    init(tab: AppTab = .dashboard) {
+    init(tab: AppTab = .sessions) {
         _tab = State(initialValue: tab)
     }
 
     var body: some View {
         TabView(selection: $tab) {
-            Tab("Dashboard", systemImage: "house.fill", value: .dashboard) {
+            Tab("Sessions", systemImage: "house", value: .sessions) {
                 NavigationStack {
-                    DashboardView(tab: $tab)
-                        .navigationDestination(isPresented: presenting(.dashboard)) { SessionView() }
+                    SessionsView(tab: $tab, newIn: $newIn)
+                        .navigationDestination(isPresented: presenting(.sessions)) { SessionView() }
                 }
             }
 
-            Tab("New Session", systemImage: "plus.square.fill", value: .newSession) {
+            Tab("New", systemImage: "plus.square", value: .newSession) {
                 NavigationStack {
-                    NewSessionView(tab: $tab)
+                    NewSessionView(tab: $tab, pick: $newIn)
                         .navigationDestination(isPresented: presenting(.newSession)) { SessionView() }
                 }
             }
 
-            Tab("Approvals", systemImage: "checkmark.shield.fill", value: .approvals) {
+            Tab("Approvals", systemImage: "checkmark.shield", value: .approvals) {
                 NavigationStack {
                     ApprovalsView()
                 }
             }
             .badge(model.waiting.count)
 
-            Tab("Settings", systemImage: "gearshape.fill", value: .settings) {
+            Tab("Settings", systemImage: "gearshape", value: .settings) {
                 SettingsView(inTab: true)
             }
         }
@@ -49,7 +51,7 @@ struct MainTabs: View {
             if closed {
                 sessionTab = nil
             } else if sessionTab == nil {
-                let here: AppTab = tab == .newSession ? .newSession : .dashboard
+                let here: AppTab = tab == .newSession ? .newSession : .sessions
                 sessionTab = here
                 if tab != here { tab = here }
             }

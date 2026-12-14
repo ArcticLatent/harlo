@@ -2,8 +2,8 @@ import HarloKit
 import SwiftUI
 import UIKit
 
-/// A screen's head: harlo's mark and your computer's name (its connection
-/// as a dot), and the bell: what needs you (a red dot), tap for Approvals.
+/// A screen's head: harlo's mark, your computer (its connection as a dot)
+/// on a chip, and the bell: what needs you (a dot), tap for Approvals.
 struct AppHeader: View {
     @Environment(HarloModel.self) private var model
     @Environment(\.palette) private var p
@@ -16,14 +16,21 @@ struct AppHeader: View {
             Image("Logo")
                 .resizable()
                 .scaledToFit()
-                .frame(width: 24, height: 24)
-            Text(model.host?.name ?? "harlo")
-                .scaledFont(19, .medium)
-                .lineLimit(1)
-                .accessibilityLabel("\(model.host?.name ?? "harlo"), \(model.state == .connected ? "connected" : "not connected")")
-                .accessibilityIdentifier("appHeaderName")
-            StatusDot(status: model.state == .connected ? "live" : "exited")
+                .frame(width: 26, height: 26)
                 .accessibilityHidden(true)
+            HStack(spacing: 7) {
+                StatusDot(status: model.state == .connected ? "live" : "exited")
+                    .accessibilityHidden(true)
+                Text(model.host?.name ?? "harlo")
+                    .scaledFont(15.5, .medium)
+                    .foregroundStyle(Color(p.strong))
+                    .lineLimit(1)
+                    .accessibilityLabel("\(model.host?.name ?? "harlo"), \(model.state == .connected ? "connected" : "not connected")")
+                    .accessibilityIdentifier("appHeaderName")
+            }
+            .padding(.horizontal, 11)
+            .frame(minHeight: 34)
+            .card(p, radius: Corner.card, fill: p.panel)
             Spacer(minLength: 8)
             // (Only when harlo says limits.)
             if let limits, !model.limits.isEmpty {
@@ -34,13 +41,13 @@ struct AppHeader: View {
                     Image(systemName: "gauge.with.dots.needle.67percent")
                         .font(.system(size: 17, weight: .regular))
                         .frame(width: 40, height: 40)
-                        .background { RoundedRectangle(cornerRadius: Corner.card).fill(Color(limits.wrappedValue ? p.accentSoft.over(p.raised) : p.raised)) }
+                        .background { RoundedRectangle(cornerRadius: Corner.card).fill(limits.wrappedValue ? Color(p.active) : Color.clear) }
                         .overlay(alignment: .topTrailing) {
                             if near {
                                 Circle().fill(Color(p.warning)).frame(width: 9, height: 9).offset(x: -6, y: 6)
                             }
                         }
-                        .foregroundStyle(Color(limits.wrappedValue ? p.primary : p.foreground))
+                        .foregroundStyle(Color(limits.wrappedValue ? p.primary : p.muted))
                 }
                 .buttonStyle(.plain)
                 .sensoryFeedback(.selection, trigger: limits.wrappedValue)
@@ -51,13 +58,12 @@ struct AppHeader: View {
                     Image(systemName: "bell")
                         .font(.system(size: 18, weight: .regular))
                         .frame(width: 40, height: 40)
-                        .background { RoundedRectangle(cornerRadius: Corner.card).fill(Color(p.raised)) }
                         .overlay(alignment: .topTrailing) {
                             if !model.waiting.isEmpty {
-                                Circle().fill(Color(p.error)).frame(width: 9, height: 9).offset(x: -6, y: 6)
+                                Circle().fill(Color(p.warning)).frame(width: 9, height: 9).offset(x: -8, y: 7)
                             }
                         }
-                        .foregroundStyle(Color(p.foreground))
+                        .foregroundStyle(Color(p.muted))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(model.waiting.isEmpty ? "Approvals" : "\(model.waiting.count) waiting for you")

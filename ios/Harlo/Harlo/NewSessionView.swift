@@ -1,15 +1,16 @@
 import HarloKit
 import SwiftUI
 
-/// The New Session tab: a greeting, and a composer that starts a session in
-/// harlo: where (a project, or a machine's home folder; another machine is
-/// connected first), with which agent, model
-/// and permissions, and its first message (with photos). The session then
-/// opens in this tab.
+/// The New Session tab: a greeting, where it starts (a project, or a
+/// machine's home folder; another machine is connected first), and a
+/// composer with its agent, model and permissions and its first message
+/// (with photos). The session then opens in this tab.
 struct NewSessionView: View {
     @Environment(HarloModel.self) private var model
     @Environment(\.palette) private var p
     @Binding var tab: AppTab
+    /// A project picked in Sessions (its +): taken once the choices are in.
+    @Binding var pick: ProjectPick?
     @State private var choices: NewSessionChoices?
     @State private var loading = true
     /// A project, or a machine's home folder.
@@ -27,10 +28,6 @@ struct NewSessionView: View {
     /// A template just changed the agent: keep its model and permissions.
     @State private var keepPicks = false
     @FocusState private var focused: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
-    /// At the largest text sizes the agent and model get a row of their
-    /// own, above the buttons, so the model's name isn't cut.
-    var big: Bool { typeSize.isAccessibilitySize }
 
     var project: Project? { choices?.project(place) }
     /// The machine it starts on ("" harlo's computer).
@@ -41,19 +38,16 @@ struct NewSessionView: View {
             && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty)
     }
 
-    /// The place picker's text.
-    var placeText: String {
-        if let h = connecting { return "Connecting to \(h)…" }
-        if let pr = project { return pr.host.isEmpty ? pr.name : "\(pr.name) · \(pr.host)" }
-        return host.isEmpty ? "Home folder" : "Home · \(host)"
+    /// The agent's name, for the message box ("What should Harlo do?").
+    var agentName: String {
+        choices?.agents.first { $0.id == agent }?.label ?? "the agent"
     }
 
-    /// Where it starts, under the composer.
-    var placePath: String {
-        if let pr = project { return pr.location }
-        guard !host.isEmpty else { return "~" }
-        guard let home = choices?.machine(host)?.home, !home.isEmpty else { return "" }
-        return home
+    /// Takes a project picked in Sessions, once the choices have it.
+    func takePick() {
+        guard let want = pick, let c = choices else { return }
+        pick = nil
+        if let pr = c.projects.first(where: { $0.name == want.name && $0.host == want.host }) { place = .project(pr.id) }
     }
 
     /// Connects to the machine picked, then its agents are the choices
@@ -86,18 +80,22 @@ struct NewSessionView: View {
             VStack(alignment: .leading, spacing: 0) {
                 AppHeader { tab = .approvals }
                     .padding(.top, 8)
-                VStack(alignment: .leading, spacing: 14) {
-                    UserAvatar(size: 64)
+                VStack(alignment: .leading, spacing: 2) {
                     Greeting()
+                    BigTitle(text: "New session")
                 }
-                .padding(.top, 72)
-                if choices == nil && !loading {
+                .padding(.top, 18)
+                if let c = choices {
+                    PlaceList(choices: c, place: $place, connecting: connecting)
+                        .padding(.top, 20)
+                } else if !loading {
                     Label("Connect to Harlo to start a session.", systemImage: "wifi.exclamationmark")
                         .scaledFont(15)
                         .foregroundStyle(Color(p.warning))
                         .padding(.top, 24)
                 }
             }
+            .padding(.bottom, 12)
             // (The other tabs' margin, so the header lines up with theirs.)
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -117,35 +115,31 @@ struct NewSessionView: View {
             choices = c
             if c.project(place) == nil, case .project = place { place = .home("") }
             if agent.isEmpty || !c.agents(for: place).contains(where: { $0.id == agent }) { agent = c.agent(for: place) }
+            takePick()
         }
+        .onChange(of: pick) { _, _ in takePick() }
     }
 
     func composer(_ c: NewSessionChoices) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if !c.templates.isEmpty { TemplateStrip(templates: c.templates) { apply($0, c) } }
-            // As the session's composer: where it starts on top (a "To:"
-            // line), the message, then photos, the agent and its model, what
-            // runs without asking, dictation and start, all on one line (the
-            // agent and model on a line of their own at the largest sizes).
-            VStack(alignment: .leading, spacing: 8) {
-                PlacePicker(choices: c, place: $place, connecting: connecting, text: placeText, path: placePath)
-                Rectangle().fill(Color(p.hairline)).frame(height: 1)
+            // As the session's composer: the message, then one row of square
+            // buttons: photos, what runs without asking, the agent, its
+            // model, dictation and start.
+            VStack(alignment: .leading, spacing: 10) {
                 if !photos.isEmpty { PhotoStrip(photos: $photos) }
-                TextField("What should the agent do?", text: $text, axis: .vertical)
+                TextField("What should \(agentName) do?", text: $text, axis: .vertical)
                     .lineLimit(1...8)
-                    .scaledFont(17)
+                    .scaledFont(16.5)
                     .focused($focused)
+                    .padding(.horizontal, 4)
                     .padding(.top, 2)
-                if big {
-                    HStack(spacing: 0) {
-                        agentModel(c)
-                        Spacer(minLength: 0)
-                    }
-                }
                 HStack(spacing: 6) {
                     PhotoButton(photos: $photos, size: 34)
-                    if !big { agentModel(c) }
-                    PermissionsMenu(starts: c.approval(for: agent, in: project), approval: $approval)
+                    let starts = c.approval(for: agent, in: project)
+                    PermissionsMenu(modes: starts.isEmpty ? [] : ["always-ask", "write", "yolo"],
+                                    mode: Binding(get: { approval.isEmpty ? starts : approval }, set: { approval = $0 }))
+                    agentModel(c)
                     Spacer(minLength: 0)
                     MicButton(text: $text, size: 34)
                     Button(action: start) {
@@ -156,8 +150,8 @@ struct NewSessionView: View {
                                 Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold))
                             }
                         }
-                        .frame(width: 36, height: 36)
-                        .background { RoundedRectangle(cornerRadius: Corner.card).fill(Color(canStart || starting ? p.primary : p.subtle)) }
+                        .frame(width: 34, height: 34)
+                        .background { RoundedRectangle(cornerRadius: Corner.tool).fill(Color(canStart || starting ? p.primary : p.border)) }
                         .foregroundStyle(Color(canStart ? p.onPrimary : p.muted))
                     }
                     .buttonStyle(.plain)
@@ -166,13 +160,14 @@ struct NewSessionView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .card(p, radius: Corner.large, fill: p.background)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+            .card(p, radius: Corner.large, fill: p.card)
         }
-        .padding(10)
-        .card(p, radius: Corner.large)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
         .padding(.bottom, 8)
+        .background(Color(p.background).ignoresSafeArea(edges: .bottom))
         .onChange(of: place) { _, now in
             agent = c.agent(for: now)
             modelId = ""
@@ -187,7 +182,7 @@ struct NewSessionView: View {
     }
 
     func agentModel(_ c: NewSessionChoices) -> AgentModelMenu {
-        AgentModelMenu(choices: c, place: place, agent: $agent, modelId: $modelId, defaultModel: defaultModel(c), big: big)
+        AgentModelMenu(choices: c, place: place, agent: $agent, modelId: $modelId, defaultModel: defaultModel(c))
     }
 
     func apply(_ t: SessionTemplate, _ c: NewSessionChoices) {

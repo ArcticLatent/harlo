@@ -59,7 +59,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         default:
             // Tapped: its session (or the list, for a test; for a plan limit,
             // with the limits showing).
-            if content.isLimit { UserDefaults.standard.set(true, forKey: DashboardView.showLimitsKey) }
+            if content.isLimit { UserDefaults.standard.set(true, forKey: SessionsView.showLimitsKey) }
             guard !content.session.isEmpty, !content.isLimit else { return }
             let summary = model.sessions.first { $0.key == content.session }
                 ?? SessionSummary(["key": .string(content.session), "title": .string(content.title)])

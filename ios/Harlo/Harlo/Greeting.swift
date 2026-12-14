@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// "Good morning, Robin / What are we building today?"
+/// "Good evening, Robin", over New Session's title.
 struct Greeting: View {
     @Environment(\.palette) private var p
     /// Your name, for the greeting (Settings).
@@ -8,11 +8,9 @@ struct Greeting: View {
 
     var body: some View {
         let first = name.trimmingCharacters(in: .whitespaces)
-        let named = Text(first).foregroundStyle(Color(p.primary))
-        Text("\(Style.greeting())\(first.isEmpty ? "" : ", ")\(named)\nWhat are we building today?")
-            .scaledFont(32, .medium)
-            .tracking(-0.3)
-            .lineSpacing(4)
+        Text(first.isEmpty ? Style.greeting() : "\(Style.greeting()), \(first)")
+            .scaledFont(15)
+            .foregroundStyle(Color(p.muted))
             .fixedSize(horizontal: false, vertical: true)
     }
 }

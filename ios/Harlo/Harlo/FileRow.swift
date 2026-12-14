@@ -15,17 +15,22 @@ struct FileRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Text(file.status == "?" ? "U" : file.status)
                 .font(Style.mono(12, .bold))
                 .foregroundStyle(Color(color))
-                .frame(width: 16)
+                .frame(width: 22, height: 22)
+                .background { RoundedRectangle(cornerRadius: 5).fill(Color(p.soft(color))) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(file.name).font(Style.mono(13.5, .medium)).lineLimit(1)
+                Text(file.name)
+                    .font(Style.mono(14.5))
+                    .foregroundStyle(Color(p.strong))
+                    .lineLimit(1)
                 if !file.folder.isEmpty {
-                    Text(file.folder).font(Style.mono(11)).foregroundStyle(Color(p.muted)).lineLimit(1).truncationMode(.head)
+                    Text(file.folder).font(Style.mono(12)).foregroundStyle(Color(p.muted)).lineLimit(1).truncationMode(.head)
                 }
             }
         }
+        .padding(.vertical, 3)
     }
 }

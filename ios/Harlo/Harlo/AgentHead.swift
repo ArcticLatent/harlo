@@ -2,9 +2,8 @@ import HarloKit
 import SwiftUI
 import UIKit
 
-/// The agent at the top of its reply: its tile, its name, the reply's
-/// model when it isn't the session's now (written before a switch, or by a
-/// fallback), and when.
+/// The agent at the top of its reply, on one line: its name, the model
+/// that wrote it, and when.
 struct AgentHead: View {
     @Environment(\.palette) private var p
     let session: OpenSession
@@ -13,31 +12,37 @@ struct AgentHead: View {
     /// The model that wrote it ("" unknown).
     var replyModel: String = ""
 
-    /// Its name, when it isn't the session's model.
-    var otherModel: String {
-        let name = replyModel.split(separator: "/").last.map(String.init) ?? ""
-        let now = session.model
-        guard !name.isEmpty, !now.isEmpty, replyModel != now, name != now, !now.hasSuffix("/" + name) else { return "" }
-        return name
+    /// The model that wrote it, as people say it: the reply's own (written
+    /// before a switch, or by a fallback), else the session's.
+    var modelWords: String {
+        let id = replyModel.isEmpty ? session.model : replyModel
+        guard !id.isEmpty else { return "" }
+        return ModelChoice.said(id.split(separator: "/").last.map(String.init) ?? id)
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            AgentTile(maker: session.info.maker, size: Transcript.tile)
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: "sparkle")
+                .scaledFont(12, .semibold)
+                .foregroundStyle(Color(p.muted))
+                .accessibilityHidden(true)
             Text(Style.harnessLabel(session.harness))
-                .scaledFont(16.5, .semibold)
-            if !otherModel.isEmpty {
-                Text(otherModel)
+                .scaledFont(15, .semibold)
+                .foregroundStyle(Color(p.strong))
+            if !modelWords.isEmpty {
+                Text("· " + modelWords)
                     .scaledFont(13.5)
                     .foregroundStyle(Color(p.muted))
                     .lineLimit(1)
             }
+            Spacer(minLength: 0)
             if time > 0 {
                 Text(Style.clock(time))
-                    .scaledFont(13.5)
+                    .scaledFont(13)
                     .foregroundStyle(Color(p.muted))
             }
         }
         .padding(.top, 4)
+        .accessibilityElement(children: .combine)
     }
 }

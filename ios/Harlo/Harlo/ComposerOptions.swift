@@ -1,9 +1,8 @@
 import HarloKit
 import SwiftUI
 
-/// The thinking level and approval mode, in one menu, and while it works
-/// whether a message steers the run or waits for it: its icon lights up
-/// while nothing asks first.
+/// The thinking level, and while it works whether a message steers the
+/// run or waits for it, in one menu.
 struct ComposerOptions: View {
     @Environment(HarloModel.self) private var model
     @Environment(\.palette) private var p
@@ -12,10 +11,7 @@ struct ComposerOptions: View {
     let levels: [String]
 
     var body: some View {
-        let m = session.modes
-        let approvals = m?.approvals ?? []
-        if session.busy || !levels.isEmpty || !approvals.isEmpty {
-            let yolo = m?.approval == "yolo"
+        if session.busy || !levels.isEmpty {
             Menu {
                 if session.busy {
                     Picker(selection: Bindable(session).steer) {
@@ -34,23 +30,11 @@ struct ComposerOptions: View {
                     }
                     .pickerStyle(.menu)
                 }
-                if let m, !approvals.isEmpty {
-                    Picker(selection: Binding(get: { m.approval }, set: { a in Task { await model.setApproval(a) } })) {
-                        ForEach(approvals, id: \.self) { Text(Modes.label($0)).tag($0) }
-                    } label: {
-                        Label("Approvals: \(Modes.short(m.approval))", systemImage: yolo ? "bolt.shield" : "shield")
-                    }
-                    .pickerStyle(.menu)
-                }
             } label: {
-                Image(systemName: yolo ? "bolt.shield" : "slider.horizontal.3")
-                    .font(.system(size: 15, weight: .medium))
-                    .frame(width: 34, height: 34)
-                    .background { RoundedRectangle(cornerRadius: Corner.card).fill(Color(yolo ? p.accentSoft.over(p.raised) : p.raised.mix(p.foreground, 0.04))) }
-                    .overlay { RoundedRectangle(cornerRadius: Corner.card).strokeBorder(Color(yolo ? p.primary.mix(p.raised, 0.4) : p.hairline), lineWidth: 1) }
-                    .foregroundStyle(Color(yolo ? p.primary : p.muted))
+                Image(systemName: "slider.horizontal.3")
+                    .toolButton(p)
             }
-            .accessibilityLabel("Options: \(session.busy ? (session.steer ? "messages steer the run, " : "messages wait for the run, ") : "")thinking \(session.info.thinking), approvals \(Modes.label(m?.approval ?? ""))")
+            .accessibilityLabel("Options: \(session.busy ? (session.steer ? "messages steer the run, " : "messages wait for the run, ") : "")thinking \(session.info.thinking)")
         }
     }
 }

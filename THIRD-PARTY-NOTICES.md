@@ -8,7 +8,7 @@ Harlo bundles the following assets. Rust crates are listed in `Cargo.lock`, and 
 
 ## JetBrains Mono (fonts)
 
-`crates/harlo/ui/fonts/JetBrainsMono-*.ttf`: the code font. Copyright 2020 The JetBrains Mono Project Authors. Version 2.304, the TTF files of [its release](https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304), unchanged. `HarloCode-*.ttf` and `HarloInline-*.ttf` in the same folder are modified copies made by `tools/reading-fonts.py`: the same letters with a larger line gap, or with larger ascent, descent and capital-height measures and positioning rules that leave room at the ends of a run, under the family names "Harlo Code" and "Harlo Inline". These fonts and the copies are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/JetBrainsMono-OFL.txt`.
+`crates/harlo/ui/fonts/JetBrainsMono-*.ttf`: the code font, in the window and the iPhone app. Copyright 2020 The JetBrains Mono Project Authors. Version 2.304, the TTF files of [its release](https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304), unchanged. `HarloCode-*.ttf` and `HarloInline-*.ttf` in the same folder are modified copies made by `tools/reading-fonts.py`: the same letters with a larger line gap, or with larger ascent, descent and capital-height measures and positioning rules that leave room at the ends of a run, under the family names "Harlo Code" and "Harlo Inline". These fonts and the copies are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/JetBrainsMono-OFL.txt`.
 
 ## Fredoka (fonts)
 
@@ -16,7 +16,7 @@ Harlo bundles the following assets. Rust crates are listed in `Cargo.lock`, and 
 
 ## Maple Mono (fonts)
 
-`crates/harlo/ui/fonts/MapleMono-*.ttf`, `ios/Harlo/Fonts/MapleMono-*.ttf`, and their subsets in `site/fonts/`: the iPhone app's code font and the website's. Copyright 2022 The Maple Mono Project Authors. Version 7.9, the hinted TTF files of [its release](https://github.com/subframe7536/maple-font/releases/tag/v7.9), unchanged. These fonts are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/MapleMono-OFL.txt`.
+`crates/harlo/ui/fonts/MapleMono-*.ttf`, and their subsets in `site/fonts/`: the website's code font. Copyright 2022 The Maple Mono Project Authors. Version 7.9, the hinted TTF files of [its release](https://github.com/subframe7536/maple-font/releases/tag/v7.9), unchanged. These fonts are licensed under the SIL Open Font License 1.1; the full text is in `crates/harlo/ui/fonts/MapleMono-OFL.txt`.
 
 ## Catppuccin Icons (file-type icons)
 

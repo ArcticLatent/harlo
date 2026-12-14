@@ -68,7 +68,7 @@ struct HarloApp: App {
             .onOpenURL { url in
                 // The plan limits widget: the dashboard shows its card.
                 if url.scheme == "harlo", url.host == "limits" {
-                    UserDefaults.standard.set(true, forKey: DashboardView.showLimitsKey)
+                    UserDefaults.standard.set(true, forKey: SessionsView.showLimitsKey)
                     return
                 }
                 guard url.scheme == "harlo", url.host == "session",

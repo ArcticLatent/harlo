@@ -20,41 +20,47 @@ struct SettingsView: View {
     @AppStorage(CodeWrap.key) private var wrapCode = true
     @AppStorage("dictationLanguage") private var dictationLanguage = ""
 
-    /// The avatars; the one you have ringed. Picking one needs harlo (it
-    /// keeps it), or the demo.
-    var avatars: some View {
-        let current = (model.theme ?? .standard).picture
-        let can = model.demo || model.state == .connected
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 46), spacing: 8)], spacing: 8) {
-            ForEach(Theme.avatars, id: \.self) { name in
-                Button {
-                    Task { await model.setAvatar(name) }
-                } label: {
-                    Image("Avatar-" + name)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .frame(width: 40, height: 40)
-                        .clipShape(Circle())
-                        .padding(3)
-                        .overlay { Circle().stroke(Color(p.primary), lineWidth: name == current ? 2 : 0) }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Avatar, \(Theme.avatarName(name))")
-                .accessibilityAddTraits(name == current ? .isSelected : [])
-            }
-        }
-        .disabled(!can)
-        .opacity(can ? 1 : 0.5)
-        .padding(.vertical, 2)
-    }
-
     var stateText: String {
         switch model.state {
         case .connected: return "Connected"
         case .connecting: return "Connecting…"
         case .waiting(let why): return why.isEmpty ? "Not connected" : why
         case .unpaired: return "Not paired"
+        }
+    }
+
+    /// Your computer: its name, and how it's reached (or why it isn't).
+    func computer(_ host: PairedHarlo) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "desktopcomputer")
+                .scaledFont(16, .medium)
+                .foregroundStyle(Color(p.foreground))
+                .frame(width: 38, height: 38)
+                .background { RoundedRectangle(cornerRadius: Corner.card).fill(Color(p.panel)) }
+                .overlay { RoundedRectangle(cornerRadius: Corner.card).strokeBorder(Color(p.border), lineWidth: 1) }
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(host.name)
+                    .scaledFont(17, .medium)
+                    .foregroundStyle(Color(p.strong))
+                Text(model.state == .connected ? [stateText, host.lastEndpoint.map(Style.endpointLabel) ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") : stateText)
+                    .scaledFont(13.5)
+                    .foregroundStyle(Color(p.muted))
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// A switch with what it does under its name.
+    func toggle(_ title: String, _ detail: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail)
+                    .scaledFont(13.5)
+                    .foregroundStyle(Color(p.muted))
+            }
         }
     }
 
@@ -65,7 +71,7 @@ struct SettingsView: View {
                 // A tab: the app's header and a big title, as the other tabs.
                 if inTab {
                     Section {
-                        VStack(alignment: .leading, spacing: 22) {
+                        VStack(alignment: .leading, spacing: 18) {
                             AppHeader()
                             BigTitle(text: "Settings")
                         }
@@ -74,20 +80,48 @@ struct SettingsView: View {
                     }
                 }
                 Section {
-                    HStack(spacing: 14) {
-                        UserAvatar(size: 56)
-                        VStack(alignment: .leading, spacing: 6) {
-                            TextField("Your name", text: $name)
-                                .scaledFont(17, .medium)
-                                .textContentType(.givenName)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                    avatars
+                    TextField("Your name", text: $name)
+                        .scaledFont(17, .medium)
+                        .textContentType(.givenName)
                 } header: {
-                    Text("You")
+                    SettingsHeader(text: "You")
                 } footer: {
-                    Text("Your name is only on this phone, for the greeting on New Session. Your avatar is Harlo's too: picking one here changes it on your computer.")
+                    SettingsFooter(text: "Only on this phone, for the greeting on New Session.")
+                }
+                if model.demo {
+                    Section {
+                        Button("Leave the demo") { model.endDemo() }
+                    } header: {
+                        SettingsHeader(text: "Demo")
+                    } footer: {
+                        SettingsFooter(text: "Sample sessions; nothing is connected or saved. Leaving it goes back to pairing with Harlo on your computer.")
+                    }
+                } else if let host = model.host {
+                    Section {
+                        computer(host)
+                        NavigationLink {
+                            AddressesView(scanning: $scanning)
+                        } label: {
+                            LabeledContent("Addresses", value: "\(host.endpoints.count)")
+                        }
+                        LabeledContent("Harlo's key", value: fingerprint(host.key))
+                            .font(Style.mono(13))
+                        LabeledContent("Colours", value: (model.theme ?? .standard).family)
+                    } header: {
+                        SettingsHeader(text: "Computer")
+                    }
+                }
+                if model.host != nil && !model.demo {
+                    notifications
+                }
+                Section {
+                    toggle("Undo a turn", "Long-press a reply to put its files back.", isOn: $undoOn)
+                    toggle("Comments on changes", "Tap a line of a change to comment on it.", isOn: $commentsOn)
+                    toggle("Wrap long lines of code", "Off, long lines stay whole and scroll across.", isOn: $wrapCode)
+                } header: {
+                    SettingsHeader(text: "Reviewing")
+                } footer: {
+                    SettingsFooter(text: "Harlo on your computer keeps the snapshots that undo uses; its Settings → Git turns them off.")
                 }
                 Section {
                     Picker("Language", selection: $dictationLanguage) {
@@ -96,75 +130,30 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Dictation")
+                    SettingsHeader(text: "Dictation")
                 } footer: {
-                    Text("Tap the mic beside a message and speak: the words go in as you say them. Recognized on the iPhone itself when it has the language (else by Apple's speech recognition); nothing is kept.")
-                }
-                Section {
-                    Toggle("Undo a turn", isOn: $undoOn)
-                    Toggle("Comments on changes", isOn: $commentsOn)
-                    Toggle("Wrap long lines of code", isOn: $wrapCode)
-                } header: {
-                    Text("Reviewing")
-                } footer: {
-                    Text("Undo: long-press the agent's reply (or tap ↶ next to View diff) to put the folder's files back as they were before it (Harlo on your computer keeps the snapshots; its Settings → Git turns them off). Comments: tap a line of a file's changes to comment on it, then send them all to the agent. Wrapping fits code to the screen; off, long lines stay whole and scroll across (also the button on a file and its changes).")
-                }
-                if model.demo {
-                    Section {
-                        Button("Leave the demo") { model.endDemo() }
-                    } header: {
-                        Text("Demo")
-                    } footer: {
-                        Text("Sample sessions; nothing is connected or saved. Leaving it goes back to pairing with Harlo on your computer.")
-                    }
-                } else if let host = model.host {
-                    Section {
-                        LabeledContent("Computer", value: host.name)
-                        LabeledContent("Status", value: stateText)
-                        LabeledContent("Harlo's key", value: fingerprint(host.key))
-                            .font(Style.mono(13))
-                        LabeledContent("Colours", value: (model.theme ?? .standard).family)
-                    } header: {
-                        Text("harlo")
-                    }
-                    Section {
-                        ForEach(host.endpoints, id: \.self) { url in
-                            HStack {
-                                Text(Style.endpointLabel(url))
-                                Spacer()
-                                if url == host.lastEndpoint {
-                                    Image(systemName: "checkmark").foregroundStyle(Color(p.primary))
-                                }
-                            }
-                        }
-                        Button("Add an address…") { scanning = true }
-                    } header: {
-                        Text("Addresses")
-                    } footer: {
-                        Text("Harlo is tried at each, the last one that worked first. To reach it away from home, scan its QR code again after turning on Reach Harlo from anywhere in its Settings → Phone.")
-                    }
-                }
-                if model.host != nil && !model.demo {
-                    notifications
-                }
-                Section {
-                    LabeledContent("This phone's key", value: model.fingerprint)
-                        .font(Style.mono(13))
-                } footer: {
-                    Text("Harlo lists this phone in Settings → Phone; removing it there unpairs it.")
-                }
-                if !model.demo {
-                    Section {
-                        Button("Forget Harlo", role: .destructive) { forgetting = true }
-                    }
+                    SettingsFooter(text: "Tap the mic beside a message and speak. Recognized on the iPhone itself when it has the language (else by Apple's speech recognition); nothing is kept.")
                 }
                 Section {
                     LabeledContent("Version", value: Style.version)
+                    LabeledContent("This phone's key", value: model.fingerprint)
+                        .font(Style.mono(13))
                     Link("Help and support", destination: URL(string: "https://harlo.run/support")!)
                     Link("Privacy policy", destination: URL(string: "https://harlo.run/privacy")!)
+                    if !model.demo {
+                        Button("Forget \(model.host?.name ?? "Harlo")", role: .destructive) { forgetting = true }
+                    }
+                } header: {
+                    SettingsHeader(text: "About")
+                } footer: {
+                    SettingsFooter(text: "Harlo lists this phone in Settings → Phone; removing it there unpairs it.")
                 }
                 }
-                .listRowBackground(Color(p.elevated))
+                // (Rows on the page at its margin, with hairlines between
+                // them, as the desktop's settings.)
+                .listRowBackground(Color(p.background))
+                .listRowSeparatorTint(Color(p.hairline))
+                .listRowInsets(EdgeInsets(top: 10, leading: 0, bottom: 10, trailing: 0))
             }
             // (In the tab, its last rows clear the floating tab bar.)
             .contentMargins(.bottom, inTab ? 24 : 0, for: .scrollContent)
@@ -227,15 +216,15 @@ struct SettingsView: View {
                     }
                 }
             }
-            Toggle("Live Activities", isOn: $liveActivities)
+            toggle("Live Activities", "A running session on the Lock Screen.", isOn: $liveActivities)
                 .onChange(of: liveActivities) { _, on in
                     LiveActivities.enabled = on
                     if !on { LiveActivities.endAll() }
                 }
         } header: {
-            Text("Notifications")
+            SettingsHeader(text: "Notifications")
         } footer: {
-            Text(allowed == .denied
+            SettingsFooter(text: allowed == .denied
                  ? "Notifications are off for Harlo in iOS Settings."
                  : "While the app is closed. Approvals have Allow and Deny on the notification. A session you send a message to shows on the lock screen and in the Dynamic Island while it works (Live Activities). They come from Harlo on your computer through its relay; what they say is encrypted for this phone.")
         }

@@ -15,9 +15,9 @@ WHAT YOU CAN DO
 • Get notified when a session needs you or finishes
 • Watch a running session on the Lock Screen and in the Dynamic Island with Live Activities
 • Keep an eye on your sessions and limits from home screen widgets
-• The app takes your desktop's theme and avatar
+• The app takes your desktop's theme
 
 PRIVATE BY DESIGN
 No account, no sign-up, no tracking. You pair the app with your computer by scanning a QR code. Everything between the app and your computer is end-to-end encrypted: on your Wi-Fi, or away from home through Harlo's relay, which can't read what it passes on.
 
-Requires Harlo on your computer (Linux), free from harlo.run. Want a look first? Tap "Try the demo" on the first screen.
+Requires Harlo on your computer (Linux or Mac), free from harlo.run. Want a look first? Tap "Try the demo" on the first screen.

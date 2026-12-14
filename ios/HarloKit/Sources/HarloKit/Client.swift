@@ -461,12 +461,6 @@ public actor HarloClient {
         Theme(try check(await call("theme")))
     }
 
-    /// Picks your avatar (one of `Theme.avatars`) for harlo too; its theme
-    /// with it.
-    public func setAvatar(_ name: String) async throws -> Theme? {
-        Theme(try check(await call("setAvatar", ["avatar": .string(name)])))
-    }
-
     public func abort(_ key: String) async throws {
         _ = try await call("abort", ["key": .string(key)])
     }

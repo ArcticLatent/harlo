@@ -26,10 +26,10 @@ struct SessionContent: View {
     /// default; the header takes this, as far as the bar has room).
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    /// The agent and the session's project.
+    /// The session's project (else its agent), over its name.
     var subtitle: String {
         let project = model.sessions.first { $0.key == session.liveKey || $0.key == session.key }?.project ?? ""
-        return [Style.harnessLabel(session.harness), project].filter { !$0.isEmpty }.joined(separator: " · ")
+        return project.isEmpty ? Style.harnessLabel(session.harness) : project
     }
 
     /// The files the last turn edited (once it's done), for "View diff".
@@ -157,13 +157,19 @@ struct SessionContent: View {
                     ActivityBar(session: session) { sheet = $0 }
                     // (Under the plan's card: beside the context bar it's about.)
                     CompactLine(session: session)
+                    // A question takes the composer's place until it's
+                    // answered (an approval leaves it, to queue a message).
+                    let asking = session.requests.first.map { !$0.approval && $0.method != "confirm" } ?? false
                     if let req = session.requests.first {
                         RequestCard(request: req)
                             .id(req.id)
+                            .padding(.bottom, asking ? 10 : 0)
                     }
-                    Composer(session: session, openSheet: { sheet = $0 }) {
-                        atBottom = true
-                        proxy.scrollTo("bottom", anchor: .bottom)
+                    if !asking {
+                        Composer(session: session, openSheet: { sheet = $0 }) {
+                            atBottom = true
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
                     }
                 }
                 // (Solid, with a hairline: nothing of the conversation shows through.)
@@ -172,6 +178,12 @@ struct SessionContent: View {
                 // (For the UI tests: where the conversation's visible part ends.)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("sessionBottom")
+            }
+            // The session's tools under its header.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                let last = session.rows.last(where: { !$0.images.isEmpty })?.images.last
+                SessionTools(session: session, changed: changedFiles.count, panels: panels, open: { sheet = $0 },
+                             pictures: last.map { path in { picture = PictureOpening(path: path, grid: true) } })
             }
         }
         .screen()
@@ -187,46 +199,22 @@ struct SessionContent: View {
                     Button("Back to the session", systemImage: "chevron.backward", action: model.back)
                 }
             }
-            // The session's tile (its model's provider), its
-            // name, and the agent · project · branch.
+            // Its project and branch (tap the branch to switch), over its name.
             ToolbarItem(placement: .principal) {
-                HStack(spacing: 10) {
-                    AgentTile(maker: session.info.maker, size: 34)
-                        .overlay(alignment: .bottomTrailing) {
-                            if session.busy || !session.requests.isEmpty {
-                                StatusDot(status: session.busy ? "busy" : "input")
-                                    .padding(2)
-                                    .background { Circle().fill(Color(p.background)) }
-                                    .offset(x: 4, y: 4)
-                                    // (The line above the composer says it.)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(session.title.isEmpty ? "Session" : session.title)
-                            .scaledFont(16, .semibold)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 4) {
+                        Text(subtitle)
                             .lineLimit(1)
-                            .accessibilityIdentifier("sessionTitle")
-                            // (Larger than the bar has room for: press and
-                            // hold to read it big.)
                             .accessibilityShowsLargeContentViewer()
-                    HStack(spacing: 6) {
-                        if !subtitle.isEmpty {
-                            Text(subtitle)
-                                .lineLimit(1)
-                                .accessibilityShowsLargeContentViewer()
-                        }
-                        // The branch: tap to switch.
                         if let branch, !branch.isEmpty {
+                            Text("/").accessibilityHidden(true)
                             Button {
                                 sheet = .branches
                             } label: {
                                 HStack(spacing: 2) {
-                                    Image(systemName: "arrow.triangle.branch").scaledFont(9, .semibold)
                                     Text(branch).lineLimit(1)
                                     Image(systemName: "chevron.down").scaledFont(7, .bold)
                                 }
-                                .foregroundStyle(Color(p.primary))
                                 // (A full-size target, though its line is small.)
                                 .padding(.vertical, 14)
                                 .padding(.horizontal, 6)
@@ -243,7 +231,15 @@ struct SessionContent: View {
                     }
                     .scaledFont(12.5)
                     .foregroundStyle(Color(p.muted))
-                    }
+                    Text(session.title.isEmpty ? "Session" : session.title)
+                        .scaledFont(16.5, .semibold)
+                        .foregroundStyle(Color(p.strong))
+                        .lineLimit(1)
+                        .accessibilityIdentifier("sessionTitle")
+                        .accessibilityAddTraits(.isHeader)
+                        // (Larger than the bar has room for: press and
+                        // hold to read it big.)
+                        .accessibilityShowsLargeContentViewer()
                 }
                 // The bar gives the title the width it asks for and centres
                 // it, so a short one sat in the middle with empty room before
@@ -269,13 +265,9 @@ struct SessionContent: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
+                // (Its tools are in the row under the header.)
                 Menu {
-                    Button {
-                        sheet = .changes
-                    } label: {
-                        Label("Changed files", systemImage: "plusminus")
-                    }
-                    // (Also the branch under the title, a small target.)
+                    // (Also the branch over the title, a small target.)
                     if let branch, !branch.isEmpty {
                         Button {
                             sheet = .branches
@@ -284,39 +276,9 @@ struct SessionContent: View {
                         }
                     }
                     Button {
-                        sheet = .actions
-                    } label: {
-                        Label("Action log", systemImage: "list.bullet.rectangle")
-                    }
-                    Button {
                         Task { await shareMarkdown() }
                     } label: {
                         Label("Share as Markdown", systemImage: "square.and.arrow.up")
-                    }
-                    if let last = session.rows.last(where: { !$0.images.isEmpty })?.images.last {
-                        Button {
-                            picture = PictureOpening(path: last, grid: true)
-                        } label: {
-                            Label("Pictures", systemImage: "photo.on.rectangle")
-                        }
-                    }
-                    if !session.todos.isEmpty {
-                        Button {
-                            sheet = .activity
-                        } label: {
-                            Label("Todos", systemImage: "checklist")
-                        }
-                    }
-                    // The plugins' panels, as the computer's right rail has them.
-                    if !panels.isEmpty {
-                        Divider()
-                        ForEach(panels) { panel in
-                            Button {
-                                sheet = .panel(panel)
-                            } label: {
-                                Label(panel.title, systemImage: PanelIcons.symbol(panel.icon))
-                            }
-                        }
                     }
                     Divider()
                     Button {

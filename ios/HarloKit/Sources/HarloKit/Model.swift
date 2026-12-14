@@ -1273,18 +1273,6 @@ public final class HarloModel {
         return taken ? .taken : .refused
     }
 
-    /// Picks your avatar: harlo on the computer takes it too (its left
-    /// rail), so both show the same. Shown at once; harlo's answer settles it.
-    public func setAvatar(_ name: String) async {
-        guard Theme.avatars.contains(name) else { return }
-        var t = theme ?? .standard
-        t.avatar = name
-        theme = t
-        if demo { return }
-        if let c = client, state == .connected, let back = try? await c.setAvatar(name) { theme = back }
-        store.save("theme", try? JSONEncoder().encode(theme))
-    }
-
     // ---- the list -------------------------------------------------------------
 
     public func rename(_ s: SessionSummary, to name: String) async {

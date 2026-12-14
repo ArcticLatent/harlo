@@ -47,9 +47,16 @@ struct RequestCard: View {
             }
             .onAppear(perform: reset)
         } else if key == nil {
+            // An approval on amber, a question on a quieter panel, as the
+            // desktop's cards.
             card
                 .padding(14)
-                .card(p, radius: Corner.large)
+                .card(p, radius: Corner.large, fill: request.approval ? p.warningSoft : p.panel)
+                .overlay {
+                    if request.approval {
+                        RoundedRectangle(cornerRadius: Corner.large).strokeBorder(Color(p.warning.mix(p.warningSoft, 0.35)), lineWidth: 1)
+                    }
+                }
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
         } else {
@@ -59,9 +66,11 @@ struct RequestCard: View {
 
     var card: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(heading, systemImage: request.approval ? "hand.raised" : "questionmark.bubble")
-                .font(key == nil ? .headline : .subheadline.weight(.semibold))
-                .foregroundStyle(Color(request.approval ? p.warning : p.primary))
+            Text(heading)
+                .scaledFont(key == nil ? 17 : 15, .semibold)
+                .foregroundStyle(Color(p.strong))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
             // Why it asks (Harlo's: a destructive command, one outside the
             // sandbox).
             if request.approval && !request.note.isEmpty {
@@ -110,35 +119,36 @@ struct RequestCard: View {
                     Button {
                         answer(UIRequest.choose(o))
                     } label: {
-                        Text(o).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(o)
+                            .scaledFont(16)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .choice(p)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.plain)
                 }
             }
+            dismiss
         } else if request.method == "input" || request.method == "editor" {
             TextField(request.placeholder, text: $typed, axis: .vertical)
                 .lineLimit(1...5)
                 .answerField(p)
-            Button("Send") { answer(UIRequest.typed(typed)) }
-                .buttonStyle(.borderedProminent)
-                .foregroundStyle(Color(p.onPrimary))
+            answers("Send") { answer(UIRequest.typed(typed)) }
         } else if request.method == "ask" && !request.questions.isEmpty, let open {
             Button {
                 open()
             } label: {
                 Text(request.questions.count == 1 ? "Answer the question" : "Answer \(request.questions.count) questions")
-                    .frame(maxWidth: .infinity)
+                    .answerButton(p)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.plain)
         } else if request.method == "ask" && request.questions.count == 1 && big {
             // (At the largest text sizes only the question's words scroll:
             // its choices and Answer stay in view.)
             question(0, wordsCap: 110)
-            Button("Answer") {
+            answers("Send answer") {
                 answer(UIRequest.askAnswer(request.questions, picked: picks.map { Array($0) }, typed: custom))
             }
-            .buttonStyle(.borderedProminent)
-            .foregroundStyle(Color(p.onPrimary))
         } else if request.method == "ask" && !request.questions.isEmpty {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -150,15 +160,32 @@ struct RequestCard: View {
             .frame(maxHeight: big ? 190 : 320)
             .fixedSize(horizontal: false, vertical: true)
             .scrollIndicators(.visible)
-            Button("Answer") {
+            answers("Send answer") {
                 answer(UIRequest.askAnswer(request.questions, picked: picks.map { Array($0) }, typed: custom))
             }
-            .buttonStyle(.borderedProminent)
-            .foregroundStyle(Color(p.onPrimary))
         } else {
-            Button("Dismiss") { answer(UIRequest.dismissed) }
-                .buttonStyle(.bordered)
+            dismiss
         }
+    }
+
+    /// The answer's button (the accent's), and Dismiss beside it.
+    func answers(_ title: String, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Button(action: action) {
+                Text(title).answerButton(p, filled: true)
+            }
+            .buttonStyle(.plain)
+            dismiss
+        }
+    }
+
+    var dismiss: some View {
+        Button {
+            answer(UIRequest.dismissed)
+        } label: {
+            Text("Dismiss").answerButton(p)
+        }
+        .buttonStyle(.plain)
     }
 
     /// A question, its choices and a field for your own answer; `wordsCap`:
@@ -167,31 +194,35 @@ struct RequestCard: View {
         let q = request.questions[i]
         VStack(alignment: .leading, spacing: 6) {
             if !q.header.isEmpty {
-                Text(q.header.uppercased())
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color(p.muted))
+                Text(q.header)
+                    .scaledFont(13, .semibold)
+                    .foregroundStyle(Color(p.primary))
             }
             if let wordsCap {
                 CappedWords(text: q.question, cap: wordsCap)
             } else {
                 Text(q.question)
-                    .font(.subheadline)
+                    .scaledFont(15.5)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(q.options, id: \.self) { o in
                 let on = i < picks.count && picks[i].contains(o)
                 Button {
                     toggle(i, o, multi: q.multi)
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 10) {
                         Image(systemName: q.multi ? (on ? "checkmark.square.fill" : "square") : (on ? "largecircle.fill.circle" : "circle"))
                             .foregroundStyle(Color(on ? p.primary : p.muted))
+                            .accessibilityHidden(true)
                         Text(o)
+                            .scaledFont(16)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                     }
-                    .contentShape(Rectangle())
+                    .choice(p, on: on)
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
             TextField("Or type your answer", text: Binding(
                 get: { i < custom.count ? custom[i] : "" },

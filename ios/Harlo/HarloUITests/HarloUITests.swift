@@ -206,11 +206,11 @@ final class HarloUITests: XCTestCase {
         // Your message reads as the agent's does: who on one line, what under it.
         let you = app.staticTexts["You"].firstMatch
         XCTAssertTrue(you.exists, "your message says who sent it")
-        // How full the context is: a slim bar over the box.
+        // How full the context is: the first of the tools under the header.
         let ctx = app.buttons["contextBar"]
-        XCTAssertTrue(ctx.waitForExistence(timeout: 5), "the context bar")
+        XCTAssertTrue(ctx.waitForExistence(timeout: 5), "the context tool")
         XCTAssertTrue(ctx.label.hasPrefix("Context 9%"), ctx.label)
-        XCTAssertGreaterThan(ctx.frame.width, app.frame.width * 0.7, "as wide as the box (\(ctx.frame))")
+        XCTAssertLessThan(ctx.frame.minY, title.frame.maxY + 60, "under the header (\(ctx.frame), the title \(title.frame))")
         XCTAssertGreaterThanOrEqual(ctx.frame.height, 44, "a finger's height to tap (\(ctx.frame))")
         shot("02-session-reply")
         audit("session")
@@ -248,7 +248,7 @@ final class HarloUITests: XCTestCase {
         shot("08b-edit-approval")
         audit("edit-approval")
         // Refused, with what to do instead.
-        app.buttons["Deny and say why"].firstMatch.tap()
+        app.buttons["Deny with a reason…"].firstMatch.tap()
         let reason = marked("denyReason")
         XCTAssertTrue(reason.waitForExistence(timeout: 5), "a field for the reason")
         reason.tap()
@@ -329,10 +329,12 @@ final class HarloUITests: XCTestCase {
     func test12ChangesAndDiff() {
         launch("end")
         openMain()
-        app.buttons["Session menu"].tap()
+        // (Changes, among the tools under the header.)
+        let changes = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Changes'")).firstMatch
+        XCTAssertTrue(changes.waitForExistence(timeout: 8), "Changes")
+        changes.tap()
         // (A tap while the session was still settling sometimes didn't open it.)
-        if !element("Changed files").waitForExistence(timeout: 4) { app.buttons["Session menu"].tap() }
-        tap("Changed files")
+        if !element("sidebar.rs").waitForExistence(timeout: 4) { changes.tap() }
         see("sidebar.rs")
         shot("20-changes")
         audit("changes")
@@ -386,7 +388,6 @@ final class HarloUITests: XCTestCase {
     func test13ActionLog() {
         launch("end")
         openMain()
-        app.buttons["Session menu"].tap()
         tap("Action log")
         see("run-tests.sh")
         shot("22-action-log")
@@ -395,8 +396,7 @@ final class HarloUITests: XCTestCase {
     func test13bPluginPanel() {
         launch("end")
         openMain()
-        // A plugin's panel, from the session menu, drawn for its folder.
-        app.buttons["Session menu"].tap()
+        // A plugin's panel, from the tools under the header, drawn for its folder.
         tap("Renders")
         see("Latest render")
         see("text-to-image")
@@ -460,9 +460,9 @@ final class HarloUITests: XCTestCase {
         }
         sameHeader("Approvals")
         sameHeader("Settings")
-        sameHeader("New Session")
-        // (A field's placeholder isn't its label.)
-        let field = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == %@", "What should the agent do?")).firstMatch
+        sameHeader("New")
+        // (A field's placeholder isn't its label: "What should Harlo do?".)
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue BEGINSWITH %@", "What should")).firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 8), "the new session's message box")
         shot("24-new-session")
         audit("new-session")

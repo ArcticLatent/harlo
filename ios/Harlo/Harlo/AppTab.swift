@@ -3,5 +3,5 @@ import SwiftUI
 
 /// The app's four tabs.
 enum AppTab: Hashable {
-    case dashboard, newSession, approvals, settings
+    case sessions, newSession, approvals, settings
 }

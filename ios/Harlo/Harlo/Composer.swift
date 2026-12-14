@@ -15,10 +15,6 @@ struct Composer: View {
     /// Files matching the `@` being typed.
     @State private var fileMatches: [String] = []
     @FocusState private var focused: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
-    /// At the largest text sizes the model (or Steer | Queue) gets a row of
-    /// its own, above the buttons, so its name isn't cut.
-    var big: Bool { typeSize.isAccessibilitySize }
 
     var text: String { session.draft }
 
@@ -47,12 +43,10 @@ struct Composer: View {
                     session.draft = Mention.insert(f, into: session.draft)
                 }
             }
-            // How full the context is, in a slim bar over the box.
-            ContextBar(info: session.info)
-            // What to say, then one line: photos, the model (while it works:
-            // steer or queue), the session's options in one menu,
-            // dictation, and send or stop.
-            VStack(alignment: .leading, spacing: 6) {
+            // What to say, then one row of square buttons: photos, what runs
+            // without asking, the model, the options (thinking; while it
+            // works, steer or queue), dictation, and send or stop.
+            VStack(alignment: .leading, spacing: 10) {
                 if !sendingPhotos.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         PhotoStrip(photos: .constant(sendingPhotos), sending: true)
@@ -68,17 +62,14 @@ struct Composer: View {
                     .lineLimit(1...6)
                     .scaledFont(16.5)
                     .focused($focused)
-                    .padding(.horizontal, 6)
-                    .padding(.top, 4)
-                if big {
-                    HStack(spacing: 0) {
-                        ModelChip(session: session, big: big) { openSheet(.models) }
-                        Spacer(minLength: 0)
-                    }
-                }
+                    .padding(.horizontal, 4)
+                    .padding(.top, 2)
                 HStack(spacing: 6) {
                     PhotoButton(photos: $photos, size: 34)
-                    if !big { ModelChip(session: session, big: big) { openSheet(.models) } }
+                    if let m = session.modes {
+                        PermissionsMenu(modes: m.approvals, mode: Binding(get: { m.approval }, set: { a in Task { await model.setApproval(a) } }))
+                    }
+                    ModelButton(session: session) { openSheet(.models) }
                     ComposerOptions(session: session, levels: levels)
                     Spacer(minLength: 0)
                     MicButton(text: $session.draft, size: 34)
@@ -86,10 +77,11 @@ struct Composer: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .card(p, radius: Corner.large)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+            .card(p, radius: Corner.large, fill: p.card)
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
         // `@`: the session folder's files, as you type.
         .task(id: mention) {
@@ -122,8 +114,8 @@ struct Composer: View {
             } label: {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 13, weight: .bold))
-                    .frame(width: 36, height: 36)
-                    .background { RoundedRectangle(cornerRadius: Corner.card).fill(Color(p.error)) }
+                    .frame(width: 34, height: 34)
+                    .background { RoundedRectangle(cornerRadius: Corner.tool).fill(Color(p.error)) }
                     .foregroundStyle(Color.white)
             }
             .accessibilityLabel("Stop")
@@ -133,8 +125,8 @@ struct Composer: View {
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 16, weight: .bold))
-                    .frame(width: 36, height: 36)
-                    .background { RoundedRectangle(cornerRadius: Corner.card).fill(Color(canSend ? p.primary : p.subtle)) }
+                    .frame(width: 34, height: 34)
+                    .background { RoundedRectangle(cornerRadius: Corner.tool).fill(Color(canSend ? p.primary : p.border)) }
                     .foregroundStyle(Color(canSend ? p.onPrimary : p.muted))
             }
             .disabled(!canSend)

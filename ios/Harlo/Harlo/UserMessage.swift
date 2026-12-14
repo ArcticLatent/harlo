@@ -2,25 +2,29 @@ import HarloKit
 import SwiftUI
 import UIKit
 
-/// Your message, laid out as the agent's reply is: your avatar, "You" and
-/// when on the first line, the message full width under it, on a quiet
-/// card so a long conversation still shows where each turn starts.
+/// Your message, on a block of its own so a long conversation still shows
+/// where each turn starts: "You" and when on its first line, the message
+/// full width under it.
 struct UserMessage: View {
     @Environment(HarloModel.self) private var model
     @Environment(\.palette) private var p
     let row: Row
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                UserAvatar(size: Transcript.tile)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                Image(systemName: "person")
+                    .scaledFont(13, .semibold)
+                    .foregroundStyle(Color(p.primary))
                     // ("You" beside it says it.)
                     .accessibilityHidden(true)
                 Text("You")
-                    .scaledFont(16.5, .semibold)
+                    .scaledFont(15, .semibold)
+                    .foregroundStyle(Color(p.strong))
+                Spacer(minLength: 0)
                 if row.time > 0 {
                     Text(Style.clock(row.time))
-                        .scaledFont(13.5)
+                        .scaledFont(13)
                         .foregroundStyle(Color(p.muted))
                 }
             }
@@ -53,11 +57,11 @@ struct UserMessage: View {
                         .textSelection(.enabled)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .card(p)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { RoundedRectangle(cornerRadius: Corner.card).fill(Color(p.message)) }
         .padding(.top, 10)
     }
 
@@ -77,6 +81,6 @@ struct UserMessage: View {
         }
         .padding(.horizontal, 9)
         .frame(minHeight: 26)
-        .background { RoundedRectangle(cornerRadius: Corner.small).fill(Color(p.subtle)) }
+        .background { RoundedRectangle(cornerRadius: Corner.small).fill(Color(p.background)) }
     }
 }

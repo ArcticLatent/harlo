@@ -2,13 +2,37 @@ import HarloKit
 import SwiftUI
 
 /// The files the session's repository has changed, read-only, each with
-/// its diff.
+/// its diff: the ones this session edited, or all that aren't committed.
 struct ChangesView: View {
     @Environment(HarloModel.self) private var model
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
     @State private var changes: Changes?
     @State private var loading = true
+    /// Only the files this session edited (when it edited any still changed).
+    @State private var mine = true
+
+    /// The paths the session's edits named.
+    var edited: Set<String> {
+        Set((model.session?.rows ?? []).filter { $0.kind == "tool" && !$0.diff.isEmpty && !$0.subtitle.isEmpty }.map(\.subtitle))
+    }
+
+    /// The repository's changed files this session edited (its edits name
+    /// them from the session's folder, or in full).
+    func sessionFiles(_ files: [Changes.File]) -> [Changes.File] {
+        let paths = edited
+        return files.filter { f in paths.contains { $0 == f.path || $0.hasSuffix("/" + f.path) || f.path.hasSuffix("/" + $0) } }
+    }
+
+    func row(_ f: Changes.File) -> some View {
+        NavigationLink {
+            DiffView(file: f) { dismiss() }
+        } label: {
+            FileRow(file: f)
+        }
+        .listRowBackground(Color(p.background))
+        .listRowSeparatorTint(Color(p.hairline))
+    }
 
     var body: some View {
         NavigationStack {
@@ -17,14 +41,7 @@ struct ChangesView: View {
                     // A folder of repositories: one section each.
                     ForEach(c.repos.filter { $0.changes > 0 }) { repo in
                         Section {
-                            ForEach(c.files(in: repo)) { f in
-                                NavigationLink {
-                                    DiffView(file: f) { dismiss() }
-                                } label: {
-                                    FileRow(file: f)
-                                }
-                                .listRowBackground(Color(p.elevated))
-                            }
+                            ForEach(c.files(in: repo)) { f in row(f) }
                         } header: {
                             HStack(spacing: 6) {
                                 Image(systemName: "shippingbox")
@@ -47,15 +64,19 @@ struct ChangesView: View {
                         }
                     }
                 } else if let c = changes {
-                    Section {
-                        ForEach(c.files) { f in
-                            NavigationLink {
-                                DiffView(file: f) { dismiss() }
-                            } label: {
-                                FileRow(file: f)
-                            }
-                            .listRowBackground(Color(p.elevated))
+                    let own = sessionFiles(c.files)
+                    let shown = mine && !own.isEmpty ? own : c.files
+                    if !own.isEmpty {
+                        Picker("Files", selection: $mine) {
+                            Text("This session \(own.count)").tag(true)
+                            Text("Uncommitted \(c.files.count)").tag(false)
                         }
+                        .pickerStyle(.segmented)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    }
+                    Section {
+                        ForEach(shown) { f in row(f) }
                     } header: {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.triangle.branch")
@@ -63,7 +84,7 @@ struct ChangesView: View {
                             if c.ahead > 0 { Text("↑\(c.ahead)") }
                             if c.behind > 0 { Text("↓\(c.behind)") }
                             Spacer()
-                            Text(c.files.count == 1 ? "1 file" : "\(c.files.count) files")
+                            Text(shown.count == 1 ? "1 file" : "\(shown.count) files")
                         }
                         .font(Style.mono(11.5, .semibold))
                         .foregroundStyle(Color(p.muted))
@@ -84,10 +105,13 @@ struct ChangesView: View {
             }
             .refreshable { await load() }
             .screen()
-            .navigationTitle("Changed files")
+            .navigationTitle("Changes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await load() } }
+                }
             }
         }
         .task { await load() }

@@ -689,15 +689,38 @@ public struct Palette: Codable, Equatable, Sendable {
     /// The accent as a quiet fill (badges, soft highlights).
     public var accentSoft: RGBA { RGBA(primary.r, primary.g, primary.b, isLight ? 0.12 : 0.17) }
 
-    /// An agent's avatar: a soft fill of its colour and its letters.
-    public func agent(_ id: String) -> (fill: RGBA, ink: RGBA) {
-        let base: RGBA
-        switch id {
-        case "claude": base = RGBA(0.898, 0.537, 0.353)
-        default: base = RGBA(0.655, 0.667, 0.698)
-        }
-        return (RGBA(base.r, base.g, base.b, isLight ? 0.16 : 0.2),
-                isLight ? base.mix(RGBA(0, 0, 0), 0.25) : base.mix(RGBA(1, 1, 1), 0.15))
+    // ---- the desktop's workspace roles (Harlo Dark and Light) ----
+
+    /// Titles and names: a step stronger than body text.
+    public var strong: RGBA { foreground.mix(isLight ? RGBA(0, 0, 0) : RGBA(1, 1, 1), isLight ? 0.35 : 0.65) }
+    /// Cards on the page: an approval's command, the composer, a field.
+    public var card: RGBA { elevated }
+    /// A quieter surface than a card: a question, a list of choices.
+    public var panel: RGBA { isLight ? background.mix(sidebar, 0.5) : background.mix(elevated, 0.3) }
+    /// The chosen row (a project, a tab, a filter), in the accent's tint.
+    public var active: RGBA { accentSoft.over(background) }
+    /// Your message's block: the accent's faintest tint on a light page
+    /// (a white card would hardly show there), a card on a dark one.
+    public var message: RGBA { isLight ? RGBA(primary.r, primary.g, primary.b, 0.075).over(background) : userBubble }
+
+    /// A status colour as a soft fill behind its own text: an approval
+    /// waiting (amber), lines added (green) or taken out (red).
+    public func soft(_ c: RGBA) -> RGBA {
+        if !isLight { return RGBA(c.r, c.g, c.b, 0.13).over(background) }
+        // (Light: the colour at full strength, paled, so it stays warm or
+        // green rather than going grey.)
+        let top = max(c.r, c.g, c.b, 0.001)
+        let pale = RGBA(c.r / top, c.g / top, c.b / top).mix(RGBA(1, 1, 1), 0.86)
+        let k = background.luminance
+        return RGBA(pale.r * k, pale.g * k, pale.b * k)
+    }
+
+    /// An approval's card and a waiting session: amber.
+    public var warningSoft: RGBA { soft(warning) }
+
+    /// Text on an amber fill (Allow once).
+    public var onWarning: RGBA {
+        warning.luminance > 0.55 ? background.mix(RGBA(0, 0, 0), 0.4) : RGBA(1, 1, 1)
     }
 
     /// A model provider's tile (by its logo's id): the brand's colour behind
@@ -744,9 +767,9 @@ public struct Palette: Codable, Equatable, Sendable {
     /// A status dot's colour (as the desktop's sidebar).
     public func status(_ status: String) -> RGBA {
         switch status {
-        case "busy", "starting": return primary
+        case "busy", "starting": return info
         case "input": return warning
-        case "unread": return info
+        case "unread": return primary
         case "live", "idle": return success
         case "exited": return error
         default: return muted
@@ -777,16 +800,6 @@ public struct Theme: Codable, Equatable, Sendable {
     public var mode: String
     public var dark: Palette
     public var light: Palette
-    /// Your avatar, as picked in harlo on the computer (one of `avatars`;
-    /// nil: the default). Optional, so a theme saved before it still loads.
-    public var avatar: String?
-
-    /// The avatars harlo has (the desktop's left rail picks one), the
-    /// first the default.
-    public static let avatars = [
-        "penguin", "corgi", "red-panda", "retro-robot", "frog", "headphone-bear", "dragon", "rabbit",
-        "friendly-robot", "astronaut", "fox", "black-cat", "raccoon", "owl", "alien", "terminal-ghost",
-    ]
 
     public init?(_ v: JSON) {
         guard let dark = Palette(v["dark"], light: false), let light = Palette(v["light"], light: true) else { return nil }
@@ -794,15 +807,6 @@ public struct Theme: Codable, Equatable, Sendable {
         mode = v["mode"].text
         self.dark = dark
         self.light = light
-        avatar = Theme.avatars.contains(v["avatar"].text) ? v["avatar"].text : nil
-    }
-
-    /// The avatar to show: the one picked, else the default, the penguin.
-    public var picture: String { avatar ?? Theme.avatars[0] }
-
-    /// An avatar's name as people read it: `red-panda` is "Red Panda".
-    public static func avatarName(_ id: String) -> String {
-        id.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 
     public func palette(dark isDark: Bool) -> Palette { isDark ? dark : light }

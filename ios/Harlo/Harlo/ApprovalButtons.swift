@@ -2,10 +2,9 @@ import HarloKit
 import SwiftUI
 import UIKit
 
-/// An approval's answers, as the Approvals cards show them: Deny (red, an
-/// outline), Approve (filled with the accent), any others plain; the go-ahead
-/// last. A refusal can say what the agent should do instead: it's told,
-/// and carries on.
+/// An approval's answers, as the desktop's card has them: the go-ahead for
+/// now filled in amber, the others outlined, and a refusal that says what
+/// the agent should do instead (it's told, and carries on) as words.
 struct ApprovalButtons: View {
     @Environment(HarloModel.self) private var model
     @Environment(\.palette) private var p
@@ -44,18 +43,18 @@ struct ApprovalButtons: View {
                 explain
             } else {
                 if paired, let deny, let once, let always {
-                    HStack(spacing: 10) {
-                        button(deny, .deny) { answer(UIRequest.choose(deny)) }
+                    HStack(spacing: 8) {
                         button(once, .allow) { answer(UIRequest.choose(once)) }
-                    }
-                    HStack(spacing: 10) {
-                        button("Deny and say why", .deny, quiet: true) { explaining = true }
                         button(always, .allow, quiet: true) { answer(UIRequest.choose(always)) }
+                    }
+                    HStack(spacing: 8) {
+                        button(deny, .deny) { answer(UIRequest.choose(deny)) }
+                        button("Deny with a reason…", .plain, bare: true) { explaining = true }
                     }
                 } else {
                     buttons
                     if takesReason {
-                        button("Deny and say why", .deny, quiet: true) { explaining = true }
+                        button("Deny with a reason…", .plain, bare: true) { explaining = true }
                     }
                 }
                 if !request.always.isEmpty {
@@ -79,19 +78,19 @@ struct ApprovalButtons: View {
             .focused($typing)
             .onAppear { typing = true }
             .accessibilityIdentifier("denyReason")
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             button("Back", .plain) {
                 typing = false
                 explaining = false
             }
-            button("Deny", .deny) { answer(request.refusal(saying: reason)) }
+            button("Deny", .deny, strong: true) { answer(request.refusal(saying: reason)) }
         }
     }
 
     @ViewBuilder var buttons: some View {
         if request.approval && !request.options.isEmpty {
             if options.count <= 2 {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     ForEach(options, id: \.self) { o in button(o, UIRequest.role(of: o)) { answer(UIRequest.choose(o)) } }
                 }
             } else {
@@ -100,46 +99,49 @@ struct ApprovalButtons: View {
                 }
             }
         } else {
-            HStack(spacing: 10) {
-                button("Deny", .deny) { answer(request.approval(false)) }
+            HStack(spacing: 8) {
                 button("Approve", .allow) { answer(request.approval(true)) }
+                button("Deny", .deny) { answer(request.approval(false)) }
             }
         }
     }
 
+    /// The go-ahead first, then the others, a refusal last.
     func order(_ option: String) -> Int {
         switch UIRequest.role(of: option) {
-        case .deny: return 0
+        case .allow: return 0
         case .plain: return 1
-        case .allow: return 2
+        case .deny: return 2
         }
     }
 
-    /// `quiet`: an answer that says more than yes or no (smaller, an
-    /// outline, its role only in its colour).
-    func button(_ text: String, _ role: UIRequest.OptionRole, quiet: Bool = false, action: @escaping () -> Void) -> some View {
-        let filled = role == .allow && !quiet
-        let ink = filled ? p.onPrimary : role == .deny ? p.error : role == .allow ? p.primary : p.foreground
+    /// An answer: the go-ahead for now filled in amber, the others
+    /// outlined (`quiet`: one that says more than yes or no), `bare` as
+    /// words alone; `strong`, a refusal in red.
+    func button(_ text: String, _ role: UIRequest.OptionRole, quiet: Bool = false, bare: Bool = false, strong: Bool = false,
+                action: @escaping () -> Void) -> some View {
+        let filled = role == .allow && !quiet && !bare
+        let ink = filled ? p.onWarning : strong ? p.error : bare ? p.foreground.mix(p.background, 0.15) : p.strong
         return Button(action: action) {
-            HStack(spacing: 8) {
-                if !quiet {
-                    switch role {
-                    case .allow: Image(systemName: "checkmark").scaledFont(15, .bold)
-                    case .deny: Image(systemName: "xmark").scaledFont(15, .semibold)
-                    case .plain: EmptyView()
+            Text(text)
+                .scaledFont(16, filled ? .semibold : .medium)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 46)
+                .foregroundStyle(Color(ink))
+                .background {
+                    if !bare {
+                        RoundedRectangle(cornerRadius: Corner.card, style: .continuous).fill(Color(filled ? p.warning : p.card))
                     }
                 }
-                Text(text)
-                    .scaledFont(quiet ? 15 : 17, quiet ? .medium : .semibold)
-                    .lineLimit(1)
-                    .minimumScaleFactor(quiet ? 0.8 : 1)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: quiet ? 44 : 48)
-            .foregroundStyle(Color(ink))
-            .background { RoundedRectangle(cornerRadius: Corner.card, style: .continuous).fill(Color(filled ? p.primary : p.raised)) }
-            .overlay { RoundedRectangle(cornerRadius: Corner.card, style: .continuous).strokeBorder(Color(filled ? p.primary : p.hairline), lineWidth: 1) }
-            .contentShape(RoundedRectangle(cornerRadius: Corner.card))
+                .overlay {
+                    if !bare {
+                        RoundedRectangle(cornerRadius: Corner.card, style: .continuous)
+                            .strokeBorder(Color(filled ? p.warning : strong ? p.error : p.border), lineWidth: 1)
+                    }
+                }
+                .contentShape(RoundedRectangle(cornerRadius: Corner.card))
         }
         .buttonStyle(.plain)
     }

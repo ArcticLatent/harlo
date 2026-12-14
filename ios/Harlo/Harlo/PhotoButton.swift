@@ -28,11 +28,7 @@ struct PhotoButton: View {
             }
         } label: {
             Image(systemName: "plus")
-                .scaledFont(17, .semibold)
-                .frame(width: size, height: size)
-                .background { RoundedRectangle(cornerRadius: Corner.card).fill(Color(p.subtle)) }
-                .overlay { RoundedRectangle(cornerRadius: Corner.card).strokeBorder(Color(p.border), lineWidth: 1) }
-                .foregroundStyle(Color(p.muted))
+                .toolButton(p, size: size)
         }
         .accessibilityLabel("Add a photo")
         .photosPicker(isPresented: $library, selection: $picked, maxSelectionCount: 4, matching: .images)

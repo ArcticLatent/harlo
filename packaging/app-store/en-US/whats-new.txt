@@ -1,3 +1,4 @@
-• Plugin panels: what a plugin on your computer shows beside a session, such as ComfyUI's queue, graphics card and downloads, now shows on the phone too
-• Pictures and videos a plugin's tools make show under their calls, and videos play
-• A download's progress has its own Stop
+• A new look, the same as Harlo's on your computer: sessions listed by project with a dot for what each is doing, a quieter session screen with its tools in one row, and a smaller message box with icon buttons
+• Approvals say what they are for: Allow once, Always allow, Deny or Deny with a reason
+• Changes shows the files this session touched, or everything not yet committed
+• Settings in Harlo's own layout; avatars are gone

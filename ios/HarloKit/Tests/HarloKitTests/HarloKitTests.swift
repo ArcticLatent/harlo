@@ -263,6 +263,8 @@ final class ModelPartsTests: XCTestCase {
         let p = Palette(colors, light: false)
         XCTAssertNotNil(p)
         XCTAssertEqual(p?.token(2), RGBA(hex: "#ffc6a0f6"))
+        // Working: the info colour (the theme's accent when it has none), as the desktop's.
+        XCTAssertEqual(p?.status("busy"), p?.info)
         XCTAssertEqual(p?.status("busy"), p?.primary)
         XCTAssertNil(Palette(["surface": ["background": "#ff101010"]], light: true))
     }
@@ -338,8 +340,33 @@ final class ModelPartsTests: XCTestCase {
 
     func testTheDefaultThemeAndTheSample() {
         XCTAssertEqual(Theme.standard.family, "harlo")
-        XCTAssertEqual(Theme.standard.dark.primary, RGBA(hex: "#9cb9f0"))
+        // Harlo Dark and Harlo Light, as the desktop has them.
+        XCTAssertEqual(Theme.standard.dark.primary, RGBA(hex: "#ccc0fc"))
+        XCTAssertEqual(Theme.standard.dark.background, RGBA(hex: "#191b20"))
+        XCTAssertEqual(Theme.standard.light.primary, RGBA(hex: "#65479c"))
+        XCTAssertEqual(Theme.standard.light.background, RGBA(hex: "#fbfafd"))
         XCTAssertTrue(Theme.standard.light.isLight)
+    }
+
+    func testWorkspaceRolesNearTheDesktops() {
+        // The roles the phone works out come within a shade of the ones
+        // Harlo Dark and Light name (their palettes in themes/native).
+        func near(_ a: RGBA, _ hex: String, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+            let b = RGBA(hex: hex)!
+            let d = max(abs(a.r - b.r), abs(a.g - b.g), abs(a.b - b.b))
+            XCTAssertLessThan(d, 0.04, "\(what): \(a.hex) against \(hex)", file: file, line: line)
+        }
+        let (d, l) = (Theme.standard.dark, Theme.standard.light)
+        near(d.strong, "#f0f0f2", "dark text")
+        near(l.strong, "#292633", "light text")
+        near(d.panel, "#1d2025", "dark panel")
+        near(l.panel, "#f6f5f9", "light panel")
+        near(d.active, "#342f46", "dark active")
+        near(l.active, "#e9e2f6", "light active")
+        near(l.message, "#f0edf6", "light message")
+        near(l.warningSoft, "#f8eedb", "light amber fill")
+        near(l.soft(l.success), "#e6f2e9", "light green fill")
+        near(l.soft(l.error), "#fae9ee", "light red fill")
     }
 
     func testStatusColoursReadAsText() throws {
@@ -352,19 +379,6 @@ final class ModelPartsTests: XCTestCase {
         // (Already legible: left as it is.)
         let black = RGBA(0, 0, 0), white = RGBA(1, 1, 1)
         XCTAssertEqual(black.legible(on: white, toward: black).hex, "#000000")
-    }
-
-    func testThemeAvatar() throws {
-        var v = try JSON.parse(#"{"family":"harlo","mode":"dark","avatar":"red-panda"}"#)
-        v["dark"] = try JSON.parse(##"{"surface":{"background":"#000000","foreground":"#ffffff"},"primary":{"base":"#3366ff"}}"##)
-        v["light"] = v["dark"]
-        XCTAssertEqual(Theme(v)?.picture, "red-panda")
-        XCTAssertEqual(Theme.avatarName("red-panda"), "Red Panda")
-        XCTAssertEqual(Theme.avatars.count, 16)
-        v["avatar"] = "unicorn"
-        XCTAssertEqual(Theme(v)?.picture, "penguin", "an unknown one: the default")
-        let saved = try JSONEncoder().encode(Theme(v)!)
-        XCTAssertEqual(try JSONDecoder().decode(Theme.self, from: saved).picture, "penguin")
     }
 
     @MainActor

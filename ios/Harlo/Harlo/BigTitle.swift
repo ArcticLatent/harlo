@@ -11,8 +11,10 @@ struct BigTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(text)
-                .scaledFont(34, .bold)
+                .scaledFont(30, .bold)
                 .tracking(-0.4)
+                .foregroundStyle(Color(p.strong))
+                .accessibilityAddTraits(.isHeader)
             if !subtitle.isEmpty {
                 Text(subtitle)
                     .scaledFont(16)

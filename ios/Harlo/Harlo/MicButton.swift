@@ -17,13 +17,14 @@ struct MicButton: View {
         Button {
             dictation.toggle(into: $text)
         } label: {
+            // (A plain glyph; red while it listens.)
             Image(systemName: dictation.listening ? "waveform" : "mic")
-                .scaledFont(16, .semibold)
+                .font(.system(size: 17, weight: .medium))
                 .symbolEffect(.variableColor.iterative, isActive: dictation.state == .listening)
                 .frame(width: size, height: size)
-                .background { RoundedRectangle(cornerRadius: Corner.card).fill(Color(dictation.listening ? p.error : p.subtle)) }
-                .overlay { RoundedRectangle(cornerRadius: Corner.card).strokeBorder(Color(dictation.listening ? p.error : p.border), lineWidth: 1) }
+                .background { RoundedRectangle(cornerRadius: Corner.tool).fill(dictation.listening ? Color(p.error) : .clear) }
                 .foregroundStyle(dictation.listening ? Color.white : Color(p.muted))
+                .contentShape(RoundedRectangle(cornerRadius: Corner.tool))
         }
         .buttonStyle(.plain)
         // A tap as it starts listening, and as it stops.
