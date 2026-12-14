@@ -37,12 +37,15 @@ fn window(sandbox: &Sandbox) -> Ui {
     ui(app)
 }
 
-/// Whether terminal `id` shows a line with `text`.
+/// Whether terminal `id` shows `text`, even wrapped onto the next row.
+///
+/// The screen has 80 columns, and a scratch folder's path can be longer: a
+/// Mac's temporary folders are under `/private/var/folders/…`.
 fn shows(ui: &Ui, id: u32, text: &str) -> bool {
     ui.app()
         .terminals
         .get(id)
-        .is_some_and(|shell| shell.screen.text().iter().any(|line| line.contains(text)))
+        .is_some_and(|shell| shell.screen.text().concat().contains(text))
 }
 
 /// Types `text` into the shown terminal.
