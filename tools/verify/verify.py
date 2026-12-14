@@ -293,7 +293,7 @@ def t_build(run, p):
 
 
 # The Rust version .github/workflows/tests.yml pins.
-LINT_TOOLCHAIN = "1.98.1"
+LINT_TOOLCHAIN = "1.100.1"
 
 
 def t_lint(run, names):
