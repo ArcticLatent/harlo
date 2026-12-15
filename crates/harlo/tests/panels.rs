@@ -94,6 +94,7 @@ fn seen() -> SessionContext {
         }),
         agent: Some("plan".into()),
         loaded: vec![format!("{}/sub/AGENTS.md", folder())],
+        memory: None,
         written: 0,
         writing: std::time::Duration::ZERO,
     }
@@ -284,6 +285,16 @@ fn the_window_shows_how_full_it_is_against_the_models_size() {
 }
 
 #[test]
+fn context_leaves_notes_to_the_memory_panel() {
+    let mut found = seen();
+    let notes = "- [not_1] (project note) Use whole cents.";
+    found.memory = Some(notes.into());
+    let ui = context(loaded(found, None));
+    assert!(ui.shows("Deep Model"));
+    assert!(!ui.shows(notes));
+}
+
+#[test]
 fn usage_follows_the_sessions_events() {
     let ui = context(loaded(seen(), Some(Vec::new())));
     assert!(ui.shows("$0.00"));
@@ -417,6 +428,7 @@ fn written(key: &str, todos: Vec<Todo>) -> Entry {
         todos: Some(todos),
         pictures: Vec::new(),
         error: None,
+        command: None,
         script: None,
         answers: Vec::new(),
         failure: None,

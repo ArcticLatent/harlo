@@ -9,11 +9,12 @@
 
 use std::fmt::Write as _;
 
-use harlo_client::Delivery;
+use harlo_client::{Delivery, FileRead};
 use serde_json::{Value, json};
 
 use super::Server;
 use crate::approvals::Shield;
+use crate::files::MAX_OPEN;
 use crate::git::{Branch, Repo};
 use crate::timeline::{self, Entry};
 use crate::workspace::ToolStatus;
@@ -236,8 +237,9 @@ async fn file(server: &Server, key: &str, path: &str) -> Value {
         Ok(d) => d,
         Err(e) => return e,
     };
-    let bytes = match server.client.read_file(&directory, path).await {
-        Ok(bytes) => bytes,
+    let bytes = match server.client.read_file(&directory, path, MAX_OPEN).await {
+        Ok(FileRead::Whole(bytes)) => bytes,
+        Ok(FileRead::TooLarge(_)) => return error(format!("{path} is too large to open here.")),
         Err(e) => return error(format!("Couldn't open {path}: {e}")),
     };
     if bytes.contains(&0) {

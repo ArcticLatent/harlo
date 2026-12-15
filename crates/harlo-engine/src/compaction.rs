@@ -99,7 +99,14 @@ pub const CLEARED_NOTE: &str = "(This output was cleared to keep the conversatio
 
 /// Tools whose results stay whatever their age: instructions the agent
 /// follows and answers it can't get again.
-const LASTING: &[&str] = &["skill", "question", "todowrite", "subagent", "remember"];
+const LASTING: &[&str] = &[
+    "skill",
+    "question",
+    "todowrite",
+    "subagent",
+    "memory_save",
+    "remember",
+];
 
 /// The context size, in tokens, from which a session is summarized
 /// before its next step.
@@ -440,9 +447,13 @@ pub(crate) async fn compact_with(
         skills: Vec::new(),
         files: Vec::new(),
     });
-    let (to, body) = chat::prepare(provider, model, &turn.system, &asked, tools);
+    let (mut to, body) = chat::prepare(provider, model, &turn.system, &asked, tools);
     done.model = Some(model.clone());
-    match chat::stream(&to, &body, stop, &mut |_| {}).await {
+    let result = match turn.authorize(&mut to, stop).await {
+        Ok(_) => chat::stream(&to, &body, stop, &mut |_| {}).await,
+        Err(error) => Err(error),
+    };
+    match result {
         Ok(reply) => {
             let summary: String = reply
                 .blocks

@@ -94,6 +94,7 @@ component NoteField inherits Rectangle {
                 font-size: Size.label;
                 color: Theme.text-strong;
                 selection-background-color: Theme.selection;
+                selection-foreground-color: Theme.text-strong;
                 accessible-label: "Note";
                 edited => { root.report(); }
                 cursor-position-changed(at) => {

@@ -8,7 +8,7 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use harlo::app::{Message, PictureEvent, Thumb};
+use harlo::app::{Message, PictureEvent, Preview, Thumb};
 use harlo::task::{Action, Effect};
 use harlo_core::server::{Attachment, Picture};
 use harlo_core::timeline::Entry;
@@ -57,6 +57,8 @@ fn with_pictures() -> Ui {
 fn shown(app: harlo::app::App) -> Ui {
     let ui = ui(app);
     ui.send(Message::History(PI_UPDATE.into(), Ok(history())));
+    assert!(ui.find("Open plot.png").is_empty(), "with its step");
+    ui.press("1 step");
     ui
 }
 
@@ -90,6 +92,7 @@ fn history() -> Vec<Entry> {
             todos: None,
             pictures: vec![picture("plot.png", &png(60, 20))],
             error: None,
+            command: None,
             script: None,
             answers: Vec::new(),
             failure: None,
@@ -230,6 +233,69 @@ fn an_empty_session_offers_no_pictures_and_its_grid_says_why() {
 }
 
 #[test]
+fn pasted_screenshots_keep_detail_in_the_center_of_the_thumbnail() {
+    let ui = ui(pictures_app());
+    let mut tasks = Tasks::new();
+    for (n, (width, height, side)) in [(1318, 328, 300), (328, 1318, 300), (900, 120, 120)]
+        .into_iter()
+        .enumerate()
+    {
+        let short = width.min(height);
+        let start = (width.max(height) - short) / 2;
+        // The square in the middle is striped, with red margins outside it.
+        let screenshot = image::RgbaImage::from_fn(width, height, |x, y| {
+            let along = if width > height { x } else { y };
+            if (start..start + short).contains(&along) {
+                image::Rgba([0, if along % 8 < 4 { 255 } else { 0 }, 0, 255])
+            } else {
+                image::Rgba([255, 0, 0, 255])
+            }
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        screenshot
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .expect("PNG");
+        let data = bytes.into_inner();
+        let screenshot = picture("screen.png", &data);
+        let key = screenshot.key;
+        ui.send(Message::Pasted(Some(data)));
+        decoded(&ui, &mut tasks);
+        let preview = |kind| {
+            let Thumb::Ready(pixels) = ui.app().pictures.thumbs[&(key, kind)].clone() else {
+                panic!("missing {kind:?} thumbnail");
+            };
+            assert!(
+                pixels.rgba.as_chunks::<4>().0.iter().all(|p| p[0] == 0),
+                "no red margins"
+            );
+            pixels
+        };
+        assert_eq!(preview(Preview::Draft).width, 60);
+        ui.press(&format!("Open pasted-image-{}.png", n + 1));
+        assert!(tasks.until(&ui, WAIT, |ui| ui.shows(&format!("{width} × {height}"))));
+        escape(&ui);
+
+        let mut rows = history();
+        if let Entry::Prompt { pictures, .. } = &mut rows[0] {
+            *pictures = vec![screenshot];
+        }
+        ui.send(Message::History(PI_UPDATE.into(), Ok(rows)));
+        decoded(&ui, &mut tasks);
+        let timeline = preview(Preview::Timeline);
+        assert_eq!(timeline.width, side.min(220));
+        assert!(
+            timeline.rgba.as_chunks::<4>().0.iter().any(|p| p[1] > 240),
+            "bright stripes survive"
+        );
+        ui.press("Pictures");
+        decoded(&ui, &mut tasks);
+        let grid = preview(Preview::Grid);
+        assert_eq!((grid.width, grid.height), (side, side));
+        escape(&ui);
+    }
+}
+
+#[test]
 fn a_pasted_picture_shows_as_a_thumbnail_in_the_composer() {
     let mut app = demo::app();
     let _ = app.update(Message::OpenSession(PI_UPDATE.into()));
@@ -243,6 +309,39 @@ fn a_pasted_picture_shows_as_a_thumbnail_in_the_composer() {
     ui.press("Open pasted-image-1.png");
     assert!(tasks.until(&ui, WAIT, |ui| ui.shows("16 × 16")));
     assert!(ui.shows("You sent"));
+}
+
+#[test]
+fn pasted_pictures_wrap_and_scroll_inside_the_composer() {
+    let mut app = demo::app();
+    let _ = app.update(Message::OpenSession(PI_UPDATE.into()));
+    let _ = app.update(Message::History(PI_UPDATE.into(), Ok(Vec::new())));
+    let ui = ui(app);
+    let send = ui.button("Send");
+    let right = send.absolute_position().x + send.size().width;
+    let first = "Remove pasted-image-1.png";
+    let sixth = "Remove pasted-image-6.png";
+    let last = "Remove pasted-image-13.png";
+    for n in 1..=13 {
+        ui.send(Message::Pasted(Some(png(n, 16))));
+        ui.turn();
+        let remove = ui.button(&format!("Remove pasted-image-{n}.png"));
+        assert!(remove.absolute_position().x + remove.size().width <= right);
+        if n == 6 {
+            assert!(
+                ui.button(first).absolute_position().y < ui.button(sixth).absolute_position().y
+            );
+        }
+    }
+    let bottom = ui.button(last).absolute_position().y;
+    ui.wheel(last, 3);
+    assert!(ui.button(first).absolute_position().y < bottom);
+    assert!(!ui.shows(last));
+    ui.press(first);
+    ui.turn();
+    assert!(!ui.shows(first));
+    ui.wheel("Remove pasted-image-2.png", -3);
+    assert!(ui.shows(last));
 }
 
 #[test]
@@ -325,6 +424,7 @@ fn a_picture_a_plugin_drew_under_a_call_opens_in_the_viewer() {
             todos: None,
             pictures: Vec::new(),
             error: None,
+            command: None,
             script: Some(Box::new(Script {
                 code: "return await tools.comfyui.fetch_outputs({});".into(),
                 calls: vec![made],
@@ -366,6 +466,7 @@ fn drew(key: &str, tool: &str, parts: Vec<harlo_core::server::ViewPart>) -> Entr
         todos: None,
         pictures: Vec::new(),
         error: None,
+        command: None,
         script: Some(Box::new(Script {
             code: format!("return await tools.{tool}({{}});"),
             calls: vec![ScriptCall {
@@ -471,11 +572,12 @@ fn a_result_two_calls_drew_shows_once_in_a_turn() {
         .match_accessible_role(i_slint_backend_testing::AccessibleRole::Button)
         .match_predicate(|e| {
             e.accessible_label()
-                .is_some_and(|label| label.starts_with("Tool activity: "))
+                .is_some_and(|label| label.ends_with(" steps") || label.ends_with(" step"))
         })
         .find_first()
         .expect("the first turn's calls, folded");
     group.invoke_accessible_default_action();
+    ui.press("Ran comfyui.fetch_outputs");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows("Saved job 1")),
         "the saving call's record, opened"

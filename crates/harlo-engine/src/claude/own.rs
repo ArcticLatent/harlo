@@ -293,7 +293,9 @@ impl Own {
     ) -> (ToolState, Value, bool) {
         let offered = message["params"]["name"].as_str().unwrap_or_default();
         let (tool, input, _) = Self::asked(message);
-        let (state, halt) = if self.offers(offered) {
+        // Older conversations can still call the original save tool.
+        let legacy = offered == "remember" && self.offers("memory_save");
+        let (state, halt) = if self.offers(offered) || legacy {
             call_outside(&mut self.turn, &tool, input, at, gate, stop).await
         } else {
             let error = ErrorInfo {
@@ -363,6 +365,7 @@ mod tests {
                 model: "opus".into(),
                 variant: None,
             },
+            access: None,
             provider: ProviderSpec {
                 id: "claude-agent".into(),
                 name: "Claude Agent".into(),

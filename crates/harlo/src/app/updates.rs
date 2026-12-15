@@ -17,6 +17,7 @@ use futures_util::StreamExt as _;
 use harlo_core::download::{Download, Fetch};
 use harlo_core::updates::{self, InstallError, InstallKind, Release};
 
+use super::leaving::{AfterClose, Exit};
 use super::{App, Message};
 use crate::task::{Effect, Task};
 
@@ -204,17 +205,8 @@ impl App {
                 };
                 Task::none()
             }
-            // Starting a program is a task's work, like every other thing
-            // Harlo does outside itself: a window driven without its tasks
-            // starts none.
-            UpdateEvent::Restart => match updates::this_program() {
-                Some(program) => Task::perform(
-                    async move { updates::relaunch_after_exit(&program).map_err(|e| e.to_string()) },
-                    |result| Message::Update(UpdateEvent::Relaunching(result)),
-                ),
-                None => Task::effect(Effect::Quit),
-            },
-            UpdateEvent::Relaunching(Ok(())) => Task::effect(Effect::Quit),
+            UpdateEvent::Restart => self.leave(AfterClose::Exit(Exit::Restart)),
+            UpdateEvent::Relaunching(Ok(())) => self.leave(AfterClose::Exit(Exit::Quit)),
             UpdateEvent::Relaunching(Err(why)) => {
                 self.updates.phase = Phase::Failed(InstallError {
                     message: format!("Couldn't start the new Harlo: {why}"),

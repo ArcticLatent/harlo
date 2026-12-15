@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use slint::{Image, Model as _, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
-use crate::app::{App, Pixels, Sent, Thumb as Decoded};
+use crate::app::{App, Pixels, Preview, Sent, Thumb as Decoded};
 use crate::ui::{State, Thumb};
 
 /// How many thumbnails the list holds before it starts again.
@@ -20,9 +20,9 @@ const SLOTS: usize = 300;
 /// The thumbnails' list, with each picture's place in it.
 pub struct Slots {
     images: Rc<VecModel<Image>>,
-    places: HashMap<u64, usize>,
+    places: HashMap<(u64, Preview), usize>,
     /// The pictures whose thumbnails are in their place.
-    filled: HashSet<u64>,
+    filled: HashSet<(u64, Preview)>,
     /// Counts fresh starts; rows built before one point at nothing.
     generation: u64,
 }
@@ -71,7 +71,7 @@ impl Slots {
     }
 
     /// The place of the picture with `key`, made when it has none yet.
-    pub fn place(&mut self, key: u64) -> i32 {
+    pub fn place(&mut self, key: (u64, Preview)) -> i32 {
         let next = self.places.len();
         let place = *self.places.entry(key).or_insert_with(|| {
             self.images.push(Image::default());
@@ -81,17 +81,22 @@ impl Slots {
     }
 
     /// A row's thumbnail of `picture`, sent by the user or not.
-    pub fn thumb(&mut self, picture: &harlo_core::server::Picture, mine: bool) -> Thumb {
+    pub fn thumb(
+        &mut self,
+        picture: &harlo_core::server::Picture,
+        mine: bool,
+        preview: Preview,
+    ) -> Thumb {
         Thumb {
             key: picture.key.to_string().into(),
-            slot: self.place(picture.key),
+            slot: self.place((picture.key, preview)),
             name: picture.name.as_str().into(),
             mine,
         }
     }
 
     /// Puts each thumbnail decoded since into its place.
-    pub fn fill(&mut self, thumbs: &HashMap<u64, Decoded>) {
+    pub fn fill(&mut self, thumbs: &HashMap<(u64, Preview), Decoded>) {
         for (key, place) in &self.places {
             if self.filled.contains(key) {
                 continue;
@@ -142,6 +147,7 @@ pub struct Pictures {
     grid: Rc<VecModel<Thumb>>,
     /// The grid's pictures, by key, as last shown.
     listed: Vec<u64>,
+    generation: u64,
     /// The viewer's picture, decoded whole and turned, by key and turns.
     shown: Option<((u64, u8), Image)>,
 }
@@ -167,9 +173,10 @@ impl Pictures {
             .map(|id| app.session_pictures(id))
             .unwrap_or_default();
         let keys: Vec<u64> = sent.iter().map(|s| s.picture.key).collect();
-        if keys != self.listed || self.grid.row_count() != keys.len() {
+        if pictures.grid && (keys != self.listed || self.generation != slots.generation()) {
+            self.generation = slots.generation();
             let thumbs: Vec<Thumb> = (sent.iter())
-                .map(|s| slots.thumb(&s.picture, s.mine))
+                .map(|s| slots.thumb(&s.picture, s.mine, Preview::Grid))
                 .collect();
             self.grid.set_vec(thumbs);
             self.listed = keys;
@@ -192,10 +199,18 @@ impl Pictures {
                 image
             }
             // The thumbnail stands in while the whole picture decodes.
-            (_, None) => match pictures.thumbs.get(&key) {
-                Some(Decoded::Ready(pixels)) => image(pixels),
-                _ => Image::default(),
-            },
+            (_, None) => [
+                Preview::Grid,
+                Preview::Timeline,
+                Preview::Draft,
+                Preview::Plugin,
+            ]
+            .into_iter()
+            .find_map(|preview| match pictures.thumbs.get(&(key, preview)) {
+                Some(Decoded::Ready(pixels)) => Some(image(pixels)),
+                _ => None,
+            })
+            .unwrap_or_default(),
         };
         let size = (viewing.pixels.as_ref())
             .map(|p| {

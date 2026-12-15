@@ -1,11 +1,47 @@
 """The composer: "/" lists commands and skills, "@" files; the agent and
 model menus open and close."""
 
+from pathlib import Path
+
 from _common import composer, open_project_session
 
 
 def run(h, s):
     open_project_session(h, title="Composer")
+
+    s.step("wrapped drafts grow, then scroll with the caret")
+    empty = h.wait(None, role="TextInput", where=composer)
+    draft = "This paragraph wraps without any explicit line breaks. " * 48
+    h.fill(None, draft, where=composer)
+    h.key("ctrl+Home")
+    top = h.wait(None, role="TextInput", where=composer)
+    s.expect(top.y < empty.y and top.h > empty.h, "the composer grew upwards")
+    h.key("ctrl+End")
+    end = h.wait(None, role="TextInput", where=composer)
+    send = h.wait("Send", role="Button")
+    s.expect(end.y < top.y and end.y + end.h <= send.y,
+             "the final wrapped line is visible above Send")
+    screenshot = Path(h.shot("wrapped")).resolve()
+    h.key("ctrl+a", "BackSpace")
+
+    s.step("paste a copied image without also inserting its path")
+    h.fill(None, "Draft", where=composer)
+    h.key("ctrl+End")
+    h.gui("clip-text", str(screenshot))
+    h.key("ctrl+v")
+    remove = "Remove pasted-image-1.png"
+    h.wait(remove, role="Button")
+    field = h.wait(None, role="TextInput", where=composer)
+    s.expect(field.value == "Draft", "the draft stayed intact", field.value)
+    s.expect(not h.says("can't see images"), "missing image metadata isn't a refusal")
+    h.shot("pasted-image")
+    h.click(remove)
+    h.wait_gone(remove)
+    h.click(None, role="TextInput", where=composer)
+    h.key("ctrl+a", "ctrl+shift+v")
+    field = h.wait(None, role="TextInput", where=composer)
+    s.expect(field.value == str(screenshot), "literal paste kept the path", field.value)
+    h.key("ctrl+a", "BackSpace")
 
     s.step("the / menu")
     h.click(None, role="TextInput", where=composer)

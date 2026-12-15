@@ -9,12 +9,14 @@
 // Rust guideline compliant 2026-10-09
 
 mod changes;
+mod code;
 mod files;
 mod marks;
 mod meter;
 mod notes;
 mod panels;
 mod pictures;
+mod reading;
 mod session;
 mod sheets;
 mod terminal;
@@ -45,6 +47,9 @@ use crate::ui::{
     AppWindow, AttachedChip, Chip, Content, DialogView, InboxRow, LocationRow, MenuItem, Question,
     RowKind, SidebarRow, State, Tab, UpdateCard,
 };
+
+/// What the agent does says how long it has gone on from here.
+const TOLD_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The models the window's lists show, kept for the window's lifetime.
 pub struct Presenter {
@@ -148,6 +153,7 @@ impl Presenter {
         state.set_composer_menu(ModelRc::from(Rc::clone(&presenter.composer_menu)));
         state.set_panels_shown(ModelRc::from(Rc::clone(&presenter.panels)));
         state.set_timeline(presenter.timeline.model());
+        reading::connect(window);
         state.set_prompt_marks(presenter.timeline.marks());
         state.set_inbox(ModelRc::from(Rc::clone(&presenter.inbox)));
         state.set_questions(ModelRc::from(Rc::clone(&presenter.questions)));
@@ -178,13 +184,6 @@ impl Presenter {
             &self.panels,
             Panel::ALL.iter().map(|&p| app.panel_shown(p)).collect(),
         );
-        // The Subagents button counts those at work, panel open or not,
-        // and how many there are once none is.
-        let children = app.subagent_parent().map(|parent| &parent.children);
-        state.set_subagents_working(children.map_or(0, |children| {
-            offset(children.iter().filter(|c| c.busy || c.waiting).count())
-        }));
-        state.set_subagents_count(children.map_or(0, |children| offset(children.len())));
         // Changes counts the files the open session changed.
         state.set_changes_count(offset(app.changes.tally.files));
         // Todos counts what's left on the open session's list.
@@ -204,7 +203,12 @@ impl Presenter {
         self.composer_menu(app, &state);
         self.meter.show(app, &state, t);
         self.pickers(app, &state, t);
+        let reading = window.global::<crate::ui::Reading>();
+        self.timeline.set_reading(reading.get_enabled());
         self.session(app, &state);
+        if reading.get_enabled() {
+            reading.invoke_validate();
+        }
         // After the timeline, which may start the thumbnails' list afresh.
         self.attachments(app);
         let mut slots = self.slots.borrow_mut();
@@ -240,7 +244,20 @@ impl Presenter {
         };
         let crew = app.crew(id);
         if let Some(timeline) = app.timeline(id) {
-            self.timeline.show(&app.tokens, Some((id, timeline, &crew)));
+            let activity = app.activity(id);
+            self.timeline.show(
+                &app.tokens,
+                Some(timeline::Session {
+                    id,
+                    timeline,
+                    crew: &crew,
+                    activity: activity.as_ref(),
+                }),
+            );
+            let spent = (timeline.doing_for())
+                .filter(|spent| *spent >= TOLD_AFTER)
+                .and_then(timeline::work::spent);
+            state.set_live_time(spent.unwrap_or_default().into());
             state.set_timeline_more(timeline.has_earlier());
             if let Some(rows) = self.timeline.take_came_above() {
                 state.set_timeline_above(i32::try_from(rows).unwrap_or(i32::MAX));
@@ -376,7 +393,7 @@ impl Presenter {
                         slot: -1,
                         ..crate::ui::Thumb::default()
                     },
-                    |p| slots.thumb(p, true),
+                    |p| slots.thumb(p, true, crate::app::Preview::Draft),
                 ),
             })
             .collect();
@@ -406,6 +423,17 @@ impl Presenter {
             !app.composer.as_str().trim().is_empty() || !app.draft.attached.is_empty(),
         );
         state.set_send_error(app.send_error.clone().unwrap_or_default().into());
+        if let Some(failure) = app.failure() {
+            state.set_failed_id(failure.id.into());
+            state.set_failed_preview(failure.preview.into());
+            state.set_failed_reason(failure.reason.into());
+            state.set_failed_count(i32::try_from(failure.count).unwrap_or(i32::MAX));
+        } else if state.get_failed_count() != 0 {
+            state.set_failed_count(0);
+            state.set_failed_id(SharedString::default());
+            state.set_failed_preview(SharedString::default());
+            state.set_failed_reason(SharedString::default());
+        }
         let (voice, note) = voice_state(app);
         state.set_voice(voice);
         state.set_voice_note(note.into());
@@ -1089,7 +1117,7 @@ fn can_refresh(app: &App, panel: Panel) -> bool {
     match panel {
         Panel::Context => app.active.is_some(),
         Panel::Changes | Panel::Files | Panel::Plugin(_) => true,
-        Panel::Todos | Panel::Subagents | Panel::Notes | Panel::Asides => false,
+        Panel::Todos | Panel::Subagents | Panel::Notes | Panel::Memory | Panel::Asides => false,
     }
 }
 

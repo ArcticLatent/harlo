@@ -159,7 +159,7 @@ impl Ui {
         if self.button(group).accessible_description().as_deref() != Some("Open") {
             self.press(group);
         }
-        self.button_where(title, |e| e.size().height <= 30.0)
+        self.button_where(title, |e| e.size().height <= 30.0 && e.size().width > 100.0)
             .invoke_accessible_default_action();
     }
 

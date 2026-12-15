@@ -29,6 +29,7 @@ pub mod notifications;
 pub mod paths;
 pub mod phone;
 pub mod process;
+pub mod recall;
 pub mod schedules;
 pub mod server;
 pub mod sessions;

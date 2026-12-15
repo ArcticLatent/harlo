@@ -8,6 +8,8 @@
 
 mod support;
 
+use std::collections::HashMap;
+
 use harlo::app::Message;
 use harlo::timeline::{Event as TimelineEvent, Stretch, Timeline};
 use harlo_core::server::{ShellRun, ShellStatus};
@@ -50,8 +52,10 @@ fn after(earlier: &str, entries: Vec<Entry>) -> Stretch {
     Stretch {
         entries,
         earlier: Some(earlier.to_owned()),
+        earlier_prompts: Vec::new(),
         opened_by: None,
         answered_by: None,
+        took: HashMap::new(),
     }
 }
 
@@ -126,8 +130,10 @@ fn a_prompt_answered_in_the_next_stretch_gets_its_agent() {
     timeline.set_end(Stretch {
         entries: vec![answer(1)],
         earlier: Some("at-1".to_owned()),
+        earlier_prompts: Vec::new(),
         opened_by: Some("plan".to_owned()),
         answered_by: None,
+        took: HashMap::new(),
     });
     timeline.add_earlier("at-1", vec![prompt(0), answer(0), prompt(1)].into());
     let agents: Vec<Option<&str>> = timeline
@@ -280,4 +286,114 @@ fn going_back_to_the_start_asks_for_what_came_before_and_keeps_the_place() {
         !asked(&ui),
         "with the start read, nothing more is asked for"
     );
+}
+
+#[test]
+fn the_first_small_scroll_leaves_the_end_even_as_more_arrives() {
+    use slint::{ComponentHandle as _, LogicalPosition, platform::WindowEvent};
+
+    let mut app = demo::app();
+    let _ = app.update(Message::OpenSession(PI_UPDATE.into()));
+    let _ = app.update(Message::History(PI_UPDATE.into(), Ok(questions(0, 60))));
+    let ui = ui(app);
+    settle(&ui, "Question number 59");
+    let middle = format!("Question number {}", mid_view(&ui));
+    let before = top_of(&ui, &middle);
+    let scroll = |delta_y| {
+        let position = LogicalPosition::new(850.0, 420.0);
+        let window = ui.window.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y,
+        });
+        ui.wait(16);
+    };
+    scroll(2.0);
+    assert!(top_of(&ui, &middle) > before);
+    assert!(ui.shows("Jump to the end"));
+    ui.send(Message::History(PI_UPDATE.into(), Ok(questions(0, 64))));
+    settle(&ui, &middle);
+    assert!((top_of(&ui, &middle) - before - 2.0).abs() < 0.5);
+    scroll(-2000.0);
+    assert!(in_view(&ui, "Question number 63"));
+    assert!(!ui.shows("Jump to the end"));
+    ui.send(Message::History(PI_UPDATE.into(), Ok(questions(0, 68))));
+    settle(&ui, "Question number 67");
+    assert!(in_view(&ui, "Question number 67"));
+}
+
+#[test]
+fn the_rail_opens_complete_and_a_mark_fetches_only_as_far_as_its_prompt() {
+    use harlo_core::workspace::PromptPreview;
+
+    // Only one question in each page, with many steps between prompts.
+    let page = |n| {
+        let mut rows = vec![prompt(n)];
+        rows.extend((n * 50..(n + 1) * 50).map(answer));
+        after(&format!("at-{n}"), rows)
+    };
+    let end = || {
+        let mut end = page(3);
+        end.earlier_prompts = (0..3)
+            .map(|n| PromptPreview {
+                id: format!("msg_p{n}"),
+                text: format!("Question number {n}"),
+            })
+            .collect();
+        end
+    };
+    let mut app = demo::app();
+    let _ = app.update(Message::OpenSession(PI_UPDATE.into()));
+    let _ = app.update(Message::Recent(PI_UPDATE.into(), 0, Ok(end())));
+    let ui = ui(app);
+    let label = "Prompt 2 of 4: Question number 1";
+    settle(&ui, label);
+    let top = ui.button(label).absolute_position().y;
+    let asked = || {
+        ui.messages()
+            .iter()
+            .any(|m| matches!(m, Message::Timeline(_, TimelineEvent::NearStart)))
+    };
+    assert!(!asked());
+    assert!(!in_view(&ui, "Question number 1"));
+    ui.press(label);
+    assert!(asked());
+    ui.send(Message::Earlier(
+        PI_UPDATE.into(),
+        "at-3".into(),
+        Ok(page(2)),
+    ));
+    settle(&ui, label);
+    assert!(asked(), "one more page to the second prompt");
+    ui.send(Message::Earlier(
+        PI_UPDATE.into(),
+        "at-2".into(),
+        Ok(page(1)),
+    ));
+    settle(&ui, label);
+    assert!(!asked(), "no need for the oldest page");
+    assert!(in_view(&ui, "Question number 1"));
+    assert!((ui.button(label).absolute_position().y - top).abs() < 0.5);
+
+    // The end overlaps the rows already loaded. No duplicate marks.
+    ui.send(Message::Recent(PI_UPDATE.into(), 0, Ok(end())));
+    settle(&ui, label);
+    assert!(ui.shows("Prompt 4 of 4: Question number 3"));
+    assert!(ui.shows("Prompt 1 of 4: Question number 0"));
+    ui.press("Prompt 1 of 4: Question number 0");
+    assert!(asked());
+    ui.press("Jump to the end");
+    ui.send(Message::Earlier(
+        PI_UPDATE.into(),
+        "at-1".into(),
+        Ok(questions(0, 1).into()),
+    ));
+    settle(&ui, label);
+    assert!(
+        !in_view(&ui, "Question number 0"),
+        "End superseded the jump"
+    );
+    assert!(!ui.shows("Jump to the end"));
 }

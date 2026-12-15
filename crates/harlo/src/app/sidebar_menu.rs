@@ -242,7 +242,7 @@ impl App {
             RowEvent::CopyPath(folder) => crate::clipboard::copy(folder),
             RowEvent::Fork(id) => {
                 if let Some(client) = self.client.clone() {
-                    return fork(client, id, None, None);
+                    return self.requests.scoped(fork(client, id, None, None));
                 }
             }
             RowEvent::Archive(id) => {

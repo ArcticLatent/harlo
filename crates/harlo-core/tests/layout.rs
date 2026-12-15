@@ -27,6 +27,7 @@ fn sample() -> Layout {
                 open: vec!["ses_a".into(), "ses_b".into()],
                 active: Some("ses_b".into()),
                 unread: vec!["ses_c".into()],
+                cleared_subagents: BTreeMap::from([("ses_child".into(), 1_799_999_999_000)]),
                 followed: 1_800_000_000_000,
             },
         )]),

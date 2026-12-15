@@ -155,7 +155,7 @@ impl App {
             return Task::none();
         };
         let prompt = format!("{ASIDE_PROMPT}\n\n{question}");
-        Task::perform(
+        self.requests.scoped(Task::perform(
             async move {
                 let result = match client.ask_aside(&session, &prompt).await {
                     Ok(text) if text.trim().is_empty() => {
@@ -171,6 +171,6 @@ impl App {
                 }
             },
             Message::Aside,
-        )
+        ))
     }
 }

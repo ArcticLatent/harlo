@@ -91,6 +91,9 @@ pub enum Entry {
         failure: Option<Failure>,
         /// What the person answered a question call, an answer per question.
         answers: Vec<String>,
+        /// The whole of a command that [`detail`](Self::Tool::detail) only
+        /// begins or describes; `None` when that says it all.
+        command: Option<String>,
         /// A Code Mode script's code and calls; `None` for other tools.
         script: Option<Box<Script>>,
     },
@@ -221,6 +224,20 @@ impl Script {
         })
     }
 
+    /// What the script does, then how the call it is running says it goes,
+    /// given `detail`, the row's own words.
+    #[must_use]
+    pub fn words(&self, detail: &str, failed: bool) -> String {
+        let title = self.title(detail, failed);
+        match self.running_said() {
+            None => title,
+            Some((tool, said)) if title.is_empty() => format!("{tool} · {said}"),
+            // The title already names the running call.
+            Some((tool, said)) if title.contains(tool) => format!("{title} · {said}"),
+            Some((tool, said)) => format!("{title} — {tool} · {said}"),
+        }
+    }
+
     /// What the script's row says about it, given `detail`, the row's own words.
     ///
     /// A script that says what it's for in a comment keeps those words.
@@ -287,25 +304,23 @@ impl Entry {
         }
     }
 
-    /// Whether a folded run of tool calls still shows this row.
-    ///
-    /// What the person decided stays in sight (an answer they gave, a call
-    /// they declined), and so does a call that failed or that a rule
-    /// refused. A call that never ran because of one of those doesn't. So
-    /// does what the run made: a script whose calls a plugin drew pictures
-    /// or a video under, such as a generated image.
+    /// Whether it's a tool call the person decided on: one they answered or
+    /// declined, or one a rule of theirs refused.
     #[must_use]
-    pub fn stands_out(&self) -> bool {
-        match self {
-            Self::Tool {
-                failure: Some(Failure::Tool | Failure::Declined | Failure::Denied),
-                ..
-            } => true,
-            Self::Tool {
-                answers, script, ..
-            } => !answers.is_empty() || script.as_deref().is_some_and(Script::shows_media),
-            _ => false,
-        }
+    pub fn is_decision(&self) -> bool {
+        matches!(
+            self,
+            Self::Tool { failure, answers, .. }
+                if !answers.is_empty()
+                    || matches!(failure, Some(Failure::Declined | Failure::Denied))
+        )
+    }
+
+    /// Whether it's a script that made something to look at: a plugin drew
+    /// pictures or a video under one of its calls, such as a generated image.
+    #[must_use]
+    pub fn shows_media(&self) -> bool {
+        matches!(self, Self::Tool { script: Some(script), .. } if script.shows_media())
     }
 
     /// Whether it's a tool call that hasn't finished.
@@ -634,6 +649,7 @@ fn tool(message: &str, call: &ToolCall) -> Entry {
         error: reason(call.error.as_deref()),
         failure: call.failure,
         answers: call.answers.clone(),
+        command: command_of(&call.name, &call.input),
         script: script_of(&call.name, &call.input, &call.calls),
     }
 }
@@ -662,6 +678,65 @@ fn script_of(name: &str, input: &Value, calls: &[ScriptCall]) -> Option<Box<Scri
             calls: calls.to_vec(),
         })
     })
+}
+
+/// Past this many characters a command may not fit its row, so the whole of
+/// it is kept to show on asking.
+const COMMAND_CHARS: usize = 60;
+
+/// A shell call's whole command, when its row may not say all of it.
+fn command_of(name: &str, input: &Value) -> Option<String> {
+    let command = match small(name).as_str() {
+        "bash" | "shell" => input["command"].as_str()?.trim(),
+        _ => return None,
+    };
+    (command.lines().nth(1).is_some() || command.chars().nth(COMMAND_CHARS).is_some())
+        .then(|| command.to_owned())
+}
+
+/// What a command that is itself a script, written out after an
+/// interpreter's name, is called: the interpreters' names, and the words.
+const SCRIPTS: [(&[&str], &str); 5] = [
+    (&["python", "pypy"], "a Python script"),
+    (&["node", "bun", "deno"], "a JavaScript script"),
+    (&["bash", "sh", "zsh", "fish"], "a shell script"),
+    (&["ruby"], "a Ruby script"),
+    (&["perl"], "a Perl script"),
+];
+
+/// Whether `detail` is the words for a script rather than a command.
+#[must_use]
+pub fn names_script(detail: &str) -> bool {
+    SCRIPTS.iter().any(|(_, words)| *words == detail)
+}
+
+/// The words for a command that hands an interpreter a script written out
+/// in it, as `python3 - <<'PY'` and `python3 -c "…` over several lines do:
+/// its first line would say nothing of it.
+fn inline_script(command: &str) -> Option<&'static str> {
+    command.lines().nth(1)?;
+    let line = first_line(command);
+    let (before, fed) = line
+        .split_once("<<")
+        .map_or((line, false), |(before, _)| (before, true));
+    // The last command of the line is the one the script goes to.
+    let mut words = before
+        .rsplit(['&', ';', '|'])
+        .next()?
+        .split_whitespace()
+        .skip_while(|word| word.contains('=') || matches!(*word, "env" | "exec" | "time"));
+    let program = words.next()?.rsplit('/').next()?;
+    let program = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let given = if fed {
+        // (With a file named too, what follows is the file's input.)
+        words.all(|word| word.starts_with('-'))
+    } else {
+        matches!(words.next(), Some("-c" | "-e" | "-lc"))
+    };
+    SCRIPTS
+        .iter()
+        .find(|(names, _)| given && names.contains(&program))
+        .map(|(_, words)| *words)
 }
 
 /// Why a tool call failed, trimmed, or nothing when it didn't say.
@@ -713,6 +788,10 @@ fn millis(ms: f64) -> Duration {
 
 /// A change to a timeline's rows, from [`Live::apply`].
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a change is applied as soon as it is made, and most put an entry"
+)]
 pub enum Change {
     /// Replace the row with this key, or add it at the end.
     Put(Entry),
@@ -725,6 +804,8 @@ pub enum Change {
         /// The new text.
         delta: String,
     },
+    /// Remove the temporary row with this key, if still shown.
+    Remove(String),
     /// The stream and the rows may disagree: reload the history.
     Reload,
 }
@@ -765,6 +846,8 @@ pub struct Live {
     reported: HashSet<String>,
     /// Calls under way that the timeline leaves out.
     hidden: HashSet<String>,
+    /// The step whose retry notice is visible, until it replies or ends.
+    retry: Option<String>,
     /// The model of the last step seen.
     model: Option<ModelRef>,
 }
@@ -796,11 +879,33 @@ impl Live {
     /// epoch), makes to the session's rows.
     ///
     /// Events for other sessions are the caller's to filter out.
-    #[expect(clippy::too_many_lines, reason = "one short arm per event type")]
     pub fn apply(&mut self, kind: &EventKind, time: f64) -> Vec<Change> {
+        let mut changes = self.changes(kind, time);
+        if let Some(waiting) = &self.retry {
+            let clear = match kind {
+                EventKind::FirstToken { message_id, .. }
+                | EventKind::StepEnded { message_id, .. }
+                | EventKind::StepFailed { message_id, .. } => message_id == waiting,
+                EventKind::Done { .. } => true,
+                _ => false,
+            };
+            if clear && let Some(session) = kind.session_id() {
+                self.retry = None;
+                changes.insert(0, Change::Remove(format!("{session}/retry")));
+            }
+        }
+        changes
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one short arm per event type")]
+    fn changes(&mut self, kind: &EventKind, time: f64) -> Vec<Change> {
         match kind {
             EventKind::InboxAdded { item, .. } => {
-                if let Some(text) = &item.text {
+                // Only user items can become prompts. On delivery, reload server
+                // notes from history where their source and status are available.
+                if item.kind == "user"
+                    && let Some(text) = &item.text
+                {
                     self.waiting.insert(
                         item.id.clone(),
                         Waiting {
@@ -1011,15 +1116,28 @@ impl Live {
             })],
             EventKind::RetryScheduled {
                 session_id,
+                message_id,
                 attempt,
+                max_attempts,
+                status,
                 error,
                 ..
-            } => vec![Change::Put(Entry::Note {
-                key: format!("{session_id}/retry"),
-                text: format!("Retrying (attempt {attempt}): {error}"),
-                warning: true,
-                about: About::Other,
-            })],
+            } => {
+                self.retry = Some(message_id.clone());
+                let text = if *status == Some(504) {
+                    format!(
+                        "The model provider timed out. Retrying automatically… (attempt {attempt} of {max_attempts})"
+                    )
+                } else {
+                    format!("Retrying (attempt {attempt}): {error}")
+                };
+                vec![Change::Put(Entry::Note {
+                    key: format!("{session_id}/retry"),
+                    text,
+                    warning: true,
+                    about: About::Other,
+                })]
+            }
             EventKind::SkillActivated { name, .. } => vec![Change::Put(Entry::Note {
                 key: format!("skill/{name}/{time}"),
                 text: format!("Loaded the {name} skill"),
@@ -1082,87 +1200,10 @@ impl OpenTool {
             error: reason(ended.error),
             failure: ended.failure,
             answers: ended.answers.to_vec(),
+            command: command_of(&self.name, &self.input),
             script: script_of(&self.name, &self.input, &self.calls),
         }
     }
-}
-
-/// Tallies a run of tool calls in a few words: "4 files edited · 1 command run".
-///
-/// `calls` are the tools' own names with how each went, and how it failed
-/// if it did, in order. Calls of the same kind are counted together, in the
-/// order each kind first appears; ones that didn't happen are counted on
-/// their own at the end by why ("1 declined · 1 failed"), so none is
-/// described as done.
-#[must_use]
-pub fn tools_summary<'a>(
-    calls: impl IntoIterator<Item = (&'a str, ToolStatus, Option<Failure>)>,
-) -> String {
-    let mut kinds: Vec<(&'static str, usize)> = Vec::new();
-    // The tools with no kind of their own, by the names people see.
-    let mut others: Vec<String> = Vec::new();
-    // Declined by the person, refused by a rule, not run, failed.
-    let mut ended = [0_usize; 4];
-    for (name, status, failure) in calls {
-        if status == ToolStatus::Failed {
-            ended[match failure {
-                Some(Failure::Declined) => 0,
-                Some(Failure::Denied) => 1,
-                Some(Failure::Skipped) => 2,
-                Some(Failure::Tool) | None => 3,
-            }] += 1;
-            continue;
-        }
-        let kind = tool_kind(name);
-        if kind == "other" {
-            let label = tool_label(name);
-            if !others.contains(&label) {
-                others.push(label);
-            }
-        }
-        match kinds.iter_mut().find(|(k, _)| *k == kind) {
-            Some((_, count)) => *count += 1,
-            None => kinds.push((kind, 1)),
-        }
-    }
-    let phrases: Vec<String> = kinds
-        .into_iter()
-        .map(|(kind, n)| {
-            let plural = |one: &str, many: &str| {
-                if n == 1 {
-                    one.to_owned()
-                } else {
-                    many.to_owned()
-                }
-            };
-            match kind {
-                "edit" => format!("{n} {} edited", plural("file", "files")),
-                "read" => format!("{n} {} read", plural("file", "files")),
-                "search" => format!("{n} {}", plural("search", "searches")),
-                "bash" => format!("{n} {} run", plural("command", "commands")),
-                "todo" => "todos updated".to_owned(),
-                "web" => format!("{n} {} fetched", plural("page", "pages")),
-                "task" => format!("{n} {} started", plural("agent", "agents")),
-                "question" => format!("{n} {} asked", plural("question", "questions")),
-                "script" => format!("{n} {} run", plural("script", "scripts")),
-                "skill" => format!("{n} {} loaded", plural("skill", "skills")),
-                // One tool is named; several are only counted.
-                _ => match (others.as_slice(), n) {
-                    ([tool], 1) => format!("{tool} used"),
-                    ([tool], _) => format!("{tool} used {n} times"),
-                    _ => format!("{n} tools used"),
-                },
-            }
-        })
-        .chain(
-            ended
-                .into_iter()
-                .zip(["declined", "not allowed", "not run", "failed"])
-                .filter(|(n, _)| *n > 0)
-                .map(|(n, how)| format!("{n} {how}")),
-        )
-        .collect();
-    phrases.join(" · ")
 }
 
 /// The argument names a tool's path goes by: Harlo's tools and Claude
@@ -1173,22 +1214,6 @@ const PATH_KEYS: [&str; 5] = ["filePath", "path", "file", "file_path", "notebook
 /// `WebFetch`) are the same things as the tools named in small letters.
 fn small(name: &str) -> String {
     name.to_ascii_lowercase()
-}
-
-fn tool_kind(name: &str) -> &'static str {
-    match small(name).as_str() {
-        "edit" | "write" | "apply_patch" | "patch" | "multiedit" | "notebookedit" => "edit",
-        "read" => "read",
-        "grep" | "glob" | "list" | "ls" | "codesearch" | "search_sessions" => "search",
-        "bash" | "shell" => "bash",
-        "todowrite" | "todoread" | "todo" => "todo",
-        "webfetch" | "websearch" => "web",
-        "task" => "task",
-        "question" | "askuserquestion" => "question",
-        SCRIPT => "script",
-        "skill" => "skill",
-        _ => "other",
-    }
 }
 
 /// The name people see for a tool: `edit` becomes `Edit`, `todowrite` becomes `Todo`,
@@ -1237,7 +1262,14 @@ fn outside_tool(name: &str) -> Option<(&str, &str)> {
 pub fn tool_detail(name: &str, input: &Value) -> String {
     let field = |key: &str| input.get(key).and_then(Value::as_str);
     let found = match small(name).as_str() {
-        "bash" | "shell" => field("command"),
+        "bash" | "shell" => {
+            let command = field("command").unwrap_or_default().trim();
+            return match (inline_script(command), command.lines().count()) {
+                (Some(script), _) => script.to_owned(),
+                (None, ..2) => command.to_owned(),
+                (None, _) => format!("{} …", first_line(command)),
+            };
+        }
         "grep" | "glob" => field("pattern"),
         "webfetch" => field("url"),
         "websearch" => field("query"),

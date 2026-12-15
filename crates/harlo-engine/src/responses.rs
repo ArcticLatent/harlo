@@ -23,7 +23,7 @@ fn input_part(part: &Value) -> Option<Value> {
             Ok((mime, data)) => format!("data:{mime};base64,{data}"),
             Err(url) => url,
         };
-        return Some(json!({ "type": "input_image", "image_url": url }));
+        return Some(json!({ "type": "input_image", "image_url": url, "detail": "auto" }));
     }
     let text = part["text"].as_str().filter(|t| !t.is_empty())?;
     Some(json!({ "type": "input_text", "text": text }))

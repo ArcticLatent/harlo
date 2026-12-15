@@ -28,6 +28,12 @@ use crate::{Error, id};
 /// The most model steps one turn takes before it stops itself.
 const MAX_STEPS: usize = 200;
 
+/// Supplies the current token for the sign-in chosen at the start of a turn.
+pub trait Access: Send + Sync + std::fmt::Debug {
+    /// Returns `None` if the original sign-in is no longer available.
+    fn token(&self) -> futures_util::future::BoxFuture<'_, Option<String>>;
+}
+
 /// Everything a turn needs.
 #[derive(Debug, Clone)]
 #[expect(
@@ -43,6 +49,8 @@ pub struct Turn {
     pub model: ModelRef,
     /// Where that model is served.
     pub provider: ProviderSpec,
+    /// Rotating authorization for this provider. Static keys need no lookup.
+    pub access: Option<std::sync::Arc<dyn Access>>,
     /// The system prompt.
     pub system: String,
     /// Permission rules in named layers, applied in order.
@@ -52,9 +60,7 @@ pub struct Turn {
     /// Records the project's files around each step that runs tools, so
     /// the step can be undone; none, and steps aren't recorded.
     pub shadow: Option<crate::snapshot::Shadow>,
-    /// Where earlier sessions are searched and, when notes are on, notes
-    /// kept; none, and the model isn't offered `search_sessions` or
-    /// `remember`.
+    /// Where earlier sessions are searched and memory is kept, when enabled.
     pub memory: Option<std::sync::Arc<dyn crate::memory::Memory>>,
     /// Where messages that steer the turn come from; none, and nothing
     /// joins it once it started.
@@ -106,6 +112,8 @@ pub enum Event {
         message: String,
         /// The attempt that comes next, from 2.
         attempt: u32,
+        /// Maximum attempts for this request, including the first.
+        max_attempts: u32,
         /// When, in Unix milliseconds.
         at: i64,
         /// Why the last attempt failed.
@@ -329,7 +337,7 @@ pub fn now() -> i64 {
 fn actions(tool: &str) -> Vec<&str> {
     match tool {
         "write" => vec!["edit"],
-        "remember" => vec!["remember", crate::rules::REMEMBER_USER],
+        "memory_save" | "remember" => vec!["remember", crate::rules::REMEMBER_USER],
         "search_sessions" => vec!["search_sessions", crate::rules::SEARCH_EVERYWHERE],
         other => vec![other],
     }
@@ -650,10 +658,62 @@ fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(2_u64.saturating_mul(1 << attempt.saturating_sub(2).min(5)))
 }
 
+impl Turn {
+    /// Read the original sign-in at the point of use, including after a
+    /// long tool call, permission prompt, compaction or retry delay.
+    pub(crate) async fn authorize(
+        &self,
+        endpoint: &mut Endpoint,
+        stop: &CancellationToken,
+    ) -> Result<bool, Error> {
+        let Some(access) = &self.access else {
+            return Ok(false);
+        };
+        let token = tokio::select! {
+            biased;
+            () = stop.cancelled() => return Err(Error::stopped()),
+            token = access.token() => token,
+        }
+        .ok_or_else(|| {
+            Error::provider(
+                "The original sign-in is unavailable. Check your provider before continuing.",
+            )
+        })?;
+        let changed = endpoint.api_key.as_ref() != Some(&token);
+        endpoint.api_key = Some(token);
+        Ok(changed)
+    }
+
+    /// A request can race rotation. An unexplained 400 after a tool call
+    /// also gets one probe. Only fixed text goes into the retry record.
+    async fn recovery(
+        &self,
+        error: &Error,
+        endpoint: &mut Endpoint,
+        stop: &CancellationToken,
+    ) -> Result<Option<&'static str>, Error> {
+        if self.access.is_none() || !(error.opaque_bad_request || error.status() == Some(401)) {
+            return Ok(None);
+        }
+        if self.authorize(endpoint, stop).await? {
+            return Ok(Some("The sign-in was refreshed during the request."));
+        }
+        let last = self
+            .history
+            .iter()
+            .rev()
+            .find(|m| !matches!(m, Message::Synthetic { .. }));
+        let after_tool = matches!(last, Some(Message::Assistant(reply)) if reply.finish.as_deref() == Some("tool-calls"));
+        Ok((error.opaque_bad_request && after_tool)
+            .then_some("The server returned HTTP 400 after a tool result without an explanation."))
+    }
+}
+
 /// Streams the reply to `body` for step `message`, asking again after a
 /// failure that may pass; notes when the first token came.
 async fn stream_retrying(
-    endpoint: &Endpoint,
+    turn: &Turn,
+    mut endpoint: Endpoint,
     body: &Value,
     message: &str,
     sink: &impl Sink,
@@ -661,7 +721,9 @@ async fn stream_retrying(
     first_token: &mut Option<i64>,
 ) -> Result<chat::Reply, Error> {
     let mut attempt = 1;
+    let mut recovered = false;
     loop {
+        turn.authorize(&mut endpoint, stop).await?;
         let got = {
             let mut on = |piece: Piece| {
                 if piece == Piece::FirstToken {
@@ -669,27 +731,40 @@ async fn stream_retrying(
                 }
                 sink.emit(translate(message, piece));
             };
-            chat::stream(endpoint, body, stop, &mut on).await
+            chat::stream(&endpoint, body, stop, &mut on).await
         };
         // Only a request that failed before any of the reply came is asked
         // again, so nothing shown is shown twice.
-        match got {
-            Err(e) if e.is_retryable() && first_token.is_none() && attempt < ATTEMPTS => {
-                attempt += 1;
-                let wait = e.wait().unwrap_or_else(|| backoff(attempt)).min(MAX_WAIT);
-                sink.emit(Event::RetryScheduled {
-                    message: message.to_owned(),
-                    attempt,
-                    at: now() + i64::try_from(wait.as_millis()).unwrap_or(i64::MAX),
-                    error: e.to_string(),
-                    status: e.status(),
-                });
-                tokio::select! {
-                    () = stop.cancelled() => return Err(Error::stopped()),
-                    () = tokio::time::sleep(wait) => {}
-                }
-            }
+        let error = match got {
+            Err(e) if first_token.is_none() && attempt < ATTEMPTS => e,
             other => return other,
+        };
+        let reason = if error.is_retryable() {
+            error.to_string()
+        } else if !recovered
+            && let Some(reason) = turn.recovery(&error, &mut endpoint, stop).await?
+        {
+            recovered = true;
+            error.with_request_id(reason)
+        } else {
+            return Err(error);
+        };
+        attempt += 1;
+        let wait = error
+            .wait()
+            .unwrap_or_else(|| backoff(attempt))
+            .min(MAX_WAIT);
+        sink.emit(Event::RetryScheduled {
+            message: message.to_owned(),
+            attempt,
+            max_attempts: ATTEMPTS,
+            at: now() + i64::try_from(wait.as_millis()).unwrap_or(i64::MAX),
+            error: reason,
+            status: error.status(),
+        });
+        tokio::select! {
+            () = stop.cancelled() => return Err(Error::stopped()),
+            () = tokio::time::sleep(wait) => {}
         }
     }
 }
@@ -739,13 +814,31 @@ async fn ask_model(
     let updates =
         turn.progress_updates && crate::updates::ask(&mut endpoint, &mut body, &turn.model.model);
     let mut first_token = None;
-    let mut reply = stream_retrying(&endpoint, &body, &message, sink, stop, &mut first_token).await;
+    let mut reply = stream_retrying(
+        turn,
+        endpoint,
+        &body,
+        &message,
+        sink,
+        stop,
+        &mut first_token,
+    )
+    .await;
     // A server on the way that doesn't know the notes' display refuses the
     // request: summaries then, now and until the server is restarted.
     if updates && reply.as_ref().is_err_and(crate::updates::refused) {
         crate::updates::give_up();
         let (endpoint, body) = prepared();
-        reply = stream_retrying(&endpoint, &body, &message, sink, stop, &mut first_token).await;
+        reply = stream_retrying(
+            turn,
+            endpoint,
+            &body,
+            &message,
+            sink,
+            stop,
+            &mut first_token,
+        )
+        .await;
     }
     assistant.time.first_token = first_token;
     let reply = match reply {
@@ -1317,9 +1410,14 @@ fn planned(turn: &Turn, name: &str, input: &Map<String, Value>) -> Result<Plan, 
         Ok(Plan::TodoWrite { .. }) if !turn.todo => {
             Err(fail(format!("There is no tool called `{name}`.")))
         }
-        Ok(Plan::Remember { .. }) if !turn.memory.as_ref().is_some_and(|m| m.notes()) => Err(fail(
-            format!("There is no tool called `{name}`. Notes are off."),
-        )),
+        Ok(
+            Plan::Remember { .. }
+            | Plan::MemorySave { .. }
+            | Plan::MemorySearch { .. }
+            | Plan::MemoryGet { .. },
+        ) if !turn.memory.as_ref().is_some_and(|m| m.notes()) => Err(fail(format!(
+            "There is no tool called `{name}`. Notes are off."
+        ))),
         Ok(Plan::SearchSessions { .. }) if turn.memory.is_none() => {
             Err(fail(format!("There is no tool called `{name}`.")))
         }
@@ -1750,6 +1848,33 @@ fn in_background(id: &str) -> tools::Output {
     }
 }
 
+/// Loads a skill by its ID in this turn.
+fn load_skill(turn: &Turn, id: &str) -> Result<tools::Output, String> {
+    turn.skills
+        .iter()
+        .find(|s| s.id == id)
+        .map(|skill| tools::Output {
+            text: skill.loaded(),
+            metadata: json!({ "skill": skill.id, "name": skill.name })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            changed: Vec::new(),
+            pictures: Vec::new(),
+        })
+        .ok_or_else(|| format!("There's no skill {id}."))
+}
+
+/// A memory or session lookup result has no associated project files.
+fn memory_output(text: String) -> tools::Output {
+    tools::Output {
+        text,
+        metadata: Map::new(),
+        changed: Vec::new(),
+        pictures: Vec::new(),
+    }
+}
+
 /// Runs a checked call: the memory tools through the turn's memory, the
 /// rest in the project folder.
 async fn run_plan(
@@ -1761,14 +1886,24 @@ async fn run_plan(
 ) -> Result<tools::Output, String> {
     match (plan, turn.memory.as_ref()) {
         (Plan::Remember { draft }, Some(memory)) => remembered(memory.as_ref(), draft, message),
-        (Plan::SearchSessions { lookup }, Some(memory)) => {
-            memory.look(&lookup).map(|text| tools::Output {
-                text,
-                metadata: Map::new(),
-                changed: Vec::new(),
-                pictures: Vec::new(),
-            })
+        (
+            Plan::MemorySave {
+                draft,
+                target,
+                date,
+                section,
+            },
+            Some(memory),
+        ) => memory
+            .save(draft, message, target, date.as_deref(), &section)
+            .map(memory_output),
+        (Plan::MemorySearch { query, limit }, Some(memory)) => {
+            memory.search_memory(&query, limit).map(memory_output)
         }
+        (Plan::MemoryGet { path, start, end }, Some(memory)) => {
+            memory.get_memory(&path, start, end).map(memory_output)
+        }
+        (Plan::SearchSessions { lookup }, Some(memory)) => memory.look(&lookup).map(memory_output),
         (
             Plan::External {
                 namespace,
@@ -1833,20 +1968,7 @@ async fn run_plan(
             }
             Ok(run_shell(turn, &command, confined.as_ref(), timeout_ms, at, stop).await)
         }
-        (Plan::Skill { id }, _) => turn
-            .skills
-            .iter()
-            .find(|s| s.id == id)
-            .map(|skill| tools::Output {
-                text: skill.loaded(),
-                metadata: json!({ "skill": skill.id, "name": skill.name })
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-                changed: Vec::new(),
-                pictures: Vec::new(),
-            })
-            .ok_or_else(|| format!("There's no skill {id}.")),
+        (Plan::Skill { id }, _) => load_skill(turn, &id),
         (plan, _) => plan.run(&turn.cwd, stop).await,
     }
 }

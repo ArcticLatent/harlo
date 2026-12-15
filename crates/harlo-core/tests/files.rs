@@ -4,8 +4,8 @@
 
 use std::collections::HashSet;
 
-use harlo_core::files::{Kind, Listing, MAX_OPEN, Tree, classify, is_video, parent_of, syntax_of};
-use harlo_core::server::FileMatch;
+use harlo_core::files::{Kind, Listing, Tree, classify, is_video, parent_of, syntax_of};
+use harlo_core::server::{FileMatch, FileRead};
 
 fn entry(path: &str, directory: bool) -> FileMatch {
     FileMatch {
@@ -109,16 +109,28 @@ fn a_change_affects_the_folders_it_touches() {
 #[test]
 fn files_open_as_text_images_or_not_at_all() {
     assert_eq!(
-        classify("src/main.rs", b"fn main() {}\n".to_vec()),
+        classify("src/main.rs", FileRead::Whole(b"fn main() {}\n".to_vec())),
         Kind::Text("fn main() {}\n".into())
     );
-    assert_eq!(classify("logo.PNG", vec![0x89, b'P']), Kind::Image);
-    assert_eq!(classify("icon.svg", b"<svg/>".to_vec()), Kind::Svg);
-    assert_eq!(classify("a.bin", vec![1, 0, 2]), Kind::Binary);
-    assert_eq!(classify("latin1.txt", vec![0xE9, b'a']), Kind::Binary);
     assert_eq!(
-        classify("huge.log", vec![b'a'; MAX_OPEN + 1]),
-        Kind::TooLarge(MAX_OPEN + 1)
+        classify("logo.PNG", FileRead::Whole(vec![0x89, b'P'])),
+        Kind::Image(vec![0x89, b'P'])
+    );
+    assert_eq!(
+        classify("icon.svg", FileRead::Whole(b"<svg/>".to_vec())),
+        Kind::Svg(b"<svg/>".to_vec())
+    );
+    assert_eq!(
+        classify("a.bin", FileRead::Whole(vec![1, 0, 2])),
+        Kind::Binary
+    );
+    assert_eq!(
+        classify("latin1.txt", FileRead::Whole(vec![0xE9, b'a'])),
+        Kind::Binary
+    );
+    assert_eq!(
+        classify("huge.log", FileRead::TooLarge(Some(9_000_000))),
+        Kind::TooLarge(Some(9_000_000))
     );
 
     assert_eq!(syntax_of("src/main.RS"), "rs");

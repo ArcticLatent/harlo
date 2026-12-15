@@ -146,7 +146,11 @@ impl App {
     pub(super) fn context_action(&mut self, event: Event) {
         let view = &mut self.context;
         match event {
-            Event::Refresh => view.stale = true,
+            Event::Refresh => {
+                // Supersede even a context read that's still in flight.
+                view.loading = None;
+                view.stale = true;
+            }
             Event::Loaded(load, loaded) => {
                 if view.loading == Some(load) {
                     view.loading = None;
@@ -170,6 +174,8 @@ impl App {
         if changes
             && event.session_id().is_some()
             && event.session_id() == self.context.shown.as_deref()
+            // (One that's loading but wasn't asked for yet will have it.)
+            && !(self.context.loading.is_some() && self.requests.waits(&super::Read::Context))
         {
             self.context.stale = true;
         }
@@ -198,8 +204,8 @@ impl App {
                 ..ContextView::default()
             };
         }
-        if opened {
-            self.context.stale = true;
+        if opened && self.context.loaded.is_some() {
+            self.context_action(Event::Refresh);
         }
         let Some(client) = self.client.clone() else {
             return Task::none();
@@ -212,20 +218,24 @@ impl App {
         let load = self.context.loads;
         self.context.loading = Some(load);
         let places = self.instruction_places(&session);
-        Task::perform(
-            async move {
-                let context = client.context(&session).await.map_err(|e| e.to_string());
-                // A few file checks; quick enough not to need a thread of their own.
-                let root = places.as_ref().map(|places| places.project.clone());
-                let files = places.map(|places| instructions::files(&places));
-                Loaded {
-                    context,
-                    files,
-                    home: instructions::home(),
-                    root,
-                }
-            },
-            move |loaded| Message::Context(Event::Loaded(load, Box::new(loaded))),
+        self.requests.read(
+            super::When::Settled,
+            super::Read::Context,
+            Task::perform(
+                async move {
+                    let context = client.context(&session).await.map_err(|e| e.to_string());
+                    // A few file checks; quick enough not to need a thread of their own.
+                    let root = places.as_ref().map(|places| places.project.clone());
+                    let files = places.map(|places| instructions::files(&places));
+                    Loaded {
+                        context,
+                        files,
+                        home: instructions::home(),
+                        root,
+                    }
+                },
+                move |loaded| Message::Context(Event::Loaded(load, Box::new(loaded))),
+            ),
         )
     }
 

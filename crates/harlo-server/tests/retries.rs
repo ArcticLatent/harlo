@@ -124,3 +124,49 @@ async fn a_request_refused_in_its_stream_fails_without_a_retry() {
     let requests = support::turn_requests(sandbox.dir.path());
     assert_eq!(requests.len(), 1, "asked once");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_timeout_keeps_its_diagnostics_and_replies_on_the_same_step() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let session = client
+        .create_session(sandbox.project().to_str().expect("utf-8"))
+        .await
+        .expect("session");
+    let mut events = client.events().await.expect("events");
+    let script = "flaky 1 504 error code: 504 | say recovered.";
+    client
+        .prompt(&session.id, &Prompt::new(script, Delivery::Steer))
+        .await
+        .expect("prompt");
+    let step = until(&mut events, |kind| match kind {
+        EventKind::RetryScheduled {
+            message_id,
+            status,
+            attempt,
+            max_attempts,
+            error,
+            ..
+        } => {
+            assert_eq!(status, Some(504));
+            assert_eq!((attempt, max_attempts), (2, 8));
+            assert!(error.contains("error code: 504"), "{error}");
+            Some(message_id)
+        }
+        _ => None,
+    })
+    .await;
+    let replied = until(&mut events, |kind| match kind {
+        EventKind::FirstToken { message_id, .. } => Some(message_id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(replied, step);
+    let outcome = until(&mut events, |kind| match kind {
+        EventKind::Done { outcome, .. } => Some(outcome),
+        _ => None,
+    })
+    .await;
+    assert_eq!(outcome, "succeeded");
+    assert_eq!(support::turn_requests(sandbox.dir.path()).len(), 2);
+}

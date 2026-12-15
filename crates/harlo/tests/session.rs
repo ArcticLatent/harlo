@@ -9,11 +9,12 @@
 mod support;
 
 use harlo::app::{Message, Sheet, SheetEvent};
-use harlo::timeline::Event as TimelineEvent;
-use harlo::ui::{Shape, State};
+use harlo::timeline::{Event as TimelineEvent, Stretch};
+use harlo::ui::{Shape, State, TimelineRow};
 use harlo_core::approvals::Shield;
 use harlo_core::server::{
-    Answer, CallFact, Choice, Delivery, Field, FieldKind, FileDiff, PermissionReply, Update,
+    Answer, CallFact, Choice, Delivery, Field, FieldKind, FileDiff, Job, JobKind, JobStatus,
+    PermissionReply, Update,
 };
 use harlo_core::timeline::Entry;
 use harlo_core::workspace::ToolStatus;
@@ -98,6 +99,142 @@ fn tool_ended(ui: &Ui, message: &str, call: &str, files: Vec<FileDiff>, time: f6
     ));
 }
 
+/// The timeline's rows as the window lists them.
+fn timeline_rows(ui: &Ui) -> Vec<TimelineRow> {
+    ui.window.global::<State>().get_timeline().iter().collect()
+}
+
+/// The steps shown, each its verb and what it acted on.
+fn step_rows(ui: &Ui) -> Vec<(String, String)> {
+    (timeline_rows(ui).iter())
+        .filter(|row| row.shape == Shape::Step)
+        .map(|row| (row.label.to_string(), row.detail.to_string()))
+        .collect()
+}
+
+/// `steps` as [`step_rows`] gives them.
+fn said(steps: &[(&str, &str)]) -> Vec<(String, String)> {
+    (steps.iter())
+        .map(|&(verb, object)| (verb.to_owned(), object.to_owned()))
+        .collect()
+}
+
+/// The line saying what the agent does now: its words, and whether it turns.
+fn live_row(ui: &Ui) -> Option<(String, String, bool)> {
+    (timeline_rows(ui).iter())
+        .find(|row| row.shape == Shape::Live)
+        .map(|row| (row.label.to_string(), row.detail.to_string(), row.working))
+}
+
+fn done(ui: &Ui, time: f64) {
+    ui.send(event(
+        EventKind::Done {
+            session_id: PI_UPDATE.into(),
+            outcome: "succeeded".into(),
+        },
+        time,
+    ));
+}
+
+#[test]
+fn a_run_under_way_is_one_line_that_opens_to_its_steps() {
+    let ui = chatting();
+    busy(&ui);
+    let line = |verb: &str, object: &str| Some((verb.to_owned(), object.to_owned(), true));
+    assert_eq!(live_row(&ui), line("Thinking", ""));
+    for i in 1..=4 {
+        let call = format!("call{i}");
+        let at = f64::from(i) * 100.0;
+        let file = format!("docs/doc{i}.md");
+        tool_events(&ui, &call, "read", json!({ "path": file }), at);
+        assert_eq!(live_row(&ui), line("Reading", &format!("doc{i}.md")));
+        if i < 4 {
+            tool_ended(&ui, "msg_a", &call, Vec::new(), at + 50.0);
+        }
+    }
+    assert_eq!(step_rows(&ui), []);
+    ui.press("Reading doc4.md");
+    let steps = [
+        ("Read", "doc1.md, doc2.md and doc3.md"),
+        ("Reading", "doc4.md"),
+    ];
+    assert_eq!(step_rows(&ui), said(&steps));
+    // Once it's done there is one small line, closed again.
+    tool_ended(&ui, "msg_a", "call4", Vec::new(), 450.0);
+    done(&ui, 500.0);
+    assert_eq!(live_row(&ui), None);
+    assert_eq!(step_rows(&ui), []);
+    ui.press("1 step");
+    assert_eq!(
+        step_rows(&ui),
+        said(&[("Read", "doc1.md, doc2.md, doc3.md and doc4.md")])
+    );
+}
+
+#[test]
+fn a_background_result_is_not_a_prompt_and_its_output_opens_on_request() {
+    let ui = chatting();
+    let entry = Entry::Note {
+        key: "job_result".into(),
+        text: "Background command failed".into(),
+        warning: false,
+        about: harlo_core::workspace::About::Background {
+            command: "check > log".into(),
+            output: "line one\nline two".into(),
+            exit: Some(7),
+            failed: true,
+        },
+    };
+    ui.send(Message::History(PI_UPDATE.into(), Ok(vec![entry])));
+    let output = "$ check > log\n\nline one\nline two";
+    assert!(!ui.shows("You") && !ui.shows(output));
+    assert!(ui.shows("Background command failed") && ui.shows("Exit 7"));
+    ui.press("Background command failed");
+    assert!(ui.shows(output));
+    ui.press("Background command failed");
+    assert!(!ui.shows(output));
+}
+
+#[test]
+fn a_multiline_background_command_has_a_single_line_preview() {
+    let ui = chatting();
+    let job = Job {
+        id: "job1".into(),
+        session_id: PI_UPDATE.into(),
+        kind: JobKind::Shell {
+            command: "python - <<'PY'\nprint(1)\nPY".into(),
+        },
+        status: JobStatus::Running,
+        title: None,
+        started: 1.0,
+        completed: None,
+    };
+    ui.send(event(EventKind::JobUpdated(job.clone()), 1.0));
+    assert!(ui.shows("python - <<'PY' …"));
+    assert!(ui.shows("In the background"));
+    assert_eq!(ui.app().jobs(PI_UPDATE).next(), Some(&job));
+}
+
+#[test]
+fn the_composer_grows_above_its_controls_and_shrinks_when_cleared() {
+    let ui = chatting();
+    let label = "Send a message to continue this session…";
+    let field = ui
+        .find(label)
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .expect("the composer");
+    let top = field.absolute_position().y;
+    let controls = ui.button("Send").absolute_position().y;
+    ui.fill(label, "one\ntwo\nthree\nfour\nfive");
+    ui.turn();
+    assert!(field.absolute_position().y < top);
+    assert!(field.absolute_position().y + field.size().height <= controls);
+    ui.fill(label, "");
+    ui.turn();
+    assert!((field.absolute_position().y - top).abs() < 1.0);
+}
+
 #[test]
 fn a_run_streams_in_and_its_tools_fold_up_when_done() {
     let ui = chatting();
@@ -127,15 +264,12 @@ fn a_run_streams_in_and_its_tools_fold_up_when_done() {
     ));
     tool_events(&ui, "c1", "glob", json!({ "pattern": "docs/*.md" }), 100.0);
     tool_events(&ui, "c2", "read", json!({ "filePath": "docs/a.md" }), 200.0);
-    for text in [
-        "Tool activity: 1 search · 1 file read",
-        "Find files",
-        "docs/*.md",
-        "Stop",
-        "Working",
-    ] {
-        assert!(ui.shows(text), "shows {text:?} while running");
+    for text in ["Searching for", "docs/*.md", "Stop", "Working"] {
+        // (The newest call is the one said.)
+        let newest = matches!(text, "Stop" | "Working");
+        assert_eq!(ui.shows(text), newest, "{text:?} while running");
     }
+    assert!(ui.shows("Reading a.md"));
 
     for delta in ["Found ", "**two** files."] {
         ui.send(event(
@@ -168,22 +302,24 @@ fn a_run_streams_in_and_its_tools_fold_up_when_done() {
         },
         2_500.0,
     ));
-    assert!(ui.shows("Tool activity: 1 search · 1 file read"));
-    assert!(!ui.shows("Find files"), "the finished group is folded");
+    assert!(!ui.shows("Searched"), "the steps are folded");
     assert!(!ui.shows("Stop"));
 
-    // Opening the group shows its calls with their times.
-    ui.press("Tool activity: 1 search · 1 file read");
-    for text in [
-        "Find files",
-        "docs/*.md",
-        "1.5 s",
-        "Read",
-        "docs/a.md",
-        "2.2 s",
-    ] {
-        assert!(ui.shows(text), "shows {text:?} once opened");
-    }
+    ui.press("2 steps");
+    let steps = [("Searched", "docs/*.md"), ("Read", "a.md")];
+    assert_eq!(step_rows(&ui), said(&steps));
+    // They stand under the answer.
+    let shapes: Vec<_> = timeline_rows(&ui).iter().map(|row| row.shape).collect();
+    assert_eq!(
+        shapes,
+        [
+            Shape::Prompt,
+            Shape::Text,
+            Shape::Work,
+            Shape::Step,
+            Shape::Step
+        ]
+    );
 }
 
 #[test]
@@ -312,7 +448,7 @@ fn a_failed_run_says_why_beside_continue() {
             },
         ]),
     ));
-    // The provider's reason sits on the row, with the way on after it.
+    // The provider's reason sits under it, with the way on beside it.
     assert!(ui.shows("The run failed"));
     assert!(ui.shows("The context is too long."));
     assert!(
@@ -335,6 +471,7 @@ fn bash_call(call: &str, status: ToolStatus, error: Option<&str>) -> Entry {
         todos: None,
         pictures: Vec::new(),
         error: error.map(str::to_owned),
+        command: None,
         script: None,
         answers: Vec::new(),
         failure: None,
@@ -362,7 +499,63 @@ fn a_failed_call_says_why_under_it() {
             Some("cargo: command not found"),
         )]),
     ));
+    assert!(ui.shows("1 failed"), "said without opening anything");
+    assert!(!ui.shows("cargo: command not found"));
+    ui.press("1 step");
+    assert_eq!(step_rows(&ui), said(&[("Failed", "cargo test")]));
     assert!(ui.shows("cargo: command not found"));
+}
+
+#[test]
+fn a_failure_says_why_in_full_and_only_once_while_it_repeats() {
+    let ui = chatting();
+    let failed = |key: &str, why: &str| Entry::Stopped {
+        key: key.into(),
+        outcome: "failed".into(),
+        error: Some(format!("The model's server reported an error: {why}")),
+    };
+    let mut history = long_history(2);
+    history.truncate(3);
+    let second = history.split_off(2);
+    let limit = "The plan's limit is reached.";
+    history.extend([failed("f1", limit), failed("f2", limit)]);
+    history.extend(second);
+    history.extend([failed("f3", limit), failed("f4", "It broke.")]);
+    ui.send(Message::History(PI_UPDATE.into(), Ok(history)));
+    let labels: Vec<_> = line_rows(&ui).into_iter().map(|(label, _)| label).collect();
+    assert_eq!(
+        labels,
+        [
+            "The run failed twice",
+            "The run failed again",
+            "The run failed"
+        ]
+    );
+    let reasons: Vec<_> = (timeline_rows(&ui).iter())
+        .filter(|row| row.shape == Shape::Reason)
+        .map(|row| row.label.to_string())
+        .collect();
+    assert_eq!(reasons, [limit, "It broke."]);
+    assert_eq!(ui.find("Continue").len(), 1, "only the last one goes on");
+}
+
+#[test]
+fn a_command_a_row_cant_hold_opens_to_the_whole_of_it() {
+    let ui = chatting();
+    let whole = "python3 - <<'PY'\nprint(1)\nPY";
+    let mut entry = bash_call("c1", ToolStatus::Completed, None);
+    if let Entry::Tool {
+        detail, command, ..
+    } = &mut entry
+    {
+        *detail = "a Python script".into();
+        *command = Some(whole.into());
+    }
+    ui.send(Message::History(PI_UPDATE.into(), Ok(vec![entry])));
+    ui.press("1 step");
+    assert!(!ui.shows(whole));
+    ui.press("Ran a Python script");
+    assert!(ui.shows(whole));
 }
 
 #[test]
@@ -373,7 +566,10 @@ fn a_call_waiting_for_approval_holds_still() {
         PI_UPDATE.into(),
         Ok(vec![bash_call("call_1", ToolStatus::Running, None)]),
     ));
-    assert_eq!(line_rows(&ui), [("Bash".to_owned(), true)]);
+    assert_eq!(
+        live_row(&ui),
+        Some(("Running".into(), "cargo test".into(), true))
+    );
     // The server asks on the call's behalf: it hasn't started, so it doesn't turn.
     ui.send(event(
         EventKind::PermissionAsked(Box::new(Permission {
@@ -382,11 +578,13 @@ fn a_call_waiting_for_approval_holds_still() {
         })),
         1.0,
     ));
-    assert_eq!(line_rows(&ui), [("Bash".to_owned(), false)]);
+    let waits = "Waiting for your approval to run a command";
+    assert_eq!(live_row(&ui), Some((waits.into(), String::new(), false)));
+    assert!(ui.shows("cargo test"), "on the card that asks");
 }
 
 #[test]
-fn a_folded_run_keeps_what_the_person_decided_and_what_went_wrong() {
+fn what_the_person_decided_stays_and_the_steps_say_what_went_wrong() {
     use harlo_core::workspace::Failure;
     let ui = chatting();
     let with = |call: &str, change: &dyn Fn(&mut Entry)| {
@@ -451,10 +649,9 @@ fn a_folded_run_keeps_what_the_person_decided_and_what_went_wrong() {
             with("call_6", &|_| {}),
         ]),
     ));
-    // Folded: the header, then the three rows that stand out.
-    assert!(ui.shows("Tool activity"));
+    // What they decided shows where it happened.
     let lines: Vec<String> = line_rows(&ui).into_iter().map(|(label, _)| label).collect();
-    assert_eq!(lines, ["You declined", "You answered", "Bash"]);
+    assert_eq!(lines, ["You declined", "You answered"]);
     assert!(ui.shows("Bash cargo test"), "what was declined");
     assert!(ui.shows("You said: not on this branch"));
     assert!(
@@ -465,10 +662,15 @@ fn a_folded_run_keeps_what_the_person_decided_and_what_went_wrong() {
         ui.shows("Feet · to “Which unit?”"),
         "the answer, then what was asked"
     );
-    assert!(
-        ui.shows("1 command run · 1 question asked · 1 declined · 1 not run · 1 failed")
-            || ui.shows("2 commands run · 1 question asked · 1 declined · 1 not run · 1 failed")
-    );
+    assert!(ui.shows("1 failed") && !ui.shows("cargo: command not found"));
+    ui.press("4 steps");
+    let steps = [
+        ("Ran", "cargo test"),
+        ("Failed", "cargo test"),
+        ("Skipped", "Bash cargo test"),
+        ("Ran", "cargo test"),
+    ];
+    assert_eq!(step_rows(&ui), said(&steps));
     // A failure the agent got past is one line; the rest shows on asking.
     let whole = "cargo: command not found\n    at step 2\n\n    at step 3";
     assert!(ui.shows("cargo: command not found"));
@@ -478,6 +680,115 @@ fn a_folded_run_keeps_what_the_person_decided_and_what_went_wrong() {
     ui.press("Show less");
     assert!(ui.shows("cargo: command not found") && !ui.shows(whole));
     assert!(!ui.shows("Not run: an earlier call was refused."));
+}
+
+#[test]
+fn a_prompt_stands_at_the_right_and_a_replys_blocks_share_a_column() {
+    let ui = chatting();
+    let mut history = long_history(1);
+    let Entry::Prompt { agent, .. } = &mut history[0] else {
+        unreachable!()
+    };
+    *agent = Some("build".into());
+    let Entry::Answer { text, .. } = &mut history[1] else {
+        unreachable!()
+    };
+    *text = "First line.\n\n## Example\n\n```py\npass\n```\n\n1. One\n2. Two\n\nLast line.".into();
+    ui.send(Message::History(PI_UPDATE.into(), Ok(history)));
+    let rows = ui.window.global::<State>().get_timeline();
+    assert_eq!(
+        rows.row_count(),
+        6,
+        "prompt and five blocks, no speaker row"
+    );
+    assert!(rows.iter().skip(1).all(|row| row.answer));
+    for width in [1370.0, 832.0] {
+        ui.resize(width);
+        ui.turn();
+        let prompt = ui.find("Question number 0").remove(0);
+        let first = ui.find("First line.").remove(0);
+        let last = ui.find("Last line.").remove(0);
+        assert_eq!(first.absolute_position().x, last.absolute_position().x);
+        let (left, right) = (
+            prompt.absolute_position().x,
+            prompt.absolute_position().x + prompt.size().width,
+        );
+        assert!(prompt.size().width < 250.0, "as wide as its words");
+        assert!((right - first.absolute_position().x - first.size().width).abs() < 1.0);
+        assert!(first.absolute_position().y - prompt.absolute_position().y < 75.0);
+        let undo = ui.button("Undo");
+        assert!(undo.absolute_position().x + undo.size().width <= left);
+    }
+}
+
+#[test]
+fn reply_prose_wraps_by_letter_width_but_code_wraps_by_column() {
+    let ui = chatting();
+    // At the normal reading width, only the wide letters wrap in prose.
+    let narrow = ["iiiiiiii"; 9].join(" ");
+    let wide = ["WWWWWWWW"; 9].join(" ");
+    let text = format!(
+        "{narrow}\n\n{wide}\n\nInline `{narrow}`\n\nInline `{wide}`\n\n\
+         ```text\nCode {narrow}\n```\n\n```text\nCode {wide}\n```"
+    );
+    ui.send(Message::History(
+        PI_UPDATE.into(),
+        Ok(vec![Entry::Answer {
+            key: "msg_a/text/0".into(),
+            text,
+        }]),
+    ));
+    ui.turn();
+    let height = |label: &str| ui.find(label)[0].size().height;
+    assert!(height(&wide) > height(&narrow));
+    for prefix in ["Inline", "Code"] {
+        assert_eq!(
+            height(&format!("{prefix} {wide}")),
+            height(&format!("{prefix} {narrow}")),
+            "{prefix} should be monospaced"
+        );
+    }
+}
+
+#[test]
+fn work_says_how_long_the_server_says_it_took() {
+    let ui = chatting();
+    let mut stretch: Stretch = vec![
+        bash_call("c1", ToolStatus::Completed, None),
+        bash_call("c2", ToolStatus::Completed, None),
+    ]
+    .into();
+    let took = std::time::Duration::from_secs(72);
+    stretch.took.insert("msg_a".into(), took);
+    ui.send(Message::Recent(PI_UPDATE.into(), 0, Ok(stretch)));
+    assert!(
+        ui.shows("2 steps · 1 min 12 s"),
+        "a step's calls share its time"
+    );
+}
+
+#[test]
+fn a_thought_opens_to_its_words_without_their_marks() {
+    let ui = chatting();
+    let thought = |key: &str, text: &str| Entry::Thought {
+        key: key.into(),
+        text: text.into(),
+    };
+    ui.send(Message::History(
+        PI_UPDATE.into(),
+        Ok(vec![
+            thought("long", "**Naming the files**\n\nThen `what` is left."),
+            thought("short", "Checking the tests"),
+        ]),
+    ));
+    ui.press("2 steps");
+    assert!(ui.shows("Naming the files") && !ui.shows("Then what is left."));
+    ui.press("Thought Naming the files");
+    assert!(ui.shows("Then what is left."));
+    ui.press("Thought Naming the files");
+    assert!(!ui.shows("Then what is left."));
+    // One whose row says it all has nothing to open.
+    assert!(ui.shows("Checking the tests") && !ui.shows("Thought Checking the tests"));
 }
 
 #[test]
@@ -525,9 +836,18 @@ fn a_wide_table_wraps_inside_the_reading_column() {
         .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
         .expect("the composer");
     let column_end = field.absolute_position().x + field.size().width;
+    // The native grid has a closing line. The reader draws that line in
+    // its bitmap, so measure the accessible table's bounds instead.
     let end = ElementHandle::find_by_element_id(&ui.window, "RowView::table-end")
         .next()
-        .expect("the table's closing line");
+        .or_else(|| {
+            let rows = ui.window.global::<State>().get_timeline();
+            let row = rows.iter().find(|row| row.shape == Shape::Table)?;
+            ui.find(&row.label)
+                .into_iter()
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Table))
+        })
+        .expect("the table's bounds");
     let table_end = end.absolute_position().x + end.size().width;
     assert!(
         table_end <= column_end + 24.0,
@@ -938,11 +1258,13 @@ fn files_named_in_a_conversation_show_their_types_icons() {
         patch("Cargo.toml", "@@ -1 +1 @@\n-old\n+new\n"),
     ];
     tool_ended(&ui, "msg_e", "call_e", files, 3.0);
+    assert!(ui.shows("2 files changed"));
     let heads: Vec<_> = rows(&ui)
         .into_iter()
-        .filter(|row| row.shape == Shape::Diff && !row.label.is_empty())
+        .filter(|row| row.shape == Shape::File)
         .collect();
-    assert_eq!(heads.len(), 2, "a header for each file");
+    assert_eq!(heads.len(), 2, "a row for each file");
+    assert_eq!(heads[0].detail.as_str(), "src", "and its folder");
     assert_eq!(heads[0].icon, mocha("src/main.rs"));
     assert_eq!(heads[1].icon, mocha("Cargo.toml"));
     assert_ne!(heads[0].icon, heads[1].icon);
@@ -988,42 +1310,110 @@ fn edit_events(ui: &Ui, call: &str, patch: &str, (added, removed): (u64, u64)) {
 }
 
 #[test]
-fn an_edit_shows_its_diff_under_the_row() {
+fn a_changed_file_is_one_row_that_opens_to_every_edit_of_it() {
     let ui = chatting();
+    busy(&ui);
     edit_events(
         &ui,
         "call_e",
         "@@ -11 +11 @@\n-Open Blender; it serves 9876.\n+Open Blender; it serves 9877.\n",
         (1, 1),
     );
-    assert!(ui.shows("Edit"));
-    assert!(ui.shows("+1"));
-    assert!(ui.shows("−1"));
+    let long = (1..=60).fold(String::new(), |all, n| all + &format!("+line {n}\n"));
+    edit_events(&ui, "call_l", &format!("@@ -0,0 +1,60 @@\n{long}"), (60, 0));
+    assert!(
+        !ui.shows("README.md"),
+        "nothing but the line while it works"
+    );
+    done(&ui, 9.0);
+
+    assert!(ui.shows("+61") && ui.shows("−1"), "the edits together");
+    assert!(!ui.shows("Open Blender; it serves 9877."));
+    assert!(!ui.shows("Open in Changes"));
+    ui.press("README.md");
     assert!(ui.shows("11"), "line numbers in the gutter");
     assert!(ui.shows("Open Blender; it serves 9877."));
-
-    // Clicking a changed file reviews it.
-    let line = ui.find("Open Blender; it serves 9877.");
-    assert!(!line.is_empty());
-
-    // A long one shows its first lines, and the rest on request.
-    let long = (1..=30).fold(String::new(), |all, n| all + &format!("+line {n}\n"));
-    edit_events(&ui, "call_l", &format!("@@ -0,0 +1,30 @@\n{long}"), (30, 0));
-    // Two calls fold into a group, closed once they're done.
-    ui.send(Message::Timeline(
-        PI_UPDATE.into(),
-        TimelineEvent::ToggleGroup("msg_e/tool/call_e".into()),
-    ));
-    assert!(ui.shows("Tool activity: 2 files edited"));
-    assert!(ui.shows("… 18 more lines"));
-    ui.press("… 18 more lines");
-    assert!(
-        ui.messages()
-            .iter()
-            .any(|m| matches!(m, Message::Timeline(_, TimelineEvent::ToggleDiff(_)))),
-        "asks for the whole diff"
+    let pieces: Vec<_> = (timeline_rows(&ui).iter())
+        .filter(|row| row.shape == Shape::Diff)
+        .map(|row| (row.lines.row_count(), row.top, row.bottom, row.last))
+        .collect();
+    assert_eq!(
+        pieces,
+        [
+            (2, true, true, false),
+            (40, true, false, false),
+            (20, false, true, true)
+        ],
+        "each edit apart, a long one in pieces, the box ending with them"
     );
-    assert!(!ui.shows("… 18 more lines"), "shown whole");
+
+    // It's reviewed as it ended up.
+    let _ = ui.messages();
+    ui.press("Open in Changes");
+    assert!(ui.messages().iter().any(|m| matches!(
+        m,
+        Message::Timeline(_, TimelineEvent::Review { tool, file: 0 }) if tool == "msg_e/tool/call_l"
+    )));
+    ui.press("README.md");
+    assert!(!ui.shows("Open Blender; it serves 9877."));
+    ui.press("1 step");
+    assert_eq!(step_rows(&ui), said(&[("Edited", "README.md, twice")]));
+}
+
+#[test]
+fn work_that_changed_no_file_says_what_it_did_in_the_same_box() {
+    let ui = chatting();
+    let call = |key: &str, tool: &str, on: &str| {
+        let mut entry = bash_call(key, ToolStatus::Completed, None);
+        if let Entry::Tool { name, detail, .. } = &mut entry {
+            *name = tool.into();
+            *detail = on.into();
+        }
+        entry
+    };
+    let shown = |calls: Vec<Entry>| {
+        ui.send(Message::History(PI_UPDATE.into(), Ok(calls)));
+        let rows = timeline_rows(&ui);
+        let boxed = |row: &TimelineRow| (row.boxed, row.first, row.last);
+        assert_eq!(
+            rows.iter().map(boxed).collect::<Vec<_>>(),
+            [(true, true, true)]
+        );
+        rows[0].label.to_string()
+    };
+    let (ls, a, b) = (
+        call("c1", "shell", "ls"),
+        call("c2", "read", "a.rs"),
+        call("c3", "read", "b.rs"),
+    );
+    assert_eq!(shown(vec![ls.clone()]), "Ran 1 command");
+    let again = call("c4", "read", "a.rs");
+    let grep = call("c5", "grep", "fn");
+    assert_eq!(
+        shown(vec![ls.clone(), a, b, again, grep.clone()]),
+        "Ran 1 command, read 2 files, searched the project"
+    );
+    let failed = bash_call("c6", ToolStatus::Failed, Some("No."));
+    assert_eq!(shown(vec![failed]), "Nothing went through");
+}
+
+#[test]
+fn many_changed_files_show_the_first_few_until_all_are_asked_for() {
+    let ui = chatting();
+    let mut entry = bash_call("c", ToolStatus::Completed, None);
+    if let Entry::Tool { name, files, .. } = &mut entry {
+        *name = "patch".into();
+        *files = (1..=6)
+            .map(|n| patch(&format!("src/part{n}.rs"), "@@ -1 +1 @@\n-old\n+new\n"))
+            .collect();
+    }
+    ui.send(Message::History(PI_UPDATE.into(), Ok(vec![entry])));
+    assert!(ui.shows("6 files changed"));
+    assert!(ui.shows("part3.rs") && !ui.shows("part4.rs"));
+    ui.press("3 more files");
+    assert!(ui.shows("part6.rs"));
+    ui.press("Show fewer files");
+    assert!(!ui.shows("part4.rs"));
 }
 
 /// "pi update" with one stored prompt and an answer after it.
@@ -1200,13 +1590,28 @@ fn mark(n: usize) -> String {
     format!("Prompt {} of 60: Question number {n}", n + 1)
 }
 
-/// The question nearest `n` that the rail has a mark for now: it shows as
-/// many as its height has room for, around where the view is.
+/// The question nearest `n` in the rail's visible range.
 fn marked_near(ui: &Ui, n: usize) -> usize {
     (0..60)
         .filter(|at| !ui.find(&mark(*at)).is_empty())
         .min_by_key(|at| at.abs_diff(n))
         .expect("a mark on the rail")
+}
+
+/// Rests the pointer on question `on`'s mark until question `wanted` has one.
+///
+/// # Panics
+///
+/// Panics if the marks never get there.
+fn browse(ui: &Ui, on: usize, wanted: usize) {
+    ui.hover(&mark(on));
+    for _ in 0..600 {
+        if ui.shows(&mark(wanted)) {
+            return;
+        }
+        ui.wait(50);
+    }
+    panic!("resting on {on} never reached {wanted}");
 }
 
 /// Lets the timeline catch up with its end, as the event loop's next turns would.
@@ -1349,10 +1754,75 @@ fn settle(ui: &Ui, text: &str) {
 }
 
 #[test]
+fn a_rail_jump_survives_tool_groups_merging_across_pages() {
+    use harlo_core::workspace::PromptPreview;
+
+    let ui = chatting();
+    let call = |id| bash_call(id, ToolStatus::Completed, None);
+    // The entire newest page fits on screen after folding the calls.
+    let mut entries = vec![call("b"), call("c")];
+    entries.extend(long_history(1));
+    let end = Stretch {
+        entries,
+        earlier: Some("before-b".into()),
+        earlier_prompts: vec![PromptPreview {
+            id: "older".into(),
+            text: "Earlier question".into(),
+        }],
+        ..Stretch::default()
+    };
+    ui.send(Message::Recent(PI_UPDATE.into(), 0, Ok(end)));
+    settle(&ui, "Question number 0");
+    ui.press("Prompt 1 of 2: Earlier question");
+    let mut older = vec![Entry::Prompt {
+        key: "older".into(),
+        text: "Earlier question".into(),
+        attachments: Vec::new(),
+        pictures: Vec::new(),
+        skills: Vec::new(),
+        agent: None,
+        model: None,
+    }];
+    older.extend((0..30).map(|i| Entry::Answer {
+        key: format!("step-{i}"),
+        text: format!("Step {i}"),
+    }));
+    older.push(call("a"));
+    ui.send(Message::Earlier(
+        PI_UPDATE.into(),
+        "before-b".into(),
+        Ok(older.into()),
+    ));
+    settle(&ui, "Earlier question");
+    assert!(in_view(&ui, "Earlier question"));
+}
+
+#[test]
 fn a_prompt_mark_jumps_up_to_its_question() {
     let ui = chatting();
     ui.send(Message::History(PI_UPDATE.into(), Ok(long_history(60))));
     settle_at_end(&ui, "Question number 59");
+
+    // A wheel over the rail scrolls the conversation, as beside it.
+    ui.wheel(&mark(55), 2);
+    assert!(ui.shows("Jump to the end"));
+    ui.press("Jump to the end");
+    settle_at_end(&ui, "Question number 59");
+
+    // Browse the rail without scrolling the conversation behind it.
+    assert!(ui.shows(&mark(50)) && !ui.shows(&mark(49)));
+    let before = below_top(&ui, "Question number 59");
+    // Over the middle marks they stay as they are.
+    ui.hover(&mark(55));
+    for _ in 0..40 {
+        ui.wait(50);
+    }
+    assert!(ui.shows(&mark(50)) && !ui.shows(&mark(49)));
+    // Resting on the top ones runs back through the questions.
+    browse(&ui, 50, 20);
+    assert!(ui.shows(&mark(20)) && !ui.shows(&mark(59)));
+    assert!((below_top(&ui, "Question number 59") - before).abs() < 1.0);
+    assert!(!ui.shows("Jump to the end"));
 
     ui.press(&mark(20));
     settle(&ui, "Question number 20");
@@ -1422,22 +1892,26 @@ fn a_prompt_mark_jumps_down_to_a_later_question() {
     let ui = chatting();
     ui.send(Message::History(PI_UPDATE.into(), Ok(long_history(60))));
     settle_at_end(&ui, "Question number 59");
-    let early = marked_near(&ui, 12);
-    let earlier = format!("Question number {early}");
-    ui.press(&mark(early));
-    settle(&ui, &earlier);
+    browse(&ui, 50, 0);
+    // At the oldest prompt it stays.
+    ui.wait(2000);
+    assert!(ui.shows(&mark(0)) && in_view(&ui, "Question number 59"));
+    let earlier = "Question number 2";
+    ui.press(&mark(2));
+    settle(&ui, earlier);
+    assert!(in_view(&ui, earlier));
 
-    let late = marked_near(&ui, 40);
-    assert!(late > early, "a later mark: {late} after {early}");
-    let later = format!("Question number {late}");
-    ui.press(&mark(late));
-    settle(&ui, &later);
+    browse(&ui, 9, 40);
+    assert!(in_view(&ui, earlier));
+    let later = "Question number 40";
+    ui.press(&mark(40));
+    settle(&ui, later);
     assert!(
-        (0.0..60.0).contains(&below_top(&ui, &later)),
+        (0.0..60.0).contains(&below_top(&ui, later)),
         "at the top, {} below it",
-        below_top(&ui, &later)
+        below_top(&ui, later)
     );
-    assert!(!in_view(&ui, &earlier), "the earlier one is gone");
+    assert!(!in_view(&ui, earlier), "the earlier one is gone");
 }
 
 #[test]
@@ -1521,6 +1995,7 @@ fn script_call(lines: usize, calls: &[(&str, ToolStatus)]) -> Entry {
         todos: None,
         pictures: Vec::new(),
         error: None,
+        command: None,
         script: Some(Box::new(harlo_core::timeline::Script {
             code: script.join("\n"),
             calls: calls
@@ -1554,49 +2029,42 @@ fn a_script_says_what_it_is_for_and_shows_its_code_and_calls_on_asking() {
             ],
         )]),
     ));
-    let rows = || {
-        let rows = ui.window.global::<State>().get_timeline();
-        (0..rows.row_count())
-            .filter_map(|i| rows.row_data(i))
-            .collect::<Vec<_>>()
-    };
-    // One line: what it's for, and a way to its source.
-    assert!(ui.shows("Script"));
-    assert!(ui.shows("Gather the logs"));
-    assert!(ui.shows("Show the script"));
-    let folded = rows();
-    assert!(
-        !folded
-            .iter()
-            .any(|row| row.shape == Shape::Code || row.nested),
-        "neither its code nor its calls until asked"
+    // One line: what it's for.
+    let (verb, about, _) = live_row(&ui).expect("a line while it runs");
+    assert_eq!(
+        (verb.as_str(), about.as_str()),
+        ("Running", "Gather the logs")
     );
+    ui.press("Running Gather the logs");
+    assert_eq!(step_rows(&ui), said(&[("Running", "Gather the logs")]));
 
-    ui.press("Show the script");
-    let all = rows();
+    // Its step opens to its code and its calls.
+    let key = harlo_core::timeline::tool_key("msg_a", "call_s");
+    let toggle = || {
+        let open = TimelineEvent::Toggle(key.clone());
+        ui.send(Message::Timeline(PI_UPDATE.into(), open));
+    };
+    toggle();
+    let all = timeline_rows(&ui);
     let code = all
         .iter()
         .find(|row| row.shape == Shape::Code)
         .expect("the script's code");
     assert!(code.label.contains("part13"), "the whole script reads out");
-    assert_eq!(code.more.as_str(), "", "all of it, once asked for");
-    let calls: Vec<_> = all
-        .iter()
-        .filter(|row| row.shape == Shape::Line && row.nested)
-        .map(|row| (row.label.to_string(), row.detail.to_string(), row.working))
-        .collect();
     assert_eq!(
-        calls,
-        [
-            ("logs.read".to_owned(), "logs.read.log".to_owned(), false),
-            ("logs.grep".to_owned(), "logs.grep.log".to_owned(), false),
-            ("fetch".to_owned(), "fetch.log".to_owned(), true),
-        ]
+        step_rows(&ui)[1..],
+        said(&[
+            ("Called", "logs.read logs.read.log"),
+            ("Failed", "logs.grep logs.grep.log"),
+            ("Calling", "fetch fetch.log"),
+        ])
     );
-
-    ui.press("Hide the script");
-    assert!(ui.shows("Show the script"));
-    assert!(!rows().iter().any(|row| row.shape == Shape::Code));
+    toggle();
+    assert!(
+        !timeline_rows(&ui)
+            .iter()
+            .any(|row| row.shape == Shape::Code)
+    );
 }
 
 #[test]
@@ -1683,18 +2151,6 @@ fn a_scripts_ask_can_be_allowed_for_the_rest_of_the_script() {
         "{}",
         card.script_note
     );
-    // Its calls show, being what's decided on; its code, when asked for.
-    let shapes = || {
-        let rows = ui.window.global::<State>().get_timeline();
-        (0..rows.row_count())
-            .filter_map(|i| rows.row_data(i))
-            .map(|row| (row.shape, row.nested))
-            .collect::<Vec<_>>()
-    };
-    assert!(shapes().contains(&(Shape::Line, true)), "its calls");
-    assert!(!shapes().iter().any(|(shape, _)| *shape == Shape::Code));
-    ui.press("Show the script");
-    assert!(shapes().iter().any(|(shape, _)| *shape == Shape::Code));
     ui.press("Allow for this script");
     assert!(
         ui.messages().iter().any(|m| matches!(
@@ -1805,13 +2261,13 @@ fn the_working_line_says_what_a_file_tool_does() {
         todos: None,
         pictures: Vec::new(),
         error: None,
+        command: None,
         script: None,
         answers: Vec::new(),
         failure: None,
     };
     ui.send(Message::History(PI_UPDATE.into(), Ok(vec![writing])));
-    assert!(ui.shows("Build is writing"), "not \"running Write\"");
-    assert!(ui.shows("notes/plan.md"));
+    assert!(ui.shows("Writing plan.md"), "not \"running Write\"");
 }
 
 #[test]
@@ -1893,4 +2349,52 @@ fn a_waiting_cards_facts_stay_while_more_asks_and_events_arrive() {
         !ui.shows("flux2-vae.safetensors"),
         "the next one waits its turn"
     );
+}
+
+#[test]
+fn a_first_send_only_clears_the_draft_it_sent() {
+    use harlo::text::Edit;
+
+    for (next, expected) in [("first", ""), ("next draft", "next draft")] {
+        let mut app = demo::app();
+        let _ = app.update(Message::NewSession(None));
+        let _ = app.update(Message::Compose(Edit::at("first", 5)));
+        let _ = app.update(Message::Send);
+        assert!(app.starting());
+        let _ = app.update(Message::Compose(Edit::at(next, next.len())));
+        let session = demo::snapshot().sessions.remove(0);
+        let _ = app.update(Message::Sent(Ok(Box::new(session))));
+        assert_eq!(app.composer.as_str(), expected);
+        assert!(!app.is_sending());
+    }
+}
+
+#[test]
+fn a_gateway_timeout_shows_only_until_that_step_starts_replying() {
+    let ui = chatting();
+    let send = |kind: &str, message: &str, attempt: u64| {
+        let event = Event::parse(
+            &json!({
+                "type": kind,
+                "data": {
+                    "sessionID": PI_UPDATE, "assistantMessageID": message, "attempt": attempt,
+                    "error": {"status": 504, "message": "error code: 504"}
+                }
+            })
+            .to_string(),
+        )
+        .expect("server event");
+        ui.send(Message::Server(Update::Event(event)));
+    };
+    let second = "The model provider timed out. Retrying automatically… (attempt 2 of 8)";
+    let third = "The model provider timed out. Retrying automatically… (attempt 3 of 8)";
+    send("session.retry.scheduled", "msg_a", 2);
+    assert!(ui.shows(second));
+    send("session.retry.scheduled", "msg_a", 3);
+    assert!(!ui.shows(second));
+    assert!(ui.shows(third));
+    send("session.step.first-token", "msg_other", 0);
+    assert!(ui.shows(third));
+    send("session.step.first-token", "msg_a", 0);
+    assert!(!ui.shows(third));
 }

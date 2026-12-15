@@ -8,6 +8,8 @@
 
 // Rust guideline compliant 2026-10-09
 
+pub(super) mod work;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -16,7 +18,7 @@ use std::rc::Rc;
 use harlo_core::diff::{self, LineKind};
 use harlo_core::server::{ShellRun, ShellStatus};
 use harlo_core::theme::{Rgba, Tokens};
-use harlo_core::timeline::{Compaction, Entry, summarize};
+use harlo_core::timeline::{Compaction, Entry};
 use harlo_core::workspace::{About, Failure, Report, ToolStatus};
 use lucide_icons::Icon;
 use slint::{Model, ModelRc, SharedString, StyledText, VecModel};
@@ -25,9 +27,9 @@ use super::glyph;
 use super::pictures::Slots;
 use crate::file_icons::{self, Flavor};
 use crate::markdown::{self, Block, Highlighter};
-use crate::model::{ChildState, Crew, duration, gist};
+use crate::model::{ChildState, Crew, gist};
 use crate::theme::color;
-use crate::timeline::{Load, RowView, Shown, Timeline};
+use crate::timeline::{Activity, Load, RowView, Shown, Timeline, Work};
 use crate::ui::{
     Chip, DiffLine, ListEntry, PromptMark, Shape, TableCell, TableLine, Thumb, TimelineRow,
 };
@@ -35,27 +37,15 @@ use crate::ui::{
 /// Space above a row that starts an entry.
 const SPACING: f32 = 14.0;
 
-/// Space above the next block of the same answer.
-const BLOCK_SPACING: f32 = 10.0;
+/// Space above and below a prompt, which starts a new turn.
+const TURN_SPACING: f32 = 24.0;
 
-/// Space above a heading inside an answer: twice the space below it, so it
-/// belongs to what follows.
-const HEADING_SPACING: f32 = 20.0;
-
-/// Space above the first row.
-const PAD: f32 = 18.0;
-
-/// The space between a turn's agent line and an answer under it.
-const TURN_GAP: f32 = 8.0;
-
-/// Diff lines shown before "… N more lines".
-const DIFF_LINES: usize = 12;
+/// Space above the first row: a prompt's, so one that is no longer first,
+/// once earlier history came, stays where the reader had it.
+const PAD: f32 = TURN_SPACING;
 
 /// Script lines shown before "… N more lines".
 const SCRIPT_LINES: usize = 10;
-
-/// Diff lines per row, when a diff shows whole.
-const DIFF_CHUNK: usize = 40;
 
 /// One shown row and what identifies its content.
 #[derive(Clone)]
@@ -67,11 +57,26 @@ struct Built {
 
 /// One timeline item's rows, as last shown.
 struct Item {
-    /// The entry's key, or a group's; empty for the closing notice.
+    /// The entry's key, or the work's; empty for the closing notice.
     key: String,
     /// Changes whenever anything the item's rows show does.
     look: u64,
     rows: Vec<Built>,
+}
+
+/// An answer as last shown.
+#[derive(Default)]
+struct Answer {
+    growing: markdown::Growing,
+    blocks: Vec<AnswerBlock>,
+}
+
+/// One block of an answer, and its row.
+struct AnswerBlock {
+    block: Block,
+    /// Whether its row ends with the caret.
+    caret: bool,
+    built: Built,
 }
 
 /// The timeline's rows, kept between presents.
@@ -83,9 +88,10 @@ pub struct Rows {
     items: Vec<Item>,
     /// The session the rows are of.
     session: Option<String>,
-    /// Answers' blocks and their rows, by key, so a growing answer rebuilds
-    /// only the blocks that changed.
-    answers: HashMap<String, Vec<(Block, bool, TimelineRow)>>,
+    /// Answers as last shown, by key, so a growing answer rebuilds only the
+    /// blocks that changed.
+    answers: HashMap<String, Answer>,
+    reading: bool,
     highlighter: Option<Highlighter>,
     /// The theme's tokens the rows were built with.
     tokens: Option<Tokens>,
@@ -111,7 +117,35 @@ impl std::fmt::Debug for Rows {
 /// An item the timeline shows now, before its rows are built.
 enum Next<'a> {
     Shown(Shown<'a>, f32),
+    /// What the agent does now, and its steps so far.
+    Live(&'a Activity, Option<Work<'a>>, f32),
     Notice(String, f32),
+}
+
+impl<'a> Next<'a> {
+    /// What the item is known by from one present to the next.
+    fn key(&self) -> &'a str {
+        match self {
+            Self::Shown(Shown::Row(view) | Shown::Made(view), _) => view.entry.key(),
+            Self::Shown(Shown::Work(work), _) => work.key,
+            Self::Live(..) => "live",
+            Self::Notice(..) => "",
+        }
+    }
+}
+
+/// What's shown of a session: its timeline, its agents, and what it does
+/// now, if it works.
+#[derive(Debug, Clone, Copy)]
+pub struct Session<'a> {
+    /// The session's ID.
+    pub id: &'a str,
+    /// Its rows.
+    pub timeline: &'a Timeline,
+    /// Its agents and what waits for the user.
+    pub crew: &'a Crew,
+    /// What it's doing, while it works or a prompt is on its way.
+    pub activity: Option<&'a Activity>,
 }
 
 impl Rows {
@@ -124,6 +158,7 @@ impl Rows {
             items: Vec::new(),
             session: None,
             answers: HashMap::new(),
+            reading: false,
             highlighter: None,
             tokens: None,
             slots: Rc::new(RefCell::new(Slots::default())),
@@ -166,12 +201,18 @@ impl Rows {
         highlighter
     }
 
-    /// Shows `timeline`, of session `session`, or nothing.
+    /// Shows `session`'s timeline, or nothing.
     ///
     /// Only the items that changed since the last call are built again, and
     /// only the rows that differ change in the model.
-    pub fn show(&mut self, t: &Tokens, session: Option<(&str, &Timeline, &Crew)>) {
-        let Some((id, timeline, crew)) = session else {
+    pub fn show(&mut self, t: &Tokens, session: Option<Session<'_>>) {
+        let Some(Session {
+            id,
+            timeline,
+            crew,
+            activity,
+        }) = session
+        else {
             self.clear();
             return;
         };
@@ -196,15 +237,12 @@ impl Rows {
             self.above = timeline.above();
         }
         let was_first = self.first_if_grown(timeline);
-        let next = next_items(timeline);
-        let turns = turns(&next, crew);
+        let next = next_items(timeline, activity);
         let live = live_end(timeline, &next);
-        let last = next.len().saturating_sub(1);
-        let looks: Vec<u64> = (next.iter().zip(&turns).enumerate())
-            .map(|(at, (item, turn))| {
-                let caret = live && at == last;
-                item_look(item, named(turn.as_ref()), caret, crew)
-            })
+        let looks: Vec<u64> = next
+            .iter()
+            .enumerate()
+            .map(|(at, item)| item_look(item, live == Some(at), crew))
             .collect();
 
         // The items alike at both ends stay; the stretch between is rebuilt.
@@ -237,24 +275,18 @@ impl Rows {
 
         let mut fresh = Vec::with_capacity(looks.len() - prefix - suffix);
         let end = looks.len() - suffix;
-        for (at, ((item, &look), turn)) in (next.into_iter().zip(&looks).zip(turns))
+        for (at, (item, &look)) in next
+            .into_iter()
+            .zip(&looks)
             .enumerate()
             .take(end)
             .skip(prefix)
         {
-            let caret = live && at == last;
-            let key = match &item {
-                Next::Shown(Shown::Row(view), _) => view.entry.key(),
-                Next::Shown(Shown::Group { key, .. }, _) => key,
-                Next::Notice(..) => "",
-            };
+            let caret = live == Some(at);
+            let key = item.key();
             let rows = match reusable.remove(key) {
                 Some(old) if old.look == look => old.rows,
-                _ => (self
-                    .item_rows(t, item, named(turn.as_ref()), caret, crew)
-                    .into_iter())
-                .map(built)
-                .collect(),
+                _ => self.item_rows(t, item, caret, crew),
             };
             fresh.push(Item {
                 key: key.to_owned(),
@@ -274,9 +306,11 @@ impl Rows {
         self.items.extend(fresh);
         self.items.extend(tail);
         if let Some(key) = was_first {
-            self.came_above = self.rows_before(&key);
+            // An item can merge across the page boundary, losing its former
+            // key. Still notify the rail that its next page arrived.
+            self.came_above = Some(self.rows_before(&key).unwrap_or_default());
         }
-        self.mark_prompts();
+        self.mark_prompts(timeline);
     }
 
     /// The first item shown, when history was put above `timeline`'s rows
@@ -296,102 +330,91 @@ impl Rows {
         Some(self.items[..at].iter().map(|item| item.rows.len()).sum())
     }
 
+    pub(super) fn set_reading(&mut self, enabled: bool) {
+        if self.reading != enabled {
+            self.reading = enabled;
+            self.clear();
+        }
+    }
+
     fn clear(&mut self) {
         self.session = None;
         self.items.clear();
         self.answers.clear();
         self.model.set_vec(Vec::new());
-        self.mark_prompts();
+        self.marks.set_vec(Vec::new());
     }
 
     /// Lists the prompts among the rows, when they differ from the list
     /// shown: a streaming answer moves no prompt, and leaves the rail alone.
-    fn mark_prompts(&self) {
-        let mut marks = Vec::new();
+    fn mark_prompts(&self, timeline: &Timeline) {
+        let mut marks: Vec<_> = timeline
+            .earlier_prompts
+            .iter()
+            .map(|prompt| PromptMark {
+                key: prompt.id.as_str().into(),
+                row: -1,
+                text: prompt.text.as_str().into(),
+            })
+            .collect();
         let mut at = 0_usize;
         for item in &self.items {
             if let Some(first) = item.rows.first()
                 && first.row.shape == Shape::Prompt
             {
                 marks.push(PromptMark {
+                    key: item.key.as_str().into(),
                     row: i32::try_from(at).unwrap_or(i32::MAX),
                     text: first_line(&first.row.label),
                 });
             }
             at += item.rows.len();
         }
-        if !self.marks.iter().eq(marks.iter().cloned()) {
-            self.marks.set_vec(marks);
-        }
+        super::sync(&self.marks, marks);
     }
 
     /// The rows of one item.
-    fn item_rows(
-        &mut self,
-        t: &Tokens,
-        item: Next<'_>,
-        turn: Option<(&str, &str)>,
-        caret: bool,
-        crew: &Crew,
-    ) -> Vec<TimelineRow> {
-        let mut rows = self.item_rows_alone(t, item, caret, crew);
-        if let Some(turn) = turn {
-            start_turn(t, &mut rows, turn, crew);
-        }
-        rows
-    }
-
-    /// An item's rows, before any turn starts at them.
-    fn item_rows_alone(
-        &mut self,
-        t: &Tokens,
-        item: Next<'_>,
-        caret: bool,
-        crew: &Crew,
-    ) -> Vec<TimelineRow> {
+    fn item_rows(&mut self, t: &Tokens, item: Next<'_>, caret: bool, crew: &Crew) -> Vec<Built> {
         match item {
             Next::Notice(text, gap) => {
                 let mut row = blank(Shape::Notice, "", gap);
                 row.label = text.into();
-                vec![row]
+                vec![built(row)]
             }
-            Next::Shown(
-                Shown::Group {
-                    key,
-                    summary,
-                    open,
-                    running,
-                },
-                gap,
-            ) => {
-                let mut row = blank(Shape::Group, key, gap);
-                row.label = "Tool activity".into();
-                row.detail = summary.into();
-                row.open = open;
-                row.working = running;
-                vec![row]
+            Next::Shown(Shown::Work(work), gap) => {
+                let highlighter = self.highlighter.get_or_insert_with(|| Highlighter::new(t));
+                let mut slots = self.slots.borrow_mut();
+                let rows = work::done_rows(t, &work, gap, &mut slots, highlighter);
+                rows.into_iter().map(built).collect()
+            }
+            Next::Live(activity, work, gap) => {
+                let highlighter = self.highlighter.get_or_insert_with(|| Highlighter::new(t));
+                let mut slots = self.slots.borrow_mut();
+                let rows =
+                    work::live_rows(t, activity, work.as_ref(), gap, &mut slots, highlighter);
+                rows.into_iter().map(built).collect()
+            }
+            Next::Shown(Shown::Made(view), gap) => {
+                made_rows(&view, gap).into_iter().map(built).collect()
             }
             Next::Shown(Shown::Row(view), gap) => {
                 let key = view.entry.key();
-                let rows = if let Entry::Answer { text, .. } = view.entry {
-                    let highlighter = self.highlighter.get_or_insert_with(|| Highlighter::new(t));
-                    let blocks = self.answers.entry(key.to_owned()).or_default();
-                    answer_rows(key, text, gap, caret, highlighter, blocks)
-                } else {
-                    let highlighter = self.highlighter.get_or_insert_with(|| Highlighter::new(t));
-                    let mut slots = self.slots.borrow_mut();
-                    let mut rows = entry_rows(t, &view, gap, crew, &mut slots, highlighter);
-                    // The session's last stop offers to go on.
-                    if caret && matches!(view.entry, Entry::Stopped { .. }) {
-                        for row in &mut rows {
-                            row.action = "Continue".into();
-                        }
-                    }
-                    rows
-                };
-                rows.into_iter()
-                    .map(|row| with_nesting(row, view.nested))
-                    .collect()
+                let highlighter = self.highlighter.get_or_insert_with(|| Highlighter::new(t));
+                if let Entry::Answer { text, .. } = view.entry {
+                    let answer = self.answers.entry(key.to_owned()).or_default();
+                    let place = Place { key, gap, caret };
+                    return answer.rows(&place, text, highlighter, self.reading);
+                }
+                let mut slots = self.slots.borrow_mut();
+                let mut rows = entry_rows(t, &view, gap, crew, &mut slots, highlighter);
+                // The session's last stop offers to go on.
+                if caret
+                    && matches!(view.entry, Entry::Stopped { .. })
+                    && let Some(row) = rows.first_mut()
+                {
+                    row.action = "Continue".into();
+                }
+                rows.into_iter().map(built).collect()
             }
         }
     }
@@ -443,22 +466,37 @@ fn first_line(text: &str) -> SharedString {
         .into()
 }
 
-/// What the timeline shows now, each item with the space above it, then
-/// a note on how loading went.
-fn next_items(timeline: &Timeline) -> Vec<Next<'_>> {
-    let mut next: Vec<Next<'_>> = timeline
-        .items()
-        .into_iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let gap = match &item {
-                Shown::Row(view) if view.nested => 4.0,
-                _ if index == 0 => PAD,
-                _ => SPACING,
-            };
-            Next::Shown(item, gap)
-        })
-        .collect();
+/// What the timeline shows now, each item with the space above it: what was
+/// said and done, then what the agent does now (which an answer being
+/// written says by itself), or a note on how loading went.
+fn next_items<'a>(timeline: &'a Timeline, activity: Option<&'a Activity>) -> Vec<Next<'a>> {
+    let mut after_prompt = false;
+    let mut next: Vec<Next<'a>> = Vec::new();
+    let mut running = None;
+    for item in timeline.items() {
+        let item = match item {
+            Shown::Work(work) if work.running => {
+                running = Some(work);
+                continue;
+            }
+            item => item,
+        };
+        let prompt =
+            matches!(&item, Shown::Row(view) if matches!(view.entry, Entry::Prompt { .. }));
+        let gap = if next.is_empty() {
+            PAD
+        } else if prompt || after_prompt {
+            TURN_SPACING
+        } else {
+            SPACING
+        };
+        after_prompt = prompt;
+        next.push(Next::Shown(item, gap));
+    }
+    if let Some(activity) = activity.filter(|doing| **doing != Activity::Writing) {
+        let gap = if after_prompt { TURN_SPACING } else { SPACING };
+        next.push(Next::Live(activity, running, gap));
+    }
     match &timeline.load {
         Load::Loading if next.is_empty() => {
             next.push(Next::Notice("Loading the session…".into(), 40.0));
@@ -475,99 +513,46 @@ fn next_items(timeline: &Timeline) -> Vec<Next<'_>> {
     next
 }
 
-/// Which items start an agent's turn, by the agent's ID: the first after
-/// each prompt, answered by the prompt's agent, or while it's still
-/// streaming by the one the session runs now.
-///
-/// Each comes with the name of the model that answered, when the prompt
-/// knows it.
-fn turns(next: &[Next<'_>], crew: &Crew) -> Vec<Option<(String, String)>> {
-    let mut pending: Option<(String, String)> = None;
-    // The last prompt may still be streaming its answer: the session's
-    // model gives it.
-    let last = next.iter().rposition(
-        |item| matches!(item, Next::Shown(Shown::Row(view), _) if matches!(view.entry, Entry::Prompt { .. })),
-    );
-    next.iter()
-        .enumerate()
-        .map(|(at, item)| match item {
-            Next::Shown(Shown::Row(view), _) => {
-                if let Entry::Prompt { agent, model, .. } = view.entry {
-                    let running = crew.current_model.as_ref().filter(|_| Some(at) == last);
-                    let model = model
-                        .as_ref()
-                        .or(running)
-                        .map(|model| crew.model_name(model))
-                        .unwrap_or_default();
-                    pending = agent
-                        .clone()
-                        .or_else(|| crew.current.clone())
-                        .map(|agent| (agent, model));
-                    None
-                } else {
-                    pending.take()
-                }
-            }
-            Next::Shown(Shown::Group { .. }, _) => pending.take(),
-            Next::Notice(..) => None,
-        })
-        .collect()
-}
-
-/// A turn's agent and model, borrowed.
-fn named(turn: Option<&(String, String)>) -> Option<(&str, &str)> {
-    turn.map(|(agent, model)| (agent.as_str(), model.as_str()))
-}
-
-/// Names `agent` at the start of `rows`, on a line of its own above them.
-fn start_turn(t: &Tokens, rows: &mut Vec<TimelineRow>, (agent, model): (&str, &str), crew: &Crew) {
-    let Some(first) = rows.first_mut() else {
-        return;
-    };
-    let tone = crew.color(agent).map_or(t.text_accent, |c| t.ink(c));
-    let mut row = blank(Shape::Line, &format!("{}/turn", first.key), first.gap);
-    row.turn = crew.name(agent).into();
-    row.turn_color = color(tone);
-    row.turn_model = model.into();
-    first.gap = TURN_GAP;
-    rows.insert(0, row);
-}
-
-/// What an item's rows depend on, as one number.
-/// Whether the last item is the session's live end: an answer still being
+/// Which item is the session's live end, if any: an answer still being
 /// written, which ends with a caret, or a run that stopped or failed, which
 /// offers to go on.
-fn live_end(timeline: &Timeline, next: &[Next<'_>]) -> bool {
-    let Some(Next::Shown(Shown::Row(view), _)) = next.last() else {
-        return false;
+fn live_end(timeline: &Timeline, next: &[Next<'_>]) -> Option<usize> {
+    let last = next.len().checked_sub(1)?;
+    let Next::Shown(Shown::Row(view), _) = &next[last] else {
+        return None;
     };
     match view.entry {
         Entry::Answer { .. } => timeline.busy(),
         Entry::Stopped { .. } => !timeline.busy(),
         _ => false,
     }
+    .then_some(last)
 }
 
-fn item_look(item: &Next<'_>, turn: Option<(&str, &str)>, caret: bool, crew: &Crew) -> u64 {
+fn item_look(item: &Next<'_>, caret: bool, crew: &Crew) -> u64 {
     let mut hasher = DefaultHasher::new();
-    (turn, caret).hash(&mut hasher);
+    caret.hash(&mut hasher);
     match item {
         Next::Shown(Shown::Row(view), gap) => {
             0_u8.hash(&mut hasher);
             view.entry.key().hash(&mut hasher);
             look(view, *gap, crew).hash(&mut hasher);
         }
-        Next::Shown(
-            Shown::Group {
-                key,
-                summary,
-                open,
-                running,
-            },
-            gap,
-        ) => {
+        Next::Shown(Shown::Made(view), gap) => {
             1_u8.hash(&mut hasher);
-            (key, summary, open, running).hash(&mut hasher);
+            (view.entry.key(), view.stamp, gap.to_bits()).hash(&mut hasher);
+        }
+        Next::Shown(Shown::Work(work), gap) => {
+            3_u8.hash(&mut hasher);
+            work::hash_work(work, &mut hasher);
+            gap.to_bits().hash(&mut hasher);
+        }
+        Next::Live(activity, work, gap) => {
+            4_u8.hash(&mut hasher);
+            activity.hash(&mut hasher);
+            if let Some(work) = work {
+                work::hash_work(work, &mut hasher);
+            }
             gap.to_bits().hash(&mut hasher);
         }
         Next::Notice(text, gap) => {
@@ -598,19 +583,51 @@ fn built(row: TimelineRow) -> Built {
     row.note.as_str().hash(&mut hasher);
     row.more.as_str().hash(&mut hasher);
     row.gap.to_bits().hash(&mut hasher);
-    row.turn.as_str().hash(&mut hasher);
+    row.glyph.as_str().hash(&mut hasher);
     row.action.as_str().hash(&mut hasher);
     (
+        row.answer,
+        row.html,
+        row.folds,
+        row.mono,
+        row.counts,
         row.open,
         row.working,
         row.undo,
         row.sending,
-        row.nested,
         row.fresh,
+    )
+        .hash(&mut hasher);
+    (
+        row.boxed,
+        row.first,
+        row.last,
+        row.divided,
+        row.under,
+        row.child.as_str(),
+        row.opens.as_str(),
+    )
+        .hash(&mut hasher);
+    (
+        row.steps.words.as_str(),
+        row.steps.failed.as_str(),
+        row.steps.open,
     )
         .hash(&mut hasher);
     (row.added, row.removed, row.file, row.level).hash(&mut hasher);
     raw(&row.text).hash(&mut hasher);
+    // List and table styling can change without changing the visible words.
+    if matches!(row.shape, Shape::List | Shape::Table) {
+        for cell in row.reading.iter() {
+            cell.text.as_str().hash(&mut hasher);
+            for span in cell.spans.iter() {
+                (span.start, span.end, span.face as i32).hash(&mut hasher);
+            }
+        }
+        for item in row.items.iter() {
+            item.depth.hash(&mut hasher);
+        }
+    }
     row.lines.row_count().hash(&mut hasher);
     for thumb in row.pictures.iter() {
         (thumb.key.as_str(), thumb.slot).hash(&mut hasher);
@@ -631,10 +648,10 @@ fn raw(text: &StyledText) -> String {
 fn look(view: &RowView<'_>, gap: f32, crew: &Crew) -> u64 {
     let mut hasher = DefaultHasher::new();
     view.stamp.hash(&mut hasher);
-    (view.whole, view.undo, view.nested, view.sending, view.fresh).hash(&mut hasher);
+    (view.whole, view.undo, view.sending, view.fresh).hash(&mut hasher);
     gap.to_bits().hash(&mut hasher);
-    if let Entry::Tool { key, .. } = view.entry {
-        crew.asking.contains(key).hash(&mut hasher);
+    if let Entry::Prompt { .. } = view.entry {
+        crew.asked_by.hash(&mut hasher);
     }
     if let Entry::Subagent {
         child: Some(child), ..
@@ -657,17 +674,20 @@ fn state_number(state: ChildState) -> u8 {
     }
 }
 
-/// A row of `shape` for the entry `key`, with nothing else set.
 /// `pictures` as thumbnails, sent by the user or not.
 fn thumbs(
     slots: &mut Slots,
     pictures: &[harlo_core::server::Picture],
     mine: bool,
 ) -> ModelRc<Thumb> {
-    let thumbs: Vec<Thumb> = pictures.iter().map(|p| slots.thumb(p, mine)).collect();
+    let thumbs: Vec<Thumb> = pictures
+        .iter()
+        .map(|p| slots.thumb(p, mine, crate::app::Preview::Timeline))
+        .collect();
     ModelRc::new(VecModel::from(thumbs))
 }
 
+/// A row of `shape` for the entry `key`, with nothing else set.
 fn blank(shape: Shape, key: &str, gap: f32) -> TimelineRow {
     TimelineRow {
         shape,
@@ -692,12 +712,6 @@ fn entry_rows(
     highlighter: &Highlighter,
 ) -> Vec<TimelineRow> {
     let key = view.entry.key();
-    let nested = view.nested;
-    // A script's calls sit indented under it, in a group or not.
-    let with = |mut row: TimelineRow| {
-        row.nested = nested || row.nested;
-        row
-    };
     match view.entry {
         Entry::Prompt {
             text,
@@ -713,7 +727,7 @@ fn entry_rows(
             }
             row.label = text.into();
             // As typed, but for what they set in backticks, which reads as code.
-            row.text = styled(&markdown::escaped_with_code(text));
+            row.text = styled(&markdown::transcript(t, &markdown::escaped_with_code(text)));
             row.undo = view.undo;
             row.sending = view.sending;
             row.fresh = view.fresh;
@@ -722,42 +736,35 @@ fn entry_rows(
             row.chips = ModelRc::new(VecModel::from(chips));
             vec![row]
         }
-        // The caller builds answers, block by block.
-        Entry::Answer { .. } => Vec::new(),
-        Entry::Thought { text, .. } => {
-            let mut row = line(t, key, gap, Icon::ChevronRight, t.icon_weak_base);
-            row.label = "Thought".into();
-            row.detail = summarize(text).into();
-            vec![with(row)]
-        }
-        Entry::Tool { key, .. } => {
-            tool_rows(t, view, gap, slots, highlighter, crew.asking.contains(key))
-                .into_iter()
-                .map(with)
-                .collect()
-        }
-        Entry::Stopped { outcome, error, .. } => {
-            let mut row = line(t, key, gap, Icon::CircleStop, t.icon_warning_base);
-            row.label = if outcome == "interrupted" {
-                "Stopped"
-            } else {
-                "The run failed"
-            }
-            .into();
-            row.detail = error.as_deref().unwrap_or_default().into();
-            vec![with(row)]
-        }
+        // The caller builds answers, block by block, and gathers thoughts
+        // and calls into the work, but for what the person decided.
+        Entry::Answer { .. } | Entry::Thought { .. } => Vec::new(),
+        Entry::Tool { .. } => in_box(decision_rows(t, view, gap, highlighter)),
+        Entry::Stopped { outcome, error, .. } => stop_rows(t, view, gap, outcome, error.as_deref()),
         Entry::Note {
             text,
             warning,
             about,
             ..
-        } => vec![with(note_row(t, key, gap, text, *warning, about))],
-        Entry::Compaction { state, .. } => vec![with(compaction_row(t, key, gap, state))],
-        Entry::Shell { run, .. } => shell_rows(t, key, gap, run, view.whole, highlighter)
-            .into_iter()
-            .map(with)
-            .collect(),
+        } => {
+            let head = note_row(t, key, gap, text, *warning, about);
+            let rows = note_rows(head, about, view.whole, highlighter);
+            // (A small note, such as a skill loaded, is only said.)
+            if *warning || matches!(about, About::Background { .. }) {
+                in_box(rows)
+            } else {
+                rows
+            }
+        }
+        Entry::Compaction { state, .. } => {
+            let rows = vec![compaction_row(t, key, gap, state)];
+            if matches!(state, Compaction::Failed(_)) {
+                in_box(rows)
+            } else {
+                rows
+            }
+        }
+        Entry::Shell { run, .. } => in_box(shell_rows(t, key, gap, run, view.whole, highlighter)),
         Entry::Subagent {
             agent,
             task,
@@ -778,10 +785,10 @@ fn entry_rows(
             row.note = note.into();
             row.note_color = color(note_color);
             row.working = working;
-            vec![with(row)]
+            vec![row]
         }
-        Entry::Report { report, .. } => vec![with(report_row(t, key, gap, crew, report))],
-        Entry::Model { model, .. } => vec![with(model_row(t, key, gap, &crew.model_name(model)))],
+        Entry::Report { report, .. } => vec![report_row(t, key, gap, crew, report)],
+        Entry::Model { model, .. } => vec![model_row(t, key, gap, &crew.model_name(model))],
     }
 }
 
@@ -869,7 +876,8 @@ fn shell_rows(
     if run.truncated && whole {
         text.insert_str(0, "…\n");
     }
-    let mut output = blank(Shape::Code, key, 6.0);
+    let mut output = blank(Shape::Code, key, 2.0 * work::BOX_GAP);
+    output.divided = true;
     output.text = styled(&highlighter.markup("text", &text));
     output.label = printed.into();
     output.file = -1;
@@ -938,62 +946,107 @@ fn line(t: &Tokens, key: &str, gap: f32, icon: Icon, tone: Rgba) -> TimelineRow 
     row
 }
 
-/// Marks a row as inside an open group; a script's calls stay indented
-/// either way.
-fn with_nesting(mut row: TimelineRow, nested: bool) -> TimelineRow {
-    row.nested = nested || row.nested;
-    row
+/// Where an answer is in the timeline.
+struct Place<'a> {
+    key: &'a str,
+    /// The space above its first row.
+    gap: f32,
+    /// Whether it's being written, and takes the caret.
+    caret: bool,
 }
 
-/// An answer's rows: one per block.
-///
-/// `blocks` holds the answer's blocks and rows from last time; a block that
-/// hasn't changed keeps its row, so a growing answer parses and colours only
-/// its newest blocks.
-fn answer_rows(
-    key: &str,
-    text: &str,
-    gap: f32,
-    caret: bool,
-    highlighter: &Highlighter,
-    blocks: &mut Vec<(Block, bool, TimelineRow)>,
-) -> Vec<TimelineRow> {
-    let fresh = markdown::blocks(text);
-    let last = fresh.len().saturating_sub(1);
-    let mut kept = Vec::with_capacity(fresh.len());
-    for (index, block) in fresh.into_iter().enumerate() {
-        let gap = match (index, &block) {
-            (0, _) => gap,
-            (_, Block::Heading { .. }) => HEADING_SPACING,
-            _ => BLOCK_SPACING,
-        };
-        // Only a paragraph being written takes the caret, after its words.
-        let caret = caret && index == last && matches!(block, Block::Text(_));
-        let row = match blocks.get(index) {
-            Some((old, had, row)) if *old == block && *had == caret => {
-                let mut row = row.clone();
-                row.gap = gap;
-                row
-            }
-            _ => {
-                let mut row = block_row(key, index, &block, gap, highlighter);
+impl Answer {
+    /// The answer's rows, one per block, now that it says `text`.
+    ///
+    /// A block that hasn't changed keeps its row, so a growing answer parses
+    /// and colours only its newest blocks.
+    fn rows(
+        &mut self,
+        place: &Place<'_>,
+        text: &str,
+        highlighter: &Highlighter,
+        reading: bool,
+    ) -> Vec<Built> {
+        let (kept, fresh) = self.growing.follow(text);
+        let before = self.blocks.split_off(kept);
+        let last = (kept + fresh.len()).saturating_sub(1);
+        let mut before = before.into_iter();
+        for (index, block) in (kept..).zip(fresh) {
+            // Only a paragraph being written takes the caret, after its words.
+            let caret = place.caret && index == last && matches!(block, Block::Text(_));
+            let same = before
+                .next()
+                .filter(|old| old.block == block && old.caret == caret);
+            let above = self.blocks.last().map(|shown| shown.block.clone());
+            self.blocks.push(same.unwrap_or_else(|| {
+                let gap = block_gap(place, above.as_ref(), &block);
+                let mut row = block_row(place.key, index, &block, gap, highlighter, reading);
                 if caret && let Block::Text(source) = &block {
                     let t = highlighter.tokens();
                     let mark = format!(
                         "{} {}",
-                        markdown::painted(t, source),
+                        markdown::transcript(t, source),
                         markdown::colored(t, t.text_interactive_base, "|")
                     );
                     row.text = styled(&mark);
+                    row.working = reading;
                 }
-                row
+                AnswerBlock {
+                    built: Built {
+                        id: block_id(place, index, &block, caret, gap),
+                        row,
+                    },
+                    block,
+                    caret,
+                }
+            }));
+        }
+        // The answer's place may have changed around blocks that didn't.
+        let mut above = None;
+        for (index, shown) in self.blocks.iter_mut().enumerate() {
+            let gap = block_gap(place, above, &shown.block);
+            above = Some(&shown.block);
+            let row = &mut shown.built.row;
+            if row.gap.to_bits() != gap.to_bits() {
+                row.gap = gap;
+                shown.built.id = block_id(place, index, &shown.block, shown.caret, gap);
             }
-        };
-        kept.push((block, caret, row));
+        }
+        (self.blocks.iter())
+            .map(|shown| shown.built.clone())
+            .collect()
     }
-    let rows = kept.iter().map(|(_, _, row)| row.clone()).collect();
-    *blocks = kept;
-    rows
+}
+
+/// The space a block keeps above and below itself inside an answer.
+///
+/// A heading keeps twice as much above as below, so it belongs to what
+/// follows it; a larger one keeps more.
+fn margins(block: &Block) -> (f32, f32) {
+    match block {
+        Block::Text(_) | Block::List(_) | Block::Code { .. } | Block::Quote(_) => (12.0, 12.0),
+        Block::Heading { level: 1, .. } => (24.0, 12.0),
+        Block::Heading { level: 2, .. } => (20.0, 10.0),
+        Block::Heading { level: 3, .. } => (16.0, 8.0),
+        Block::Heading { .. } => (16.0, 6.0),
+        Block::Table(_) => (16.0, 16.0),
+        Block::Rule => (20.0, 20.0),
+    }
+}
+
+/// The space above a block of the answer at `place`: the larger of what it
+/// and the block `above` it keep, or the answer's own above its first.
+fn block_gap(place: &Place<'_>, above: Option<&Block>, block: &Block) -> f32 {
+    above.map_or(place.gap, |above| margins(above).1.max(margins(block).0))
+}
+
+/// Changes whenever anything a block's row shows does: the row follows from
+/// the block, its place, and the theme, which clears all rows.
+fn block_id(place: &Place<'_>, index: usize, block: &Block, caret: bool, gap: f32) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (place.key, index, block, caret).hash(&mut hasher);
+    gap.to_bits().hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The row for block `index` of an answer.
@@ -1003,17 +1056,21 @@ fn block_row(
     block: &Block,
     gap: f32,
     highlighter: &Highlighter,
+    reading: bool,
 ) -> TimelineRow {
     let t = highlighter.tokens();
     let mut row = match block {
         Block::Text(source) => {
             let mut row = blank(Shape::Text, key, gap);
-            row.text = styled(&markdown::painted(t, source));
+            row.text = styled(&markdown::transcript(t, source));
             row
         }
         Block::Heading { level, text } => {
             let mut row = blank(Shape::Heading, key, gap);
-            row.text = styled(&format!("**{}**", text.trim_matches('*')));
+            row.text = styled(&markdown::transcript(
+                t,
+                &format!("**{}**", text.trim_matches('*')),
+            ));
             row.level = i32::from(*level);
             row
         }
@@ -1023,7 +1080,7 @@ fn block_row(
                 .map(|item| ListEntry {
                     depth: i32::from(item.depth),
                     marker: item.marker.as_str().into(),
-                    text: styled(&markdown::painted(t, &item.text)),
+                    text: styled(&markdown::transcript(t, &item.text)),
                 })
                 .collect();
             row.items = ModelRc::new(VecModel::from(entries));
@@ -1031,7 +1088,12 @@ fn block_row(
         }
         Block::Code { language, text } => {
             let mut row = blank(Shape::Code, key, gap);
-            row.text = styled(&highlighter.markup(language, text));
+            let markup = if reading && text.len() <= super::reading::MAX_BYTES {
+                super::reading::code(&mut row, highlighter, language, text)
+            } else {
+                highlighter.markup(language, text)
+            };
+            row.text = styled(&markup);
             row.note = language_name(language).into();
             row
         }
@@ -1042,7 +1104,7 @@ fn block_row(
         }
         Block::Quote(source) => {
             let mut row = blank(Shape::Quote, key, gap);
-            row.text = styled(&markdown::painted(t, source));
+            row.text = styled(&markdown::transcript(t, source));
             row
         }
         Block::Rule => blank(Shape::Rule, key, gap),
@@ -1055,11 +1117,23 @@ fn block_row(
             .collect::<Vec<_>>()
             .join("\n")
             .into(),
-        Block::Heading { text, .. } => text.trim_matches('*').into(),
+        Block::Heading { text, .. } => markdown::plain_line(text).trim().into(),
         Block::Code { text, .. } => text.as_str().into(),
         Block::Table(rows) => markdown::aligned(rows).into(),
         Block::Rule => "".into(),
     };
+    row.html = match block {
+        Block::Text(source) | Block::Quote(source) | Block::Heading { text: source, .. } => {
+            markdown::holds_html(source)
+        }
+        Block::List(items) => items.iter().any(|item| markdown::holds_html(&item.text)),
+        Block::Table(rows) => rows.iter().flatten().any(|cell| markdown::holds_html(cell)),
+        Block::Code { .. } | Block::Rule => false,
+    };
+    if reading && !row.html && row.label.len() <= super::reading::MAX_BYTES {
+        super::reading::prepare(&mut row, block, t);
+    }
+    row.answer = true;
     // Blocks of one answer differ by their place.
     row.file = i32::try_from(index).unwrap_or(i32::MAX);
     row
@@ -1070,6 +1144,34 @@ fn model_row(t: &Tokens, key: &str, gap: f32, name: &str) -> TimelineRow {
     let mut row = line(t, key, gap, Icon::Sparkles, t.icon_weak_base);
     row.label = format!("Switched to {name}").into();
     row
+}
+
+/// Adds the full command and its output only when the result is open.
+fn note_rows(
+    mut head: TimelineRow,
+    about: &About,
+    whole: bool,
+    highlighter: &Highlighter,
+) -> Vec<TimelineRow> {
+    let About::Background {
+        command, output, ..
+    } = about
+    else {
+        return vec![head];
+    };
+    head.folds = true;
+    head.opens = head.key.clone();
+    head.open = whole;
+    if !whole {
+        return vec![head];
+    }
+    let body = format!("$ {command}\n\n{}", plain(output));
+    let mut code = blank(Shape::Code, &head.key, 2.0 * work::BOX_GAP);
+    code.divided = true;
+    code.text = styled(&highlighter.markup("text", body.trim_end()));
+    code.label = body.trim_end().into();
+    code.file = -1;
+    vec![head, code]
 }
 
 /// A note's line, marked by what it's about.
@@ -1084,6 +1186,32 @@ fn note_row(
     let quiet = t.icon_weak_base;
     let mut row = match about {
         _ if warning => line(t, key, gap, Icon::CircleAlert, t.icon_warning_base),
+        About::Background {
+            command,
+            exit,
+            failed,
+            ..
+        } => {
+            let (icon, tone) = if *failed {
+                (Icon::CircleAlert, t.icon_critical_base)
+            } else if *exit == Some(0) {
+                (Icon::CircleCheck, t.icon_weak_base)
+            } else {
+                (Icon::Terminal, quiet)
+            };
+            let mut row = line(t, key, gap, icon, tone);
+            row.detail = first_line(command);
+            row.mono = true;
+            if let Some(code) = exit {
+                row.note = format!("Exit {code}").into();
+                row.note_color = color(if *failed {
+                    t.icon_critical_base
+                } else {
+                    t.text_weak
+                });
+            }
+            row
+        }
         About::Command(command) => {
             let mut row = line(t, key, gap, Icon::Terminal, quiet);
             row.detail = command.as_str().into();
@@ -1097,76 +1225,43 @@ fn note_row(
     row
 }
 
-/// A tool call's line: its marker, what it was (or what the person
-/// decided about it), how long it took and how much it changed.
-fn tool_head(t: &Tokens, entry: &Entry, gap: f32, asking: bool) -> TimelineRow {
+/// What the person decided about a call, or a rule of theirs did: what they
+/// answered, declined or don't allow, then their own words about it.
+fn decision_rows(
+    t: &Tokens,
+    view: &RowView<'_>,
+    gap: f32,
+    highlighter: &Highlighter,
+) -> Vec<TimelineRow> {
     let Entry::Tool {
         key,
-        name,
         label,
         detail,
         status,
-        took,
-        files,
+        error,
         failure,
         answers,
         script,
         ..
-    } = entry
+    } = view.entry
     else {
-        return blank(Shape::Line, entry.key(), gap);
+        return Vec::new();
     };
     // A script's row says what it did, not its first line of code.
-    // While it runs, what its running call last said of how it's going.
-    let titled = (script.as_deref()).map(|script| {
-        let title = script.title(detail, *status == ToolStatus::Failed);
-        match script.running_said() {
-            None => title,
-            Some((tool, said)) if title.is_empty() => format!("{tool} · {said}"),
-            // The title already names the running call.
-            Some((tool, said)) if title.contains(tool) => format!("{title} · {said}"),
-            Some((tool, said)) => format!("{title} — {tool} · {said}"),
-        }
-    });
-    let detail = titled.as_ref().unwrap_or(detail);
-    let (icon, tone, working) = match status {
-        ToolStatus::Completed => (tool_icon(name), t.icon_weak_base, false),
-        // The person's own "no" isn't an error.
-        ToolStatus::Failed if *failure == Some(Failure::Declined) => {
-            (Icon::Ban, t.icon_warning_base, false)
-        }
-        ToolStatus::Failed if *failure == Some(Failure::Denied) => {
-            (Icon::ShieldX, t.icon_critical_base, false)
-        }
-        ToolStatus::Failed => (Icon::X, t.icon_critical_base, false),
-        // A question waits on the user, not the agent: it doesn't turn.
-        ToolStatus::Running | ToolStatus::Streaming if is_question(name) => {
-            (Icon::CircleQuestionMark, t.text_weak, false)
-        }
-        // Nor does a call waiting for approval: it hasn't started.
-        ToolStatus::Running | ToolStatus::Streaming if asking => {
-            (Icon::ShieldAlert, t.icon_warning_base, false)
-        }
-        ToolStatus::Running | ToolStatus::Streaming => {
-            (Icon::LoaderCircle, t.text_interactive_base, true)
-        }
-    };
-    let mut head = line(t, key, gap, icon, tone);
-    // What the call was says what was declined or refused.
-    let what = || match detail.as_str() {
+    let title = (script.as_deref()).map_or_else(
+        || detail.clone(),
+        |script| script.title(detail, *status == ToolStatus::Failed),
+    );
+    let what = || match title.as_str() {
         "" => label.clone(),
-        detail => format!("{label} {detail}"),
+        title => format!("{label} {title}"),
     };
-    // A todo list's progress and a script's purpose are words; the rest is
-    // code, a path or a pattern.
-    head.mono = !(is_question(name)
-        || matches!(
-            name.to_ascii_lowercase().as_str(),
-            "todowrite" | "todoread" | "todo" | "execute"
-        ));
+    let mut head;
     match failure {
-        // A script's says which of its calls, and what it was given.
+        // The person's own "no" isn't an error. A script's says which of
+        // its calls, and what it was given.
         Some(Failure::Declined) => {
+            head = line(t, key, gap, Icon::Ban, t.icon_warning_base);
             head.label = "You declined".into();
             head.detail = (script.as_deref())
                 .and_then(harlo_core::timeline::Script::declined_call)
@@ -1175,32 +1270,143 @@ fn tool_head(t: &Tokens, entry: &Entry, gap: f32, asking: bool) -> TimelineRow {
             head.mono = true;
         }
         Some(Failure::Denied) => {
+            head = line(t, key, gap, Icon::ShieldX, t.icon_critical_base);
             head.label = "Not allowed".into();
             head.detail = what().into();
+            head.mono = true;
         }
         // The answer first: a long question gives way to it.
-        _ if !answers.is_empty() => {
+        _ => {
+            head = line(t, key, gap, Icon::CircleQuestionMark, t.icon_weak_base);
             head.label = "You answered".into();
-            head.detail = match (answers.as_slice(), detail.as_str()) {
-                (answers, "") => answers.join(" · "),
-                ([answer], asked) => format!("{answer} · to “{asked}”"),
+            head.detail = match (answers.as_slice(), title.as_str()) {
+                ([answer], asked) if !asked.is_empty() => format!("{answer} · to “{asked}”"),
                 (answers, _) => answers.join(" · "),
             }
             .into();
         }
-        _ => {
-            head.label = label.as_str().into();
-            head.detail = detail.as_str().into();
+    }
+    let mut rows = vec![head];
+    if let Some(script) = script {
+        rows[0].more = if view.whole {
+            "Hide the script"
+        } else {
+            "Show the script"
+        }
+        .into();
+        if view.whole {
+            rows.extend(work::script_rows(t, key, script, true, highlighter));
         }
     }
-    head.working = working;
-    head.note = took.map(duration).unwrap_or_default().into();
-    if !files.is_empty() {
-        head.counts = true;
-        head.added = count(files.iter().map(|f| f.additions).sum());
-        head.removed = count(files.iter().map(|f| f.deletions).sum());
+    rows.extend(reason_row(key, *failure, error.as_deref(), view.whole));
+    rows
+}
+
+/// What the engine puts before the words of a model's server, which the
+/// row above them says already.
+const SERVER_SAID: &str = "The model's server reported an error: ";
+
+/// Lines of a failed run's reason shown before "… N more lines".
+const WHY_LINES: usize = 4;
+
+/// A run that ended early, in a box: that it did, and under it why, in
+/// full. The same reason again isn't told again.
+fn stop_rows(
+    t: &Tokens,
+    view: &RowView<'_>,
+    gap: f32,
+    outcome: &str,
+    error: Option<&str>,
+) -> Vec<TimelineRow> {
+    in_box(stop_words(t, view, gap, outcome, error))
+}
+
+/// `rows` in one box.
+fn in_box(mut rows: Vec<TimelineRow>) -> Vec<TimelineRow> {
+    work::boxed(&mut rows);
+    rows
+}
+
+/// What [`stop_rows`] puts in its box.
+fn stop_words(
+    t: &Tokens,
+    view: &RowView<'_>,
+    gap: f32,
+    outcome: &str,
+    error: Option<&str>,
+) -> Vec<TimelineRow> {
+    let key = view.entry.key();
+    let stopped = outcome == "interrupted";
+    let icon = if stopped {
+        Icon::CircleStop
+    } else {
+        Icon::CircleAlert
+    };
+    let mut head = line(t, key, gap, icon, t.icon_warning_base);
+    if stopped {
+        head.label = "Stopped".into();
+        head.detail = error.unwrap_or_default().into();
+        return vec![head];
     }
-    head
+    head.label = match (view.fails.times, view.fails.again) {
+        (..=1, false) => "The run failed".into(),
+        (..=1, true) => "The run failed again".into(),
+        (2, false) => "The run failed twice".into(),
+        (2, true) => "The run failed twice more".into(),
+        (times, false) => format!("The run failed {times} times").into(),
+        (times, true) => format!("The run failed {times} more times").into(),
+    };
+    let Some(why) = error else {
+        return vec![head];
+    };
+    if view.fails.again {
+        head.detail = "for the same reason".into();
+        return vec![head];
+    }
+    let why = why.strip_prefix(SERVER_SAID).unwrap_or(why);
+    let mut row = blank(Shape::Reason, key, 0.0);
+    let lines = why.lines().count();
+    row.label = if view.whole || lines <= WHY_LINES {
+        why.into()
+    } else {
+        let start: Vec<&str> = why.lines().take(WHY_LINES).collect();
+        start.join("\n").into()
+    };
+    if lines > WHY_LINES {
+        row.more = if view.whole {
+            "Show less".into()
+        } else {
+            format!("… {} more lines", lines - WHY_LINES).into()
+        };
+    }
+    vec![head, row]
+}
+
+/// Why a call failed, under it: one line, and the rest on asking.
+fn reason_row(
+    key: &str,
+    failure: Option<Failure>,
+    error: Option<&str>,
+    whole: bool,
+) -> Option<TimelineRow> {
+    let why = reason_shown(failure, error)?;
+    let mut row = blank(Shape::Reason, key, 2.0);
+    let (first, rest) = reason_line(&why);
+    // A call that failed by itself is the agent's to sort out.
+    let short = failure == Some(Failure::Tool) && !whole;
+    if failure == Some(Failure::Tool) && rest > 0 {
+        row.more = match (short, rest) {
+            (false, _) => "Show less".into(),
+            (true, 1) => "… 1 more line".into(),
+            (true, rest) => format!("… {rest} more lines").into(),
+        };
+    }
+    row.label = if short {
+        first.into()
+    } else {
+        why.as_str().into()
+    };
+    Some(row)
 }
 
 /// The words under a failed call's line: the tool's own, or what the
@@ -1243,131 +1449,24 @@ fn is_exit_code(line: &str) -> bool {
     })
 }
 
-/// A tool's row, then its diffs; `asking` while it waits for the user's approval.
-fn tool_rows(
-    t: &Tokens,
-    view: &RowView<'_>,
-    gap: f32,
-    slots: &mut Slots,
-    highlighter: &Highlighter,
-    asking: bool,
-) -> Vec<TimelineRow> {
+/// What plugins drew of a call's answers, such as a picture it made: a row
+/// each, the first `gap` below what's above.
+fn made_rows(view: &RowView<'_>, gap: f32) -> Vec<TimelineRow> {
     let Entry::Tool {
         key,
-        label,
-        files,
-        pictures,
-        error,
-        failure,
-        script,
+        script: Some(script),
         ..
     } = view.entry
     else {
         return Vec::new();
     };
-    let mut head = tool_head(t, view.entry, gap, asking);
-    // A call that failed by itself is the agent's to sort out: one line
-    // says why, and the rest shows on asking.
-    let failed = *failure == Some(Failure::Tool);
-    let short = failed && !view.whole;
-    // A script's row says what it did; its source and its calls wait to be
-    // asked for. While it waits to be allowed its calls show, being what
-    // the person decides on, and its source still waits to be asked for.
-    // One that failed offers them under its reason.
-    let open = view.whole || asking;
-    if script.is_some() && !failed {
-        head.more = if view.whole {
-            "Hide the script"
-        } else {
-            "Show the script"
-        }
-        .into();
-    }
-    let mut rows = vec![head];
-    if let Some(script) = script {
-        rows.extend(script_part(t, key, script, (open, view.whole), highlighter));
-    }
-    let why = reason_shown(*failure, error.as_deref());
-    if let Some(why) = why {
-        let mut row = blank(Shape::Reason, key, 2.0);
-        let (first, rest) = reason_line(&why);
-        if *failure == Some(Failure::Tool) && (rest > 0 || script.is_some()) {
-            row.more = match (short, rest) {
-                (false, _) => "Show less".into(),
-                (true, 0) => "Show the script".into(),
-                (true, 1) => "… 1 more line".into(),
-                (true, rest) => format!("… {rest} more lines").into(),
-            };
-        }
-        row.label = if short {
-            first.into()
-        } else {
-            why.as_str().into()
-        };
-        rows.push(row);
-    }
-    if !pictures.is_empty() {
-        let mut row = blank(Shape::Pictures, key, 6.0);
-        row.label = label.as_str().into();
-        row.pictures = thumbs(slots, pictures, false);
-        rows.push(row);
-    }
-    let limit = if view.whole { usize::MAX } else { DIFF_LINES };
-    for (index, (file, lines)) in files.iter().zip(view.diffs).enumerate() {
-        let hidden = lines.len().saturating_sub(limit);
-        let shown = &lines[..lines.len().min(limit)];
-        let chunks: Vec<&[diff::Line]> = if shown.is_empty() {
-            vec![&[]]
-        } else {
-            shown.chunks(DIFF_CHUNK).collect()
-        };
-        let width = digits(lines);
-        let last = chunks.len() - 1;
-        for (at, chunk) in chunks.into_iter().enumerate() {
-            let mut row = blank(Shape::Diff, key, if at == 0 { 6.0 } else { 0.0 });
-            row.file = i32::try_from(index).unwrap_or(i32::MAX);
-            row.top = at == 0;
-            row.bottom = at == last;
-            // A single file is named on the tool's row; several get headers.
-            if at == 0 && files.len() > 1 {
-                row.label = file.file.as_str().into();
-                row.icon = file_icons::file(&file.file).image(Flavor::of(t));
-                row.added = count(file.additions);
-                row.removed = count(file.deletions);
-            }
-            row.lines = ModelRc::new(VecModel::from(
-                chunk
-                    .iter()
-                    .map(|line| diff_line(line, width))
-                    .collect::<Vec<_>>(),
-            ));
-            if at == last {
-                row.more = if hidden > 0 {
-                    format!("… {hidden} more lines").into()
-                } else if view.whole && lines.len() > DIFF_LINES {
-                    "Show less".into()
-                } else {
-                    SharedString::new()
-                };
-            }
-            // Each piece is told apart by its place.
-            row.detail = format!("{index}:{at}").into();
-            rows.push(row);
-        }
+    let mut rows: Vec<TimelineRow> = (script.calls.iter().enumerate())
+        .filter_map(|(index, call)| view_row(key, index, call, 6.0))
+        .collect();
+    if let Some(first) = rows.first_mut() {
+        first.gap = gap;
     }
     rows
-}
-
-/// What plugins drew of a script's calls' answers, a row each. They show
-/// whether the script does or not: a picture a call made is what the
-/// person wants to see.
-fn view_rows(key: &str, script: &harlo_core::timeline::Script) -> Vec<TimelineRow> {
-    script
-        .calls
-        .iter()
-        .enumerate()
-        .filter_map(|(index, call)| view_row(key, index, call, 6.0))
-        .collect()
 }
 
 /// The row of what a plugin drew of call `index`'s answer, `gap` below
@@ -1383,74 +1482,6 @@ fn view_row(
     row.file = i32::try_from(index).unwrap_or(i32::MAX);
     row.label = call.tool.as_str().into();
     Some(row)
-}
-
-/// What shows of a script under its row, as `(open, whole)` say. Open,
-/// each call with what it drew hanging under it, and the code once whole;
-/// folded, only what its calls drew.
-fn script_part(
-    t: &Tokens,
-    key: &str,
-    script: &harlo_core::timeline::Script,
-    (open, whole): (bool, bool),
-    highlighter: &Highlighter,
-) -> Vec<TimelineRow> {
-    if open {
-        script_rows(t, key, script, whole.then_some(highlighter))
-    } else {
-        view_rows(key, script)
-    }
-}
-
-/// A Code Mode script under its row, once asked for: the JavaScript, when
-/// `code` is there to colour it, then each tool it called with how that
-/// went.
-fn script_rows(
-    t: &Tokens,
-    key: &str,
-    script: &harlo_core::timeline::Script,
-    code: Option<&Highlighter>,
-) -> Vec<TimelineRow> {
-    let mut rows = Vec::new();
-    if let Some(highlighter) = code {
-        let mut code = blank(Shape::Code, key, 6.0);
-        code.text = styled(&highlighter.markup("javascript", &script.code));
-        code.label = script.code.as_str().into();
-        // Told apart from the diffs, which count from 0.
-        code.file = -1;
-        rows.push(code);
-    }
-    for (index, call) in script.calls.iter().enumerate() {
-        let (icon, tone, working) = match call.status {
-            ToolStatus::Completed => (Icon::CircleCheck, t.icon_weak_base, false),
-            ToolStatus::Failed => (Icon::X, t.icon_critical_base, false),
-            ToolStatus::Running | ToolStatus::Streaming => {
-                (Icon::LoaderCircle, t.text_interactive_base, true)
-            }
-        };
-        let mut row = line(t, key, if index == 0 { 4.0 } else { 0.0 }, icon, tone);
-        row.label = call.tool.as_str().into();
-        row.detail = match call.progress.as_deref() {
-            Some(said) if working => format!(
-                "{} — {said}",
-                harlo_core::timeline::call_detail(&call.input)
-            ),
-            _ => harlo_core::timeline::call_detail(&call.input),
-        }
-        .into();
-        row.mono = true;
-        row.working = working;
-        row.nested = true;
-        // Each call is told apart by its place.
-        row.file = -2 - i32::try_from(index).unwrap_or(i32::MAX - 2);
-        rows.push(row);
-        // What a plugin drew of its answer hangs right under it.
-        if let Some(mut view) = view_row(key, index, call, 2.0) {
-            view.nested = true;
-            rows.push(view);
-        }
-    }
-    rows
 }
 
 /// A code block's language as people name it, from its fence's word, such
@@ -1535,7 +1566,7 @@ fn table_lines(t: &Tokens, rows: &[Vec<String>]) -> Vec<TableLine> {
         .map(|row| {
             (0..columns)
                 .map(|c| {
-                    markdown::plain(row.get(c).map_or("", String::as_str))
+                    markdown::plain_line(row.get(c).map_or("", String::as_str))
                         .trim()
                         .to_owned()
                 })
@@ -1557,7 +1588,7 @@ fn table_lines(t: &Tokens, rows: &[Vec<String>]) -> Vec<TableLine> {
                 .map(|(c, text)| {
                     let last = text.rsplit(' ').next().unwrap_or("").to_lowercase();
                     let tone = if r == 0 {
-                        t.text_weak
+                        t.text_strong
                     } else if GOOD.contains(&last.as_str()) {
                         t.icon_success_base
                     } else if BAD.contains(&last.as_str()) {
@@ -1567,7 +1598,14 @@ fn table_lines(t: &Tokens, rows: &[Vec<String>]) -> Vec<TableLine> {
                     };
                     let source = rows[r].get(c).map_or("", String::as_str);
                     TableCell {
-                        text: styled(&markdown::painted(t, source)),
+                        text: if r == 0 && !source.is_empty() {
+                            styled(&markdown::transcript(
+                                t,
+                                &format!("**{}**", source.trim_matches('*')),
+                            ))
+                        } else {
+                            styled(&markdown::transcript(t, source))
+                        },
                         tone: color(tone),
                         short: short[c],
                     }
@@ -1596,26 +1634,6 @@ fn is_question(name: &str) -> bool {
         name.to_ascii_lowercase().as_str(),
         "question" | "askuserquestion"
     )
-}
-
-/// The icon of the tool called `name`, by what it does. Claude Code's own
-/// tools, named with capitals, are the same things.
-fn tool_icon(name: &str) -> Icon {
-    match name.to_ascii_lowercase().as_str() {
-        "edit" | "write" | "apply_patch" | "patch" | "multiedit" | "notebookedit" => Icon::FilePen,
-        "read" => Icon::BookOpen,
-        "grep" | "glob" | "codesearch" => Icon::TextSearch,
-        "list" | "ls" => Icon::FolderOpen,
-        "bash" | "shell" => Icon::Terminal,
-        "todowrite" | "todoread" | "todo" => Icon::ListTodo,
-        "webfetch" | "websearch" => Icon::Globe,
-        "search_sessions" => Icon::History,
-        "task" => Icon::Bot,
-        "skill" => Icon::Sparkles,
-        "question" | "askuserquestion" => Icon::CircleQuestionMark,
-        "execute" => Icon::Code,
-        _ => Icon::Wrench,
-    }
 }
 
 /// The digits of the largest number in `lines`, which a diff's number
@@ -1791,24 +1809,25 @@ mod tests {
                 call("a.third", true),
             ],
         };
-        let open: Vec<(Shape, i32, bool)> = script_rows(&t, "k", &script, Some(&highlighter))
-            .iter()
-            .map(|r| (r.shape, r.file, r.nested))
-            .collect();
+        let shown = |drawn| -> Vec<(Shape, i32)> {
+            work::script_rows(&t, "k", &script, drawn, &highlighter)
+                .iter()
+                .map(|r| (r.shape, r.file))
+                .collect()
+        };
         assert_eq!(
-            open,
+            shown(true),
             [
-                (Shape::Code, -1, false),
-                (Shape::Line, -2, true),
-                (Shape::View, 0, true),
-                (Shape::Line, -3, true),
-                (Shape::Line, -4, true),
-                (Shape::View, 2, true),
+                (Shape::Code, -1),
+                (Shape::Step, -2),
+                (Shape::View, 0),
+                (Shape::Step, -3),
+                (Shape::Step, -4),
+                (Shape::View, 2),
             ]
         );
-        // Folded, the views show alone.
-        let folded: Vec<i32> = view_rows("k", &script).iter().map(|r| r.file).collect();
-        assert_eq!(folded, [0, 2]);
+        // What shows in the chat already isn't drawn again.
+        assert!(shown(false).iter().all(|(shape, _)| *shape != Shape::View));
     }
 
     #[test]

@@ -8,6 +8,7 @@ import { Icons } from "icons.slint";
 import { State, Logic, Requests, SheetRow, ThemeCard } from "data.slint";
 import { Field, Icon, IconButton, Press, HLine, VLine, Switch, ProjectMark, QuietScroll, FocusTrap } from "widgets.slint";
 import { CardButton, GhostButton } from "waiting.slint";
+import { MemoryPage } from "memory.slint";
 
 /// A small button with a word on it, at the end of a row.
 component ActionButton inherits Press {
@@ -1664,6 +1665,7 @@ export component SheetLayer inherits Rectangle {
                             }
                             Rectangle { height: 10px; }
                             SheetRows { room: settings-scroll.visible-width - 2 * root.inset; }
+                            if State.memory-page: MemoryPage { }
                             // About ends with Slint's notice.
                             if State.settings-section == State.about-section
                                 && State.settings-query == "": HorizontalLayout {

@@ -126,9 +126,12 @@ impl App {
         if !matches!(self.windows.kept, Load::Loaded(_)) {
             self.windows.kept = Load::Loading;
         }
-        Task::perform(
-            async move { client.compaction_windows().await.map_err(|e| e.to_string()) },
-            |result| Message::Compaction(CompactionEvent::Loaded(result)),
+        self.requests.latest(
+            super::Read::Windows,
+            Task::perform(
+                async move { client.compaction_windows().await.map_err(|e| e.to_string()) },
+                |result| Message::Compaction(CompactionEvent::Loaded(result)),
+            ),
         )
     }
 
@@ -174,7 +177,7 @@ impl App {
                 });
             }
         }
-        Task::perform(
+        self.requests.scoped(Task::perform(
             async move {
                 client
                     .set_compaction_window(&provider, &id, window)
@@ -182,6 +185,6 @@ impl App {
                     .map_err(|e| e.to_string())
             },
             |result| Message::Compaction(CompactionEvent::Saved(result)),
-        )
+        ))
     }
 }

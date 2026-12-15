@@ -1,8 +1,9 @@
-//! A session's timeline: its rows, and runs of tool calls folded into groups.
+//! A session's timeline: what was said, and each turn's work in one place.
 //!
-//! Runs of two or more tool calls fold into a group with a one-line summary.
-//! A group is open while one of its calls runs, and closed once they're done,
-//! unless the user opened or closed it.
+//! A turn is a prompt and all that answers it. Its answers show in order;
+//! its tool calls and thoughts gather into one [`Work`] after them,
+//! which opens to its steps. What the person decided stays where it happened,
+//! and what a call made, such as a picture, follows the answer it's for.
 //!
 //! The window lists [`Timeline::items`] in a virtualized list, so only the
 //! rows near the view are built, however long the session.
@@ -14,8 +15,9 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use harlo_core::diff;
-use harlo_core::timeline::{Change, Entry, Live, Script, tools_summary};
-use harlo_core::workspace::{EventKind, ToolStatus};
+use harlo_core::server::View;
+use harlo_core::timeline::{Change, Entry, Live, Script, summarize};
+use harlo_core::workspace::{About, EventKind, ToolStatus};
 
 /// The server's name for the tool that runs a command.
 const SHELL: &str = "shell";
@@ -28,10 +30,9 @@ pub const APPEAR: Duration = Duration::from_millis(220);
 pub enum Event {
     /// A link in an answer was clicked.
     Link(String),
-    /// A tool group was opened or closed, by its key.
-    ToggleGroup(String),
-    /// A tool row's diff was shown whole, or cut short again, by the row's key.
-    ToggleDiff(String),
+    /// Something was opened or closed, by its key: a turn's steps, a file
+    /// it changed, or one step.
+    Toggle(String),
     /// Undo was chosen on a prompt: it and everything after it, by its message ID.
     Undo(String),
     /// A subagent's child session was chosen, to open it.
@@ -56,10 +57,14 @@ pub struct Stretch {
     pub entries: Vec<Entry>,
     /// Where the history before it starts, when there is any.
     pub earlier: Option<String>,
+    /// One label per prompt preceding the newest page.
+    pub earlier_prompts: Vec<harlo_core::workspace::PromptPreview>,
     /// The agent whose step opens it, answering a prompt before it.
     pub opened_by: Option<String>,
     /// The model that took its last step, if a model took one.
     pub answered_by: Option<harlo_core::workspace::ModelRef>,
+    /// How long each step worked, by its message's ID.
+    pub took: HashMap<String, Duration>,
 }
 
 impl From<Vec<Entry>> for Stretch {
@@ -83,27 +88,28 @@ pub enum Load {
     Failed(String),
 }
 
-/// What a working session is doing, for the line above the composer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a working session is doing, for the line at its timeline's end.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Activity {
     /// A prompt is on its way to it.
     Sending,
-    /// It's thinking, or hasn't answered yet.
-    Thinking,
+    /// It's thinking, or hasn't answered yet: what about, when it says.
+    Thinking(String),
     /// It's writing an answer.
     Writing,
     /// It's waiting for the user to approve an action, such as `shell`.
     Waiting {
-        /// What it wants to do, such as `shell` or `edit`.
-        action: String,
-        /// What it acts on, such as a command or a path.
-        detail: String,
+        /// What it wants to do, such as `run a command`.
+        wants: String,
     },
     /// It's running a tool: its name for people, and its main argument.
     Running {
+        /// The tool's own name, such as `shell`.
+        name: String,
         /// The tool's name for people, such as `Bash`.
         label: String,
-        /// The call's main argument, such as a command.
+        /// The call's main argument, such as a command, or what a script
+        /// does and how it goes.
         detail: String,
         /// The call's ID, when it is a command under way that a person
         /// can send to the background.
@@ -125,9 +131,24 @@ struct Row {
     stamp: u64,
     /// When a prompt that wasn't here before arrived, to fade it in.
     appeared: Option<Instant>,
+    /// Whether plugins drew pictures or videos under it that an earlier
+    /// call of its turn shows already.
+    repeats: bool,
+    /// For a run that failed, how it stands to the failures before it.
+    fails: Fails,
 }
 
 impl Row {
+    /// Whether what plugins drew under it belongs in the chat: pictures and
+    /// videos, what the user can press or fill in, and anything while the
+    /// call runs. Words alone stay with its step, and so do the controls
+    /// of a call that drew again what an earlier one shows.
+    fn stands_in_chat(&self) -> bool {
+        self.entry.shows_media()
+            || (!self.repeats && draws(&self.entry, View::has_controls))
+            || (self.entry.is_running_tool() && draws(&self.entry, |view| !view.is_empty()))
+    }
+
     fn new(entry: Entry, live: bool, stamp: u64) -> Self {
         let diffs = match &entry {
             Entry::Tool { files, .. } => files.iter().map(|f| diff::lines(&f.patch)).collect(),
@@ -140,36 +161,72 @@ impl Row {
             unsaved: false,
             stamp,
             appeared: None,
+            repeats: false,
+            fails: Fails::default(),
         }
     }
 }
 
-/// What the timeline shows, in order: rows, and the headers of tool groups.
+/// What the timeline shows, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Item {
     Row(usize),
-    Group {
-        /// The first tool's key, which names the group.
+    /// What the call in this row made, such as a picture.
+    Made(usize),
+    /// A turn's work.
+    Work {
+        /// Names it, for opening and closing its steps.
         key: String,
-        /// The rows in the group.
-        rows: Range<usize>,
-        open: bool,
+        /// The rows of its steps.
+        steps: Vec<usize>,
+        /// How long it took, as far as the server said.
+        took: Duration,
         running: bool,
     },
 }
 
-/// A session's rows and groups.
+/// How a failed run stands to the failures before it. The same one comes
+/// again and again, such as while a plan's limit is reached, and saying why
+/// each time would bury the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Fails {
+    /// How many times in a row it failed, with nothing between; 0 for one
+    /// the first of them counts.
+    pub times: usize,
+    /// Whether the failure before it, earlier on, gave the same reason.
+    pub again: bool,
+}
+
+impl Default for Fails {
+    fn default() -> Self {
+        Self {
+            times: 1,
+            again: false,
+        }
+    }
+}
+
+/// A session's rows, and what they show as.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "unrelated facts that don't exclude one another"
+)]
 pub struct Timeline {
     /// Where loading stands.
     pub load: Load,
     rows: Vec<Row>,
     index: HashMap<String, usize>,
     items: Vec<Item>,
-    /// Groups the user opened (`true`) or closed (`false`).
-    choices: HashMap<String, bool>,
-    /// Tool rows whose diffs are shown whole.
-    whole: HashSet<String>,
+    /// What the user opened, by key.
+    opened: HashSet<String>,
+    /// How long each step worked, by its message's ID.
+    took: HashMap<String, Duration>,
+    /// When the run under way was seen to start.
+    busy_since: Option<Instant>,
+    /// What the run is doing, by its row's key, and when it was seen to
+    /// start.
+    doing: (String, Option<Instant>),
     live: Live,
     busy: bool,
     /// Counts changes to what's shown, so the window rebuilds the list only
@@ -181,12 +238,16 @@ pub struct Timeline {
     fading: bool,
     /// Where the history before the first row starts, when there is any.
     earlier: Option<String>,
+    /// Only prompts whose rows are still outside the loaded history.
+    pub(crate) earlier_prompts: Vec<harlo_core::workspace::PromptPreview>,
     /// Whether that history is on its way.
     fetching: bool,
     /// The agent whose step opens the rows, answering a prompt before them.
     opened_by: Option<String>,
     /// Counts the stretches put before the rows.
     above: u64,
+    /// Whether reading the history failed and nothing read it since.
+    unread: bool,
 }
 
 impl Timeline {
@@ -198,17 +259,21 @@ impl Timeline {
             rows: Vec::new(),
             index: HashMap::new(),
             items: Vec::new(),
-            choices: HashMap::new(),
-            whole: HashSet::new(),
+            opened: HashSet::new(),
+            took: HashMap::new(),
+            busy_since: None,
+            doing: (String::new(), None),
             live: Live::new(),
             busy: false,
             revision: 0,
             stamps: 0,
             fading: false,
             earlier: None,
+            earlier_prompts: Vec::new(),
             fetching: false,
             opened_by: None,
             above: 0,
+            unread: false,
         }
     }
 
@@ -267,12 +332,14 @@ impl Timeline {
         let kept = (stretch.entries.first())
             .and_then(|first| self.index.get(first.key()).copied())
             .unwrap_or(0);
+        self.earlier_prompts = stretch.earlier_prompts;
         if kept == 0 {
             self.earlier = stretch.earlier;
             self.opened_by = stretch.opened_by;
             self.fetching = false;
         }
         self.live.answered_by(stretch.answered_by);
+        self.took.extend(stretch.took);
         self.fill(kept, stretch.entries, asked);
     }
 
@@ -295,6 +362,7 @@ impl Timeline {
         }
         self.earlier = stretch.earlier;
         self.opened_by = stretch.opened_by;
+        self.took.extend(stretch.took);
         let mut fresh = Vec::with_capacity(stretch.entries.len());
         for entry in stretch.entries {
             if !self.index.contains_key(entry.key()) {
@@ -304,8 +372,9 @@ impl Timeline {
         }
         if !fresh.is_empty() {
             self.rows.splice(0..0, fresh);
-            self.above += 1;
         }
+        // Even a page with no visible rows advances a pending rail jump.
+        self.above += 1;
         self.reindex();
     }
 
@@ -369,13 +438,23 @@ impl Timeline {
         }
         self.rows.extend(in_flight);
         self.load = Load::Ready;
+        self.unread = false;
         self.reindex();
+        // What the history brought began unseen.
+        self.follow_doing(None);
     }
 
     /// Records a failed load; rows already shown stay.
     pub fn fail(&mut self, reason: String) {
         self.load = Load::Failed(reason);
+        self.unread = true;
         self.revision += 1;
+    }
+
+    /// Whether reading the history failed, also when rows came live since.
+    #[must_use]
+    pub fn lacks_history(&self) -> bool {
+        self.unread
     }
 
     /// Whether the session is working.
@@ -384,10 +463,16 @@ impl Timeline {
         self.busy
     }
 
-    /// Says whether the session is working, which keeps its last tool group open.
+    /// Says whether the session works, which its last turn then is.
     pub fn set_busy(&mut self, busy: bool) {
         if self.busy != busy {
             self.busy = busy;
+            // A run already going when the session opened began unseen.
+            let seen = (busy && self.load == Load::Ready).then(Instant::now);
+            if let Some(since) = std::mem::replace(&mut self.busy_since, seen) {
+                self.note_took(since.elapsed());
+            }
+            self.doing = (String::new(), seen);
             self.regroup();
         }
     }
@@ -449,12 +534,19 @@ impl Timeline {
                         structure = true;
                     }
                 },
+                Change::Remove(key) => {
+                    if let Some(&at) = self.index.get(&key) {
+                        self.rows.remove(at);
+                        self.reindex();
+                    }
+                }
                 Change::Reload => reload = true,
             }
         }
         if structure {
             self.regroup();
         }
+        self.follow_doing(Some(Instant::now()));
         self.revision += 1;
         reload
     }
@@ -537,6 +629,7 @@ impl Timeline {
                 name,
                 label,
                 detail,
+                script,
                 status: status @ (ToolStatus::Streaming | ToolStatus::Running),
                 ..
             } = &row.entry
@@ -545,8 +638,10 @@ impl Timeline {
                 let command = (name == SHELL && *status == ToolStatus::Running)
                     .then(|| key.rsplit('/').next().unwrap_or_default().to_owned());
                 return Activity::Running {
+                    name: name.clone(),
                     label: label.clone(),
-                    detail: detail.clone(),
+                    detail: (script.as_deref())
+                        .map_or_else(|| detail.clone(), |script| script.words(detail, false)),
                     command,
                 };
             }
@@ -554,7 +649,47 @@ impl Timeline {
         }
         match last {
             Some(Entry::Answer { .. }) => Activity::Writing,
-            _ => Activity::Thinking,
+            Some(Entry::Thought { text, .. }) => Activity::Thinking(summarize(text)),
+            _ => Activity::Thinking(String::new()),
+        }
+    }
+
+    /// How long what [`Timeline::activity`] says has gone on, if its start
+    /// was seen.
+    #[must_use]
+    pub fn doing_for(&self) -> Option<Duration> {
+        self.doing.1.map(|since| since.elapsed())
+    }
+
+    /// Notes when what the run is doing changed: `now`, if that was seen.
+    fn follow_doing(&mut self, now: Option<Instant>) {
+        let mut run = (self.rows.iter().rev())
+            .map(|row| &row.entry)
+            .take_while(|entry| self.busy && !matches!(entry, Entry::Prompt { .. }));
+        let newest = run.clone().next();
+        let entry = run
+            .find(|entry| entry.is_running_tool())
+            // A finished call is followed by thinking, of no row yet.
+            .or(newest.filter(|entry| !matches!(entry, Entry::Tool { .. })));
+        let key = entry.map(Entry::key).unwrap_or_default();
+        if key != self.doing.0 {
+            self.doing = (key.to_owned(), now);
+        }
+    }
+
+    /// Notes that the run that just ended took `spent`, until the server's
+    /// own times come with the history.
+    fn note_took(&mut self, spent: Duration) {
+        let start = self.parts().last().map_or(0, |part| part.start);
+        let messages: Vec<String> = (self.rows[start..].iter())
+            .filter(|row| is_step(&row.entry))
+            .map(|row| message_of(&row.entry).to_owned())
+            .collect();
+        if let Some((last, rest)) = messages.split_last() {
+            for message in rest {
+                self.took.insert(message.clone(), Duration::ZERO);
+            }
+            self.took.insert(last.clone(), spent);
         }
     }
 
@@ -577,47 +712,111 @@ impl Timeline {
             .enumerate()
             .map(|(i, row)| (row.entry.key().to_owned(), i))
             .collect();
+        // Both prepends and overlapping end reloads can turn a preview into a row.
+        if self.earlier.is_some() {
+            self.earlier_prompts
+                .retain(|p| !self.index.contains_key(&p.id));
+        } else {
+            self.earlier_prompts.clear();
+        }
         self.regroup();
     }
 
-    /// Rebuilds the items: rows, with runs of tool calls folded into groups.
-    ///
-    /// A folded group keeps the rows that [`Entry::stands_out`] under its
-    /// header.
+    /// Rebuilds the items, turn by turn.
     fn regroup(&mut self) {
         self.prune_repeats();
+        self.count_fails();
         let mut items = Vec::with_capacity(self.rows.len());
-        let mut at = 0;
-        while at < self.rows.len() {
-            let Some(run) = self.tool_run(at) else {
-                items.push(Item::Row(at));
-                at += 1;
-                continue;
-            };
-            let key = self.rows[run.start].entry.key().to_owned();
-            let running = self.rows[run.clone()]
-                .iter()
-                .any(|row| row.entry.is_running_tool())
-                || (self.busy && run.end == self.rows.len());
-            let open = self.choices.get(&key).copied().unwrap_or(running);
-            items.push(Item::Group {
-                key,
-                rows: run.clone(),
-                open,
-                running,
-            });
-            if open {
-                items.extend(run.clone().map(Item::Row));
-            } else {
-                // Folded, it still shows what the person decided and what
-                // went wrong.
-                let kept = run.clone().filter(|at| self.rows[*at].entry.stands_out());
-                items.extend(kept.map(Item::Row));
-            }
-            at = run.end;
+        for part in self.parts() {
+            self.part_items(part, &mut items);
         }
         self.items = items;
         self.revision += 1;
+    }
+
+    /// The rows in parts that each gather their own work: a prompt and what
+    /// answers it, or a run that went on by itself, after a stop or when
+    /// something it left in the background reported back.
+    fn parts(&self) -> Vec<Range<usize>> {
+        let starts = |at: usize| {
+            let before = at.checked_sub(1).map(|before| &self.rows[before].entry);
+            match &self.rows[at].entry {
+                Entry::Prompt { .. } => true,
+                Entry::Report { .. }
+                | Entry::Note {
+                    about: About::Background { .. },
+                    ..
+                } => matches!(before, Some(Entry::Answer { .. })),
+                _ => matches!(before, Some(Entry::Stopped { .. })),
+            }
+        };
+        let mut parts = Vec::new();
+        let mut start = 0;
+        for at in 1..=self.rows.len() {
+            if at == self.rows.len() || starts(at) {
+                parts.push(start..at);
+                start = at;
+            }
+        }
+        parts
+    }
+
+    /// Adds the items of the rows in `part` to `items`.
+    ///
+    /// What a call made waits for the answer that follows it, so the words
+    /// introduce it. The work comes after the last answer or step: what
+    /// happened since, such as a stop, stays below it.
+    fn part_items(&self, part: Range<usize>, items: &mut Vec<Item>) {
+        let running = self.busy && part.end == self.rows.len();
+        let mut steps = Vec::new();
+        let mut made = Vec::new();
+        let mut messages = HashSet::new();
+        let mut after = items.len();
+        for at in part {
+            let entry = &self.rows[at].entry;
+            // One failure in a row stands for all.
+            if self.rows[at].fails.times == 0 {
+                continue;
+            }
+            match entry {
+                Entry::Answer { .. } => {
+                    items.push(Item::Row(at));
+                    items.append(&mut made);
+                }
+                _ if is_step(entry) => {
+                    steps.push(at);
+                    messages.insert(message_of(entry));
+                    if self.rows[at].stands_in_chat() {
+                        made.push(Item::Made(at));
+                    }
+                }
+                Entry::Tool { .. } => items.push(Item::Row(at)),
+                _ => {
+                    items.push(Item::Row(at));
+                    continue;
+                }
+            }
+            after = items.len();
+        }
+        if running {
+            after = items.len();
+        }
+        let took = (messages.iter())
+            .filter_map(|message| self.took.get(*message))
+            .sum();
+        // Named by its last step, which a page of history read before it
+        // can't change. Steps opened as they run close once it's done.
+        let work = steps.last().map(|last| Item::Work {
+            key: if running {
+                "work/running".to_owned()
+            } else {
+                format!("work/{}", self.rows[*last].entry.key())
+            },
+            steps: steps.clone(),
+            took,
+            running,
+        });
+        items.splice(after..after, made.into_iter().chain(work));
     }
 
     /// Leaves out of each call's view the pictures and videos a call before
@@ -642,48 +841,54 @@ impl Timeline {
                 _ => false,
             };
             if pruned {
+                self.rows[at].repeats = true;
                 self.rows[at].stamp = self.stamp();
             }
         }
     }
 
-    /// The run of rows starting at `at` that folds into a group, if any.
-    ///
-    /// A run starts and ends with a tool call, may hold thoughts between
-    /// calls, and needs at least two calls.
-    fn tool_run(&self, at: usize) -> Option<Range<usize>> {
-        if !matches!(self.rows[at].entry, Entry::Tool { .. }) {
-            return None;
+    /// Notes which failures only repeat the one before them.
+    fn count_fails(&mut self) {
+        let mut last: Option<(Option<String>, usize)> = None;
+        let mut noted: Vec<(usize, Fails)> = Vec::new();
+        for (at, row) in self.rows.iter().enumerate() {
+            let Entry::Stopped { outcome, error, .. } = &row.entry else {
+                continue;
+            };
+            if outcome == "interrupted" {
+                continue;
+            }
+            let again = matches!(&last, Some((why, _)) if why == error);
+            let follows = matches!(&last, Some((_, before)) if before + 1 == at);
+            if again
+                && follows
+                && let Some((_, first)) = noted.iter_mut().rev().find(|(_, f)| f.times > 0)
+            {
+                first.times += 1;
+            }
+            noted.push((
+                at,
+                Fails {
+                    times: usize::from(!(again && follows)),
+                    again,
+                },
+            ));
+            last = Some((error.clone(), at));
         }
-        let mut last_tool = at;
-        let mut tools = 1;
-        for (i, row) in self.rows.iter().enumerate().skip(at + 1) {
-            match row.entry {
-                Entry::Tool { .. } => {
-                    tools += 1;
-                    last_tool = i;
-                }
-                Entry::Thought { .. } => {}
-                _ => break,
+        for (at, fails) in noted {
+            if self.rows[at].fails != fails {
+                self.rows[at].fails = fails;
+                self.rows[at].stamp = self.stamp();
             }
         }
-        (tools >= 2).then(|| at..last_tool + 1)
     }
 
     /// Applies a timeline event.
     pub fn update(&mut self, event: &Event) {
         match event {
-            Event::ToggleGroup(key) => {
-                let open = self
-                    .items
-                    .iter()
-                    .any(|item| matches!(item, Item::Group { key: k, open: true, .. } if k == key));
-                self.choices.insert(key.clone(), !open);
-                self.regroup();
-            }
-            Event::ToggleDiff(key) => {
-                if !self.whole.remove(key) {
-                    self.whole.insert(key.clone());
+            Event::Toggle(key) => {
+                if !self.opened.remove(key) {
+                    self.opened.insert(key.clone());
                 }
                 self.revision += 1;
             }
@@ -705,54 +910,41 @@ impl Timeline {
     /// What the timeline shows, in order.
     #[must_use]
     pub fn items(&self) -> Vec<Shown<'_>> {
-        // The group the rows that follow belong to, if any: all of an open
-        // one's, and the ones a folded one keeps.
-        let mut group: Option<Range<usize>> = None;
-        self.items
-            .iter()
+        (self.items.iter())
             .map(|item| match item {
-                Item::Row(at) => {
-                    let row = &self.rows[*at];
-                    let key = row.entry.key();
-                    Shown::Row(RowView {
-                        entry: &row.entry,
-                        stamp: row.stamp,
-                        diffs: &row.diffs,
-                        whole: self.whole.contains(key),
-                        // A run must end first, and a prompt must be stored to be undone.
-                        undo: !self.busy && !row.unsaved,
-                        nested: group.as_ref().is_some_and(|rows| rows.contains(at)),
-                        sending: row.unsaved,
-                        fresh: row.appeared.is_some_and(|at| at.elapsed() < APPEAR),
-                    })
-                }
-                Item::Group {
+                Item::Row(at) => Shown::Row(self.view(*at)),
+                Item::Made(at) => Shown::Made(self.view(*at)),
+                Item::Work {
                     key,
-                    rows,
-                    open,
+                    steps,
+                    took,
                     running,
-                } => {
-                    group = Some(rows.clone());
-                    let names = self.rows[rows.clone()]
-                        .iter()
-                        .filter_map(|row| match &row.entry {
-                            Entry::Tool {
-                                name,
-                                status,
-                                failure,
-                                ..
-                            } => Some((name.as_str(), *status, *failure)),
-                            _ => None,
-                        });
-                    Shown::Group {
-                        key,
-                        summary: tools_summary(names),
-                        open: *open,
-                        running: *running,
-                    }
-                }
+                } => Shown::Work(Work {
+                    key,
+                    steps: steps.iter().map(|at| self.view(*at)).collect(),
+                    took: *took,
+                    running: *running,
+                    opened: &self.opened,
+                }),
             })
             .collect()
+    }
+
+    /// The row at `at` as the timeline shows it.
+    fn view(&self, at: usize) -> RowView<'_> {
+        let row = &self.rows[at];
+        RowView {
+            entry: &row.entry,
+            stamp: row.stamp,
+            diffs: &row.diffs,
+            whole: self.opened.contains(row.entry.key()),
+            in_chat: row.stands_in_chat(),
+            fails: row.fails,
+            // A run must end first, and a prompt must be stored to be undone.
+            undo: !self.busy && !row.unsaved,
+            sending: row.unsaved,
+            fresh: row.appeared.is_some_and(|at| at.elapsed() < APPEAR),
+        }
     }
 
     /// The row with this key's changed files as diff lines, if it's a tool's.
@@ -775,17 +967,33 @@ impl Timeline {
 pub enum Shown<'a> {
     /// A row.
     Row(RowView<'a>),
-    /// The header of a run of tool calls.
-    Group {
-        /// The group's key: its first call's.
-        key: &'a str,
-        /// What its calls did, in a line.
-        summary: String,
-        /// Whether its calls show below it.
-        open: bool,
-        /// Whether one of its calls is running.
-        running: bool,
-    },
+    /// What a call made or is drawing, such as a picture.
+    Made(RowView<'a>),
+    /// A turn's work, in one place.
+    Work(Work<'a>),
+}
+
+/// A turn's tool calls and thoughts, as the timeline shows them.
+#[derive(Debug, Clone)]
+pub struct Work<'a> {
+    /// Names it, for opening and closing its steps.
+    pub key: &'a str,
+    /// Its steps, in order.
+    pub steps: Vec<RowView<'a>>,
+    /// How long it took, as far as is known.
+    pub took: Duration,
+    /// Whether it's still going on.
+    pub running: bool,
+    /// What the user opened, by key.
+    opened: &'a HashSet<String>,
+}
+
+impl Work<'_> {
+    /// Whether the user opened `key`: the work itself, or a part of it.
+    #[must_use]
+    pub fn is_open(&self, key: &str) -> bool {
+        self.opened.contains(key)
+    }
 }
 
 /// A row as the timeline shows it.
@@ -801,17 +1009,38 @@ pub struct RowView<'a> {
     pub stamp: u64,
     /// A tool's changed files as diff lines.
     pub diffs: &'a [Vec<diff::Line>],
-    /// Whether its diffs show whole rather than cut short.
+    /// Whether the user opened it, to see all of it.
     pub whole: bool,
+    /// Whether what plugins drew under it shows in the chat itself, not
+    /// with its step.
+    pub in_chat: bool,
+    /// For a run that failed, how it stands to the failures before it.
+    pub fails: Fails,
     /// Whether it can be undone, which the window offers under the pointer:
     /// a stored prompt, with no run going.
     pub undo: bool,
-    /// Whether it's under a group's header, and indented.
-    pub nested: bool,
     /// Whether it's a prompt still on its way to the server.
     pub sending: bool,
     /// Whether it's a prompt that just arrived, which fades in.
     pub fresh: bool,
+}
+
+/// Whether `entry` is a step of the work: a call or a thought, but for a
+/// call the person decided on, which stays where it happened.
+fn is_step(entry: &Entry) -> bool {
+    matches!(entry, Entry::Tool { .. } | Entry::Thought { .. }) && !entry.is_decision()
+}
+
+/// The ID of the message `entry` is part of, which its key starts with.
+fn message_of(entry: &Entry) -> &str {
+    let key = entry.key();
+    key.split_once('/').map_or(key, |(message, _)| message)
+}
+
+/// Whether `test` holds for what a plugin drew under a call of `entry`'s
+/// script.
+fn draws(entry: &Entry, test: impl Fn(&View) -> bool) -> bool {
+    drawn(entry).iter().flatten().any(|call| test(&call.view))
 }
 
 /// What plugins drew under a tool entry's script calls, call by call.

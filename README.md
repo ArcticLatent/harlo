@@ -99,7 +99,7 @@ The parts of the work you would otherwise leave the app for.
 
 <img align="right" width="210" src="site/assets/art-memory.webp" alt="">
 
-**It remembers what you decided.** Turn notes on and agents keep your decisions and corrections, each with the session it came from. A new session starts with the ones that matter for its task, a rule all work follows can be marked a standing convention, and you can edit or forget any of them. Agents can also search a project's earlier sessions. [How memory works](https://harlo.run/docs#memory)
+**It remembers what you decided.** Turn memory on to let agents save decisions directly. Each agent has a Markdown profile, long-term notes and a daily journal. Search and edit those files in Settings, choose what applies to one project or all of them, and see what the model received in Context. You can exclude individual projects. Earlier session search works even with memory off. [How memory works](https://harlo.run/docs#memory)
 
 <br clear="right">
 

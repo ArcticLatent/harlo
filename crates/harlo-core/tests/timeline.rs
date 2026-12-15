@@ -8,7 +8,7 @@ use harlo_core::server::Delivery;
 use harlo_core::server::FileDiff;
 use harlo_core::timeline::{
     Change, Compaction, Entry, Live, Todo, TodoStatus, current_todos, entries, summarize,
-    tool_detail, tool_label, tools_summary,
+    tool_detail, tool_label,
 };
 use harlo_core::workspace::{
     EventKind, Failure, InboxItem, Message, ModelRef, Part, Report, ToolCall, ToolStatus,
@@ -153,14 +153,15 @@ fn messages_become_rows_in_order() {
             todos: None,
             pictures: Vec::new(),
             error: None,
+            command: None,
             script: None,
             answers: Vec::new(),
             failure: None,
         }
     );
     assert!(
-        matches!(&rows[3], Entry::Tool { label, detail, took: None, .. }
-            if label == "Bash" && detail == "python3 - <<'PY'"),
+        matches!(&rows[3], Entry::Tool { label, detail, command: Some(whole), took: None, .. }
+            if label == "Bash" && detail == "a Python script" && whole.ends_with("import io")),
         "{:?}",
         rows[3]
     );
@@ -267,66 +268,24 @@ fn long_details_are_shortened() {
 }
 
 #[test]
-fn a_run_of_tools_is_summed_up() {
-    let done = |names: &[&'static str]| {
-        names
-            .iter()
-            .map(|n| (*n, ToolStatus::Completed, None))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        tools_summary(done(&[
-            "edit",
-            "edit",
-            "bash",
-            "write",
-            "edit",
-            "todowrite"
-        ])),
-        "4 files edited · 1 command run · todos updated"
-    );
-    assert_eq!(
-        tools_summary(done(&["read", "grep", "glob", "webfetch", "mystery"])),
-        "1 file read · 2 searches · 1 page fetched · Mystery used"
-    );
-    // A tool with no kind of its own is named; several are counted.
-    assert_eq!(
-        tools_summary(done(&["lsp", "lsp", "execute", "skill", "skill"])),
-        "Lsp used 2 times · 1 script run · 2 skills loaded"
-    );
-    assert_eq!(
-        tools_summary(done(&["lsp", "mystery", "search_sessions"])),
-        "2 tools used · 1 search"
-    );
-    assert_eq!(tools_summary([]), "");
-}
-
-#[test]
-fn failed_calls_are_counted_as_failed() {
-    assert_eq!(
-        tools_summary([
-            ("read", ToolStatus::Completed, None),
-            ("edit", ToolStatus::Failed, Some(Failure::Tool)),
-            ("todowrite", ToolStatus::Failed, None),
-        ]),
-        "1 file read · 2 failed"
-    );
-    assert_eq!(
-        tools_summary([("bash", ToolStatus::Failed, None)]),
-        "1 failed",
-        "nothing described as done"
-    );
-    // The person's "no", a rule's, and a call left out after one of them
-    // aren't failures of the tool.
-    assert_eq!(
-        tools_summary([
-            ("bash", ToolStatus::Failed, Some(Failure::Declined)),
-            ("bash", ToolStatus::Failed, Some(Failure::Skipped)),
-            ("read", ToolStatus::Failed, Some(Failure::Denied)),
-            ("edit", ToolStatus::Failed, Some(Failure::Tool)),
-        ]),
-        "1 declined · 1 not allowed · 1 not run · 1 failed"
-    );
+fn a_script_written_out_in_a_command_is_named_for_what_it_is() {
+    let said = |command: &str| tool_detail("shell", &json!({ "command": command }));
+    for (command, words) in [
+        ("python3 - <<'PY'\nprint(1)\nPY", "a Python script"),
+        (
+            "cd app && PYTHONPATH=. python3.15 <<EOF\n1\nEOF",
+            "a Python script",
+        ),
+        ("node -e '\nlet a = 1\n'", "a JavaScript script"),
+        ("bash -lc '\nls\n'", "a shell script"),
+        // What follows is a file's words, or a script's input.
+        ("cat > a.py <<'PY'\n1\nPY", "cat > a.py <<'PY' …"),
+        ("python3 run.py <<EOF\n1\nEOF", "python3 run.py <<EOF …"),
+        ("python3 -c 'print(1)'", "python3 -c 'print(1)'"),
+        ("ls\npwd", "ls …"),
+    ] {
+        assert_eq!(said(command), words, "{command}");
+    }
 }
 
 fn session(kind: impl FnOnce(String) -> EventKind) -> EventKind {
@@ -346,6 +305,7 @@ fn glob(status: ToolStatus, detail: &str, took_ms: Option<u64>) -> Change {
         todos: None,
         pictures: Vec::new(),
         error: None,
+        command: None,
         script: None,
         answers: Vec::new(),
         failure: None,
@@ -486,6 +446,28 @@ fn live_events_build_the_same_rows_as_the_history() {
 }
 
 #[test]
+fn a_delivered_server_note_never_becomes_a_user_prompt() {
+    let mut live = Live::new();
+    let item = InboxItem {
+        id: "job_result".into(),
+        kind: "synthetic".into(),
+        text: Some("<background-result kind=\"shell\">log</background-result>".into()),
+        attachments: Vec::new(),
+        pictures: Vec::new(),
+        skills: Vec::new(),
+        delivery: Delivery::Steer,
+    };
+    let added = session(|session_id| EventKind::InboxAdded { session_id, item });
+    assert_eq!(live.apply(&added, 0.0), Vec::<Change>::new());
+    let delivered = session(|session_id| EventKind::InboxRemoved {
+        session_id,
+        item_id: "job_result".into(),
+        delivered: true,
+    });
+    assert_eq!(live.apply(&delivered, 1.0), [Change::Reload]);
+}
+
+#[test]
 fn events_it_cannot_place_ask_for_a_reload() {
     let mut live = Live::new();
     // A prompt delivered before this reducer saw it queued.
@@ -551,6 +533,9 @@ fn compaction_and_retries_show_as_rows() {
     let retry = live.apply(
         &session(|session_id| EventKind::RetryScheduled {
             session_id,
+            message_id: "msg_1".into(),
+            status: Some(429),
+            max_attempts: 8,
             attempt: 2,
             at: 0.0,
             error: "rate limited".into(),
@@ -1240,15 +1225,6 @@ fn a_step_by_another_model_is_marked() {
 
 #[test]
 fn claude_codes_own_tools_are_the_same_tools() {
-    assert_eq!(
-        tools_summary([
-            ("Bash", ToolStatus::Completed, None),
-            ("bash", ToolStatus::Completed, None),
-            ("Read", ToolStatus::Completed, None),
-            ("WebFetch", ToolStatus::Completed, None),
-        ]),
-        "2 commands run · 1 file read · 1 page fetched"
-    );
     assert_eq!(tool_label("WebFetch"), "Fetch");
     assert_eq!(tool_label("Grep"), "Search in files");
     assert_eq!(
@@ -1266,10 +1242,6 @@ fn claude_codes_own_tools_are_the_same_tools() {
     let asked = json!({ "questions": [{ "question": "Which unit?", "options": [] }] });
     assert_eq!(tool_detail("AskUserQuestion", &asked), "Which unit?");
     assert_eq!(tool_label("AskUserQuestion"), "Question");
-    assert_eq!(
-        tools_summary([("AskUserQuestion", ToolStatus::Completed, None)]),
-        "1 question asked"
-    );
 }
 
 #[test]
@@ -1322,7 +1294,7 @@ fn a_tool_lookup_is_left_out() {
 }
 
 #[test]
-fn what_the_person_decided_and_what_failed_stand_out() {
+fn a_call_the_person_decided_on_is_told_from_the_rest() {
     let ended = |failure: Option<Failure>, answers: &[&str]| {
         let Part::Tool(call) = call("bash", json!({ "command": "git log" }), None) else {
             unreachable!("a tool call");
@@ -1341,13 +1313,13 @@ fn what_the_person_decided_and_what_failed_stand_out() {
                 ..call
             })],
         )]);
-        rows[0].stands_out()
+        rows[0].is_decision()
     };
     assert!(!ended(None, &[]), "a call that went well");
     assert!(ended(None, &["Feet"]), "an answer");
     assert!(ended(Some(Failure::Declined), &[]));
     assert!(ended(Some(Failure::Denied), &[]));
-    assert!(ended(Some(Failure::Tool), &[]));
+    assert!(!ended(Some(Failure::Tool), &[]), "the agent's to sort out");
     assert!(!ended(Some(Failure::Skipped), &[]), "it never ran");
 }
 
@@ -1372,7 +1344,7 @@ fn a_running_calls_progress_is_said_until_it_ends() {
 }
 
 #[test]
-fn a_folded_run_keeps_the_pictures_and_videos_a_plugin_drew() {
+fn a_script_whose_calls_drew_pictures_or_videos_shows_media() {
     use harlo_core::server::{CallView, View, ViewPart, ViewPicture};
     let drawn = |parts: Vec<ViewPart>| {
         let mut made = script_call("comfyui.fetch_outputs", ToolStatus::Completed);
@@ -1402,25 +1374,60 @@ fn a_folded_run_keeps_the_pictures_and_videos_a_plugin_drew() {
         }])
         .remove(0)
     };
-    // A picture, deep in a section, or a video: what the run made stays in sight.
+    // A picture, deep in a section, or a video: what the script made.
     let nested = ViewPart::Section {
         title: Some("Job".into()),
         children: vec![ViewPart::Stack(vec![ViewPart::Image(picture.clone())])],
     };
-    assert!(row(vec![drawn(vec![nested])]).stands_out());
-    assert!(row(vec![drawn(vec![ViewPart::Gallery(vec![picture])])]).stands_out());
-    assert!(row(vec![drawn(vec![video])]).stands_out());
-    // Words alone, or no view, fold away with the rest.
+    assert!(row(vec![drawn(vec![nested])]).shows_media());
+    assert!(row(vec![drawn(vec![ViewPart::Gallery(vec![picture])])]).shows_media());
+    assert!(row(vec![drawn(vec![video])]).shows_media());
+    // Words alone, or no view, are nothing to look at.
     let words = ViewPart::Badge {
         text: "Done".into(),
         tone: harlo_core::server::Tone::Good,
     };
-    assert!(!row(vec![drawn(vec![words])]).stands_out());
+    assert!(!row(vec![drawn(vec![words])]).shows_media());
     assert!(
         !row(vec![script_call(
             "comfyui.search_models",
             ToolStatus::Completed
         )])
-        .stands_out()
+        .shows_media()
+    );
+}
+
+#[test]
+fn a_retry_uses_the_servers_limit_and_never_hides_a_final_failure() {
+    let mut live = Live::new();
+    let retry = session(|session_id| EventKind::RetryScheduled {
+        session_id,
+        message_id: "msg_1".into(),
+        attempt: 3,
+        max_attempts: 4,
+        status: Some(504),
+        at: 0.0,
+        error: "upstream response".into(),
+    });
+    assert!(
+        matches!(live.apply(&retry, 0.0).as_slice(), [Change::Put(Entry::Note { text, .. })]
+        if text == "The model provider timed out. Retrying automatically… (attempt 3 of 4)")
+    );
+    let failed = session(|session_id| EventKind::StepFailed {
+        session_id,
+        message_id: "msg_1".into(),
+        error: "final error".into(),
+    });
+    assert!(matches!(live.apply(&failed, 1.0).as_slice(),
+        [Change::Remove(key), Change::Put(Entry::Note { text, warning: true, .. })]
+        if key == "ses_1/retry" && text.contains("final error")));
+    let _ = live.apply(&retry, 2.0);
+    let stopped = session(|session_id| EventKind::Done {
+        session_id,
+        outcome: "interrupted".into(),
+    });
+    assert_eq!(
+        live.apply(&stopped, 3.0),
+        [Change::Remove("ses_1/retry".into()), Change::Reload]
     );
 }

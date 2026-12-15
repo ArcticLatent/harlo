@@ -6,6 +6,7 @@ import { Theme, Size, Space, Fonts, Motion, Curves, Elevation } from "theme.slin
 import { Icons } from "icons.slint";
 import { State, Logic, Requests, Keyboard, Chip, MenuItem, AttachedChip, ContextStrip, ContextStat } from "data.slint";
 import { Icon, FileIcon, IconButton, Press, Dot, Breathing, Spinner, Field, HoverTip, QuietBar, Region, Regions } from "widgets.slint";
+import { LinkButton } from "timeline.slint";
 import { PictureThumb } from "pictures.slint";
 
 /// The picker numbers, as Rust's `Picker::index` gives them.
@@ -88,6 +89,7 @@ component AttachedView inherits Rectangle {
         }
         Text {
             text: root.chip.label;
+            overflow: elide;
             vertical-alignment: center;
             font-size: Size.small;
             color: Theme.text-base;
@@ -107,38 +109,72 @@ component AttachedView inherits Rectangle {
     }
 }
 
-/// The attachments as chips, and a pasted image still being read as a
-/// breathing chip at the end.
-component Attachments inherits HorizontalLayout {
-    alignment: start;
-    spacing: 6px;
-    for chip[index] in State.attached: AttachedView {
-        chip: chip;
-        index: index;
+/// Attachments wrap within the draft. After two rows only the chips scroll.
+component Attachments inherits Rectangle {
+    property <int> count: State.attached.length + (State.pasting ? 1 : 0);
+    property <int> columns: max(1, floor((root.width + Space.s) / (Size.attachment-width + Space.s)));
+    property <length> cell: min(Size.attachment-width, root.width);
+    property <length> pitch: Size.attachment-height + Space.s;
+    property <length> end: min(0px, root.height - view.content-height);
+    min-width: 0;
+    height: min(view.content-height, 2 * root.pitch - Space.s);
+
+    // Reveal additions, including the pending paste. Removing a chip should
+    // keep the others in place unless the last row has just disappeared.
+    property <int> previous;
+    init => { root.previous = root.count; view.content-y = root.end; }
+    changed count => {
+        if root.count > root.previous { view.content-y = root.end; }
+        root.previous = root.count;
     }
-    if State.pasting: Rectangle {
-        background: Theme.surface-raised-strong;
-        border-radius: Size.radius;
-        Breathing {
-            HorizontalLayout {
-                padding-top: 3px;
-                padding-bottom: 3px;
-                padding-left: 8px;
-                padding-right: 8px;
-                spacing: 6px;
-                Icon {
-                    text: Icons.image;
-                    font-size: 12px;
-                    color: Theme.text-weak;
-                }
-                Text {
-                    text: "Reading the pasted image…";
-                    vertical-alignment: center;
-                    font-size: Size.small;
-                    color: Theme.text-weak;
+    changed end => { view.content-y = clamp(view.content-y, root.end, 0px); }
+
+    view := Flickable {
+        content-width: self.width;
+        content-height: max(0px, ceil(root.count / root.columns) * root.pitch - Space.s);
+        for chip[index] in State.attached: AttachedView {
+            x: mod(index, root.columns) * (root.cell + Space.s);
+            y: floor(index / root.columns) * root.pitch;
+            width: root.cell;
+            height: Size.attachment-height;
+            chip: chip;
+            index: index;
+        }
+        if State.pasting: Rectangle {
+            x: mod(State.attached.length, root.columns) * (root.cell + Space.s);
+            y: floor(State.attached.length / root.columns) * root.pitch;
+            width: root.cell;
+            height: Size.attachment-height;
+            background: Theme.surface-raised-strong;
+            border-radius: Size.radius;
+            Breathing {
+                HorizontalLayout {
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    Icon {
+                        text: Icons.image;
+                        font-size: 12px;
+                        color: Theme.text-weak;
+                    }
+                    Text {
+                        text: "Reading the pasted image…";
+                        overflow: elide;
+                        vertical-alignment: center;
+                        font-size: Size.small;
+                        color: Theme.text-weak;
+                    }
                 }
             }
         }
+    }
+    QuietBar {
+        x: root.width - self.width + Space.m;
+        content-y <=> view.content-y;
+        content-height: view.content-height;
+        visible-height: view.height;
     }
 }
 
@@ -617,6 +653,8 @@ export component Composer inherits Rectangle {
     /// Whether the session's choices stand in its tool row: the agent and
     /// its effort after the permissions, the model before Send.
     in property <bool> picks;
+    /// Leave room above a long draft for the conversation or start screen.
+    in property <length> draft-limit;
     /// The width the names are weighed against: narrower, and the choices
     /// show their icons alone, the effort's first and the model's last.
     in property <length> room: 10000px;
@@ -675,10 +713,31 @@ export component Composer inherits Rectangle {
 
         Region {
             number: Regions.composer;
-            height: 46px;
+            // Measure the wrapped input itself, including soft line breaks.
+            height: max(46px, min(input.preferred-height, root.draft-limit));
             entered => { input.focus(); }
             keys := FocusScope {
+                // Check the text flavor without inserting it into the draft.
+                clip := TextInput {
+                    visible: false;
+                    single-line: false;
+                    width: 0;
+                    height: 0;
+                    accessible-role: none;
+                }
                 capture-key-pressed(event) => {
+                    if event.modifiers.control && !event.modifiers.alt && event.text.to-lowercase() == "v" {
+                        // Shift explicitly pastes literal text, even for image paths.
+                        if event.modifiers.shift {
+                            input.paste();
+                            return accept;
+                        }
+                        clip.text = "";
+                        clip.paste();
+                        let handled = Logic.composer-paste(clip.text);
+                        clip.text = "";
+                        return handled ? accept : reject;
+                    }
                     if (Logic.composer-key(event.text, event.modifiers.control,
                             event.modifiers.shift, event.modifiers.alt)) {
                         return accept;
@@ -698,19 +757,48 @@ export component Composer inherits Rectangle {
                     accessible-role: none;
                 }
 
-                input := TextInput {
-                    x: 0;
-                    y: 0;
-                    width: 100%;
-                    height: 100%;
-                    single-line: false;
-                    wrap: word-wrap;
-                    font-size: Size.text;
-                    color: Theme.text-strong;
-                    selection-background-color: Theme.selection;
-                    accessible-label: root.placeholder;
-                    edited => { root.report(); }
-                    cursor-position-changed => { root.report(); }
+                // Slint brings the cursor into view in the enclosing Flickable.
+                draft := Flickable {
+                    content-width: self.width;
+                    content-height: max(self.height, input.preferred-height);
+                    // Reflow can move the caret offscreen without a keystroke.
+                    // Ask Slint to reveal the same selection, not edit the draft.
+                    function reveal() {
+                        if input.has-focus && self.content-height > self.height {
+                            root.loading = true;
+                            input.set-selection-offsets(input.anchor-position-byte-offset,
+                                input.cursor-position-byte-offset);
+                            root.loading = false;
+                        }
+                    }
+                    changed width => { self.reveal(); }
+                    changed height => { self.reveal(); }
+                    changed content-height => {
+                        self.content-y = clamp(self.content-y, self.height - self.content-height, 0px);
+                    }
+                    input := TextInput {
+                        x: 0;
+                        y: 0;
+                        width: 100%;
+                        height: draft.content-height;
+                        page-height: draft.height;
+                        single-line: false;
+                        wrap: word-wrap;
+                        font-size: Size.text;
+                        color: Theme.text-strong;
+                        selection-background-color: Theme.selection;
+                        selection-foreground-color: Theme.text-strong;
+                        accessible-label: root.placeholder;
+                        edited => { root.report(); }
+                        cursor-position-changed => { root.report(); }
+                    }
+                }
+                QuietBar {
+                    x: parent.width - self.width + Space.m;
+                    height: parent.height;
+                    content-y <=> draft.content-y;
+                    content-height: draft.content-height;
+                    visible-height: draft.height;
                 }
             }
         }
@@ -1113,6 +1201,58 @@ export component PickerMenu inherits Rectangle {
                     }
                 }
             }
+        }
+    }
+}
+
+/// One retained message at a time so failures never push the session away.
+export component FailedSend inherits VerticalLayout {
+    spacing: Space.xxs;
+    padding-top: Space.xs;
+    HorizontalLayout {
+        spacing: Space.m;
+        Text {
+            text: "Not sent";
+            color: Theme.risky-ink;
+            font-weight: 600;
+            font-size: Size.small;
+        }
+        Text {
+            text: State.failed-reason;
+            color: Theme.text-weak;
+            font-size: Size.small;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+    Text {
+        text: State.failed-preview;
+        color: Theme.text-strong;
+        font-size: Size.label;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        alignment: start;
+        LinkButton {
+            text: "Retry";
+            enabled: !State.sending && !State.pasting;
+            clicked => { Logic.retry-send(State.failed-id); }
+        }
+        LinkButton {
+            text: "Edit";
+            clicked => { Logic.edit-send(State.failed-id); }
+        }
+        LinkButton {
+            text: "Copy";
+            clicked => { Logic.copy-send(State.failed-id); }
+        }
+        LinkButton {
+            text: "Discard";
+            clicked => { Logic.discard-send(State.failed-id); }
+        }
+        if State.failed-count > 1: LinkButton {
+            text: "Next (\{State.failed-count})";
+            clicked => { Logic.next-send(State.failed-id); }
         }
     }
 }

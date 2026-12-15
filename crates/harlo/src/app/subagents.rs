@@ -3,8 +3,9 @@
 
 // Rust guideline compliant 2026-10-09
 
+use harlo_core::sessions::SessionSummary;
 use harlo_core::theme::Rgba;
-use harlo_core::workspace::Session;
+use harlo_core::workspace::{Session, millis};
 
 use super::App;
 use crate::model::{ChildState, Crew, CrewAgent};
@@ -25,24 +26,50 @@ pub struct Child {
 }
 
 impl App {
+    /// The children shown in the panel and counted on its button.
+    pub(crate) fn panel_subagents(&self) -> impl Iterator<Item = &SessionSummary> {
+        self.subagent_parent()
+            .into_iter()
+            .flat_map(|parent| &parent.children)
+            .filter(|child| {
+                // The initial snapshot has only parents. Compare timestamps once
+                // each parent's children arrive, not at reconnect time.
+                child.busy
+                    || child.waiting
+                    || self.cleared_subagents.get(&child.id).is_none_or(|cleared| {
+                        self.workspace
+                            .session(&child.id)
+                            .is_some_and(|s| millis(s.updated) > *cleared)
+                    })
+            })
+    }
+
+    /// Clear only finished rows. Their sessions and timeline cards stay available.
+    pub(super) fn clear_subagents(&mut self) {
+        let finished: Vec<_> = self
+            .panel_subagents()
+            .filter(|child| !child.busy && !child.waiting)
+            .filter_map(|child| self.workspace.session(&child.id))
+            .map(|session| (session.id.clone(), millis(session.updated)))
+            .collect();
+        self.cleared_subagents.extend(finished);
+    }
+
     /// How `session`'s subagents stand, and the agents' names and colours,
     /// for the cards in its timeline.
     #[must_use]
     pub fn crew(&self, session: &str) -> Crew {
-        let mut crew = Crew {
-            current: self
-                .workspace
-                .session(session)
-                .and_then(|s| s.agent.clone()),
-            ..Crew::default()
-        };
-        crew.asking = self
+        let asking = self
             .workspace
             .permissions(session)
             .iter()
             .filter_map(|asked| asked.call.as_ref())
             .map(|(message, call)| harlo_core::timeline::tool_key(message, call))
             .collect();
+        let mut crew = Crew {
+            asking,
+            ..Crew::default()
+        };
         for child in self.workspace.children(session) {
             crew.children
                 .insert(child.id.clone(), self.child_state(&child.id));
@@ -52,25 +79,6 @@ impl App {
             .session(session)
             .and_then(|s| self.catalogs.get(&s.directory))
         {
-            // Without a model of its own, a session runs the server's
-            // default.
-            crew.current_model = self
-                .workspace
-                .session(session)
-                .and_then(|s| s.model.clone())
-                .or_else(|| {
-                    let model = catalog.default_model.as_ref()?;
-                    Some(harlo_core::workspace::ModelRef {
-                        provider_id: model.provider_id.clone(),
-                        id: model.id.clone(),
-                        variant: None,
-                    })
-                });
-            // Without a choice of its own, a session runs the first
-            // primary agent, as the server does.
-            if crew.current.is_none() {
-                crew.current = catalog.primary_agents().next().map(|a| a.id.clone());
-            }
             for model in &catalog.models {
                 crew.models.insert(
                     (model.provider_id.clone(), model.id.clone()),

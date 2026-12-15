@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::server::FileMatch;
+use crate::server::{FileMatch, FileRead};
 
 /// The folder Git keeps its own data in, which the tree leaves out.
 const GIT_DIR: &str = ".git";
@@ -208,14 +208,14 @@ pub fn parent_of(path: &str) -> &str {
 pub enum Kind {
     /// As text, to edit.
     Text(String),
-    /// As a picture.
-    Image,
-    /// As a vector picture.
-    Svg,
+    /// As a picture, from its bytes.
+    Image(Vec<u8>),
+    /// As a vector picture, from its bytes.
+    Svg(Vec<u8>),
     /// Not at all: it isn't text.
     Binary,
-    /// Not at all: it's larger than [`MAX_OPEN`] bytes.
-    TooLarge(usize),
+    /// Not at all: it's larger than [`MAX_OPEN`], this many bytes when known.
+    TooLarge(Option<u64>),
 }
 
 /// Decides how a file opens, from its name and bytes.
@@ -223,16 +223,17 @@ pub enum Kind {
 /// Pictures go by extension. Anything else is text when it's UTF-8 without
 /// NUL bytes.
 #[must_use]
-pub fn classify(path: &str, bytes: Vec<u8>) -> Kind {
-    if bytes.len() > MAX_OPEN {
-        return Kind::TooLarge(bytes.len());
-    }
+pub fn classify(path: &str, read: FileRead) -> Kind {
+    let bytes = match read {
+        FileRead::Whole(bytes) => bytes,
+        FileRead::TooLarge(size) => return Kind::TooLarge(size),
+    };
     let extension = extension_of(path);
     if extension == SVG {
-        return Kind::Svg;
+        return Kind::Svg(bytes);
     }
     if IMAGES.contains(&extension.as_str()) {
-        return Kind::Image;
+        return Kind::Image(bytes);
     }
     if bytes.contains(&0) {
         return Kind::Binary;

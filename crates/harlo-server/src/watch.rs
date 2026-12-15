@@ -6,7 +6,7 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -27,8 +27,10 @@ type Seen = Option<(SystemTime, u64)>;
 pub(crate) struct Watch {
     /// The folder of the clients that watch it.
     directory: String,
-    /// How many times it's watched; it stops at none.
+    /// Anonymous registrations from clients without an editor ID.
     count: usize,
+    /// Reconnecting the same editor renews its watch instead of adding one.
+    editors: HashSet<String>,
     /// How it looked last time.
     seen: Seen,
 }
@@ -50,22 +52,23 @@ fn look(file: &PathBuf) -> Seen {
 }
 
 impl Server {
-    /// Reports changes to `file`, in `directory`, until it's unwatched as
-    /// many times as it was watched.
-    pub(crate) fn watch(self: &Arc<Self>, directory: &str, file: PathBuf) {
+    /// Register a watch, or renew this editor's existing registration.
+    pub(crate) fn watch(self: &Arc<Self>, directory: &str, file: PathBuf, editor: Option<String>) {
         let start = {
             let mut live = lock(&self.live);
             let watches = &mut live.watches;
             let seen = look(&file);
-            watches
-                .files
-                .entry(file)
-                .or_insert_with(|| Watch {
-                    directory: directory.to_owned(),
-                    count: 0,
-                    seen,
-                })
-                .count += 1;
+            let watch = watches.files.entry(file).or_insert_with(|| Watch {
+                directory: directory.to_owned(),
+                count: 0,
+                editors: HashSet::new(),
+                seen,
+            });
+            if let Some(id) = editor {
+                watch.editors.insert(id);
+            } else {
+                watch.count += 1;
+            }
             !std::mem::replace(&mut watches.looking, true)
         };
         if start {
@@ -74,11 +77,15 @@ impl Server {
     }
 
     /// Takes back one watch of `file`.
-    pub(crate) fn unwatch(&self, file: &PathBuf) {
+    pub(crate) fn unwatch(&self, file: &PathBuf, editor: Option<&str>) {
         let mut live = lock(&self.live);
         if let Some(watch) = live.watches.files.get_mut(file) {
-            watch.count -= 1;
-            if watch.count == 0 {
+            if let Some(id) = editor {
+                watch.editors.remove(id);
+            } else {
+                watch.count = watch.count.saturating_sub(1);
+            }
+            if watch.count == 0 && watch.editors.is_empty() {
                 live.watches.files.remove(file);
             }
         }

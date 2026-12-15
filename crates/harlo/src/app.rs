@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use harlo_core::approvals::{self, Shield};
-use harlo_core::composer::{self as compose, Attached, Choice, Draft, MenuItem, Outgoing, Trigger};
+use harlo_core::composer::{self as compose, Attached, Choice, Draft, MenuItem, Trigger};
 use harlo_core::layout::{Layout, Preferences, Store, Tabs};
 use harlo_core::server::{
     self, Attachment, Catalog, Client, Delivery, FileMatch, Location, McpResource, Update,
@@ -42,6 +42,7 @@ mod git_settings;
 mod goals;
 mod hosting;
 mod jobs;
+mod leaving;
 mod line_comments;
 mod local_models;
 mod mcp;
@@ -54,7 +55,13 @@ mod pictures;
 mod plugins;
 mod projects;
 mod providers;
+mod requests;
+pub use requests::Receipt;
+use requests::{Read, When};
 mod schedules;
+mod sends;
+pub use sends::Recovery;
+use sends::Sending;
 mod session_menu;
 mod sheets;
 mod sidebar_menu;
@@ -91,12 +98,13 @@ pub use jobs::JobEvent;
 pub use line_comments::{Commenting, LineComment, LineRef, comments_message};
 pub use local_models::{LocalEvent, LocalPage};
 pub use mcp::{McpEvent, McpServers, McpView};
-pub use memory::{Kept, Memory, MemoryEvent};
+pub(crate) use memory::Editor as MemoryEditor;
+pub use memory::{Memory, MemoryEvent};
 pub use meter::{Meter, MeterEvent};
 pub use notes::{Note, NoteKey, Notes, NotesEvent};
 pub use notices::Notice;
 pub use phone::{Host as PhoneHost, Paired, PhoneEvent, PhoneState, Shown};
-pub use pictures::{PictureEvent, PicturesState, Pixels, Sent, Thumb, Viewing};
+pub use pictures::{PictureEvent, PicturesState, Pixels, Preview, Sent, Thumb, Viewing};
 pub use plugins::{Flip, PluginEvent, PluginTab, Plugins, SaidAt, same_source, typed_inputs};
 pub use projects::{ProjectEvent, Projects, icon_url};
 pub use providers::{
@@ -173,6 +181,8 @@ pub enum Panel {
     Files,
     /// The project's notes.
     Notes,
+    /// Saved memories for the active agent and project.
+    Memory,
     /// Side questions asked with `/btw`, and their answers.
     Asides,
     /// A panel a plugin draws: its place among the plugin panels the rail
@@ -182,13 +192,14 @@ pub enum Panel {
 
 impl Panel {
     /// Every panel, in rail order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Context,
         Self::Todos,
         Self::Subagents,
         Self::Changes,
         Self::Files,
         Self::Notes,
+        Self::Memory,
         Self::Asides,
     ];
 
@@ -202,6 +213,7 @@ impl Panel {
             Self::Changes => "panel-changes",
             Self::Files => "panel-files",
             Self::Notes => "panel-notes",
+            Self::Memory => "panel-memory",
             Self::Asides => "panel-asides",
             Self::Plugin(_) => "panel-plugin",
         }
@@ -217,6 +229,7 @@ impl Panel {
             Self::Changes => "Changes",
             Self::Files => "Files",
             Self::Notes => "Notes",
+            Self::Memory => "Memory",
             Self::Asides => "Side questions",
             // Its own title is the plugin's: [`App::panel_title`].
             Self::Plugin(_) => "Plugin",
@@ -294,6 +307,12 @@ struct PerSession {
 /// Something the user did, or something the server reported.
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// A single-result read, guarded against supersession and cancellation.
+    Response(Receipt, Box<Message>),
+    /// An update from one particular server follower.
+    Following(u64, Update),
+    /// A side effect on one particular connection finished.
+    OnConnection(u64, Box<Message>),
     /// Show or hide the sidebar.
     ToggleSidebar,
     /// The session filter changed.
@@ -304,6 +323,8 @@ pub enum Message {
     OpenPanel(Panel),
     /// Show a tool panel on the right, or close it when it's shown.
     TogglePanel(Panel),
+    /// Hide the finished work in the current Subagents panel.
+    ClearSubagents,
     /// Close the tool panel, maximized or on the right.
     ClosePanel,
     /// An edge was dragged this far, right or down.
@@ -453,12 +474,16 @@ pub enum Message {
     Attached(Vec<PathBuf>),
     /// Remove an attachment, by position.
     Detach(usize),
-    /// Attach the clipboard's image, if it holds one.
-    PasteImage,
+    /// Try the clipboard's image, keeping a copied path as a text fallback.
+    PasteImage(String),
     /// The clipboard's image as PNG, if there was one.
     Pasted(Option<Vec<u8>>),
     /// A send finished: the session it went to, or why it failed.
     Sent(Result<Box<Session>, String>),
+    /// An identified send finished, possibly after creating its session.
+    Submitted(String, Option<String>, Result<Box<Session>, String>),
+    /// Act on the retained send shown by the composer.
+    Recover(String, Recovery),
     /// A session's whole history loaded.
     History(String, Result<Vec<Entry>, String>),
     /// The end of a session's history loaded.
@@ -548,6 +573,8 @@ pub enum Message {
     Changes(ChangesEvent),
     /// The Files panel or an open file reported something.
     Files(FilesEvent),
+    /// A write finished for the editor tab identified by its watch ID.
+    FileWrite(u64, String, FilesEvent),
     /// A note was read, edited or saved.
     Notes(NotesEvent),
     /// The Context panel asked to reload, or its load finished.
@@ -563,26 +590,20 @@ pub enum Message {
     },
 }
 
+/// The destination of an in-flight image paste.
+#[derive(Debug, Clone)]
+struct Paste {
+    started: Instant,
+    session: Option<String>,
+    location: Location,
+    fallback: String,
+}
+
 /// How long reading a pasted image takes before the composer says so.
 ///
 /// Most clipboards answer at once; a note that flashes up for a frame
 /// would only be noise.
 const PASTE_NOTICE: Duration = Duration::from_millis(150);
-
-/// A send on its way to the server.
-#[derive(Debug)]
-struct Sending {
-    /// The session it goes to, or `None` for a new one.
-    session: Option<String>,
-    /// The prompt's message ID, when it's a prompt.
-    id: Option<String>,
-    /// The composer's text, to put back if sending fails.
-    text: String,
-    /// What came with it, to put back if sending fails.
-    draft: Draft,
-    /// The queue item shown for it, when the session is working.
-    queued: Option<InboxItem>,
-}
 
 /// Everything the window shows.
 #[derive(Debug)]
@@ -691,8 +712,9 @@ pub struct App {
     pub send_error: Option<String>,
     /// The send on its way to the server, if any.
     sending: Option<Sending>,
-    /// When reading an image from the clipboard started, while it's going on.
-    pasting: Option<Instant>,
+    outbox: sends::Outbox,
+    /// The image being read from the clipboard, if any.
+    pasting: Option<Paste>,
     /// What the composer brings along with its text.
     pub draft: Draft,
     /// The open `/` or `@` menu.
@@ -726,6 +748,8 @@ pub struct App {
     models_for: Option<String>,
     /// The sessions with an answer nobody has looked at yet.
     pub unread: HashSet<String>,
+    /// Last update of each child session cleared from this server's panel.
+    cleared_subagents: BTreeMap<String, i64>,
     /// When the newest run heard of from this server ended, in
     /// milliseconds since the Unix epoch; 0 before one was.
     followed: i64,
@@ -791,7 +815,8 @@ pub struct App {
     /// Saved tabs to reopen once the current location connects.
     restore: Option<Tabs>,
     /// The connection to the current server; dropping it disconnects.
-    following: Option<crate::task::Handle>,
+    following: Option<std::sync::Arc<crate::task::Handle>>,
+    requests: requests::Requests,
     /// Dictation into the composer.
     pub voice: Voice,
     /// Local models: engines, their servers and downloads.
@@ -869,6 +894,7 @@ impl App {
             composer: TextBox::new(),
             send_error: None,
             sending: None,
+            outbox: sends::Outbox::default(),
             pasting: None,
             draft: Draft::default(),
             menu: None,
@@ -892,6 +918,7 @@ impl App {
             drop: None,
             system_fonts: None,
             unread: HashSet::new(),
+            cleared_subagents: BTreeMap::new(),
             followed: 0,
             picker_index: 0,
             picker_scroll: 0.0,
@@ -916,6 +943,7 @@ impl App {
             claude: Claude::default(),
             meter: Meter::default(),
             following: None,
+            requests: requests::Requests::default(),
             voice: Voice::default(),
             local: LocalPage::default(),
             phone: PhoneState::default(),
@@ -969,6 +997,7 @@ impl App {
             open: self.tabs.clone(),
             active: self.active.clone(),
             unread: self.unread_saved(),
+            cleared_subagents: self.cleared_subagents.clone(),
             followed: self.followed,
         });
         if !current.is_empty() {
@@ -994,6 +1023,16 @@ impl App {
 
     /// Applies a message, then saves the layout if it changed.
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // Aborting a task cannot take back a reply already queued by the runtime.
+        let message = match message {
+            Message::Response(receipt, message) if self.requests.accept(&receipt) => *message,
+            Message::OnConnection(n, message) if n == self.requests.connection => *message,
+            Message::Following(n, update) if n == self.requests.follower => Message::Server(update),
+            Message::Response(..) | Message::OnConnection(..) | Message::Following(..) => {
+                return Task::none();
+            }
+            message => message,
+        };
         // A menu with a filter has the keyboard; it goes back when it closes.
         let filtering = self.picker.filter(|p| p.filters());
         if matches!(
@@ -1013,6 +1052,7 @@ impl App {
             self.picker = None;
         }
         let task = self.apply(message);
+        self.track_composition();
         self.see_shown();
         let shown = self.follow_document();
         let refocus = match filtering {
@@ -1043,6 +1083,8 @@ impl App {
             self.follow_windows(),
             self.follow_files(),
             self.follow_notes(),
+            self.follow_memory(),
+            self.follow_project_memory(),
             self.follow_phone(),
             self.follow_pictures(),
             self.follow_views(),
@@ -1082,7 +1124,16 @@ impl App {
             Message::Voice(event) => self.voice_event(event),
             Message::Local(event) => self.local_event(event),
             Message::Phone(event) => self.phone_event(event),
-            Message::Memory(event) => self.memory_event(event),
+            Message::Memory(event) => {
+                if matches!(event, MemoryEvent::Changed(_, Ok(()))) {
+                    // A switch can finish saving after navigation to Projects.
+                    self.sheets.projects.memory_target = None;
+                }
+                if matches!(event, MemoryEvent::Changed(..) | MemoryEvent::Applied(..)) {
+                    self.context_action(ContextEvent::Refresh);
+                }
+                self.memory_event(event)
+            }
             Message::Compaction(event) => self.compaction_event(event),
             Message::Plugins(event) => self.plugin_event(event),
             Message::Pictures(event) => self.pictures_event(event),
@@ -1098,7 +1149,7 @@ impl App {
     )]
     fn apply(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Quit => return Task::effect(Effect::Quit),
+            Message::Quit => return self.leave(leaving::AfterClose::Exit(leaving::Exit::Quit)),
             message @ (Message::ToggleSidebar
             | Message::Resized(..)
             | Message::OpenPanel(_)
@@ -1134,6 +1185,7 @@ impl App {
             Message::SystemDark(dark) => self.set_system_dark(dark),
             Message::Filter(filter) => self.filter = filter,
             Message::ToggleMore(folder) => self.toggle_more(folder),
+            Message::ClearSubagents => self.clear_subagents(),
             message @ (Message::Compose(_)
             | Message::MenuMove(_)
             | Message::MenuPick(_)
@@ -1142,7 +1194,7 @@ impl App {
             | Message::Attach
             | Message::Attached(_)
             | Message::Detach(_)
-            | Message::PasteImage
+            | Message::PasteImage(_)
             | Message::Pasted(_)) => return self.compose(message),
             message @ (Message::Stop
             | Message::SteerQueued(_)
@@ -1155,6 +1207,8 @@ impl App {
             | Message::CycleAgent { .. }
             | Message::PickModel(_)
             | Message::PickVariant(_)
+            | Message::Recover(..)
+            | Message::Submitted(..)
             | Message::Sent(_)
             | Message::History(..)
             | Message::Recent(..)
@@ -1182,6 +1236,13 @@ impl App {
             | Message::PickShield(_)
             | Message::Focused(_)) => return self.waiting_action(message),
             Message::Changes(event) => return self.changes_action(event),
+            Message::FileWrite(connection, tab, event) => {
+                if connection == self.requests.connection
+                    && self.fs.open.iter().any(|file| file.watch == tab)
+                {
+                    return self.files_action(event);
+                }
+            }
             Message::Files(event) => return self.files_action(event),
             Message::Notes(event) => return self.notes_action(event),
             Message::Context(event) => self.context_action(event),
@@ -1208,7 +1269,11 @@ impl App {
             // A failed fetch leaves the row as it was until the next event or
             // resync corrects it; after a fade, only the window's next showing
             // changes.
-            Message::Fetched(Err(_)) | Message::Settled => {}
+            Message::Fetched(Err(_))
+            | Message::Settled
+            | Message::Response(..)
+            | Message::OnConnection(..)
+            | Message::Following(..) => {}
             Message::Tick(now) => return self.tick(now),
         }
         Task::none()
@@ -1263,7 +1328,7 @@ impl App {
                     return self.refresh_menu();
                 }
             }
-            Message::Found(_, Err(_)) => {
+            Message::Found(search, Err(_)) if search == self.searches => {
                 // The menu keeps what it had; the next keystroke searches again.
                 self.searched = None;
             }
@@ -1285,26 +1350,44 @@ impl App {
                     self.draft.attached.remove(index);
                 }
             }
-            Message::PasteImage => {
-                self.pasting = Some(Instant::now());
+            Message::PasteImage(fallback) => {
+                if self.pasting.is_some() {
+                    return Task::none();
+                }
+                let path = crate::clipboard::image_path(&fallback);
+                self.pasting = Some(Paste {
+                    started: Instant::now(),
+                    session: self.active.clone(),
+                    location: self.location.clone(),
+                    fallback,
+                });
                 // A tick once the notice is due, so the window shows it.
                 let notice = Task::future(async {
                     tokio::time::sleep(PASTE_NOTICE).await;
                     Message::Tick(SystemTime::now())
                 });
                 return Task::batch([
-                    Task::perform(crate::clipboard::image(), Message::Pasted),
+                    Task::perform(crate::clipboard::image(path), Message::Pasted),
                     notice,
                 ]);
             }
             Message::Pasted(png) => {
-                self.pasting = None;
+                let paste = self.pasting.take();
+                if paste
+                    .as_ref()
+                    .is_some_and(|p| p.session != self.active || p.location != self.location)
+                {
+                    return Task::none();
+                }
                 if let Some(png) = png {
                     self.attach_image(&png);
+                } else if let Some(paste) = paste
+                    && !paste.fallback.is_empty()
+                {
+                    self.composer.paste(&paste.fallback);
+                    return self.refresh_menu();
                 }
             }
-            // A clipboard without an image pastes only its text; other
-            // messages are routed elsewhere by `apply`.
             _ => {}
         }
         Task::none()
@@ -1313,23 +1396,9 @@ impl App {
     /// Applies a message about sessions: sending, loading, acting on one, choosing its agent and model.
     fn session_action(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Sent(Ok(session)) => {
-                // A new session's first prompt was left in the composer.
-                if let Some(Sending { session: None, .. }) = self.sending.take() {
-                    self.composer.set("");
-                    self.draft = Draft::default();
-                    self.menu = None;
-                    self.dismissed = None;
-                }
-                let id = session.id.clone();
-                let fetches = self.workspace.upsert(*session);
-                self.refresh();
-                return Task::batch([self.open(id.clone()), self.load(id), self.fetch(fetches)]);
-            }
-            Message::Sent(Err(reason)) => {
-                self.unsend();
-                self.send_error = Some(reason);
-            }
+            Message::Recover(id, action) => return self.recover(&id, action),
+            Message::Submitted(id, created, result) => return self.submitted(&id, created, result),
+            Message::Sent(result) => return self.finish_send(None, result),
             Message::History(id, result) => {
                 let asked = self.timelines.get(&id).map_or(0, Timeline::mark);
                 return self.loaded(&id, asked, result.map(Stretch::from));
@@ -1337,10 +1406,11 @@ impl App {
             Message::Recent(id, asked, result) => return self.loaded(&id, asked, result),
             Message::Earlier(id, from, result) => {
                 if let Some(timeline) = self.timelines.get_mut(&id) {
-                    match result {
-                        Ok(stretch) => timeline.add_earlier(&from, stretch),
-                        Err(_) => timeline.earlier_failed(),
-                    }
+                    let Ok(stretch) = result else {
+                        timeline.earlier_failed();
+                        return Task::none();
+                    };
+                    timeline.add_earlier(&from, stretch);
                 }
                 return self.fill_screen(&id);
             }
@@ -1428,9 +1498,11 @@ impl App {
     /// Reopens the tabs `saved` from last time whose sessions still are,
     /// unless the user turned that off.
     fn reopen_tabs(&mut self, saved: Option<Tabs>) {
-        let Some(saved) = saved.filter(|_| self.preferences.reopen_tabs) else {
+        let Some(saved) = saved else { return };
+        self.cleared_subagents = saved.cleared_subagents;
+        if !self.preferences.reopen_tabs {
             return;
-        };
+        }
         for id in saved.open {
             if self.workspace.session(&id).is_some() && !self.tabs.contains(&id) {
                 self.timelines.insert(id.clone(), Timeline::new(&id));
@@ -1459,6 +1531,7 @@ impl App {
         match update {
             Update::Connecting { attempt } => self.connecting(attempt),
             Update::Connected(connected) => {
+                self.invalidate_connection();
                 self.status = Status::Connected {
                     server: connected.server.clone(),
                     version: connected.version.clone(),
@@ -1495,6 +1568,7 @@ impl App {
                 if matches!(self.sheets.open, Some(Sheet::Settings | Sheet::Setup)) {
                     reloads.push(self.load_setup());
                 }
+                reloads.push(self.reconnect_files());
                 reloads.push(ask_host);
                 // The rail lists the panels of the server's plugins.
                 reloads.push(self.load_plugins());
@@ -1503,53 +1577,14 @@ impl App {
                 return Task::batch(reloads);
             }
             Update::Event(event) => {
-                let fetches = self.workspace.apply(&event.kind, event.time);
-                let notice = self.notice(&event.kind);
-                self.track_unread(&event.kind, event.time);
-                let meter = self.meter_follow(&event.kind, event.time);
-                let meter = Task::batch([meter, self.local_follow(&event.kind)]);
-                if let EventKind::SessionDeleted { session_id }
-                | EventKind::SessionArchived { session_id } = &event.kind
-                {
-                    self.close(session_id);
-                }
-                self.refresh();
-                self.changes_event(&event.kind);
-                self.context_event(&event.kind);
-                self.goal_changed(&event.kind);
-                self.job_changed(&event.kind);
-                let files = Task::batch([
-                    self.files_event(&event.kind),
-                    self.plugins_follow(&event.kind),
-                ]);
-                if matches!(event.kind, EventKind::CatalogChanged) {
-                    // Reloaded for the current folder once this update ends,
-                    // and the windows with them.
-                    self.catalogs.clear();
-                    self.windows.stale = true;
-                }
-                let resources = self.resources_event(&event.kind);
-                let mut reload = Task::none();
-                if let Some(id) = event.kind.session_id() {
-                    let busy = self.workspace.is_busy(id);
-                    if let Some(timeline) = self.timelines.get_mut(id) {
-                        let stale = timeline.apply(&event.kind, event.time);
-                        timeline.set_busy(busy);
-                        let fading = timeline.take_fading();
-                        if stale {
-                            reload = self.load_history(id.to_owned());
-                        } else if fading {
-                            reload = settle();
-                        }
-                    }
-                }
-                return Task::batch([self.fetch(fetches), reload, notice, files, resources, meter]);
+                return self.server_event(&event);
             }
             Update::Lost {
                 reason,
                 retry_in,
                 absent,
             } => {
+                self.invalidate_connection();
                 self.status = Status::Lost {
                     reason,
                     retry_in,
@@ -1561,20 +1596,82 @@ impl App {
         Task::none()
     }
 
+    fn server_event(&mut self, event: &harlo_core::workspace::Event) -> Task<Message> {
+        let mut fetches = self.workspace.apply(&event.kind, event.time);
+        self.requests.refresh_pending(&event.kind, &mut fetches);
+        let notice = self.notice(&event.kind);
+        self.track_unread(&event.kind, event.time);
+        if let EventKind::Busy { session_id } = &event.kind {
+            self.cleared_subagents.remove(session_id);
+        }
+        let meter = self.meter_follow(&event.kind, event.time);
+        let meter = Task::batch([meter, self.local_follow(&event.kind)]);
+        if let EventKind::SessionDeleted { session_id }
+        | EventKind::SessionArchived { session_id } = &event.kind
+        {
+            self.requests
+                .cancel(&Read::Workspace(Fetch::Session(session_id.clone())));
+            self.cleared_subagents.remove(session_id);
+            self.close(session_id);
+        }
+        self.refresh();
+        self.changes_event(&event.kind);
+        self.context_event(&event.kind);
+        self.memory_changed(&event.kind);
+        self.goal_changed(&event.kind);
+        let jobs = self.job_changed(&event.kind);
+        let files = Task::batch([
+            jobs,
+            self.files_event(&event.kind),
+            self.plugins_follow(&event.kind),
+        ]);
+        if matches!(event.kind, EventKind::CatalogChanged) {
+            // Reloaded for the current folder once this update ends,
+            // and the windows with them.
+            self.forget_catalogs();
+            self.windows.stale = true;
+        }
+        let resources = self.resources_event(&event.kind);
+        let mut reload = Task::none();
+        if let Some(id) = event.kind.session_id() {
+            let busy = self.workspace.is_busy(id);
+            if let Some(timeline) = self.timelines.get_mut(id) {
+                let stale = timeline.apply(&event.kind, event.time);
+                timeline.set_busy(busy);
+                let fading = timeline.take_fading();
+                if stale {
+                    reload = self.load_history(id.to_owned(), When::Settled);
+                } else if fading {
+                    reload = settle();
+                }
+            }
+        }
+        let fetches = self.fetch_when(When::Settled, fetches);
+        Task::batch([fetches, reload, notice, files, resources, meter])
+    }
+
     /// Starts the loads the workspace asked for.
-    fn fetch(&self, fetches: Vec<Fetch>) -> Task<Message> {
-        let Some(client) = &self.client else {
+    fn fetch(&mut self, fetches: Vec<Fetch>) -> Task<Message> {
+        self.fetch_when(When::Now, fetches)
+    }
+
+    fn fetch_when(&mut self, when: When, fetches: Vec<Fetch>) -> Task<Message> {
+        let Some(client) = self.client.clone() else {
             return Task::none();
         };
         Task::batch(fetches.into_iter().map(|what| {
             let client = client.clone();
-            Task::perform(
-                async move {
-                    server::fetch(&client, what)
-                        .await
-                        .map_err(|e| e.to_string())
-                },
-                Message::Fetched,
+            self.requests.read(
+                when,
+                Read::Workspace(what.clone()),
+                Task::perform(
+                    async move {
+                        server::fetch(&client, what)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::Fetched,
+                ),
             )
         }))
     }
@@ -1589,6 +1686,10 @@ impl App {
 
     /// Shows a session, opening a tab after the current one if it has none.
     fn open(&mut self, id: String) -> Task<Message> {
+        self.open_when(When::Now, id)
+    }
+
+    fn open_when(&mut self, when: When, id: String) -> Task<Message> {
         self.send_error = None;
         self.fs.shown = None;
         if !self.tabs.contains(&id) {
@@ -1604,7 +1705,7 @@ impl App {
             return Task::none();
         }
         self.timelines.insert(id.clone(), Timeline::new(&id));
-        self.load(id)
+        self.load_when(when, id)
     }
 
     /// Closes a session's tab; the neighbouring tab, or the start screen, takes its place.
@@ -1612,6 +1713,7 @@ impl App {
         let Some(index) = self.tabs.iter().position(|t| t == id) else {
             return;
         };
+        self.requests.close(id);
         self.tabs.remove(index);
         self.timelines.remove(id);
         if self.active.as_deref() == Some(id) {
@@ -1649,38 +1751,50 @@ impl App {
 
     /// Loads a session's history into its timeline, its inbox, what it's
     /// waiting to have approved, and the sessions it handed work to.
-    fn load(&self, id: String) -> Task<Message> {
+    fn load(&mut self, id: String) -> Task<Message> {
+        self.load_when(When::Now, id)
+    }
+
+    fn load_when(&mut self, when: When, id: String) -> Task<Message> {
+        let (goal, jobs) = (self.load_goal(id.clone()), self.load_jobs(id.clone()));
         Task::batch([
-            self.fetch(vec![
-                Fetch::Inbox(id.clone()),
-                Fetch::Permissions(id.clone()),
-                Fetch::Forms(id.clone()),
-                Fetch::Children(id.clone()),
-            ]),
-            self.load_goal(id.clone()),
-            self.load_jobs(id.clone()),
-            self.load_history(id),
+            self.fetch_when(
+                when,
+                vec![
+                    Fetch::Inbox(id.clone()),
+                    Fetch::Permissions(id.clone()),
+                    Fetch::Forms(id.clone()),
+                    Fetch::Children(id.clone()),
+                ],
+            ),
+            self.requests.read(when, Read::Goal(id.clone()), goal),
+            self.requests.read(when, Read::Jobs(id.clone()), jobs),
+            self.load_history(id, when),
         ])
     }
 
     /// Loads the end of a session's history into its timeline: what a
     /// reader opening it sees. The rest loads as they go back.
-    fn load_history(&self, id: String) -> Task<Message> {
+    fn load_history(&mut self, id: String, when: When) -> Task<Message> {
         let Some(client) = self.client.clone() else {
             return Task::none();
         };
         // (What live events bring from here on may be missing from it.)
         let asked = self.timelines.get(&id).map_or(0, Timeline::mark);
-        Task::perform(
-            async move {
-                let result = client
-                    .recent_messages(&id, HISTORY_PAGE)
-                    .await
-                    .map(|history| stretch(&history))
-                    .map_err(|e| e.to_string());
-                (id, result)
-            },
-            move |(id, result)| Message::Recent(id, asked, result),
+        self.requests.read(
+            when,
+            Read::Recent(id.clone()),
+            Task::perform(
+                async move {
+                    let result = client
+                        .recent_messages(&id, HISTORY_PAGE)
+                        .await
+                        .map(stretch)
+                        .map_err(|e| e.to_string());
+                    (id, result)
+                },
+                move |(id, result)| Message::Recent(id, asked, result),
+            ),
         )
     }
 
@@ -1694,16 +1808,19 @@ impl App {
             return Task::none();
         };
         let id = id.to_owned();
-        Task::perform(
-            async move {
-                let result = client
-                    .earlier_messages(&id, &from, HISTORY_PAGE)
-                    .await
-                    .map(|history| stretch(&history))
-                    .map_err(|e| e.to_string());
-                (id, from, result)
-            },
-            |(id, from, result)| Message::Earlier(id, from, result),
+        self.requests.latest(
+            Read::Earlier(id.clone()),
+            Task::perform(
+                async move {
+                    let result = client
+                        .earlier_messages(&id, &from, HISTORY_PAGE)
+                        .await
+                        .map(stretch)
+                        .map_err(|e| e.to_string());
+                    (id, from, result)
+                },
+                |(id, from, result)| Message::Earlier(id, from, result),
+            ),
         )
     }
 
@@ -1721,139 +1838,63 @@ impl App {
     /// Switches to another server, keeping the tabs of the one left for later.
     fn pick_location(&mut self, location: Location) -> Task<Message> {
         self.picking_location = false;
-        if location != self.location {
-            // Following the new location drops the old connection, which
-            // detaches from it.
-            let left = self.restore.take().unwrap_or_else(|| Tabs {
-                open: std::mem::take(&mut self.tabs),
-                active: self.active.take(),
-                unread: self.unread_saved(),
-                followed: self.followed,
-            });
-            if !left.is_empty() {
-                self.other_tabs.insert(self.location.label(), left);
-            }
-            // The marks belong to the server left.
-            self.unread.clear();
-            self.followed = 0;
-            self.restore = self.other_tabs.remove(&location.label());
-            self.location = location;
-            // Another server's computer has other engines, another home
-            // folder, and none of the folders chosen on this one.
-            self.forget_local();
-            self.server_home = None;
-            self.new_folder = None;
-            self.sheets.server_there = None;
-            self.status = Status::Connecting { attempt: 1 };
-            self.client = None;
-            self.active = None;
-            self.tabs.clear();
-            self.timelines.clear();
-            // Files belong to the server they were read from.
-            self.fs = Files::default();
-            self.forget_catalogs();
-            let hidden = self.workspace.hidden().to_vec();
-            self.workspace = Workspace::new(self.workspace.order().to_vec());
-            self.workspace.set_hidden(hidden);
-            self.refresh();
-            return self.follow_location();
+        if location == self.location {
+            return Task::none();
         }
-        Task::none()
+        self.leave(leaving::AfterClose::Switch(location))
     }
 
-    /// Shows a send on its way, and frees the composer for the next one.
-    ///
-    /// A prompt to an idle session shows at the end of its timeline, which
-    /// scrolls there; one to a working session shows in its queue. Either
-    /// way the composer empties at once, and gets the text back if sending
-    /// fails. A new session's first prompt stays in the composer, which
-    /// says it's starting.
-    fn show_sending(
-        &mut self,
-        target: Option<&str>,
-        text: &str,
-        outgoing: &Outgoing,
-        delivery: Delivery,
-    ) -> Task<Message> {
-        let prompt = match outgoing {
-            Outgoing::Prompt(prompt) => {
-                Some((prompt.id.clone(), prompt.text.clone(), &prompt.skills))
-            }
-            _ => None,
-        };
-        let skills: Vec<String> = prompt
-            .as_ref()
-            .map(|(_, _, ids)| ids.iter().map(|id| self.skill_name(id)).collect())
-            .unwrap_or_default();
-        let attachments: Vec<String> = self.draft.attached.iter().map(|a| a.name.clone()).collect();
-        let pictures: Vec<_> = (self.draft.attached.iter())
-            .filter_map(|a| a.picture.clone())
-            .collect();
-        let mut queued = None;
-        let mut scroll = Task::none();
-        if let (Some(session), Some((key, said, _))) = (target, &prompt) {
-            if self.workspace.is_busy(session) {
-                queued = Some(InboxItem {
-                    id: key.clone(),
-                    kind: "user".to_owned(),
-                    text: Some(said.clone()),
-                    attachments: attachments.clone(),
-                    pictures: pictures.clone(),
-                    skills: skills.clone(),
-                    delivery,
-                });
-            } else if let Some(timeline) = self.timelines.get_mut(session) {
-                let entry = Entry::Prompt {
-                    key: key.clone(),
-                    text: said.clone(),
-                    attachments,
-                    pictures,
-                    skills,
-                    agent: None,
-                    model: None,
-                };
-                timeline.pend(entry);
-                let fading = timeline.take_fading();
-                scroll = Task::effect(Effect::ToEnd(crate::ids::TIMELINE));
-                if fading {
-                    scroll = Task::batch([scroll, settle()]);
-                }
-            }
-        }
-        let draft = if target.is_some() {
-            self.composer.set("");
-            std::mem::take(&mut self.draft)
-        } else {
-            self.draft.clone()
-        };
-        self.sending = Some(Sending {
-            session: target.map(str::to_owned),
-            id: prompt.map(|(id, _, _)| id),
-            text: text.to_owned(),
-            draft,
-            queued,
+    fn switch_location(&mut self, location: Location) -> Task<Message> {
+        // Following the new location drops the old connection, which
+        // detaches from it.
+        let left = self.restore.take().unwrap_or_else(|| Tabs {
+            open: std::mem::take(&mut self.tabs),
+            active: self.active.take(),
+            unread: self.unread_saved(),
+            cleared_subagents: self.cleared_subagents.clone(),
+            followed: self.followed,
         });
-        scroll
-    }
-
-    /// Takes back a send that failed: its row goes, and its text returns to
-    /// the composer unless something new was written meanwhile.
-    fn unsend(&mut self) {
-        let Some(sent) = self.sending.take() else {
-            return;
-        };
-        let Some(session) = sent.session else {
-            return;
-        };
-        if let Some(key) = &sent.id
-            && let Some(timeline) = self.timelines.get_mut(&session)
-        {
-            timeline.unpend(key);
+        if !left.is_empty() {
+            self.other_tabs.insert(self.location.label(), left);
         }
-        if self.composer.text().trim().is_empty() && self.draft.is_empty() {
-            self.composer.set(&sent.text);
-            self.draft = sent.draft;
-        }
+        // The marks belong to the server left.
+        self.unread.clear();
+        self.cleared_subagents.clear();
+        self.followed = 0;
+        self.restore = self.other_tabs.remove(&location.label());
+        self.invalidate_connection();
+        self.per_session = PerSession::default();
+        self.undos = undo::Undos::default();
+        self.changes = Changes::default();
+        self.send_error = None;
+        self.drafts.clear();
+        self.problems.clear();
+        self.refusing = None;
+        self.terminals.close_remote();
+        self.detach_send();
+        self.location = location;
+        // Another server's computer has other engines, another home
+        // folder, and none of the folders chosen on this one.
+        self.forget_local();
+        self.server_home = None;
+        self.new_folder = None;
+        self.sheets.server_there = None;
+        self.status = Status::Connecting { attempt: 1 };
+        self.client = None;
+        self.active = None;
+        self.tabs.clear();
+        self.timelines.clear();
+        // Files belong to the server they were read from.
+        self.fs = Files {
+            request: self.fs.request,
+            ..Files::default()
+        };
+        self.forget_catalogs();
+        let hidden = self.workspace.hidden().to_vec();
+        self.workspace = Workspace::new(self.workspace.order().to_vec());
+        self.workspace.set_hidden(hidden);
+        self.refresh();
+        self.follow_location()
     }
 
     /// A skill's name, from its ID.
@@ -1879,15 +1920,14 @@ impl App {
     pub fn activity(&self, id: &str) -> Option<Activity> {
         if let Some(asked) = self.workspace.permissions(id).first() {
             return Some(Activity::Waiting {
-                action: asked.action.clone(),
-                detail: asked.resources.join(" "),
+                wants: harlo_core::approvals::describe(asked).wants,
             });
         }
         if self.workspace.is_busy(id) {
             return Some(
                 self.timelines
                     .get(id)
-                    .map_or(Activity::Thinking, Timeline::activity),
+                    .map_or_else(|| Activity::Thinking(String::new()), Timeline::activity),
             );
         }
         let sending = self.sending.as_ref()?;
@@ -1915,7 +1955,8 @@ impl App {
             sending: self.sending.is_some(),
             pasting: self
                 .pasting
-                .is_some_and(|since| since.elapsed() >= PASTE_NOTICE),
+                .as_ref()
+                .is_some_and(|paste| paste.started.elapsed() >= PASTE_NOTICE),
         }
     }
 
@@ -1927,62 +1968,16 @@ impl App {
         };
         timeline.set_busy(busy);
         match result {
-            Ok(stretch) => timeline.set_end_asked(stretch, asked),
+            Ok(stretch) => {
+                // A page for an older history can even have the same cursor.
+                if self.requests.cancel(&Read::Earlier(id.to_owned())) {
+                    timeline.earlier_failed();
+                }
+                timeline.set_end_asked(stretch, asked);
+            }
             Err(reason) => timeline.fail(reason),
         }
         Task::batch([self.check_undo(id), self.fill_screen(id)])
-    }
-
-    /// Sends the composer: to the open session, or as the start of a new one.
-    ///
-    /// A working session gets the prompt queued, or steered with `delivery`.
-    fn send(&mut self, delivery: Option<Delivery>) -> Task<Message> {
-        let text = self.composer.text();
-        if (text.trim().is_empty() && self.draft.attached.is_empty()) || self.sending.is_some() {
-            return Task::none();
-        }
-        let Some(client) = self.client.clone() else {
-            self.send_error = Some("Not connected to Harlo's server yet.".to_owned());
-            return Task::none();
-        };
-        let folder = self.folder();
-        let delivery = delivery.unwrap_or(Delivery::Queue);
-        let outgoing = compose::outgoing(
-            &text,
-            &self.draft,
-            self.catalogs.get(&folder).unwrap_or(&Catalog::default()),
-            &folder,
-            delivery,
-        );
-        if let Outgoing::Aside(question) = &outgoing {
-            return self.ask_aside(question);
-        }
-        let target = self.active.clone();
-        if target.is_none() && outgoing == Outgoing::Compact {
-            self.send_error = Some("There's nothing to summarize yet.".to_owned());
-            return Task::none();
-        }
-        self.send_error = None;
-        self.menu = None;
-        let scroll = self.show_sending(target.as_deref(), &text, &outgoing, delivery);
-        let new = target.is_none().then(|| NewChoices {
-            agent: self.new_agent.clone(),
-            model: self
-                .new_model
-                .clone()
-                .or_else(|| self.project_model(&folder)),
-            rules: self.new_shield.rules().filter(|rules| !rules.is_empty()),
-        });
-        let command = match &outgoing {
-            Outgoing::Shell(command) => Some(command.clone()),
-            _ => None,
-        };
-        let sent = send(client.clone(), target, folder, new, outgoing, delivery);
-        let task = match command {
-            None => Task::perform(sent, Message::Sent),
-            Some(command) => shell(client, sent, command),
-        };
-        Task::batch([task, scroll])
     }
 
     /// Sends "Continue" to the open session, keeping what the composer
@@ -2022,10 +2017,10 @@ impl App {
             return Task::none();
         };
         let future = action(client, id);
-        Task::perform(
+        self.requests.scoped(Task::perform(
             async move { future.await.map_err(|e| e.to_string()) },
             Message::Acted,
-        )
+        ))
     }
 
     /// Sets the open session's model, or the next new session's.
@@ -2038,6 +2033,9 @@ impl App {
     }
 
     /// Attaches a pasted PNG image.
+    ///
+    /// A missing image capability isn't a refusal: older servers advertised
+    /// text alone for every model. Only a failed send sets a send error here.
     fn attach_image(&mut self, png: &[u8]) {
         let count = self
             .draft
@@ -2050,14 +2048,6 @@ impl App {
             &name,
             Attachment::inline("image/png", png, &name),
         ));
-        let reads_images = self
-            .current_model()
-            .and_then(|m| Some(self.catalog()?.model(&m.provider_id, &m.id)?.images));
-        if reads_images == Some(false) {
-            self.send_error = Some(
-                "The chosen model can't see images; pick one that can before sending.".to_owned(),
-            );
-        }
     }
 
     /// Opens, updates or closes the `/` and `@` menu for the word at the cursor.
@@ -2104,6 +2094,19 @@ impl App {
         task
     }
 
+    fn invalidate_search(&mut self) {
+        self.requests.cancel(&Read::Search);
+        self.searched = None;
+        self.files.clear();
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.trigger.menu == compose::Menu::At)
+        {
+            self.menu = None;
+        }
+    }
+
     /// Asks the server for files matching an `@` word.
     fn find_files(&mut self, query: String) -> Task<Message> {
         let Some(client) = self.client.clone() else {
@@ -2112,14 +2115,17 @@ impl App {
         self.searches += 1;
         let search = self.searches;
         let folder = self.folder();
-        Task::perform(
-            async move {
-                client
-                    .find_files(&folder, &query, FILE_MATCHES)
-                    .await
-                    .map_err(|e| e.to_string())
-            },
-            move |result| Message::Found(search, result),
+        self.requests.latest(
+            Read::Search,
+            Task::perform(
+                async move {
+                    client
+                        .find_files(&folder, &query, FILE_MATCHES)
+                        .await
+                        .map_err(|e| e.to_string())
+                },
+                move |result| Message::Found(search, result),
+            ),
         )
     }
 
@@ -2322,20 +2328,24 @@ impl App {
             // A catalog loaded from now on has the resources as they are.
             self.stale_resources.remove(&folder);
             let directory = folder.clone();
-            Task::perform(
-                async move {
-                    let result = server::catalog(&client, &directory)
-                        .await
-                        .map(Box::new)
-                        .map_err(|e| e.to_string());
-                    (directory, result)
-                },
-                |(directory, result)| Message::Catalog(directory, result),
+            self.requests.latest(
+                Read::Catalog(folder.clone()),
+                Task::perform(
+                    async move {
+                        let result = server::catalog(&client, &directory)
+                            .await
+                            .map(Box::new)
+                            .map_err(|e| e.to_string());
+                        (directory, result)
+                    },
+                    |(directory, result)| Message::Catalog(directory, result),
+                ),
             )
         } else {
             self.load_resources()
         };
         if self.models_for.as_deref() != Some(folder.as_str()) {
+            self.invalidate_search();
             self.models_for = Some(folder);
             self.rebuild_models();
         }
@@ -2364,14 +2374,20 @@ impl App {
                 |(folder, commands)| Message::Commands(folder, commands),
             )
         };
-        let resources = Task::perform(
-            async move {
-                // An MCP server that is down offers nothing, as when the
-                // catalog is loaded.
-                let resources = client.mcp_resources(&folder).await.unwrap_or_default();
-                (folder, resources)
-            },
-            |(folder, resources)| Message::Resources(folder, resources),
+        let commands = self
+            .requests
+            .latest(Read::Commands(folder.clone()), commands);
+        let resources = self.requests.latest(
+            Read::Resources(folder.clone()),
+            Task::perform(
+                async move {
+                    // An MCP server that is down offers nothing, as when the
+                    // catalog is loaded.
+                    let resources = client.mcp_resources(&folder).await.unwrap_or_default();
+                    (folder, resources)
+                },
+                |(folder, resources)| Message::Resources(folder, resources),
+            ),
         );
         Task::batch([resources, commands])
     }
@@ -2411,6 +2427,7 @@ impl App {
 
     /// Forgets every folder's catalog, so the current one loads again.
     fn forget_catalogs(&mut self) {
+        self.requests.forget_catalogs();
         self.catalogs.clear();
         self.loading_catalogs.clear();
         self.stale_resources.clear();
@@ -2680,9 +2697,13 @@ impl App {
 
     /// Follows the current server, dropping the connection to any other.
     pub(crate) fn follow_location(&mut self) -> Task<Message> {
-        let (task, handle) =
-            Task::run(server::follow(self.location.clone()), Message::Server).abortable();
-        self.following = Some(handle.abort_on_drop());
+        self.requests.follower += 1;
+        let follower = self.requests.follower;
+        let (task, handle) = Task::run(server::follow(self.location.clone()), move |update| {
+            Message::Following(follower, update)
+        })
+        .abortable();
+        self.following = Some(std::sync::Arc::new(handle.abort_on_drop()));
         task
     }
 }
@@ -2733,8 +2754,7 @@ pub fn menu_key(press: &KeyPress) -> Option<Message> {
 ///
 /// With the `/` or `@` menu open, the arrow keys move through it, Enter or
 /// Tab picks, and Escape closes it. Otherwise Tab switches agents, Enter
-/// sends, Ctrl+Enter steers a working session, and Ctrl+V attaches an image
-/// on the clipboard (the field still pastes any text).
+/// sends, and Ctrl+Enter steers a working session.
 #[must_use]
 pub fn compose_key(press: &KeyPress, menu_open: bool) -> Option<Message> {
     match press.key {
@@ -2745,7 +2765,6 @@ pub fn compose_key(press: &KeyPress, menu_open: bool) -> Option<Message> {
         Key::Tab if !press.command && !press.alt => Some(Message::CycleAgent { back: press.shift }),
         Key::Enter if press.command => Some(Message::Steer),
         Key::Enter if !press.shift && !press.alt => Some(Message::Send),
-        Key::Character('v') if press.command && !press.shift => Some(Message::PasteImage),
         _ => None,
     }
 }
@@ -2787,10 +2806,12 @@ const HISTORY_PAGE: usize = 100;
 const SCREENFUL: usize = 40;
 
 /// A stretch of history as the timeline takes it.
-fn stretch(history: &harlo_core::workspace::History) -> Stretch {
+fn stretch(history: harlo_core::workspace::History) -> Stretch {
     Stretch {
         entries: entries(&history.messages),
-        earlier: history.earlier.clone(),
+        earlier: history.earlier,
+        earlier_prompts: history.earlier_prompts,
+        took: history.took,
         opened_by: opening_agent(&history.messages).map(str::to_owned),
         answered_by: harlo_core::timeline::last_model(&history.messages).cloned(),
     }
@@ -2814,107 +2835,6 @@ async fn pick_files() -> Vec<PathBuf> {
         .into_iter()
         .map(|file| file.path().to_path_buf())
         .collect()
-}
-
-/// What a new session gets before its first prompt, as chosen on the start screen.
-struct NewChoices {
-    /// Its agent.
-    agent: Option<String>,
-    /// Its model.
-    model: Option<ModelRef>,
-    /// Its own permission rules, from the shield.
-    rules: Option<Vec<server::Rule>>,
-}
-
-/// Sends `outgoing` to `target`, or creates a session in `folder` and sends it there.
-///
-/// A new session first gets the choices in `new`.
-/// Runs `command` once `sent` has the session ready.
-///
-/// A command can run for long, and the server answers only once it ends, so
-/// the send is done as soon as the session is there, and the composer is
-/// free meanwhile. The command's row comes from the server's events.
-fn shell(
-    client: Client,
-    sent: impl Future<Output = Result<Box<Session>, String>> + Send + 'static,
-    command: String,
-) -> Task<Message> {
-    use futures_util::StreamExt as _;
-    let steps = futures_util::stream::once(sent).flat_map(move |result| {
-        let run = result.as_ref().ok().map(|session| {
-            let (client, id, command) = (client.clone(), session.id.clone(), command.clone());
-            async move {
-                Message::Acted(
-                    client
-                        .run_shell(&id, &command)
-                        .await
-                        .map_err(|e| format!("Couldn't run the command: {e}")),
-                )
-            }
-        });
-        futures_util::stream::once(std::future::ready(Message::Sent(result)))
-            .chain(futures_util::stream::iter(run).then(|run| run))
-    });
-    Task::stream(steps)
-}
-
-async fn send(
-    client: Client,
-    target: Option<String>,
-    folder: String,
-    new: Option<NewChoices>,
-    outgoing: Outgoing,
-    delivery: Delivery,
-) -> Result<Box<Session>, String> {
-    let failed = |e: server::Error| format!("Couldn't send: {e}");
-    let mut session = match target {
-        Some(id) => client.session(&id).await,
-        None => client.create_session(&folder).await,
-    }
-    .map_err(failed)?;
-    if let Some(NewChoices {
-        agent,
-        model,
-        rules,
-    }) = new
-    {
-        if let Some(rules) = rules {
-            client
-                .set_permissions(&session.id, &rules)
-                .await
-                .map_err(failed)?;
-        }
-        // (The session was read before these choices: what's handed
-        // back carries them.)
-        if let Some(agent) = agent {
-            client
-                .set_agent(&session.id, &agent)
-                .await
-                .map_err(failed)?;
-            session.agent = Some(agent);
-        }
-        if let Some(model) = model {
-            client
-                .set_model(&session.id, &model)
-                .await
-                .map_err(failed)?;
-            session.model = Some(model);
-        }
-    }
-    match outgoing {
-        Outgoing::Prompt(prompt) => client.prompt(&session.id, &prompt).await,
-        Outgoing::Command { name, arguments } => {
-            client
-                .run_command(&session.id, &name, &arguments, delivery)
-                .await
-        }
-        Outgoing::Compact => client.compact(&session.id).await,
-        // A side question is asked apart, and a command runs once the
-        // session is there (see `shell`).
-        Outgoing::Aside(_) | Outgoing::Shell(_) => Ok(()),
-    }
-    .map_err(failed)?;
-    Ok(Box::new(session))
 }
 
 /// The sessions' workspace, in the sidebar order and with the projects

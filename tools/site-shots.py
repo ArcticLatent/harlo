@@ -382,7 +382,7 @@ def scene_memory(s):
     kept = lambda: h.api("GET", f"/harlo/notes?projectID={project_id}")["data"]
     for n, (text, source, _) in enumerate(NOTES):
         ask(h, getattr(s, source), f"Keep that for later sessions ({n + 1}).",
-            [[("tool", "remember " + json.dumps({"text": text}))], [("say", "Kept.")]])
+            [[("tool", "memory_save " + json.dumps({"content": text, "scope": "project"}))], [("say", "Kept.")]])
         h.until(f"note {n + 1}", lambda: len(kept()) > n, timeout=40)
     for note in kept():
         if any(note["text"] == text and standing for text, _, standing in NOTES):

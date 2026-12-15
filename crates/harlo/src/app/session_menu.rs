@@ -86,7 +86,7 @@ impl App {
             return Task::none();
         };
         match action {
-            SessionAction::Fork => fork(client, id, None, None),
+            SessionAction::Fork => self.requests.scoped(fork(client, id, None, None)),
             SessionAction::ForkBefore(key) => {
                 let text =
                     self.timeline_entries(&id).into_iter().flatten().find_map(
@@ -95,7 +95,7 @@ impl App {
                             _ => None,
                         },
                     );
-                fork(client, id, Some(key), text)
+                self.requests.scoped(fork(client, id, Some(key), text))
             }
             SessionAction::MoveTo(folder) => {
                 self.act(move |client, id| async move { client.move_session(&id, &folder).await })
@@ -116,7 +116,7 @@ impl App {
                     .workspace
                     .session(&id)
                     .map_or_else(home_folder, |s| s.directory.clone());
-                import(client, path, folder)
+                self.requests.scoped(import(client, path, folder))
             }
             SessionAction::Archive => {
                 self.act(|client, id| async move { client.set_archived(&id, true).await })
@@ -240,11 +240,14 @@ impl App {
                 let id = session.id.clone();
                 let fetches = self.workspace.upsert(*session);
                 self.refresh();
-                let open = self.open(id.clone());
-                if let Some(text) = text {
+                let open = self.open(id);
+                if let Some(text) = text
+                    && self.composer.as_str().is_empty()
+                    && self.draft.is_empty()
+                {
                     self.composer.set(&text);
                 }
-                Task::batch([open, self.load(id), self.fetch(fetches)])
+                Task::batch([open, self.fetch(fetches)])
             }
             Err(reason) => {
                 self.send_error = Some(reason);

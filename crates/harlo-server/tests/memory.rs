@@ -1,12 +1,6 @@
-//! Notes between sessions, the plan's acceptance test: a decision kept in
-//! worktree A reaches a fresh session in worktree B, under its ID; the
-//! decision is reversed in B; a later session gets only the replacement,
-//! and searching still finds the old conversation and says what replaced
-//! the old note. People can correct and forget notes; off, there are none.
+//! Memory in session prompts, across projects, worktrees and settings changes.
 //!
-//! Earlier sessions are searched whether notes are on or off: by title
-//! and by what was said, one read from its start; another project's only
-//! when asked to look everywhere, which asks the person.
+//! Session history remains searchable independently of the memory switch.
 
 // Rust guideline compliant 2026-10-09
 
@@ -14,7 +8,7 @@ mod support;
 
 use std::time::Duration;
 
-use harlo_client::{Client, Delivery, Message, PermissionReply, Prompt};
+use harlo_client::{Client, Delivery, MemoryChange, Message, NoteScope, PermissionReply, Prompt};
 use serde_json::{Value, json};
 use support::Sandbox;
 
@@ -93,28 +87,6 @@ async fn idles(client: &Client, session: &str) -> usize {
         .count()
 }
 
-/// Calls the sandbox's server; the JSON answer, if any.
-async fn call(
-    sandbox: &Sandbox,
-    method: reqwest::Method,
-    path: &str,
-    body: Option<Value>,
-) -> Value {
-    let mut request = reqwest::Client::new()
-        .request(method, format!("{}{path}", sandbox.url()))
-        .basic_auth("harlo", Some(&sandbox.password));
-    if let Some(body) = body {
-        request = request.json(&body);
-    }
-    let response = request.send().await.expect("request");
-    assert!(
-        response.status().is_success(),
-        "{path}: {}",
-        response.status()
-    );
-    response.json::<Value>().await.unwrap_or(Value::Null)
-}
-
 /// The system prompt of the model request that answered `prompt`.
 fn system_prompt_for(sandbox: &Sandbox, prompt: &str) -> String {
     support::turn_requests(sandbox.dir.path())
@@ -126,13 +98,7 @@ fn system_prompt_for(sandbox: &Sandbox, prompt: &str) -> String {
 
 /// What the session's tool calls returned, in order.
 async fn tool_outputs(sandbox: &Sandbox, session: &str) -> Vec<String> {
-    let messages = call(
-        sandbox,
-        reqwest::Method::GET,
-        &format!("/api/session/{session}/message"),
-        None,
-    )
-    .await;
+    let messages = messages(sandbox, session).await;
     messages["data"]
         .as_array()
         .into_iter()
@@ -148,21 +114,34 @@ async fn tool_outputs(sandbox: &Sandbox, session: &str) -> Vec<String> {
         .collect()
 }
 
-async fn notes(sandbox: &Sandbox, project: &str) -> Vec<Value> {
-    call(
-        sandbox,
-        reqwest::Method::GET,
-        &format!("/harlo/notes?projectID={project}"),
-        None,
-    )
-    .await["data"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+/// The stored transcript, including tool errors.
+async fn messages(sandbox: &Sandbox, session: &str) -> Value {
+    reqwest::Client::new()
+        .get(format!("{}/api/session/{session}/message", sandbox.url()))
+        .basic_auth("harlo", Some(&sandbox.password))
+        .send()
+        .await
+        .expect("messages")
+        .error_for_status()
+        .expect("status")
+        .json()
+        .await
+        .expect("transcript")
+}
+
+fn assert_memory_tools_off(sandbox: &Sandbox) {
+    let offered = support::turn_requests(sandbox.dir.path())
+        .pop()
+        .expect("request")["tools"]
+        .to_string();
+    assert!(offered.contains("search_sessions"), "{offered}");
+    for name in ["remember", "memory_save", "memory_get", "memory_search"] {
+        assert!(!offered.contains(&format!("\"{name}\"")), "{offered}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_decision_crosses_worktrees_and_its_reversal_is_followed() {
+async fn remember_is_a_project_alias_and_its_source_crosses_worktrees() {
     let sandbox = Sandbox::start().await;
     let client = sandbox.client();
     let a_dir = sandbox.project();
@@ -178,90 +157,70 @@ async fn a_decision_crosses_worktrees_and_its_reversal_is_followed() {
             "b",
         ],
     );
-    call(
-        &sandbox,
-        reqwest::Method::PUT,
-        "/harlo/memory",
-        Some(json!({ "enabled": true })),
-    )
-    .await;
+    client.set_notes_on(true).await.expect("on");
 
     // Worktree A: the decision is kept.
     let a = client
         .create_session(a_dir.to_str().expect("utf-8"))
         .await
         .expect("A");
+    client
+        .set_title(&a.id, "Storage options")
+        .await
+        .expect("title");
     turn(
         &client,
         &a.id,
-        r#"tool remember {"text":"Cache in SQLite: one file, no server to run."} ;; say Kept."#,
+        r#"tool remember {"text":"Cache in SQLite: one file, no server to run.","standing":true} ;; say Kept."#,
     )
     .await;
-    let project = a.project_id.clone();
-    let kept = notes(&sandbox, &project).await;
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    let old = kept[0]["id"].as_str().expect("id").to_owned();
-    assert_eq!(kept[0]["source"]["session"], a.id.as_str());
+    let project = Some(a.project_id.as_str());
+    let kept = client.notes(project).await.expect("notes");
+    assert_eq!(kept.len(), 1);
+    let note = &kept[0];
+    assert_eq!(note.scope, NoteScope::Project);
+    assert_eq!(note.source.session, a.id);
+    assert_ne!(note.source.message, "");
+    assert_eq!(
+        client.notes(None).await.expect("global notes"),
+        [] as [harlo_client::Note; 0]
+    );
 
-    // Worktree B, a fresh session: the note is in its prompt, citable by ID.
     let b = client
         .create_session(b_dir.to_str().expect("utf-8"))
         .await
         .expect("B");
-    assert_eq!(b.project_id, project, "worktrees share the project");
+    assert_eq!(b.project_id, a.project_id, "worktrees share the project");
     turn(&client, &b.id, "say Hello from B.").await;
     let system = system_prompt_for(&sandbox, "say Hello from B.");
-    assert!(
-        system.contains(&format!("[{old}] (project note")) && system.contains("Cache in SQLite"),
-        "{system}"
-    );
+    assert!(system.contains("Cache in SQLite"), "{system}");
 
-    // B reverses it.
-    let reverse = format!(
-        r#"tool remember {{"text":"Cache in Postgres: several servers must share it.","replaces":"{old}"}} ;; say Changed."#
-    );
-    turn(&client, &b.id, &reverse).await;
-    let both = notes(&sandbox, &project).await;
-    let new = both
-        .iter()
-        .find(|n| n["id"] != old.as_str())
-        .and_then(|n| n["id"].as_str())
-        .expect("the replacement")
-        .to_owned();
-    let replaced = both
-        .iter()
-        .find(|n| n["id"] == old.as_str())
-        .expect("the old note");
-    assert_eq!(replaced["supersededBy"], new.as_str());
-
-    // Another session follows the replacement only…
-    let c = client
-        .create_session(a_dir.to_str().expect("utf-8"))
-        .await
-        .expect("C");
-    turn(&client, &c.id, "say Hello from C.").await;
-    let system = system_prompt_for(&sandbox, "say Hello from C.");
+    // The source names a message the model can actually open.
+    let message = &note.source.message;
+    let script = format!(r#"tool search_sessions {{"message":"{message}"}} ;; say Read."#);
+    turn(&client, &b.id, &script).await;
+    let found = tool_outputs(&sandbox, &b.id).await.join("\n");
     assert!(
-        system.contains(&format!("[{new}]")) && system.contains("Cache in Postgres"),
-        "{system}"
-    );
-    assert!(!system.contains("Cache in SQLite"), "{system}");
-
-    // …and searching still explains the history.
-    turn(
-        &client,
-        &c.id,
-        r#"tool search_sessions {"query":"SQLite cache"} ;; say Found."#,
-    )
-    .await;
-    let found = tool_outputs(&sandbox, &c.id).await.join("\n");
-    assert!(
-        found.contains(&format!("[{old}] (replaced by {new}) Cache in SQLite")),
+        found.contains(&a.id) && found.contains("Cache in SQLite"),
         "{found}"
     );
+
+    // A reversal in B supersedes the decision in A, keeping its standing mark.
+    let reverse = format!(
+        r#"tool remember {{"text":"Cache in Postgres.","replaces":"{}"}} ;; say Changed."#,
+        note.id
+    );
+    turn(&client, &b.id, &reverse).await;
+    let both = client.notes(project).await.expect("revised notes");
+    assert_eq!(both.len(), 2);
+    assert_eq!(both[0].superseded_by.as_ref(), Some(&both[1].id));
+    assert!(both[1].standing);
+    assert_eq!(both[1].source.session, b.id);
+    turn(&client, &a.id, "say After reversal.").await;
+    let revised = system_prompt_for(&sandbox, "say After reversal.");
     assert!(
-        found.contains(&format!("({})", a.id)),
-        "A's conversation: {found}"
+        revised.contains("Cache in Postgres") && !revised.contains("Cache in SQLite"),
+        "{revised}"
     );
 }
 
@@ -270,13 +229,7 @@ async fn a_message_a_search_lists_is_read_with_those_around_it() {
     let sandbox = Sandbox::start().await;
     let client = sandbox.client();
     let folder = sandbox.project().to_str().expect("utf-8").to_owned();
-    call(
-        &sandbox,
-        reqwest::Method::PUT,
-        "/harlo/memory",
-        Some(json!({ "enabled": true })),
-    )
-    .await;
+    client.set_notes_on(true).await.expect("on");
     let a = client.create_session(&folder).await.expect("A");
     turn(&client, &a.id, "say The cache goes in SQLite.").await;
     turn(&client, &a.id, "say And the queue in Postgres.").await;
@@ -316,27 +269,8 @@ async fn a_message_a_search_lists_is_read_with_those_around_it() {
         r#"tool search_sessions {"message":"msg_nowhere"} ;; say No."#,
     )
     .await;
-    let all = call(
-        &sandbox,
-        reqwest::Method::GET,
-        &format!("/api/session/{}/message", b.id),
-        None,
-    )
-    .await
-    .to_string();
+    let all = messages(&sandbox, &b.id).await.to_string();
     assert!(all.contains("There is no message msg_nowhere."), "{all}");
-}
-
-/// Everything session `id`'s messages hold, tool errors included.
-async fn everything(sandbox: &Sandbox, id: &str) -> String {
-    call(
-        sandbox,
-        reqwest::Method::GET,
-        &format!("/api/session/{id}/message"),
-        None,
-    )
-    .await
-    .to_string()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -401,21 +335,7 @@ async fn earlier_sessions_are_found_and_read_with_notes_off() {
     assert!(first < second, "{read}");
     assert!(!read.contains("left out"), "{read}");
 
-    // With notes off there's still no `remember`.
-    turn(
-        &client,
-        &b.id,
-        r#"tool remember {"text":"Cache in SQLite."} ;; say No."#,
-    )
-    .await;
-    let all = everything(&sandbox, &b.id).await;
-    assert!(all.contains("Notes are off."), "{all}");
-    let offered = support::turn_requests(sandbox.dir.path())
-        .last()
-        .map(|r| r["tools"].to_string())
-        .expect("a request");
-    assert!(offered.contains("search_sessions"), "{offered}");
-    assert!(!offered.contains("\"remember\""), "{offered}");
+    assert_memory_tools_off(&sandbox);
 }
 
 /// A session in `folder` that said something and is titled `title`.
@@ -497,21 +417,11 @@ async fn a_new_session_is_told_the_projects_recent_sessions_when_asked_to() {
 
 /// Turns `experiments` on in the sandbox's configuration.
 fn turn_on(sandbox: &Sandbox, experiments: &[&str]) {
-    set_experiments(sandbox, experiments, true);
-}
-
-/// Turns `experiments` off in the sandbox's configuration.
-fn turn_off(sandbox: &Sandbox, experiments: &[&str]) {
-    set_experiments(sandbox, experiments, false);
-}
-
-/// Sets `experiments` to `on` in the sandbox's configuration.
-fn set_experiments(sandbox: &Sandbox, experiments: &[&str], on: bool) {
     let path = sandbox.dir.path().join("config/harlo/harlo.json");
     let mut config: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("config")).expect("JSON");
     for experiment in experiments {
-        config["experimental"][experiment] = on.into();
+        config["experimental"][experiment] = true.into();
     }
     std::fs::write(&path, config.to_string()).expect("config");
 }
@@ -597,428 +507,6 @@ async fn a_search_lists_what_has_some_of_the_words_after_what_has_them_all() {
         "{exact}"
     );
     assert_eq!(found("zebra").await, "Nothing found.");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_search_lists_the_notes_that_match_best_by_whole_words() {
-    let sandbox = Sandbox::start().await;
-    let client = sandbox.client();
-    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
-    call(
-        &sandbox,
-        reqwest::Method::PUT,
-        "/harlo/memory",
-        Some(json!({ "enabled": true })),
-    )
-    .await;
-    let a = client.create_session(&folder).await.expect("A");
-    let texts = [
-        "Deploys go through the staging box first.",
-        "Concatenate the logs nightly.",
-        "Money is counted in whole cents.",
-        "The staging box is rebuilt on Mondays.",
-        "Tests are unittest classes.",
-        "The box for builds is the big one.",
-        "A box of spare disks is in the rack.",
-        "Every box is patched weekly.",
-        "The old box was retired.",
-    ];
-    for text in texts {
-        let script = format!(r#"tool remember {{"text":"{text}"}} ;; say Kept."#);
-        turn(&client, &a.id, &script).await;
-    }
-    let kept = notes(&sandbox, &a.project_id).await;
-    let id = |text: &str| {
-        kept.iter()
-            .find(|n| n["text"] == text)
-            .and_then(|n| n["id"].as_str())
-            .unwrap_or_else(|| panic!("no note {text}"))
-            .to_owned()
-    };
-    // One of them is replaced.
-    let replace = format!(
-        r#"tool remember {{"text":"Deploys go straight to production.","replaces":"{}"}} ;; say Changed."#,
-        id(texts[0])
-    );
-    turn(&client, &a.id, &replace).await;
-    let kept = notes(&sandbox, &a.project_id).await;
-    let id = |text: &str| {
-        kept.iter()
-            .find(|n| n["text"] == text)
-            .and_then(|n| n["id"].as_str())
-            .unwrap_or_else(|| panic!("no note {text}"))
-            .to_owned()
-    };
-
-    let b = client.create_session(&folder).await.expect("B");
-    let found = |query: &'static str| {
-        let (client, sandbox, b) = (&client, &sandbox, &b);
-        async move {
-            let script = format!(r#"tool search_sessions {{"query":"{query}"}} ;; say Found."#);
-            turn(client, &b.id, &script).await;
-            let all = tool_outputs(sandbox, &b.id).await.pop().expect("an output");
-            // (The notes section alone.)
-            all.split("\n\n").next().unwrap_or_default().to_owned()
-        }
-    };
-
-    // The note with both words is first; one with either follows; the
-    // replaced one is listed last and says what replaced it.
-    let staging = found("staging rebuilt").await;
-    let lines: Vec<&str> = staging.lines().collect();
-    assert_eq!(lines[0], "Notes:", "{staging}");
-    assert!(lines[1].contains("rebuilt on Mondays"), "{staging}");
-    assert!(
-        lines.last().expect("a line").contains(&format!(
-            "[{}] (replaced by {}) Deploys go through the staging box first.",
-            id(texts[0]),
-            id("Deploys go straight to production.")
-        )),
-        "{staging}"
-    );
-    assert_eq!(lines.len(), 3, "{staging}");
-
-    // Whole words: "cat" isn't in "Concatenate", nor "test" in "Tests".
-    assert!(!found("cat").await.contains("Notes:"));
-    assert!(!found("test").await.contains("Notes:"));
-    assert!(found("TESTS").await.contains("unittest classes"));
-
-    // Many match: the best few, and word that there are more.
-    let boxes = found("box").await;
-    assert_eq!(boxes.matches("\n- [not_").count(), 5, "{boxes}");
-    assert!(
-        boxes.ends_with("(More notes match less well. Other words find them.)"),
-        "{boxes}"
-    );
-
-    // A corrected note is found by its new words and no longer its old;
-    // a forgotten one not at all.
-    call(
-        &sandbox,
-        reqwest::Method::PATCH,
-        &format!("/harlo/notes/{}", id(texts[2])),
-        Some(json!({ "text": "Money is counted in pennies." })),
-    )
-    .await;
-    assert!(found("pennies").await.contains("counted in pennies"));
-    assert!(!found("cents").await.contains("Notes:"));
-    call(
-        &sandbox,
-        reqwest::Method::DELETE,
-        &format!("/harlo/notes/{}", id(texts[4])),
-        None,
-    )
-    .await;
-    assert!(!found("unittest").await.contains("Notes:"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn notes_past_the_prompts_room_are_chosen_for_the_task() {
-    let sandbox = Sandbox::start().await;
-    let client = sandbox.client();
-    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
-    call(
-        &sandbox,
-        reqwest::Method::PUT,
-        "/harlo/memory",
-        Some(json!({ "enabled": true })),
-    )
-    .await;
-
-    // Three old notes: one the task's words will match, one marked as a
-    // standing convention, one neither.
-    let a = client.create_session(&folder).await.expect("A");
-    for kept in [
-        r#"{"text":"Money amounts are whole cents, never floats."}"#,
-        r#"{"text":"Failures are raised as AppError.","standing":true}"#,
-        r#"{"text":"The staging box is in Frankfurt."}"#,
-    ] {
-        turn(
-            &client,
-            &a.id,
-            &format!("tool remember {kept} ;; say Kept."),
-        )
-        .await;
-    }
-    // The tool says how to mark one.
-    let offered = support::turn_requests(sandbox.dir.path())
-        .last()
-        .map(|r| r["tools"].to_string())
-        .expect("a request");
-    assert!(offered.contains("\"standing\""), "{offered}");
-    // Then newer ones, more than the prompt has room for.
-    let b = client.create_session(&folder).await.expect("B");
-    for n in 0..10 {
-        let filler = format!("Filler decision {n}: {}", "padding ".repeat(115));
-        turn(
-            &client,
-            &b.id,
-            &format!(r#"tool remember {{"text":"{filler}"}} ;; say Kept {n}."#),
-        )
-        .await;
-    }
-
-    // A new session's prompt: the convention, the newest, and the one
-    // its request shares words with; not the rest.
-    let before = requests(&sandbox);
-    let c = client.create_session(&folder).await.expect("C");
-    turn(&client, &c.id, "say Add up the amounts in cents.").await;
-    let began = system_prompt_for(&sandbox, "say Add up the amounts in cents.");
-    // (After a note's source, which is a session's title: here its
-    // first prompt, whose words must not be taken for a note's.)
-    for shown in [
-        ") Money amounts are whole cents",
-        ") Failures are raised as AppError.",
-        ") Filler decision 9",
-    ] {
-        assert!(began.contains(shown), "{shown}: {began}");
-    }
-    assert!(!began.contains("Frankfurt"), "{began}");
-    assert!(
-        began.contains("other notes aren't shown here; search_sessions finds them."),
-        "{began}"
-    );
-    // It stays as it is for the session, whatever is asked next, and no
-    // model was asked to choose: C's two steps, its title, and the look
-    // for notes to propose that notes bring.
-    turn(&client, &c.id, "say Where is the staging box?").await;
-    assert_eq!(
-        system_prompt_for(&sandbox, "say Where is the staging box?"),
-        began
-    );
-    let asked = requests(&sandbox) - before;
-    assert!((2..=4).contains(&asked), "{asked} requests");
-
-    // The person marks another as standing: later sessions get it too.
-    let kept = notes(&sandbox, &a.project_id).await;
-    let frankfurt = kept
-        .iter()
-        .find(|n| n["text"] == "The staging box is in Frankfurt.")
-        .expect("the note");
-    assert!(frankfurt.get("standing").is_none(), "{frankfurt}");
-    let marked = call(
-        &sandbox,
-        reqwest::Method::PATCH,
-        &format!("/harlo/notes/{}", frankfurt["id"].as_str().expect("id")),
-        Some(json!({ "standing": true })),
-    )
-    .await;
-    assert_eq!(marked["data"]["standing"], true, "{marked}");
-    assert_eq!(marked["data"]["text"], "The staging box is in Frankfurt.");
-    let d = client.create_session(&folder).await.expect("D");
-    turn(&client, &d.id, "say Rename the README.").await;
-    let later = system_prompt_for(&sandbox, "say Rename the README.");
-    assert!(later.contains("Frankfurt") && later.contains("AppError"));
-    // (Nothing of its request matches: the newest fill the room.)
-    assert!(
-        !later.contains(") Money amounts are whole cents"),
-        "{later}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_standing_mark_is_made_only_while_the_marked_notes_fit_their_share() {
-    let sandbox = Sandbox::start().await;
-    let client = sandbox.client();
-    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
-    call(
-        &sandbox,
-        reqwest::Method::PUT,
-        "/harlo/memory",
-        Some(json!({ "enabled": true })),
-    )
-    .await;
-    // A short convention the agent marks, and four long notes.
-    let first = client.create_session(&folder).await.expect("a session");
-    turn(
-        &client,
-        &first.id,
-        r#"tool remember {"text":"Failures are raised as AppError.","standing":true} ;; say Kept."#,
-    )
-    .await;
-    for n in 0..4 {
-        let filler = format!("Filler decision {n}: {}", "padding ".repeat(115));
-        turn(
-            &client,
-            &first.id,
-            &format!(r#"tool remember {{"text":"{filler}"}} ;; say Kept {n}."#),
-        )
-        .await;
-    }
-    let kept = notes(&sandbox, &first.project_id).await;
-    let long: Vec<&Value> = kept
-        .iter()
-        .filter(|n| n["text"].as_str().is_some_and(|t| t.starts_with("Filler")))
-        .collect();
-
-    // Two of the long ones fit the conventions' share beside the short
-    // one; a third is refused, and says why.
-    let mark = |note: &Value| {
-        reqwest::Client::new()
-            .patch(format!(
-                "{}/harlo/notes/{}",
-                sandbox.url(),
-                note["id"].as_str().expect("id")
-            ))
-            .basic_auth("harlo", Some(&sandbox.password))
-            .json(&json!({ "standing": true }))
-            .send()
-    };
-    for note in &long[..2] {
-        assert!(mark(note).await.expect("sent").status().is_success());
-    }
-    let refused = mark(long[2]).await.expect("sent");
-    assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
-    let why = refused.text().await.expect("text");
-    assert!(why.contains("Unmark one first"), "{why}");
-
-    // The agent's mark is kept back the same way, and it is told: the
-    // note is kept as an ordinary one.
-    let rule = format!(
-        "Every change gets a changelog line. {}",
-        "padding ".repeat(115)
-    );
-    turn(
-        &client,
-        &first.id,
-        &format!(r#"tool remember {{"text":"{rule}","standing":true}} ;; say Kept."#),
-    )
-    .await;
-    let told = tool_outputs(&sandbox, &first.id).await;
-    assert!(
-        told.last()
-            .is_some_and(|t| t.contains("as an ordinary note")),
-        "{told:?}"
-    );
-    let kept = notes(&sandbox, &first.project_id).await;
-    let line = kept
-        .iter()
-        .find(|n| n["text"] == rule.trim())
-        .expect("the note");
-    assert!(line.get("standing").is_none(), "{line}");
-
-    // Every marked note is in a new session's prompt, whatever it asks.
-    let later = client.create_session(&folder).await.expect("a session");
-    turn(&client, &later.id, "say Bump the version.").await;
-    let all = system_prompt_for(&sandbox, "say Bump the version.");
-    assert_eq!(all.matches("(project convention, from").count(), 3, "{all}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_note_the_person_marks_as_standing_stays_in_a_crowded_prompt() {
-    let sandbox = Sandbox::start().await;
-    let client = sandbox.client();
-    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
-    // (With notes chosen for the task turned off, a person's mark still counts.)
-    turn_off(&sandbox, &["rankedNotes"]);
-    call(
-        &sandbox,
-        reqwest::Method::PUT,
-        "/harlo/memory",
-        Some(json!({ "enabled": true })),
-    )
-    .await;
-
-    // Two old notes, then more new ones than the prompt has room for.
-    let a = client.create_session(&folder).await.expect("A");
-    for kept in [
-        r#"{"text":"Failures are raised as AppError."}"#,
-        r#"{"text":"The staging box is in Frankfurt."}"#,
-    ] {
-        turn(
-            &client,
-            &a.id,
-            &format!("tool remember {kept} ;; say Kept."),
-        )
-        .await;
-    }
-    // (Agents mark none themselves once notes aren't chosen for the task.)
-    let offered = support::turn_requests(sandbox.dir.path())
-        .last()
-        .map(|r| r["tools"].to_string())
-        .expect("a request");
-    assert!(!offered.contains("\"standing\""), "{offered}");
-    let b = client.create_session(&folder).await.expect("B");
-    for n in 0..10 {
-        let filler = format!("Filler decision {n}: {}", "padding ".repeat(115));
-        turn(
-            &client,
-            &b.id,
-            &format!(r#"tool remember {{"text":"{filler}"}} ;; say Kept {n}."#),
-        )
-        .await;
-    }
-    let c = client.create_session(&folder).await.expect("C");
-    turn(&client, &c.id, "say Rename the README.").await;
-    let crowded = system_prompt_for(&sandbox, "say Rename the README.");
-    assert!(!crowded.contains("AppError") && !crowded.contains("Frankfurt"));
-
-    // Marked by the person, one of them reaches the next session, and
-    // says what it is; the other stays out.
-    let id_of = |kept: &[Value], text: &str| {
-        let note = kept.iter().find(|n| n["text"] == text).expect("the note");
-        note["id"].as_str().expect("id").to_owned()
-    };
-    let kept = notes(&sandbox, &a.project_id).await;
-    let rule = id_of(&kept, "Failures are raised as AppError.");
-    let marked = call(
-        &sandbox,
-        reqwest::Method::PATCH,
-        &format!("/harlo/notes/{rule}"),
-        Some(json!({ "standing": true })),
-    )
-    .await;
-    assert_eq!(marked["data"]["standing"], true, "{marked}");
-    let d = client.create_session(&folder).await.expect("D");
-    turn(&client, &d.id, "say Sort the imports.").await;
-    let marked = system_prompt_for(&sandbox, "say Sort the imports.");
-    assert!(
-        marked.contains("(project convention, from") && marked.contains(") Failures are raised"),
-        "{marked}"
-    );
-    assert!(!marked.contains("Frankfurt"), "{marked}");
-    assert!(marked.contains(") Filler decision 9"), "{marked}");
-
-    // A convention that changes is still one: the note that replaces it
-    // is marked as it was.
-    turn(
-        &client,
-        &d.id,
-        &format!(
-            r#"tool remember {{"text":"Failures are raised as ServiceError.","replaces":"{rule}"}} ;; say Kept."#
-        ),
-    )
-    .await;
-    let kept = notes(&sandbox, &a.project_id).await;
-    let newer = kept
-        .iter()
-        .find(|n| n["text"] == "Failures are raised as ServiceError.")
-        .expect("the newer note");
-    assert_eq!(newer["standing"], true, "{newer}");
-
-    // Unmarked, it is a note like the others again.
-    let newer = newer["id"].as_str().expect("id").to_owned();
-    let unmarked = call(
-        &sandbox,
-        reqwest::Method::PATCH,
-        &format!("/harlo/notes/{newer}"),
-        Some(json!({ "standing": false })),
-    )
-    .await;
-    assert!(unmarked["data"].get("standing").is_none(), "{unmarked}");
-
-    // What looking for notes to propose used is counted: the sessions
-    // above were looked at as they went idle.
-    let mut looks = json!(null);
-    for _ in 0..100 {
-        looks = call(&sandbox, reqwest::Method::GET, "/harlo/memory", None).await["looks"].clone();
-        if looks["count"].as_u64().unwrap_or(0) > 0 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(looks["count"].as_u64().unwrap_or(0) > 0, "{looks}");
-    assert!(looks["input"].as_u64().unwrap_or(0) + looks["cached"].as_u64().unwrap_or(0) > 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1136,7 +624,7 @@ async fn another_projects_sessions_are_read_only_when_the_person_allows() {
         ),
     )
     .await;
-    let all = everything(&sandbox, &b.id).await;
+    let all = messages(&sandbox, &b.id).await.to_string();
     assert!(all.contains("Nothing found."), "{all}");
     assert!(all.contains("is another project's"), "{all}");
     assert!(!all.contains("The cache goes in SQLite."), "{all}");
@@ -1173,198 +661,328 @@ async fn another_projects_sessions_are_read_only_when_the_person_allows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn people_correct_and_forget_notes_and_off_means_none() {
+async fn context_follows_the_sessions_project_even_if_the_checkout_changes() {
     let sandbox = Sandbox::start().await;
     let client = sandbox.client();
-    let a_dir = sandbox.project();
-    call(
-        &sandbox,
-        reqwest::Method::PUT,
-        "/harlo/memory",
-        Some(json!({ "enabled": true })),
-    )
-    .await;
-    let a = client
-        .create_session(a_dir.to_str().expect("utf-8"))
+    let folder = sandbox.project();
+    let session = client
+        .create_session(folder.to_str().expect("folder"))
         .await
-        .expect("A");
-    // A note for the project is kept unasked; one for every project asks.
-    turn_allowing(
-        &client,
-        &a.id,
-        r#"tool remember {"text":"Cache in SQLite."} | tool remember {"text":"Cache in Postgres.","scope":"user"} ;; say Kept."#,
-        "remember_user",
-    )
-    .await;
-    let kept = notes(&sandbox, &a.project_id).await;
-    assert_eq!(kept.len(), 2, "{kept:?}");
-    // The session that kept them goes on with the prompt it began with,
-    // to the letter: a provider reads its conversation from its cache.
-    turn(&client, &a.id, "say Still here.").await;
-    let began = system_prompt_for(&sandbox, "tool remember");
-    assert_eq!(system_prompt_for(&sandbox, "say Still here."), began);
-    assert!(
-        !began.contains("Notes kept from earlier sessions"),
-        "{began}"
-    );
-    let id = |text: &str| {
-        kept.iter()
-            .find(|n| n["text"] == text)
-            .and_then(|n| n["id"].as_str())
-            .expect("note")
-            .to_owned()
-    };
-    let (old, new) = (id("Cache in SQLite."), id("Cache in Postgres."));
-
-    // People correct and forget notes.
-    call(
-        &sandbox,
-        reqwest::Method::PATCH,
-        &format!("/harlo/notes/{new}"),
-        Some(json!({ "text": "Cache in Postgres, shared by every server." })),
-    )
-    .await;
-    call(
-        &sandbox,
-        reqwest::Method::DELETE,
-        &format!("/harlo/notes/{old}"),
-        None,
-    )
-    .await;
-    let left = notes(&sandbox, &a.project_id).await;
-    assert_eq!(left.len(), 1, "{left:?}");
+        .expect("session");
+    let project = session.project_id.as_str();
+    let id = session.id.as_str();
+    client.set_notes_on(true).await.expect("on");
+    client
+        .add_note(Some(project), "Use whole cents.")
+        .await
+        .expect("save");
+    // A checkout with no HEAD now has a different project ID.
+    support::run(&folder, &["checkout", "--orphan", "fresh"]);
     assert_eq!(
-        left[0]["text"],
-        "Cache in Postgres, shared by every server."
+        client.context(id).await.expect("context").memory.as_deref(),
+        Some("")
     );
-    // What a person changes reaches the sessions going, too.
-    turn(&client, &a.id, "say After the correction.").await;
-    let corrected = system_prompt_for(&sandbox, "say After the correction.");
-    assert!(
-        corrected.contains("shared by every server") && !corrected.contains(&format!("[{old}]")),
-        "{corrected}"
-    );
-
-    // Off, sessions get no notes and no memory tools.
-    call(
-        &sandbox,
-        reqwest::Method::PUT,
-        "/harlo/memory",
-        Some(json!({ "enabled": false })),
-    )
-    .await;
-    let d = client
-        .create_session(a_dir.to_str().expect("utf-8"))
+    turn(&client, id, "say Checking the budget.").await;
+    let memory = client
+        .context(id)
         .await
-        .expect("D");
-    turn(&client, &d.id, "say Hello from D.").await;
-    let system = system_prompt_for(&sandbox, "say Hello from D.");
-    assert!(!system.contains("Cache in Postgres"), "{system}");
+        .expect("context")
+        .memory
+        .expect("on");
+    assert!(memory.contains("Use whole cents."), "{memory}");
+    assert!(system_prompt_for(&sandbox, "say Checking the budget.").contains(&memory));
+
+    client
+        .set_project_memory(project, false)
+        .await
+        .expect("off");
+    assert_eq!(client.context(id).await.expect("context").memory, None);
+    client.set_project_memory(project, true).await.expect("on");
+    assert_eq!(
+        client.context(id).await.expect("context").memory.as_deref(),
+        Some("")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_note_past_the_prompts_room_is_still_found_with_its_source_and_what_it_replaced() {
+async fn manual_notes_require_an_explicit_valid_scope_and_fit_in_the_prompt() {
     let sandbox = Sandbox::start().await;
     let client = sandbox.client();
-    let a_dir = sandbox.project();
-    let folder = a_dir.to_str().expect("utf-8");
-    // (Turned off, the newest notes alone are in the prompt; chosen for
-    // the task, the one searched for below would be there already.)
-    turn_off(&sandbox, &["rankedNotes"]);
-    call(
-        &sandbox,
-        reqwest::Method::PUT,
-        "/harlo/memory",
-        Some(json!({ "enabled": true })),
-    )
-    .await;
+    let a = client
+        .create_session(sandbox.project().to_str().expect("folder"))
+        .await
+        .expect("session");
+    let project = a.project_id.as_str();
+    let status = client
+        .memory_workspace("main", "MEMORY.md", Some(project))
+        .await
+        .expect("settings");
+    assert!(status.project_enabled && !status.enabled);
+    client
+        .add_note(None, "Not yet.")
+        .await
+        .expect_err("memory is off");
+    client.set_notes_on(true).await.expect("on");
+    client
+        .add_note(Some("unknown"), "No such project.")
+        .await
+        .expect_err("unknown project");
+    client
+        .add_note(None, "  \n ")
+        .await
+        .expect_err("reject a blank note");
+    let limit = "文".repeat(harlo_engine::memory::NOTE_CHARS);
+    client
+        .add_note(None, &format!("{limit}!"))
+        .await
+        .expect_err("reject an oversized note");
+    for invalid in [
+        json!({"text":"Missing project", "scope":"project"}),
+        json!({"text":"Wrong scope", "scope":"user", "projectID":project}),
+        json!({"text":"Misspelled field", "scope":"user", "projectId":project}),
+        json!({"text":"Missing scope", "projectID":project}),
+    ] {
+        let response = reqwest::Client::new()
+            .post(format!("{}/harlo/notes", sandbox.url()))
+            .basic_auth("harlo", Some(&sandbox.password))
+            .json(&invalid)
+            .send()
+            .await
+            .expect("post");
+        assert!(response.status().is_client_error(), "{invalid}");
+    }
+    assert_eq!(
+        client.notes(Some(project)).await.expect("notes"),
+        [] as [harlo_client::Note; 0]
+    );
+    client
+        .add_note(Some(project), &format!(" {limit}\n"))
+        .await
+        .expect("save");
+    let kept = client.notes(Some(project)).await.expect("notes");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].text, limit);
+    assert_eq!(kept[0].scope, NoteScope::Project);
+    assert_eq!(kept[0].source.session, "");
+    assert_eq!(kept[0].source.message, "");
+}
 
-    // A decision, then its reversal, kept in one session.
-    let a = client.create_session(folder).await.expect("A");
+#[tokio::test(flavor = "multi_thread")]
+async fn project_opt_out_removes_both_scopes_from_warm_sessions_without_forgetting() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let a = client
+        .create_session(sandbox.project().to_str().expect("folder"))
+        .await
+        .expect("session");
+    let other = sandbox.dir.path().join("other");
+    std::fs::create_dir(&other).expect("folder");
+    let b = client
+        .create_session(other.to_str().expect("other"))
+        .await
+        .expect("other");
+    assert_ne!(a.project_id, b.project_id);
+    let project = a.project_id.as_str();
+    client.set_notes_on(true).await.expect("on");
+    turn(&client, &a.id, "say Warm up.").await;
+    client
+        .add_note(Some(project), "Project uses spruce.")
+        .await
+        .expect("project note");
+    client
+        .add_note(None, "Prefer alder everywhere.")
+        .await
+        .expect("personal note");
+    turn(&client, &a.id, "say After adding.").await;
+    let system = system_prompt_for(&sandbox, "say After adding.");
+    assert!(
+        system.contains("spruce") && system.contains("alder"),
+        "{system}"
+    );
+    client
+        .set_project_memory(project, false)
+        .await
+        .expect("opt out");
+    let status = client
+        .memory_workspace("main", "MEMORY.md", Some(project))
+        .await
+        .expect("settings");
+    assert!(status.enabled && !status.project_enabled);
+    client
+        .add_note(Some(project), "Not now.")
+        .await
+        .expect_err("project opted out");
     turn(
         &client,
         &a.id,
-        r#"tool remember {"text":"Deploys go through the staging box first."} ;; say Kept."#,
+        r#"tool search_sessions {"query":"spruce"} ;; say After opting out."#,
     )
     .await;
-    let old = notes(&sandbox, &a.project_id).await[0]["id"]
-        .as_str()
-        .expect("id")
-        .to_owned();
-    let reverse = format!(
-        r#"tool remember {{"text":"Deploys go straight to production: the staging box was retired.","replaces":"{old}"}} ;; say Changed."#
+    let system = system_prompt_for(&sandbox, "say After opting out.");
+    assert!(
+        !system.contains("spruce") && !system.contains("alder"),
+        "{system}"
     );
-    turn(&client, &a.id, &reverse).await;
-    let kept = notes(&sandbox, &a.project_id).await;
-    let new = kept[1].clone();
-    let new_id = new["id"].as_str().expect("id").to_owned();
+    assert_memory_tools_off(&sandbox);
+    let outputs = tool_outputs(&sandbox, &a.id).await;
+    assert_eq!(outputs.len(), 1);
+    assert!(!outputs[0].contains("Project uses spruce."));
+    assert_eq!(client.notes(Some(project)).await.expect("notes").len(), 2);
+    turn(&client, &b.id, "say Other project.").await;
+    let system = system_prompt_for(&sandbox, "say Other project.");
+    assert!(
+        !system.contains("spruce") && system.contains("alder"),
+        "{system}"
+    );
+    client
+        .set_project_memory(project, true)
+        .await
+        .expect("opt back in");
+    let other_prompt = client.context(&b.id).await.expect("other context");
+    assert!(
+        other_prompt
+            .memory
+            .as_deref()
+            .is_some_and(|m| m.contains("alder"))
+    );
+    turn(&client, &a.id, "say After enabling.").await;
+    let system = system_prompt_for(&sandbox, "say After enabling.");
+    assert!(
+        system.contains("spruce") && system.contains("alder"),
+        "{system}"
+    );
+}
 
-    // Newer notes, more than the prompt has room for.
-    let b = client.create_session(folder).await.expect("B");
-    for n in 0..10 {
-        let filler = format!("Filler decision {n}: {}", "padding ".repeat(115));
-        turn(
-            &client,
-            &b.id,
-            &format!(r#"tool remember {{"text":"{filler}"}} ;; say Kept {n}."#),
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_agents_changes_the_memory_in_a_warm_session() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let session = client
+        .create_session(sandbox.project().to_str().expect("folder"))
+        .await
+        .expect("session");
+    let project = Some(session.project_id.as_str());
+    client.set_notes_on(true).await.expect("on");
+    client
+        .add_note(None, "Always show the subtotal.")
+        .await
+        .expect("shared");
+    client
+        .add_note(project, "Build with juniper.")
+        .await
+        .expect("main");
+    let plan = client
+        .memory_workspace("plan", "MEMORY.md", project)
+        .await
+        .expect("plan");
+    let saved = client
+        .change_memory(
+            "plan",
+            &plan.path,
+            project,
+            &plan.raw,
+            &MemoryChange::Save {
+                id: None,
+                text: "Plan with cypress.".into(),
+                scope: NoteScope::Project,
+                section: "Trees".into(),
+                standing: false,
+            },
         )
-        .await;
+        .await
+        .expect("plan memory");
+    assert_eq!(saved.agent, "plan");
+    assert!(saved.agents.iter().any(|a| a == "plan"));
+    assert!(!saved.raw.contains("juniper") && !saved.raw.contains("subtotal"));
+
+    let id = session.id.as_str();
+    for (agent, prompt, included, excluded) in [
+        (None, "say Initially.", "juniper", "cypress"),
+        (Some("plan"), "say Planning.", "cypress", "juniper"),
+        (Some("build"), "say Building.", "juniper", "cypress"),
+    ] {
+        if let Some(agent) = agent {
+            client.set_agent(id, agent).await.expect("switch");
+        }
+        turn(&client, id, prompt).await;
+        let system = system_prompt_for(&sandbox, prompt);
+        let seen = client
+            .context(id)
+            .await
+            .expect("context")
+            .memory
+            .expect("on");
+        assert!(
+            seen.contains(included) && seen.contains("subtotal"),
+            "{seen}"
+        );
+        assert!(
+            system.contains(&seen) && !system.contains(excluded),
+            "{system}"
+        );
     }
+    client.set_notes_on(false).await.expect("off");
+    assert_eq!(client.context(id).await.expect("context").memory, None);
+    turn(&client, id, "say Without notes.").await;
+    let off = system_prompt_for(&sandbox, "say Without notes.");
+    assert!(
+        !off.contains("subtotal") && !off.contains("juniper"),
+        "{off}"
+    );
+    assert_memory_tools_off(&sandbox);
+}
 
-    // A new session's prompt has the newest notes and says some are left
-    // out; the reversal is one of them.
-    let c = client.create_session(folder).await.expect("C");
-    turn(
-        &client,
-        &c.id,
-        r#"tool search_sessions {"query":"deploys staging"} ;; say Found."#,
-    )
-    .await;
-    let system = system_prompt_for(&sandbox, "tool search_sessions");
-    assert!(system.contains("Filler decision 9"), "{system}");
+#[tokio::test(flavor = "multi_thread")]
+async fn long_memory_keeps_the_ends_and_standing_notes_and_search_finds_the_middle() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let session = client
+        .create_session(sandbox.project().to_str().expect("folder"))
+        .await
+        .expect("session");
+    let project = Some(session.project_id.as_str());
+    client.set_notes_on(true).await.expect("on");
+    // Put a rule and a task match well outside both ends of the prompt.
+    for index in 0..22 {
+        let text = match index {
+            0 => "Use the opening ledger.".to_owned(),
+            9 => "Keep a changelog for every release.".to_owned(),
+            10 => "The warehouse is in Reykjavík.".to_owned(),
+            21 => "Close the ledger on Fridays.".to_owned(),
+            _ => format!("Decision {index}: {}", "padding ".repeat(115)),
+        };
+        client.add_note(project, &text).await.expect("save");
+    }
+    let notes = client.notes(project).await.expect("notes");
+    let rule = &notes
+        .iter()
+        .find(|n| n.text.contains("changelog"))
+        .expect("rule")
+        .id;
+    client
+        .set_note_standing(rule, true)
+        .await
+        .expect("mark rule");
+    let id = &session.id;
+    let script = r#"tool memory_search {"query":"warehouse"} ;; say Found."#;
+    turn(&client, id, script).await;
+    let memory = client
+        .context(id)
+        .await
+        .expect("context")
+        .memory
+        .expect("on");
+    assert!(system_prompt_for(&sandbox, "tool memory_search").contains(&memory));
+    assert!(memory.contains("opening ledger") && memory.contains("Fridays"));
+    assert!(memory.contains("changelog") && memory.contains(rule));
+    assert!(!memory.contains("Reykjavík"));
+    let found = tool_outputs(&sandbox, id).await;
     assert!(
-        system.contains("other notes aren't shown here; search_sessions finds them."),
-        "{system}"
-    );
-    assert!(
-        !system.contains("straight to production") && !system.contains(&new_id),
-        "{system}"
+        found.last().is_some_and(|t| t.contains("Reykjavík")),
+        "{found:?}"
     );
 
-    // Searching finds it, with the session and message it came from, and
-    // the note it replaced, marked as replaced by it.
-    let found = tool_outputs(&sandbox, &c.id).await.join("\n");
-    let source = &new["source"];
-    assert_eq!(source["session"], a.id.as_str());
-    let (session, message) = (
-        source["session"].as_str().expect("session"),
-        source["message"].as_str().expect("message"),
-    );
-    assert!(
-        found.contains(&format!(
-            "- [{new_id}] Deploys go straight to production: the staging box was retired."
-        )),
-        "{found}"
-    );
-    assert!(
-        found.contains(&format!("({session}, message {message})")),
-        "{found}"
-    );
-    assert!(
-        found.contains(&format!(
-            "- [{old}] (replaced by {new_id}) Deploys go through the staging box first."
-        )),
-        "{found}"
-    );
-
-    // The message it names is the step that kept it, read with the
-    // person's words before it.
-    turn(
-        &client,
-        &c.id,
-        &format!(r#"tool search_sessions {{"message":"{message}"}} ;; say Read."#),
-    )
-    .await;
-    let read = tool_outputs(&sandbox, &c.id).await.join("\n");
-    assert!(read.contains("the staging box was retired"), "{read}");
+    client.set_note_standing(rule, false).await.expect("unmark");
+    turn(&client, id, "say Check the changelog.").await;
+    assert!(!system_prompt_for(&sandbox, "say Check the changelog.").contains("Keep a changelog"));
 }

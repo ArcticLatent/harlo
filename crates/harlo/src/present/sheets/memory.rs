@@ -1,235 +1,283 @@
-//! Settings → Memory: the switch, the notes the server proposes, each to
-//! keep or dismiss, and the notes the agent kept, each with where it came
-//! from; one at a time corrected or forgotten.
+//! Memory panel and Settings: the switches, file browser, results and editor defaults.
 
 // Rust guideline compliant 2026-10-09
 
-use std::fmt::Write as _;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use harlo_core::server::{MemoryWorkspace, NoteScope};
+use lucide_icons::Icon;
+use slint::{SharedString, VecModel};
 
-use harlo_core::server::{Note as KeptNote, NoteScope, Proposal, ProposalKind};
+use super::{heading, int, link, note, switch, sync};
+use crate::app::{App, Load, MemoryEditor, Setting};
+use crate::ui::{MemoryFile, MemoryRow, SheetRow, State};
 
-use super::{field, heading, int, note, pair, switch};
-use crate::app::{App, Field, Load, Setting};
-use crate::ui::SheetRow;
-use crate::window;
-
-/// The kind of row with a name, a line under it and a button.
-const LINED: i32 = 13;
-
-/// The section's rows.
+/// Search results link to the manager without surfacing private note text.
 pub(super) fn memory_rows(app: &App) -> Vec<SheetRow> {
+    if !app.sheets.query.trim().is_empty() {
+        let mut row = link(
+            Icon::Brain,
+            "Manage memory",
+            "Search notes, profiles and daily journals",
+            "Open",
+            0,
+        );
+        row.setting = crate::window::OPEN_MEMORY;
+        return vec![row];
+    }
     let memory = &app.sheets.memory;
-    let kept = match &memory.kept {
-        Load::Loaded(kept) => kept,
-        Load::Failed(why) => return vec![pair("Notes", why, 2)],
-        Load::Idle | Load::Loading => return vec![pair("Notes", "Loading…", 3)],
+    let Load::Loaded(file) = &memory.file else {
+        return Vec::new();
     };
-    if !kept.supported {
-        return vec![note(
-            "This server doesn't keep notes between sessions; a newer Harlo server does.",
-        )];
+    if !app.memory_current() || memory.editor != MemoryEditor::Closed {
+        return Vec::new();
     }
     let mut rows = vec![
-        note(
-            "The agent keeps decisions you make as notes, with the session they came from. \
-             Project notes reach every session of the project, in any worktree.",
-        ),
+        heading("Server-wide"),
         switch(
             Setting::Notes,
-            "Keep notes between sessions",
-            "For every session on this server.",
-            kept.on,
+            "Allow memory on this server",
+            "Let agents read and save notes across sessions. Applies to all projects and clients.",
+            file.enabled,
         ),
+        heading("Current project"),
     ];
-    if let Some(why) = &memory.error {
-        rows.push(pair("Couldn't change it", why, 2));
-    }
-    if !kept.proposals.is_empty() {
-        rows.push(heading("Suggested"));
-        rows.push(note(
-            "From what was said in a session and the agent didn't keep. Nothing here reaches \
-             a session until you keep it.",
+    let project = app.notes_project();
+    if let Some(id) = project {
+        rows.push(switch(
+            Setting::ProjectNotes,
+            "Use memory in this project",
+            &format!(
+                "{} · All worktrees · Also in Settings → Projects",
+                app.memory_project_name(id)
+            ),
+            file.project_enabled,
         ));
-        for (index, proposal) in kept.proposals.iter().enumerate() {
-            proposal_rows(app, index, proposal, &kept.notes, &mut rows);
-        }
+    } else {
+        rows.push(note(
+            "Open a project to change its memory setting or add project notes.",
+        ));
     }
-    let (project, user): (Vec<_>, Vec<_>) = kept
-        .notes
-        .iter()
-        .enumerate()
-        .partition(|(_, n)| n.scope == NoteScope::Project);
-    rows.push(heading("This project"));
-    note_rows(app, &project, "None yet.", &mut rows);
-    rows.push(heading("All your sessions"));
-    note_rows(app, &user, "None yet.", &mut rows);
+    if !file.enabled || (project.is_some() && !file.project_enabled) {
+        let where_off = if file.enabled {
+            "in this project"
+        } else {
+            "on this server"
+        };
+        rows.push(note(&format!("Memory is off {where_off}. Agents won’t use or save notes. You can still manage the files below.")));
+    }
+    rows.push(heading("Saved memories across projects"));
     rows
 }
 
-/// What a proposed note is called, by its kind.
-fn kind_name(kind: ProposalKind) -> &'static str {
-    match kind {
-        ProposalKind::Correction => "A correction you gave",
-        ProposalKind::Decision => "A decision",
-        ProposalKind::Pitfall => "Something that went wrong",
+/// Project settings never expose the memory browser's files or its active project.
+pub(super) fn project_rows(app: &App) -> Vec<SheetRow> {
+    if !app.sheets.query.trim().is_empty() {
+        return Vec::new();
     }
+    let row = match &app.sheets.projects.memory {
+        Load::Idle => note("Connect to the server to change project memory."),
+        Load::Loading => note("Loading memory settings…"),
+        Load::Failed(why) => note(&format!("Couldn’t load memory settings: {why}")),
+        Load::Loaded(settings) => switch(
+            Setting::ShownProjectNotes,
+            "Use memory in this project",
+            if settings.enabled {
+                "Server memory is on. This applies to all worktrees and clients. Saved notes are kept."
+            } else {
+                "Server memory is off. This applies to all worktrees and clients when it’s back on."
+            },
+            settings.project_enabled,
+        ),
+    };
+    vec![heading("Memory"), row]
 }
 
-/// The rows of proposed note `proposal`, the one at `index`: one row with
-/// a Review button, or, while it is looked at, its words to keep, where
-/// it comes from, the note it would replace, and Dismiss.
-fn proposal_rows(
-    app: &App,
-    index: usize,
-    proposal: &Proposal,
-    notes: &[KeptNote],
-    rows: &mut Vec<SheetRow>,
-) {
-    let from = proposal
-        .source
-        .title
-        .as_deref()
-        .map_or_else(|| "From a session".to_owned(), |t| format!("From “{t}”"));
-    let replaced = proposal.replaces.as_deref().and_then(|old| {
-        notes
-            .iter()
-            .find(|n| n.id == old && n.superseded_by.is_none())
-            .map(|n| n.text.as_str())
-    });
-    let scope = match proposal.scope {
-        NoteScope::Project => "for this project",
-        NoteScope::User => "for all your sessions",
-    };
-    if app.sheets.memory.reviewing.as_deref() != Some(proposal.id.as_str()) {
-        let mut value = format!("{}\n{from} · {scope}", proposal.text);
-        if let Some(old) = replaced {
-            let _ = write!(value, " · would replace “{old}”");
+pub(super) fn show(app: &App, state: &State<'_>, rows: &VecModel<MemoryRow>) {
+    let page = app.memory_settings();
+    if !page && !app.sheets.memory.in_panel() {
+        if state.get_memory_page() || state.get_memory().ready || state.get_memory().loading {
+            state.set_memory_page(false);
+            state.set_memory(MemoryFile::default());
+            sync(rows, Vec::new());
         }
-        rows.push(SheetRow {
-            kind: LINED,
-            name: kind_name(proposal.kind).into(),
-            hint: if replaced.is_some() {
-                "Replaces a note"
+        return;
+    }
+    let memory = &app.sheets.memory;
+    let mut view = MemoryFile::default();
+    let mut entries = Vec::new();
+    match &memory.file {
+        _ if !app.memory_current() => {
+            view.error = "Refresh to load memory for this project.".into();
+        }
+        Load::Idle | Load::Loading => view.loading = true,
+        Load::Failed(why) => view.error = why.as_str().into(),
+        Load::Loaded(file) => {
+            view.ready = true;
+            view.off_reason = if !file.enabled {
+                "Off on this server"
+            } else if !file.project_enabled {
+                "Off in this project"
             } else {
                 ""
             }
-            .into(),
-            value: value.into(),
-            action: "Review".into(),
-            setting: window::REVIEW_PROPOSAL,
-            choice: int(index),
-            ..SheetRow::default()
-        });
-        return;
+            .into();
+            view.agent = file.agent.as_str().into();
+            view.path = file.path.as_str().into();
+            view.agents = file
+                .agents
+                .iter()
+                .map(|s| SharedString::from(s.as_str()))
+                .collect::<Vec<_>>()
+                .as_slice()
+                .into();
+            let mut journal: Vec<SharedString> = file
+                .files
+                .iter()
+                .filter(|s| s.starts_with("memory/"))
+                .map(|s| s.as_str().into())
+                .collect();
+            journal.sort_unstable_by(|a, b| b.as_str().cmp(a.as_str()));
+            view.journal = journal.as_slice().into();
+            view.can_undo = memory.can_undo();
+            view.busy = memory.changing;
+            view.error = memory.error.as_deref().unwrap_or_default().into();
+            view.editing = memory.editor != MemoryEditor::Closed;
+            if view.editing {
+                edit(app, file, &mut view);
+            } else {
+                entries = results(app, file, &mut view);
+            }
+        }
     }
-    let mut text = field(Field::NoteText, "Note", &proposal.text, "What to remember");
-    text.action = "Keep".into();
-    text.saves = false;
-    rows.push(text);
-    let mut source = pair(&from, &format!("“{}”", proposal.excerpt), 3);
-    source.action = "Open".into();
-    source.setting = window::OPEN_PROPOSAL_SESSION;
-    rows.push(source);
-    if let Some(old) = replaced {
-        rows.push(pair("Keeping it replaces", &format!("“{old}”"), 4));
-    }
-    if proposal.standing {
-        rows.push(pair(
-            "Kept as a standing convention",
-            "Every session gets it, whatever its task. Edit the note to change that.",
-            3,
-        ));
-    }
-    let mut dismiss = pair("Dismiss this suggestion", "It won't be suggested again", 3);
-    dismiss.action = "Dismiss".into();
-    dismiss.setting = window::DISMISS_PROPOSAL;
-    dismiss.risky = true;
-    rows.push(dismiss);
-    let mut cancel = pair("Decide later", "", 3);
-    cancel.action = "Cancel".into();
-    cancel.setting = window::CANCEL_NOTE;
-    rows.push(cancel);
+    state.set_memory(view);
+    sync(rows, entries);
+    state.set_memory_page(page);
 }
 
-/// `notes`, numbered by their place in the loaded list, or `empty`.
-fn note_rows(app: &App, notes: &[(usize, &KeptNote)], empty: &str, rows: &mut Vec<SheetRow>) {
-    if notes.is_empty() {
-        rows.push(note(empty));
-        return;
-    }
-    let all = match &app.sheets.memory.kept {
-        Load::Loaded(kept) => kept.notes.as_slice(),
-        _ => &[],
-    };
-    for (index, kept) in notes {
-        if app.sheets.memory.editing.as_deref() == Some(kept.id.as_str()) {
-            let mut text = field(Field::NoteText, "Note", &kept.text, "What was decided");
-            text.action = "Save".into();
-            text.saves = false;
-            rows.push(text);
-            // (A replaced note reaches no session, marked or not.)
-            if kept.superseded_by.is_none() {
-                rows.push(switch(
-                    Setting::StandingNote,
-                    "A standing convention",
-                    "Every session gets it, whatever its task. For the few rules all work here follows.",
-                    kept.standing,
-                ));
-            }
-            let mut forget = pair("Forget this note", "No session will see it again", 3);
-            forget.action = "Forget".into();
-            forget.setting = window::FORGET_NOTE;
-            forget.risky = true;
-            rows.push(forget);
-            let mut cancel = pair("Keep it as it was", "", 3);
-            cancel.action = "Cancel".into();
-            cancel.setting = window::CANCEL_NOTE;
-            rows.push(cancel);
-            continue;
+fn edit(app: &App, file: &MemoryWorkspace, view: &mut MemoryFile) {
+    let memory = &app.sheets.memory;
+    match memory.editor {
+        MemoryEditor::Closed => {}
+        MemoryEditor::Markdown => {
+            view.raw = true;
+            view.text = file.raw.as_str().into();
         }
-        let replaced = kept.superseded_by.as_deref().map(|by| {
-            all.iter().find(|n| n.id == by).map_or_else(
-                || "a forgotten note".to_owned(),
-                |n| format!("“{}”", n.text),
-            )
-        });
-        let from = kept
-            .source
-            .title
-            .as_deref()
-            .map_or_else(|| "From a session".to_owned(), |t| format!("From “{t}”"));
-        let mut value = format!("{}\n{from}", kept.text);
-        if let Some(by) = &replaced {
-            let _ = write!(value, " · replaced by {by}");
+        MemoryEditor::Merge(ref indices) => {
+            let first = &file.entries[indices[0]];
+            let scope = first
+                .project
+                .as_deref()
+                .map_or("Global", |id| app.memory_project_name(id));
+            let section = if first.section.is_empty() {
+                "Unsectioned"
+            } else {
+                &first.section
+            };
+            let standing = if first.note.standing {
+                " · Standing convention"
+            } else {
+                ""
+            };
+            view.merge_target = format!("{scope} · {section}{standing}").into();
+            let originals = indices
+                .iter()
+                .map(|&i| file.entries[i].note.text.as_str())
+                .collect::<Vec<_>>();
+            view.text = originals.join("\n").into();
+            view.originals = originals
+                .into_iter()
+                .map(SharedString::from)
+                .collect::<Vec<_>>()
+                .as_slice()
+                .into();
         }
-        rows.push(SheetRow {
-            kind: LINED,
-            name: kept_ago(kept.created).into(),
-            hint: match (&replaced, kept.standing) {
-                (Some(_), _) => "Replaced",
-                (None, true) => "Standing convention",
-                (None, false) => "",
+        MemoryEditor::Note(index) => {
+            let entry = index.and_then(|i| file.entries.get(i));
+            let project = entry
+                .and_then(|entry| entry.project.as_deref())
+                .or_else(|| app.notes_project());
+            if let Some(id) = project {
+                view.project_name = app.memory_project_name(id).into();
             }
-            .into(),
-            value: value.into(),
-            action: "Edit".into(),
-            setting: window::EDIT_NOTE,
-            choice: int(*index),
-            ..SheetRow::default()
-        });
+            if let Some(entry) = entry {
+                view.project = entry.note.scope == NoteScope::Project;
+                view.text = entry.note.text.as_str().into();
+                view.section = entry.section.as_str().into();
+                view.standing = entry.note.standing;
+            } else {
+                view.adding = true;
+                view.project = project.is_some()
+                    && memory
+                        .scope
+                        .map_or(memory.in_panel() && file.path != "USER.md", |s| {
+                            s == NoteScope::Project
+                        });
+            }
+        }
     }
 }
 
-/// "Kept 3h ago" or "Kept just now", from when a note was kept, in Unix milliseconds.
-fn kept_ago(created: i64) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let then = u128::try_from(created).unwrap_or(0);
-    let age = Duration::from_millis(u64::try_from(now.saturating_sub(then)).unwrap_or(u64::MAX));
-    match harlo_core::sessions::compact_age(age).as_str() {
-        "now" => "Kept just now".to_owned(),
-        ago => format!("Kept {ago} ago"),
+fn results(app: &App, file: &MemoryWorkspace, view: &mut MemoryFile) -> Vec<MemoryRow> {
+    let memory = &app.sheets.memory;
+    view.query = memory.query.as_str().into();
+    view.semantic = memory.semantic;
+    view.filter = match memory.scope {
+        Some(NoteScope::User) => "global",
+        Some(NoteScope::Project) => "project",
+        None => "all",
     }
+    .into();
+    let entries = file.entries.iter().filter(|e| memory.includes(e));
+    let globals = entries
+        .clone()
+        .filter(|e| e.note.scope == NoteScope::User)
+        .count();
+    view.globals = int(globals);
+    view.projects = int(entries.count() - globals);
+    view.selected = int(memory.selected.len());
+    let mut last = None;
+    memory
+        .visible(file)
+        .map(|(index, entry)| {
+            let heading = if last == Some(&entry.section) {
+                SharedString::default()
+            } else {
+                last = Some(&entry.section);
+                if entry.section.is_empty() {
+                    "Unsectioned".into()
+                } else {
+                    entry.section.as_str().into()
+                }
+            };
+            let scope = match entry.project.as_deref() {
+                None => "Global".to_owned(),
+                Some(_) if memory.in_panel() => "This project".to_owned(),
+                Some(id) => format!("Project · {}", app.memory_project_name(id)),
+            };
+            let source = entry
+                .note
+                .source
+                .title
+                .as_deref()
+                .map_or_else(String::new, |title| format!(" · {title}"));
+            let status = if entry.note.superseded_by.is_some() {
+                " · Replaced"
+            } else if entry.note.standing {
+                " · Standing convention"
+            } else {
+                ""
+            };
+            MemoryRow {
+                index: int(index),
+                text: entry.note.text.as_str().into(),
+                heading,
+                detail: if memory.in_panel() {
+                    format!("{scope}{status}{source}")
+                } else {
+                    format!("{scope}{status} · Line {}{source}", entry.line)
+                }
+                .into(),
+                selected: memory.selected.contains(&entry.note.id),
+            }
+        })
+        .collect()
 }

@@ -14,9 +14,10 @@ use std::path::Path;
 
 use harlo_core::files::{self, Kind, Tree};
 use harlo_core::git::Repo;
-use harlo_core::server::{FileChange, FileMatch, Streamed};
+use harlo_core::server::{FileChange, FileMatch, FileRead, Streamed, message_id};
 use harlo_core::workspace::EventKind;
 
+use super::leaving::AfterClose;
 use super::{App, Message, Panel};
 use crate::task::{Effect, Task};
 use crate::text::{Edit, TextBox};
@@ -41,20 +42,17 @@ pub enum FilesEvent {
     },
     /// Open a file from the tree, by its path in the current folder.
     Open(String),
-    /// An open file's bytes arrived.
+    /// The latest read, including rereads after a change or reconnect.
     Read {
         /// The file's key.
         key: String,
-        /// Its bytes, or why they couldn't be read.
-        bytes: Result<Vec<u8>, String>,
+        /// Identifies the request even if the same file was opened again.
+        request: u64,
+        /// Its bytes, `None` if deleted, or why the server couldn't be reached.
+        bytes: Result<Option<FileRead>, String>,
     },
-    /// What's on disk now, read after the server said the file changed.
-    Reread {
-        /// The file's key.
-        key: String,
-        /// Its bytes, or why they couldn't be read (it was deleted).
-        bytes: Result<Vec<u8>, String>,
-    },
+    /// The server refused a save because the file changed.
+    Conflict(String),
     /// Show an open file's tab.
     Show(String),
     /// A file's text was edited in its editor.
@@ -95,10 +93,12 @@ pub struct OpenFile {
     pub path: String,
     /// What the tab shows.
     pub body: Body,
-    /// Whether closing it waits for the user to save or drop changes.
-    pub closing: bool,
-    /// The file to open in its place once it closes, by folder and path.
-    pub then_open: Option<(String, String)>,
+    /// Stays the same when a reconnect renews the watch.
+    pub(super) watch: String,
+    /// The latest read of this file.
+    pub request: u64,
+    /// What to do after the user saves or discards the edits.
+    pub(super) after: Option<AfterClose>,
 }
 
 impl OpenFile {
@@ -111,7 +111,7 @@ impl OpenFile {
     /// Whether it has changes that aren't saved.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        matches!(&self.body, Body::Text(text) if text.dirty)
+        matches!(&self.body, Body::Text(text) if text.dirty || text.saving)
     }
 }
 
@@ -130,8 +130,8 @@ pub enum Body {
     Video,
     /// Nothing: it isn't text.
     Binary,
-    /// Nothing: it's this many bytes, too large to open.
-    TooLarge(usize),
+    /// Nothing: it's too large to open, this many bytes when known.
+    TooLarge(Option<u64>),
     /// Nothing: it couldn't be read.
     Failed(String),
 }
@@ -142,8 +142,8 @@ pub struct TextFile {
     pub editor: TextBox,
     /// The syntax its colours follow, such as `rs`.
     pub syntax: String,
-    /// The text as last read or saved.
-    pub saved: String,
+    /// The disk version the user is editing, or `None` to recreate a removed file.
+    pub saved: Option<String>,
     /// Whether the editor's text differs from [`TextFile::saved`].
     pub dirty: bool,
     /// Whether a save is on the way.
@@ -159,7 +159,7 @@ pub struct TextFile {
 impl fmt::Debug for TextFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TextFile")
-            .field("saved", &self.saved.len())
+            .field("saved", &self.saved.as_ref().map(String::len))
             .field("dirty", &self.dirty)
             .field("saving", &self.saving)
             .field("outside", &self.outside)
@@ -180,6 +180,8 @@ pub enum Outside {
 /// The Files panel's trees, one per folder, and the open files.
 #[derive(Debug, Default)]
 pub struct Files {
+    /// Advances on each read; never reset when switching servers.
+    pub(super) request: u64,
     /// Each folder's tree, by the folder's path.
     pub trees: HashMap<String, Tree>,
     /// Open files, in tab order.
@@ -295,32 +297,36 @@ impl App {
     }
 
     /// Lists a folder of `root`'s tree, with which entries Git ignores.
-    fn list(&self, root: String, folder: String) -> Task<Message> {
+    fn list(&mut self, root: String, folder: String) -> Task<Message> {
         let Some(client) = self.client.clone() else {
             return Task::none();
         };
-        Task::perform(
-            async move {
-                let entries = client
-                    .list_dir(&root, &folder)
-                    .await
-                    .map_err(|e| e.to_string());
-                // Only folders on this computer can be asked about.
-                let ignored = match &entries {
-                    Ok(entries) if Path::new(&root).is_dir() => {
-                        let paths: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
-                        Repo::new(&root).ignored(&paths).await.unwrap_or_default()
+        self.requests.latest(
+            super::Read::Directory(root.clone(), folder.clone()),
+            Task::perform(
+                async move {
+                    let entries = client
+                        .list_dir(&root, &folder)
+                        .await
+                        .map_err(|e| e.to_string());
+                    // Only folders on this computer can be asked about.
+                    let ignored = match &entries {
+                        Ok(entries) if Path::new(&root).is_dir() => {
+                            let paths: Vec<String> =
+                                entries.iter().map(|e| e.path.clone()).collect();
+                            Repo::new(&root).ignored(&paths).await.unwrap_or_default()
+                        }
+                        _ => HashSet::new(),
+                    };
+                    FilesEvent::Listed {
+                        root,
+                        folder,
+                        entries,
+                        ignored,
                     }
-                    _ => HashSet::new(),
-                };
-                FilesEvent::Listed {
-                    root,
-                    folder,
-                    entries,
-                    ignored,
-                }
-            },
-            Message::Files,
+                },
+                Message::Files,
+            ),
         )
     }
 
@@ -346,8 +352,24 @@ impl App {
                 }
             }
             FilesEvent::Open(path) => return self.open_file(self.folder(), path),
-            FilesEvent::Read { key, bytes } => return self.read(&key, bytes),
-            FilesEvent::Reread { key, bytes } => return self.reread(&key, bytes),
+            FilesEvent::Read {
+                key,
+                request,
+                bytes,
+            } => {
+                if self.file(&key).is_some_and(|file| file.request == request) {
+                    self.read(&key, bytes);
+                }
+            }
+            FilesEvent::Conflict(key) => {
+                if let Some(file) = self.text_mut(&key) {
+                    file.saving = false;
+                    file.close_after_save = false;
+                    file.error =
+                        Some("The file changed on disk. Check it before saving again.".into());
+                    return self.fetch_file(&key, false);
+                }
+            }
             FilesEvent::Show(key) => {
                 let text = matches!(self.file(&key).map(|f| &f.body), Some(Body::Text(_)));
                 self.fs.shown = Some(key);
@@ -360,71 +382,65 @@ impl App {
                     return Task::none();
                 };
                 text.editor.edited(edit);
-                text.dirty = text.editor.as_str() != text.saved;
+                text.dirty = Some(text.editor.as_str()) != text.saved.as_deref();
             }
             FilesEvent::Save(key) => return self.save(&key, false),
             FilesEvent::SaveAndClose(key) => return self.save(&key, true),
-            FilesEvent::Saved { key, text, result } => {
-                let Some(file) = self.text_mut(&key) else {
-                    return Task::none();
-                };
-                file.saving = false;
-                match result {
-                    Ok(()) => {
-                        file.dirty = file.editor.as_str() != text;
-                        file.saved = text;
-                        file.outside = None;
-                        file.error = None;
-                        if file.close_after_save && !file.dirty {
-                            return self.finish_closing(&key);
-                        }
-                    }
-                    Err(error) => file.error = Some(error),
-                }
-                file.close_after_save = false;
-            }
+            FilesEvent::Saved { key, text, result } => return self.saved_file(&key, text, result),
             FilesEvent::Close(key) => {
-                let dirty = self.file(&key).is_some_and(OpenFile::is_dirty);
-                if !dirty {
-                    return self.close_file(&key);
+                if self.file(&key).is_some() {
+                    return self.leave(AfterClose::Close);
                 }
-                if let Some(file) = self.file_mut(&key) {
-                    file.closing = true;
-                }
-                self.fs.shown = Some(key);
             }
-            FilesEvent::Discard(key) => return self.finish_closing(&key),
+            FilesEvent::Discard(key) => {
+                if !self.text_mut(&key).is_some_and(|t| t.saving) {
+                    return self.finish_closing(&key);
+                }
+            }
             FilesEvent::KeepOpen(key) => {
                 if let Some(file) = self.file_mut(&key) {
-                    file.closing = false;
-                    file.then_open = None;
+                    file.after = None;
+                    if let Body::Text(text) = &mut file.body {
+                        text.close_after_save = false;
+                    }
                 }
             }
             FilesEvent::Reload(key) => {
-                let Some(file) = self.text_mut(&key) else {
-                    return Task::none();
-                };
-                match file.outside.take() {
-                    Some(Outside::Changed(text)) => {
-                        file.editor.set(&text);
-                        file.saved = text;
-                        file.dirty = false;
+                if let Some(file) = self.text_mut(&key)
+                    && let Some(Outside::Changed(text)) = file.outside.take()
+                {
+                    file.editor.set(&text);
+                    file.saved = Some(text);
+                    file.dirty = false;
+                    file.error = None;
+                    // Loading the disk version resolves the conflict without quitting.
+                    if let Some(open) = self.file_mut(&key) {
+                        open.after = None;
                     }
-                    Some(Outside::Removed) | None => {}
                 }
             }
-            FilesEvent::KeepMine(key) => {
-                if let Some(file) = self.text_mut(&key) {
-                    file.outside = None;
-                }
-            }
+            FilesEvent::KeepMine(key) => self.keep_edits(&key),
         }
         Task::none()
     }
 
+    /// Accept only the disk version the user was shown, not later changes.
+    fn keep_edits(&mut self, key: &str) {
+        if let Some(file) = self.text_mut(key)
+            && let Some(outside) = file.outside.take()
+        {
+            file.saved = match outside {
+                Outside::Changed(text) => Some(text),
+                Outside::Removed => None,
+            };
+            file.dirty = Some(file.editor.as_str()) != file.saved.as_deref();
+            file.error = None;
+        }
+    }
+
     /// Opens `path` in `folder` in the editor tab, in place of the file
     /// there; one with unsaved changes asks first.
-    fn open_file(&mut self, folder: String, path: String) -> Task<Message> {
+    pub(super) fn open_file(&mut self, folder: String, path: String) -> Task<Message> {
         let key = Path::new(&folder)
             .join(&path)
             .to_string_lossy()
@@ -432,113 +448,146 @@ impl App {
         if self.file(&key).is_some() {
             return self.files_action(FilesEvent::Show(key));
         }
-        // There's one editor tab: the file in it makes way.
-        let mut closed = Task::none();
-        if let Some(index) = self.fs.open.iter().position(|f| f.key != key) {
-            let current = &mut self.fs.open[index];
-            if current.is_dirty() {
-                current.closing = true;
-                current.then_open = Some((folder, path));
-                self.fs.shown = Some(current.key.clone());
-                return Task::none();
-            }
-            let current = current.key.clone();
-            closed = self.close_file(&current);
+        if !self.fs.open.is_empty() {
+            return self.leave(AfterClose::Open(folder, path));
         }
         self.fs.shown = Some(key.clone());
         let video = files::is_video(&path);
         self.fs.open.push(OpenFile {
             key: key.clone(),
-            folder: folder.clone(),
-            path: path.clone(),
+            folder,
+            path,
             body: if video { Body::Video } else { Body::Loading },
-            closing: false,
-            then_open: None,
+            after: None,
+            request: 0,
+            watch: message_id(),
         });
-        if video {
-            return closed;
-        }
-        let Some(client) = self.client.clone() else {
-            return closed;
-        };
-        let watcher = client.clone();
-        let (watch_folder, watch_path) = (folder.clone(), path.clone());
-        Task::batch([
-            Task::perform(
-                async move {
-                    let bytes = client
-                        .read_file(&folder, &path)
-                        .await
-                        .map_err(|e| e.to_string());
-                    FilesEvent::Read { key, bytes }
-                },
-                Message::Files,
-            ),
-            // Without the watch, the tab wouldn't hear of the agent's edits.
-            Task::future(async move {
-                let _ = watcher.watch_file(&watch_folder, &watch_path).await;
-            })
-            .discard(),
-            closed,
-        ])
+        self.fetch_file(&key, true)
     }
 
-    /// Fills a tab with the file it opened.
-    fn read(&mut self, key: &str, bytes: Result<Vec<u8>, String>) -> Task<Message> {
+    /// A new server has no watches and events may have been missed.
+    pub(super) fn reconnect_files(&mut self) -> Task<Message> {
+        let Some(key) = self.fs.open.first().map(|file| file.key.clone()) else {
+            return Task::none();
+        };
+        self.fetch_file(&key, true)
+    }
+
+    /// Watch before reading so a change between the two can't be missed.
+    fn fetch_file(&mut self, key: &str, watch: bool) -> Task<Message> {
+        let Some(client) = self.client.clone() else {
+            return Task::none();
+        };
+        self.fs.request += 1;
+        let request = self.fs.request;
         let Some(file) = self.file_mut(key) else {
             return Task::none();
         };
+        if matches!(file.body, Body::Video) {
+            return Task::none();
+        }
+        file.request = request;
+        let (folder, path, key) = (file.folder.clone(), file.path.clone(), file.key.clone());
+        let editor = watch.then(|| file.watch.clone());
+        Task::perform(
+            async move {
+                if let Some(id) = editor {
+                    let _ = client.set_editor_watch(&folder, &path, &id, true).await;
+                }
+                let bytes = match client.read_file(&folder, &path, files::MAX_OPEN).await {
+                    Ok(bytes) => Ok(Some(bytes)),
+                    Err(e) if e.is_not_found() => Ok(None),
+                    Err(e) => Err(e.to_string()),
+                };
+                FilesEvent::Read {
+                    key,
+                    request,
+                    bytes,
+                }
+            },
+            Message::Files,
+        )
+    }
+
+    /// Refresh a clean tab, but never replace unsaved edits with a disk read.
+    fn read(&mut self, key: &str, bytes: Result<Option<FileRead>, String>) {
+        let Some(file) = self.file_mut(key) else {
+            return;
+        };
+        if let Body::Text(text) = &mut file.body {
+            if text.saving {
+                return;
+            }
+            match bytes {
+                Err(error) => text.error = Some(error),
+                Ok(None) => text.outside = Some(Outside::Removed),
+                Ok(Some(bytes)) => match files::classify(&file.path, bytes) {
+                    Kind::Text(now) if Some(&now) == text.saved.as_ref() => text.outside = None,
+                    Kind::Text(now) if !text.dirty || now == text.editor.as_str() => {
+                        if now != text.editor.as_str() {
+                            text.editor.set(&now);
+                        }
+                        text.saved = Some(now);
+                        text.dirty = false;
+                        text.outside = None;
+                        text.error = None;
+                    }
+                    Kind::Text(now) => text.outside = Some(Outside::Changed(now)),
+                    _ => {
+                        text.outside = None;
+                        text.error = Some("The file on disk is no longer editable text.".into());
+                    }
+                },
+            }
+            return;
+        }
         file.body = match bytes {
             Err(error) => Body::Failed(error),
-            Ok(bytes) => match files::classify(&file.path, bytes.clone()) {
+            Ok(None) => Body::Failed("The file no longer exists.".into()),
+            Ok(Some(bytes)) => match files::classify(&file.path, bytes) {
                 Kind::Text(text) => Body::Text(Box::new(TextFile {
                     editor: TextBox::with_text(&text),
                     syntax: files::syntax_of(&file.path),
-                    saved: text,
+                    saved: Some(text),
                     dirty: false,
                     saving: false,
                     close_after_save: false,
                     outside: None,
                     error: None,
                 })),
-                Kind::Image => Body::Image(std::sync::Arc::new(bytes)),
-                Kind::Svg => Body::Svg(std::sync::Arc::new(bytes)),
+                Kind::Image(bytes) => Body::Image(std::sync::Arc::new(bytes)),
+                Kind::Svg(bytes) => Body::Svg(std::sync::Arc::new(bytes)),
                 Kind::Binary => Body::Binary,
                 Kind::TooLarge(size) => Body::TooLarge(size),
             },
         };
-        Task::none()
     }
 
-    /// Takes what's on disk after a change: quietly when the tab has no
-    /// unsaved changes, otherwise by saying so.
-    fn reread(&mut self, key: &str, bytes: Result<Vec<u8>, String>) -> Task<Message> {
-        let Some(file) = self.file(key) else {
+    /// Only finish a pending close when the saved text is still current.
+    fn saved_file(&mut self, key: &str, text: String, result: Result<(), String>) -> Task<Message> {
+        let Some(file) = self.file_mut(key) else {
             return Task::none();
         };
-        if !matches!(file.body, Body::Text(_)) {
-            // A picture or a file that couldn't open is simply read again.
-            return self.read(key, bytes);
+        let Body::Text(editor) = &mut file.body else {
+            return Task::none();
+        };
+        editor.saving = false;
+        let close = std::mem::take(&mut editor.close_after_save);
+        if let Err(error) = result {
+            editor.error = Some(error);
+            return Task::none();
         }
-        let now = match bytes {
-            Ok(bytes) => match files::classify(&file.path, bytes) {
-                Kind::Text(text) => Outside::Changed(text),
-                _ => return Task::none(),
-            },
-            Err(_) => Outside::Removed,
-        };
-        let key = key.to_owned();
-        let Some(text) = self.text_mut(&key) else {
-            return Task::none();
-        };
-        match now {
-            // Its own save, coming back.
-            Outside::Changed(now) if now == text.saved => {}
-            Outside::Changed(now) if !text.dirty => {
-                text.editor.set(&now);
-                text.saved = now;
-            }
-            outside => text.outside = Some(outside),
+        // A change reported during the write might not have been our own.
+        let recheck = file.request != 0;
+        editor.dirty = editor.editor.as_str() != text;
+        editor.saved = Some(text);
+        editor.outside = None;
+        editor.error = None;
+        if close && !editor.dirty {
+            return self.finish_closing(key);
+        }
+        if recheck {
+            return self.fetch_file(key, false);
         }
         Task::none()
     }
@@ -558,41 +607,69 @@ impl App {
             return Task::none();
         };
         if text.saving {
+            text.close_after_save |= then_close;
             return Task::none();
         }
+        if matches!(text.outside, Some(Outside::Changed(_))) {
+            text.error = Some("Choose which version to keep first.".into());
+            return Task::none();
+        }
+        if !text.dirty && text.outside.is_none() {
+            return if then_close {
+                self.finish_closing(key)
+            } else {
+                Task::none()
+            };
+        }
+        // Invalidate earlier reads. A new request during this save triggers a recheck.
+        file.request = 0;
         text.saving = true;
+        text.error = None;
         text.close_after_save = then_close;
+        let tab = file.watch.clone();
         let content = text.editor.text();
+        let expected = if matches!(text.outside, Some(Outside::Removed)) {
+            None
+        } else {
+            text.saved.clone()
+        };
         let key = key.to_owned();
+        let connection = self.requests.connection;
         Task::perform(
             async move {
                 let result = client
-                    .write_file(&folder, &path, content.clone().into_bytes())
-                    .await
-                    .map_err(|e| e.to_string());
+                    .write_file_checked(
+                        &folder,
+                        &path,
+                        content.clone().into_bytes(),
+                        expected.as_deref(),
+                    )
+                    .await;
+                let result = match result {
+                    Ok(false) => return FilesEvent::Conflict(key),
+                    Ok(true) => Ok(()),
+                    Err(error) => Err(error.to_string()),
+                };
                 FilesEvent::Saved {
                     key,
                     text: content,
                     result,
                 }
             },
-            Message::Files,
+            move |event| Message::FileWrite(connection, tab.clone(), event),
         )
     }
 
-    /// Closes a file's tab once the user saved or dropped its changes, and
-    /// opens the file that was waiting for it.
+    /// Continue only if the user hasn't cancelled while the save was in flight.
     fn finish_closing(&mut self, key: &str) -> Task<Message> {
-        let next = self.file_mut(key).and_then(|f| f.then_open.take());
-        let closed = self.close_file(key);
-        match next {
-            Some((folder, path)) => Task::batch([closed, self.open_file(folder, path)]),
-            None => closed,
+        match self.file_mut(key).and_then(|f| f.after.take()) {
+            Some(after) => self.proceed(after),
+            None => Task::none(),
         }
     }
 
     /// Closes a file's tab; the file beside it, or the session, takes its place.
-    fn close_file(&mut self, key: &str) -> Task<Message> {
+    pub(super) fn close_file(&mut self, key: &str) -> Task<Message> {
         let Some(index) = self.fs.open.iter().position(|f| f.key == key) else {
             return Task::none();
         };
@@ -605,7 +682,9 @@ impl App {
             return Task::none();
         };
         Task::future(async move {
-            let _ = client.unwatch_file(&file.folder, &file.path).await;
+            let _ = client
+                .set_editor_watch(&file.folder, &file.path, &file.watch, false)
+                .await;
         })
         .discard()
     }
@@ -660,18 +739,8 @@ impl App {
         }
         let mut tasks: Vec<Task<Message>> =
             tasks.into_iter().map(|(r, f)| self.list(r, f)).collect();
-        if let (Some(open), Some(client)) = (self.file(&absolute), self.client.clone()) {
-            let (folder, path, key) = (open.folder.clone(), open.path.clone(), open.key.clone());
-            tasks.push(Task::perform(
-                async move {
-                    let bytes = client
-                        .read_file(&folder, &path)
-                        .await
-                        .map_err(|e| e.to_string());
-                    FilesEvent::Reread { key, bytes }
-                },
-                Message::Files,
-            ));
+        if self.file(&absolute).is_some() {
+            tasks.push(self.fetch_file(&absolute, false));
         }
         Task::batch(tasks)
     }

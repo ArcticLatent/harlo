@@ -167,6 +167,9 @@ export global Size {
     in property <float> code-scale: 1;
     /// The composer's width under which its Stop button is its square alone.
     out property <length> composer-roomy: 700px;
+    /// Four pasted image chips fit across the default composer.
+    out property <length> attachment-width: 184px * root.text-scale;
+    out property <length> attachment-height: max(36px, 2 * root.small);
     /// The widest the chat's column gets.
     in property <length> chat-width: 780px;
     /// Width of the sidebar.
@@ -177,8 +180,6 @@ export global Size {
     out property <length> text: 14px * root.text-scale;
     /// Prompts and answers in the timeline.
     out property <length> answer: 14px * root.text-scale;
-    /// Who speaks there, "You" or the agent: what's said in size, heavier.
-    out property <length> speaker: 13px * root.text-scale;
     /// Code, paths and commands.
     out property <length> code: 13px * root.code-scale;
     /// Secondary text.
@@ -219,6 +220,12 @@ export global Size {
     /// A control in the composer's tool row: its height and corner radius.
     out property <length> control: 32px;
     out property <length> radius-control: 8px;
+    /// A prompt's bubble: its corner radius, and the room over and under
+    /// its words.
+    out property <length> radius-bubble: 16px;
+    out property <length> bubble-pad: 10px;
+    /// Corner radius of a card in an answer: code, or a table.
+    out property <length> radius-card: 10px;
     /// Corner radius of a row that can be chosen, and of a field in the
     /// sidebar.
     out property <length> radius-row: 7px;
@@ -284,6 +291,8 @@ export global Space {
     out property <length> l: 12px;
     out property <length> xl: 16px;
     out property <length> xxl: 24px;
+    /// How near its edge a drag scrolls what it's in.
+    out property <length> edge: 40px;
 }
 
 /// How far above the window something floats: its shadow's size. The
@@ -295,6 +304,9 @@ export global Elevation {
     /// A panel floating over it: a menu, a dialog.
     out property <length> overlay-offset: 10px;
     out property <length> overlay-blur: 28px;
+    /// How far below the session's header its shadow reaches, over what
+    /// scrolls under it.
+    out property <length> under-header: 32px;
 }
 
 /// Font families.
@@ -342,6 +354,13 @@ export global Motion {
     /// diff told of each would be laid out again that often. A wait, not
     /// motion, so the motion setting leaves it alone.
     out property <duration> still: 60ms;
+    /// Slint animates a wheel notch over 180 ms. Allow another frame for
+    /// the last layout. This wait is independent of the app's motion setting.
+    out property <duration> wheel-settle: 220ms;
+    /// How often a selection dragged to the timeline's edge scrolls it.
+    out property <duration> step: 16ms;
+    /// How long a button says that it did what was asked. A wait too.
+    out property <duration> told: 1500ms;
     /// How long the pointer rests on a button before its name shows.
     /// A wait, not motion, so the motion setting leaves it alone.
     out property <duration> tip-delay: 450ms;
@@ -361,6 +380,10 @@ export global Motion {
     in-out property <int> beat;
     /// The time the beats have counted, in milliseconds.
     out property <float> beat-ms: root.beat * (root.beat-every / 1ms);
+    /// How long each question stays under the pointer as the prompt rail
+    /// runs, at its very end, and how much longer for each mark inward.
+    out property <duration> browse: 250ms;
+    out property <duration> browse-inward: 150ms;
 }
 
 /// Motion's easing curves. They're kept apart from [`Motion`], which Rust

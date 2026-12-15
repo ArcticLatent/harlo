@@ -78,6 +78,7 @@ fn apply(rows: &mut Vec<Entry>, changes: Vec<Change>) -> usize {
                 None if thought => rows.push(Entry::Thought { key, text: delta }),
                 None => rows.push(Entry::Answer { key, text: delta }),
             },
+            Change::Remove(key) => rows.retain(|row| row.key() != key),
             Change::Reload => reloads += 1,
         }
     }

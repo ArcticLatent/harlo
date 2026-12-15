@@ -6,6 +6,7 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -216,6 +217,11 @@ pub struct SessionContext {
     /// Instruction files the server loaded during the session, such as a
     /// subfolder's `AGENTS.md` once the agent worked there. Absolute paths.
     pub loaded: Vec<String>,
+    /// The notes included in the session's current prompt.
+    ///
+    /// Empty if none have been used, absent when memory is off or the
+    /// server predates this field.
+    pub memory: Option<String>,
     /// Tokens the finished steps wrote, for those whose times are known.
     pub written: u64,
     /// How long those steps took to write them.
@@ -235,10 +241,15 @@ impl SessionContext {
         (seconds > 0.0 && self.written > 0).then(|| self.written as f64 / seconds)
     }
 
-    /// Reads the `/context` list of messages, oldest first.
-    pub(crate) fn from_json(messages: &[Value]) -> Self {
+    /// Reads `/context`'s messages and the notes included alongside them.
+    pub(crate) fn from_json(response: &Value) -> Self {
+        let messages = response["data"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let mut context = Self {
             messages: messages.len(),
+            memory: response["memory"].as_str().map(str::to_owned),
             ..Self::default()
         };
         for message in messages {
@@ -430,6 +441,35 @@ pub struct History {
     /// Where the messages before these start, when there are any: what
     /// `Client::earlier_messages` takes.
     pub earlier: Option<String>,
+    /// Prompts before the newest page, empty on older servers and subsequent pages.
+    pub earlier_prompts: Vec<PromptPreview>,
+    /// How long each model step worked, its tool calls included, by message
+    /// ID; without the steps still under way.
+    pub took: HashMap<String, Duration>,
+}
+
+/// How long the step stored as `message` worked, from its start to the last
+/// thing it finished.
+pub(crate) fn step_took(message: &Value) -> Option<Duration> {
+    let time = &message["time"];
+    let start = time["created"].as_f64()?;
+    let parts = message["content"].as_array().map_or(&[][..], Vec::as_slice);
+    let end = parts
+        .iter()
+        .map(|part| &part["time"]["completed"])
+        .chain([&time["completed"]])
+        .filter_map(Value::as_f64)
+        .reduce(f64::max)?;
+    Duration::try_from_secs_f64((end - start) / 1_000.0).ok()
+}
+
+/// A prompt's place and label before its history page is loaded.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct PromptPreview {
+    /// The message ID.
+    pub id: String,
+    /// A short preview of the first nonempty line.
+    pub text: String,
 }
 
 /// One entry in a session's timeline.
@@ -544,6 +584,29 @@ impl Message {
         let described = value["description"].as_str().map(str::trim);
         let from_shell = value["metadata"]["source"] == "shell";
         let state = &value["metadata"]["state"];
+        if from_shell
+            && let Some(command) = described
+            && let Some((output, exit)) = background_output(&value["text"])
+        {
+            let failed = state == "error" || exit.is_some_and(|code| code != 0);
+            let label = if state == "cancelled" {
+                "Background command stopped"
+            } else if failed {
+                "Background command failed"
+            } else {
+                "Background command finished"
+            };
+            return Self::Note {
+                id,
+                text: label.to_owned(),
+                about: About::Background {
+                    command: command.to_owned(),
+                    output: output.to_owned(),
+                    exit,
+                    failed,
+                },
+            };
+        }
         match described {
             // A command that never started says so, by the command.
             _ if from_shell && state == "error" => Self::Note {
@@ -670,6 +733,28 @@ impl Message {
     }
 }
 
+/// Removes the agent-facing envelope from a server report.
+fn background_body(text: &str) -> Option<&str> {
+    let (_, body) = text
+        .trim()
+        .strip_prefix("<background-result ")?
+        .split_once("\">\n")?;
+    body.strip_suffix("\n</background-result>")
+}
+
+/// Extracts output and the optional exit status from a shell report.
+fn background_output(text: &Value) -> Option<(&str, Option<i32>)> {
+    // Commands may contain newlines and redirects. Only a closing quote
+    // followed by `>` ends the header; quotes in attributes are escaped.
+    let body = background_body(text.as_str()?)?;
+    if let Some((output, code)) = body.rsplit_once("\n\nExit code: ")
+        && let Ok(code) = code.parse()
+    {
+        return Some((output, Some(code)));
+    }
+    Some((body, None))
+}
+
 /// What a note in a session is about, which says how to draw it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum About {
@@ -678,6 +763,17 @@ pub enum About {
     Other,
     /// A background command, which the note names.
     Command(String),
+    /// A finished background job with its own output.
+    Background {
+        /// The original command from the server's description.
+        command: String,
+        /// What it printed, without the message envelope.
+        output: String,
+        /// Exit status, if the command exited on its own.
+        exit: Option<i32>,
+        /// Whether the job errored or returned a nonzero exit status.
+        failed: bool,
+    },
     /// A turn that was undone.
     Undo,
 }
@@ -839,9 +935,12 @@ impl Report {
     }
 }
 
-/// The text inside the server's `<subagent …>…</subagent>` wrapping, trimmed.
+/// Trims current and legacy subagent report wrappers.
 fn unwrap_report(text: &str) -> &str {
     let text = text.trim();
+    if let Some(body) = background_body(text) {
+        return body.trim();
+    }
     let Some(rest) = text.strip_prefix("<subagent") else {
         return text;
     };
@@ -1749,6 +1848,22 @@ mod tests {
     }
 
     #[test]
+    fn a_step_took_until_the_last_thing_it_did() {
+        let step = |time: Value, parts: Value| json!({ "time": time, "content": parts });
+        let ended = json!({ "created": 1_000.0, "completed": 4_000.0 });
+        assert_eq!(
+            step_took(&step(ended.clone(), json!([]))),
+            Some(Duration::from_secs(3))
+        );
+        // A call goes on after the model has said all it had to.
+        let call =
+            json!([{ "type": "tool", "time": { "created": 3_500.0, "completed": 9_000.0 } }]);
+        assert_eq!(step_took(&step(ended, call)), Some(Duration::from_secs(8)));
+        let running = json!({ "created": 1_000.0 });
+        assert_eq!(step_took(&step(running, json!([]))), None);
+    }
+
+    #[test]
     fn a_contexts_speed_counts_finished_steps_from_their_first_token() {
         let step = |time: Value, output: u64| {
             json!({
@@ -1759,7 +1874,7 @@ mod tests {
                 },
             })
         };
-        let context = SessionContext::from_json(&[
+        let messages = [
             // Two seconds of writing, after a second's wait.
             step(
                 json!({ "created": 1_000.0, "firstToken": 2_000.0, "completed": 4_000.0 }),
@@ -1769,7 +1884,9 @@ mod tests {
             step(json!({ "created": 5_000.0, "completed": 7_000.0 }), 60),
             // Still under way: not counted.
             step(json!({ "created": 8_000.0 }), 999),
-        ]);
+        ];
+        let context = SessionContext::from_json(&json!({ "data": messages }));
+        assert_eq!(context.memory, None, "older servers don't report memory");
         assert_eq!(context.written, 160);
         assert_eq!(context.writing, Duration::from_secs(4));
         assert_eq!(context.speed(), Some(40.0));
@@ -1842,6 +1959,47 @@ mod tests {
         }))]);
         assert!(matches!(&parts[0], Part::Tool(call)
             if call.answers == ["Feet", "S, L"] && call.failure.is_none()));
+    }
+
+    #[test]
+    fn a_background_command_with_nonzero_exit_is_not_a_success() {
+        let message = Message::from_json(json!({
+            "id": "msg_1", "type": "synthetic", "description": "check > log",
+            "metadata": { "source": "shell", "state": "completed" },
+            "text": "<background-result kind=\"shell\" command=\"check > log\">\nfailed\n\nExit code: 7\n</background-result>"
+        })).expect("a note");
+        assert!(
+            matches!(message, Message::Note { text, .. } if text == "Background command failed")
+        );
+    }
+
+    #[test]
+    fn an_empty_background_result_keeps_the_multiline_command_and_exit() {
+        let command = "echo \"hello\" > log\ntrue";
+        let message = Message::from_json(json!({
+            "id": "msg_1", "type": "synthetic", "description": command,
+            "metadata": { "source": "shell", "state": "completed" },
+            "text": "<background-result kind=\"shell\" command=\"echo &quot;hello&quot; > log\ntrue\">\n\n\nExit code: 0\n</background-result>"
+        })).expect("a note");
+        assert!(matches!(message, Message::Note {
+            about: About::Background { command: cmd, output, exit: Some(0), failed: false }, ..
+        } if cmd == command && output.is_empty()));
+    }
+
+    #[test]
+    fn only_a_server_report_loses_its_envelope() {
+        let text = "<background-result kind=\"subagent\" description=\"review\">\nAll done.\n</background-result>";
+        let message = |kind: &str| {
+            Message::from_json(json!({
+                "id": "msg_1", "type": kind, "text": text, "time": { "created": 0.0 },
+                "metadata": { "source": "subagent", "childID": "ses_child" }
+            }))
+            .expect("a message")
+        };
+        assert!(
+            matches!(message("synthetic"), Message::Report { report, .. } if report.text == "All done.")
+        );
+        assert!(matches!(message("user"), Message::User { text: prompt, .. } if prompt == text));
     }
 
     #[test]

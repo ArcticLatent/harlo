@@ -337,6 +337,8 @@ impl App {
                         (&changes.shown, &changes.session)
                         && *session == changes.tally.session
                     {
+                        self.requests.cancel(&super::Read::Count);
+                        changes.tally.counting = None;
                         changes.tally.files = files.len();
                         changes.tally.stale = false;
                     }
@@ -487,7 +489,13 @@ impl App {
         // The button's count follows the open session's runs and undos; a
         // run's edits are counted once it ends, not one by one.
         let ended = !matches!(event, EventKind::ToolEnded { .. });
-        if touches && ended && event.session_id() == self.changes.tally.session.as_deref() {
+        if touches
+            && ended
+            && event.session_id() == self.changes.tally.session.as_deref()
+            // (One that's counting but wasn't asked for yet will have it.)
+            && !(self.changes.tally.counting.is_some()
+                && self.requests.waits(&super::Read::Count))
+        {
             self.changes.tally.stale = true;
         }
         let Some((_, folder)) = &self.changes.shown else {
@@ -500,6 +508,13 @@ impl App {
         if touches && here {
             self.changes.stale = true;
         }
+    }
+
+    pub(super) fn reset_changes_loads(&mut self) {
+        self.changes.loading = None;
+        self.changes.stale = true;
+        self.changes.tally.counting = None;
+        self.changes.tally.stale = true;
     }
 
     /// Marks the panel stale, as when the window regains focus.
@@ -529,12 +544,16 @@ impl App {
         tally.counts += 1;
         let count = tally.counts;
         tally.counting = Some(count);
-        Task::perform(
-            async move {
-                let files = client.diff(&session).await;
-                (session, files.map(|f| f.len()).map_err(|e| e.to_string()))
-            },
-            move |(session, files)| Message::Changes(Event::Counted(count, session, files)),
+        self.requests.read(
+            super::When::Settled,
+            super::Read::Count,
+            Task::perform(
+                async move {
+                    let files = client.diff(&session).await;
+                    (session, files.map(|f| f.len()).map_err(|e| e.to_string()))
+                },
+                move |(session, files)| Message::Changes(Event::Counted(count, session, files)),
+            ),
         )
     }
 
@@ -587,50 +606,53 @@ impl App {
             .review
             .clone()
             .filter(|r| session.as_ref() == Some(&r.session));
-        Task::perform(
-            async move {
-                let turn = match review {
-                    Some(review) => Some(
-                        client
-                            .diff_since(&review.session, &review.from, None)
-                            .await
-                            .map_err(|e| e.to_string()),
-                    ),
-                    None => None,
-                };
-                let session = match session {
-                    Some(id) => Some(client.diff(&id).await.map_err(|e| e.to_string())),
-                    None => None,
-                };
-                let status = if local {
-                    Some(Repo::new(&folder).status().await.map_err(|e| e.message))
-                } else {
-                    None
-                };
-                let changed = matches!(&status, Some(Ok(s)) if !s.files.is_empty());
-                let mut tree = client
-                    .working_changes(&folder)
-                    .await
-                    .map_err(|e| e.to_string());
-                // The server answers a folder it's still starting up for with
-                // no diffs at all; git knows better, so ask again.
-                for _ in 0..DIFF_RETRIES {
-                    if !changed || !matches!(&tree, Ok(diffs) if diffs.is_empty()) {
-                        break;
-                    }
-                    tokio::time::sleep(DIFF_RETRY_DELAY).await;
-                    tree = client
+        self.requests.latest(
+            super::Read::Changes,
+            Task::perform(
+                async move {
+                    let turn = match review {
+                        Some(review) => Some(
+                            client
+                                .diff_since(&review.session, &review.from, None)
+                                .await
+                                .map_err(|e| e.to_string()),
+                        ),
+                        None => None,
+                    };
+                    let session = match session {
+                        Some(id) => Some(client.diff(&id).await.map_err(|e| e.to_string())),
+                        None => None,
+                    };
+                    let status = if local {
+                        Some(Repo::new(&folder).status().await.map_err(|e| e.message))
+                    } else {
+                        None
+                    };
+                    let changed = matches!(&status, Some(Ok(s)) if !s.files.is_empty());
+                    let mut tree = client
                         .working_changes(&folder)
                         .await
                         .map_err(|e| e.to_string());
-                }
-                // Parsing a large set of diffs takes a while; not on the
-                // window's thread.
-                tokio::task::spawn_blocking(move || Loaded::new(turn, session, tree, status))
-                    .await
-                    .unwrap_or_else(|e| Loaded::new(None, None, Err(e.to_string()), None))
-            },
-            move |loaded| Message::Changes(Event::Loaded(load, Box::new(loaded))),
+                    // The server answers a folder it's still starting up for with
+                    // no diffs at all; git knows better, so ask again.
+                    for _ in 0..DIFF_RETRIES {
+                        if !changed || !matches!(&tree, Ok(diffs) if diffs.is_empty()) {
+                            break;
+                        }
+                        tokio::time::sleep(DIFF_RETRY_DELAY).await;
+                        tree = client
+                            .working_changes(&folder)
+                            .await
+                            .map_err(|e| e.to_string());
+                    }
+                    // Parsing a large set of diffs takes a while; not on the
+                    // window's thread.
+                    tokio::task::spawn_blocking(move || Loaded::new(turn, session, tree, status))
+                        .await
+                        .unwrap_or_else(|e| Loaded::new(None, None, Err(e.to_string()), None))
+                },
+                move |loaded| Message::Changes(Event::Loaded(load, Box::new(loaded))),
+            ),
         )
     }
 

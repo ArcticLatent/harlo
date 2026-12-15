@@ -86,3 +86,14 @@ Their notices and the licence are in `crates/harlo-core/themes/native/CREDITS`, 
 ## GStreamer and the libraries it plays videos with (the Mac app)
 
 The Mac app carries the GStreamer libraries and plugins its video player uses, taken from Homebrew's builds and loaded as separate libraries: GStreamer and GLib (LGPL), gettext's libintl (LGPL), and dav1d, libvpx, Opus, libogg, libvorbis, Orc, PCRE2, Graphene, libpng, libjpeg-turbo and the X11 client libraries (BSD, MIT and similar). Each one's licence is in the app, under `Contents/Resources/licenses/video`. Their sources are at the addresses Homebrew's formulae give for these versions.
+
+## Potion (local memory search)
+
+`crates/harlo-core/potion/` contains the 8-bit quantized tables of
+[MinishLab Potion Base 2M](https://huggingface.co/minishlab/potion-base-2M/tree/389b9f64be5aa4ae7a6bc6fe95ef20ce485ae5da),
+MIT, Copyright (c) 2024 Thomas van Dongen. See `crates/harlo-core/potion/LICENSE`.
+To reproduce, put `model.safetensors`, `config.json`, `modules.json` and `tokenizer.json`
+from that revision in a `potion` folder. Generate into a separate output directory using
+`ese_build::Builder::local("potion").license("MIT").quant(ese_build::Quant::U8).generate(out)`
+with `ese-build` 0.5.0 on little-endian hardware. Keep the three `.bin` files and rename
+`model_constants.rs` to `model_constants.rs.in`. Normal builds use only these local files.

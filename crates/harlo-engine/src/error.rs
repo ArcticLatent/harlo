@@ -17,6 +17,9 @@ pub struct Error {
     status: Option<u16>,
     /// Whether asking again may work.
     retryable: bool,
+    /// An HTTP 400 with no explanation or actionable validation detail.
+    pub(crate) opaque_bad_request: bool,
+    pub(crate) request_id: Option<String>,
     /// How long the server asked to wait before asking again.
     wait: Option<Duration>,
 }
@@ -56,6 +59,8 @@ impl Error {
             message: message.into(),
             status: None,
             retryable: false,
+            opaque_bad_request: false,
+            request_id: None,
             wait: None,
         }
     }
@@ -93,6 +98,14 @@ impl Error {
             retryable: matches!(status, 408 | 409 | 429) || status >= 500,
             wait,
             ..Self::new(Kind::Provider, message)
+        }
+    }
+
+    /// The provider correlation ID is safe to retain separately from its error body.
+    pub(crate) fn with_request_id(&self, reason: &str) -> String {
+        match &self.request_id {
+            Some(id) => format!("{reason} (request {id})"),
+            None => reason.to_owned(),
         }
     }
 
@@ -153,7 +166,11 @@ impl Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(&self.message)?;
+        if let Some(id) = &self.request_id {
+            write!(f, " (request {id})")?;
+        }
+        Ok(())
     }
 }
 

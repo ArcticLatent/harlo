@@ -479,16 +479,30 @@ export component Footer inherits Rectangle {
 /// A button of the tools row: a panel's icon and name, and a count after
 /// them. The open panel's is lit, in the accent.
 component ToolButton inherits Press {
+    in property <bool> compact;
     in property <string> glyph;
     /// A number after the name, when above 0.
     in property <int> count;
     /// Whether the number only says how much is there, and asks for no
     /// attention: drawn plain.
     in property <bool> plain-count;
+    in property <bool> pulse-count;
+    // Use the same clock as the session dots. With motion off, hold the accent.
+    private property <float> pulse: root.pulse-count && Motion.speed > 0
+        ? 0.5 - 0.5 * cos(Motion.beat * Motion.beat-every / Motion.breath * 360deg) : 0;
     height: Bars.button;
     border-radius: Size.radius-bar;
     lit: Theme.selected-tint;
     about: root.count > 0 ? "\{root.count}" : "";
+    if root.compact: HoverTip {
+        text: root.label;
+        hovered: root.hovered || root.focused;
+        pressed: root.pressed;
+        button-x: root.absolute-position.x;
+        button-y: root.absolute-position.y;
+        button-width: root.width;
+        button-height: root.height;
+    }
 
     HorizontalLayout {
         padding-left: 8px;
@@ -500,7 +514,7 @@ component ToolButton inherits Press {
             color: root.selected ? Theme.selected-ink : Theme.icon-base;
         }
         // The button carries the name for screen readers already.
-        Text {
+        if !root.compact: Text {
             text: root.label;
             vertical-alignment: center;
             font-size: Size.small;
@@ -519,9 +533,11 @@ component ToolButton inherits Press {
                     : root.selected ? Theme.background-base : Theme.surface-raised-base;
                 badge := Text {
                     text: root.count;
-                    font-size: Size.count;
+                    font-size: root.pulse-count ? Size.status : Size.count;
                     font-weight: 600;
-                    color: !root.plain-count ? Theme.text-on-interactive-base
+                    opacity: root.pulse-count ? 1 - 0.3 * root.pulse : 1;
+                    color: root.pulse-count ? Theme.accent-ink.mix(Theme.text-strong, 1 - root.pulse)
+                        : !root.plain-count ? Theme.text-on-interactive-base
                         : root.selected ? Theme.selected-ink : Theme.text-weak;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -533,12 +549,19 @@ component ToolButton inherits Press {
 
 /// The tools row: one button per tool panel, then the panels plugins add.
 export component ToolsBar inherits Rectangle {
-    // One Tab stop: Left and Right move along the buttons, the seven
+    // One Tab stop: Left and Right move along the buttons, the built-in
     // panels' and then the plugins'.
     property <int> at;
     property <int> grab;
-    property <int> last: 6 + State.plugin-panels.length;
+    property <int> builtins: State.panels-shown.length;
+    property <int> last: root.builtins - 1 + State.plugin-panels.length;
+    // Leave room for counts and plugin actions before the last tab clips.
+    in property <length> room;
+    property <bool> compact: root.room < Size.small * (65 + 10 * State.plugin-panels.length);
     height: Bars.tools;
+    // A wide set of panel buttons must not push the conversation's
+    // controls and exit codes past the edge of a narrow window.
+    min-width: 0;
     background: Theme.background-base;
     clip: true;
 
@@ -564,10 +587,12 @@ export component ToolsBar inherits Rectangle {
                 { glyph: Icons.changes, label: "Changes" },
                 { glyph: Icons.files, label: "Files" },
                 { glyph: Icons.notes, label: "Notes" },
+                { glyph: Icons.brain, label: "Memory" },
                 { glyph: Icons.aside, label: "Side questions" },
             ]: VerticalLayout {
                 alignment: center;
                 ToolButton {
+                    compact: root.compact;
                     glyph: panel.glyph;
                     label: panel.label;
                     selected: State.panels-shown[index];
@@ -583,9 +608,10 @@ export component ToolsBar inherits Rectangle {
                         : index == 2 ? (State.subagents-working > 0
                             ? State.subagents-working : State.subagents-count)
                         : index == 3 ? State.changes-count
-                        : index == 6 ? State.asides-waiting : 0;
+                        : index == 7 ? State.asides-waiting : 0;
                     // Only what's under way asks for attention.
-                    plain-count: index == 1 || index == 3
+                    pulse-count: index == 2 && State.subagents-running;
+                    plain-count: index == 1 || index == 3 || self.pulse-count
                         || (index == 2 && State.subagents-working == 0);
                     clicked => { Logic.toggle-panel(index); }
                 }
@@ -603,14 +629,15 @@ export component ToolsBar inherits Rectangle {
             for panel[index] in State.plugin-panels: VerticalLayout {
                 alignment: center;
                 ToolButton {
+                    compact: root.compact;
                     glyph: panel.glyph;
                     label: panel.label;
                     selected: panel.selected;
-                    tab-stop: root.at == 7 + index;
+                    tab-stop: root.at == root.builtins + index;
                     grab: root.grab;
-                    step(dx, dy) => { dx != 0 && root.go(7 + index + dx) }
+                    step(dx, dy) => { dx != 0 && root.go(root.builtins + index + dx) }
                     edge(last) => { root.go(last ? root.last : 0) }
-                    clicked => { Logic.toggle-panel(7 + index); }
+                    clicked => { Logic.toggle-panel(root.builtins + index); }
                 }
             }
         }

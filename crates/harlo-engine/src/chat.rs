@@ -231,7 +231,10 @@ fn chat_messages(history: &[Message]) -> Vec<Value> {
                 if attached.is_empty() {
                     out.push(json!({ "role": "user", "content": said }));
                 } else {
-                    let mut content = vec![json!({ "type": "text", "text": said })];
+                    let mut content = Vec::with_capacity(attached.len() + 1);
+                    if !said.is_empty() {
+                        content.push(json!({ "type": "text", "text": said }));
+                    }
                     content.extend(attached);
                     out.push(json!({ "role": "user", "content": content }));
                 }
@@ -381,18 +384,7 @@ pub(crate) async fn stream(
     };
     let status = response.status();
     if !status.is_success() {
-        let wait = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(std::time::Duration::from_secs);
-        let text = response.text().await.unwrap_or_default();
-        return Err(Error::refused(
-            status.as_u16(),
-            refusal(status.as_u16(), &text),
-            wait,
-        ));
+        return Err(rejection(response, stop).await);
     }
     let mut events = SseByteStream::new(response.bytes_stream());
     let mut reply = Assembler {
@@ -495,15 +487,68 @@ pub(crate) fn reported(kind: Option<&str>, said: &str) -> Error {
     }
 }
 
-/// Why a server refused, for a person.
-fn refusal(status: u16, text: &str) -> String {
+/// Collects safe correlation details before consuming the error body.
+async fn rejection(response: reqwest::Response, stop: &CancellationToken) -> Error {
+    let status = response.status().as_u16();
+    let headers = response.headers();
+    let wait = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs);
+    let request_id = headers
+        .get("x-request-id")
+        .or_else(|| headers.get("request-id"))
+        .and_then(|v| v.to_str().ok())
+        .filter(|id| request_id_shape(id))
+        .map(str::to_owned);
+    let text = tokio::select! {
+        () = stop.cancelled() => return Error::stopped(),
+        body = response.text() => body.unwrap_or_default(),
+    };
+    refusal(status, &text, wait, request_id.as_deref())
+}
+
+/// Only the provider's usual hexadecimal request IDs, never arbitrary header text.
+fn request_id_shape(id: &str) -> bool {
+    let hex = id.strip_prefix("req_").unwrap_or(id);
+    (hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        || (hex.len() == 36
+            && hex.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            }))
+}
+
+/// Keeps the provider's explanation for the user, not the log. A specific
+/// error code or parameter is not an unexplained gateway rejection.
+fn refusal(status: u16, text: &str, wait: Option<Duration>, request_id: Option<&str>) -> Error {
     let body: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-    let said = body["error"]["message"]
+    let detail = &body["error"];
+    let said = detail["message"]
         .as_str()
-        .or_else(|| body["error"].as_str())
+        .or_else(|| detail.as_str())
         .or_else(|| body["message"].as_str())
         .map_or_else(|| text.chars().take(300).collect(), str::to_owned);
-    format!("The model's server refused the request ({status}): {said}")
+    let opaque = status == 400
+        && said.trim().eq_ignore_ascii_case("Bad Request")
+        && [detail, &body].iter().all(|v| {
+            ["code", "param", "type", "detail", "errors"]
+                .iter()
+                .all(|k| v[*k].is_null())
+        });
+    let message = format!("The model's server refused the request ({status}): {said}");
+    let mut error = Error::refused(status, message, wait);
+    error.request_id = request_id.map(str::to_owned);
+    error.opaque_bad_request = opaque;
+    // Providers may echo the prompt or the key in any error field.
+    tracing::warn!(name: "model.refused", status, request_id, opaque,
+        overflow = error.is_overflow(), retry_after = wait.map(|w| w.as_secs()),
+        "model request rejected before streaming");
+    error
 }
 
 /// Builds the reply from its pieces, whichever API they came in.
@@ -748,6 +793,62 @@ fn tokens(u: &Value) -> Tokens {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unexplained_bad_requests_qualify_for_recovery() {
+        for text in ["Bad Request", r#"{"error":{"message":"Bad Request"}}"#] {
+            let error = refusal(400, text, None, None);
+            assert!(error.opaque_bad_request);
+            assert!(!error.is_retryable(), "not a general retry");
+        }
+        for text in [
+            "Unknown parameter",
+            r#"{"error":{"message":"Bad Request","code":"invalid_input"}}"#,
+            r#"{"error":{"message":"Bad Request","type":"invalid_request_error"}}"#,
+            r#"{"message":"Bad Request","detail":"unsupported model"}"#,
+        ] {
+            assert!(!refusal(400, text, None, None).opaque_bad_request);
+        }
+    }
+
+    #[test]
+    fn recovery_metadata_does_not_copy_the_body_or_untrusted_header_text() {
+        let id = "req_fedcba9876543210fedcba9876543210";
+        assert!(request_id_shape(id));
+        for text in [
+            "Bearer secret",
+            "req_secret",
+            "user text",
+            "sk-0123456789abcdef0123456789abcdef",
+        ] {
+            assert!(!request_id_shape(text));
+        }
+        let refused = refusal(401, "private prompt", None, Some(id));
+        assert_eq!(
+            refused.with_request_id("Refreshed"),
+            format!("Refreshed (request {id})")
+        );
+    }
+
+    #[test]
+    fn an_image_only_message_has_no_empty_text_part() {
+        let mut prompt = crate::generate::user("");
+        if let Message::User { files, .. } = &mut prompt {
+            files.push(crate::attachment::File::new(
+                &[1, 2],
+                "image/png",
+                json!({"type":"inline"}),
+                None,
+            ));
+        }
+        let messages = chat_messages(&[prompt]);
+        assert_eq!(
+            messages[0]["content"],
+            json!([{
+                "type": "image_url", "image_url": { "url": "data:image/png;base64,AQI=" }
+            }])
+        );
+    }
 
     #[test]
     fn an_error_in_the_stream_may_pass_only_when_the_server_failed_on_its_side() {

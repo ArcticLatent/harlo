@@ -23,14 +23,14 @@ use harlo_core::server::{
 use harlo_core::timeline::Entry;
 use serde_json::Value;
 
-use super::pictures::{PictureEvent, Thumb};
+use super::pictures::{PictureEvent, Preview, Thumb};
 use super::sheets::Load;
 use super::{App, Message, Panel};
 use crate::task::Task;
 
 /// The longest side a view's picture is fetched at, in pixels: twice the
 /// widest it's drawn, for sharp edges on dense screens.
-const PICTURE_SIDE: u32 = 640;
+pub(super) const PICTURE_SIDE: u32 = 640;
 
 /// The soonest a panel is drawn again by itself.
 const SOONEST_REFRESH: Duration = Duration::from_secs(1);
@@ -336,9 +336,9 @@ impl App {
                 }
                 Task::none()
             }
-            ViewEvent::Picture(key, pixels) => {
-                self.update(Message::Pictures(PictureEvent::Thumbed(key, pixels)))
-            }
+            ViewEvent::Picture(key, pixels) => self.update(Message::Pictures(
+                PictureEvent::Thumbed((key, Preview::Plugin), pixels),
+            )),
         }
     }
 
@@ -751,10 +751,12 @@ impl App {
         let mut tasks = Vec::new();
         for (plugin, directory, src) in wanted {
             let key = picture_key(&plugin, &src);
-            if self.pictures.thumbs.contains_key(&key) {
+            if self.pictures.thumbs.contains_key(&(key, Preview::Plugin)) {
                 continue;
             }
-            self.pictures.thumbs.insert(key, Thumb::Decoding);
+            self.pictures
+                .thumbs
+                .insert((key, Preview::Plugin), Thumb::Decoding);
             self.views
                 .pictures
                 .insert(key, (plugin.clone(), src.clone()));
@@ -769,7 +771,7 @@ impl App {
                             .await
                             .ok()?,
                     };
-                    super::pictures::decode(Arc::from(bytes), Some(PICTURE_SIDE)).await
+                    super::pictures::decode(Arc::from(bytes), Some(Preview::Plugin)).await
                 },
                 move |pixels| Message::Views(ViewEvent::Picture(key, pixels)),
             ));

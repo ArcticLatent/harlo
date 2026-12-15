@@ -7,52 +7,43 @@
 //! every project's conversations, which asks the person first.
 //!
 //! A search lists what has every word asked for, best first, and fills a
-//! short list with what has some of them: a decision is seldom put in
-//! the words it is later asked for by. Notes are found the same way, by
-//! whole words, and only the best few are listed.
+//! short list with what has some of them. Memory search uses a separate
+//! full-text index rebuilt from the current agent's Markdown documents.
 //!
 //! With `experimental.recall` on, a session's system prompt carries what
 //! the person said in the earlier sessions of the project that share
 //! enough uncommon words with the prompt that began it
 //! ([`Server::recall_prompt`]): a new task reads like an earlier request,
 //! and what was settled about it is in what the person said next. A
-//! prompt about something else gets nothing. Unless
-//! `experimental.rankedNotes` is turned off, the notes a prompt has no
-//! room for are chosen by that prompt too, not by age alone. Both are
-//! made once for a session and kept as the list below is, and no model
-//! is asked.
+//! prompt about something else gets nothing.
 //!
 //! With `experimental.recentSessions` on, a session's system prompt also
 //! lists the project's most recent sessions by title, so the agent knows
 //! what there is to look for. The list is made once for a session and kept
-//! with its notes and date (see `Server::steady_parts`): nothing in it
+//! with its date (see `Server::steady_parts`): nothing in the list
 //! changes while a provider may hold the conversation, and no model is
 //! asked for it.
 //!
 //! Notes are off until the person turns them on (the `memory` setting).
-//! When on, the turn also gets the `remember` tool, searches find notes
-//! too, and the system prompt lists the notes that hold for the session's
-//! project and for the user. People inspect, correct and forget notes
-//! through `/harlo/notes`.
+//! Agent tools read and save only within the active agent and project.
+//! User management goes through `/harlo/memory/workspace` instead.
 
 // Rust guideline compliant 2026-10-09
 
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use crate::memory_files::{MAIN, MEMORY, PROFILE, checked_text, journal, owner, visible};
+use crate::workspaces::Entry;
 use harlo_engine::memory::{Draft, Find, Lookup, Memory, Note, Scope, Source};
 use harlo_engine::{Message, ascending_id, now};
 
-use crate::server::{Refusal, Server};
+use crate::server::{Live, Refusal, Server};
 use crate::stats::day;
 use crate::store::Asked;
 
 /// The setting that turns notes on.
 const SETTING: &str = "memory";
-/// The setting that says from which message on notes are on.
-const ON_FROM: &str = "memory/from";
-/// The setting that counts what looking for notes to propose has used.
-const LOOKS: &str = "memory/looks";
 /// The most messages a search lists.
 const HITS: usize = 20;
 /// How long a list of messages those with only some of the words are
@@ -142,20 +133,6 @@ const FILLER: &[&str] = &[
     "who", "why", "will", "with", "would", "you", "your",
 ];
 
-/// What the background looks for notes to propose have used: the model
-/// requests the memory itself makes, beside the sessions'.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Looks {
-    /// How many looks asked a model.
-    pub count: u64,
-    /// Input tokens not read from a cache.
-    pub input: u64,
-    /// Input tokens read from a cache.
-    pub cached: u64,
-    /// Output tokens, reasoning included.
-    pub output: u64,
-}
-
 /// The words of `text`, in lower case, each once, in the order they come.
 fn words(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -200,6 +177,9 @@ fn found_note(note: &Note) -> String {
         .superseded_by
         .as_deref()
         .map_or_else(String::new, |by| format!(" (replaced by {by})"));
+    if note.source.session.is_empty() {
+        return format!("- [{}]{state} {} (added manually)", note.id, note.text);
+    }
     let from = note
         .source
         .title
@@ -233,128 +213,72 @@ fn said(message: &Message, limit: usize) -> Option<String> {
     Some(format!("{who} ({}):\n{shown}{cut}", message.id()))
 }
 
+impl Live {
+    /// Changes to either switch invalidate this project's prompts.
+    pub(crate) fn memory_epoch(&self, project: &str) -> u64 {
+        self.memory_changes
+            + self
+                .project_memory_changes
+                .get(project)
+                .copied()
+                .unwrap_or_default()
+    }
+}
+
 impl Server {
     /// Whether notes are on.
     pub(crate) fn memory_on(&self) -> bool {
         self.store.setting(SETTING).ok().flatten().as_deref() == Some("on")
     }
 
-    /// Turns notes on or off.
-    ///
-    /// Turned on, it is noted from which message on notes are on (see
-    /// [`Self::memory_from`]). A change is counted, so work begun before
-    /// it can tell (see [`Self::memory_changes`]).
+    /// Switching memory never starts a model request or reviews past messages.
     pub(crate) fn set_memory(&self, on: bool) -> Result<(), Refusal> {
-        {
-            // (Held while it changes: what reads the switch with the count
-            // under this lock sees both or neither.)
-            let mut live = crate::server::lock(&self.live);
-            let was = self.memory_on();
-            if on && !was {
-                self.store
-                    .put_setting(ON_FROM, &harlo_engine::from_now("msg"))?;
-            }
-            self.store
-                .put_setting(SETTING, if on { "on" } else { "off" })?;
-            if on != was {
-                live.memory_changes += 1;
-            }
-        }
-        self.refresh_prompts();
+        let _documents = self.documents().ok();
+        let mut live = crate::server::lock(&self.live);
+        self.store
+            .put_setting(SETTING, if on { "on" } else { "off" })?;
+        live.memory_changes += 1;
         Ok(())
     }
 
-    /// The mark that sorts before the ID of every message written since
-    /// notes were last turned on; none when they never were turned on
-    /// here.
-    ///
-    /// What was said before it was said with notes off, or before a time
-    /// they were off, and is never read for notes to propose. The mark is
-    /// good to the millisecond: a message written in the very one notes
-    /// were turned on in counts as written after.
-    pub(crate) fn memory_from(&self) -> Option<String> {
-        self.store.setting(ON_FROM).ok().flatten()
+    /// A missing override follows the server switch. A read failure never enables notes.
+    pub(crate) fn project_memory(&self, project: &str) -> bool {
+        self.store
+            .setting(&format!("memory/project/{project}"))
+            .is_ok_and(|value| value.as_deref() != Some("off"))
     }
 
-    /// What looking for notes to propose has used so far, on this
-    /// server: how many looks, and their tokens.
-    pub(crate) fn looks(&self) -> Looks {
-        let kept = self.store.setting(LOOKS).ok().flatten();
-        kept.and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+    /// Whether turns in this project may use or keep notes.
+    pub(crate) fn memory_enabled(&self, project: &str) -> bool {
+        self.memory_on() && self.project_memory(project)
     }
 
-    /// Counts one look that used `tokens`.
-    pub(crate) fn count_look(&self, tokens: &harlo_engine::Tokens) {
-        // (Looks at two sessions can end together.)
-        let _live = crate::server::lock(&self.live);
-        let mut looks = self.looks();
-        looks.count += 1;
-        looks.input += tokens.input;
-        looks.cached += tokens.cache.read;
-        looks.output += tokens.output;
-        if let Ok(text) = serde_json::to_string(&looks) {
-            let _ = self.store.put_setting(LOOKS, &text);
+    /// Set a project's opt-out without changing the server switch or deleting notes.
+    pub(crate) fn set_project_memory(&self, project: &str, enabled: bool) -> Result<(), Refusal> {
+        self.check_memory_project(project)?;
+        let _documents = self.documents().ok();
+        let mut live = crate::server::lock(&self.live);
+        let key = format!("memory/project/{project}");
+        if (self.store.setting(&key)?.as_deref() != Some("off")) == enabled {
+            return Ok(());
         }
+        self.store
+            .put_setting(&key, if enabled { "on" } else { "off" })?;
+        *live
+            .project_memory_changes
+            .entry(project.to_owned())
+            .or_default() += 1;
+        Ok(())
     }
 
-    /// The user's notes and `project`'s, replaced ones included.
-    pub(crate) fn notes(&self, project: Option<&str>) -> Result<Vec<Note>, Refusal> {
-        Ok(self.store.notes(project)?)
-    }
-
-    /// Corrects note `id`: its `text`, or whether it is a `standing`
-    /// convention, or both.
-    pub(crate) fn correct_note(
-        &self,
-        id: &str,
-        text: Option<&str>,
-        standing: Option<bool>,
-    ) -> Result<Note, Refusal> {
-        let mut note = self
-            .store
-            .note(id)?
-            .ok_or_else(|| Refusal::NotFound(format!("No note {id}.")))?;
-        match text.map(str::trim) {
-            Some("") => return Err(Refusal::Bad("A note needs text.".to_owned())),
-            Some(text) => text.clone_into(&mut note.text),
-            None if standing.is_none() => {
-                return Err(Refusal::Bad("Say what to change.".to_owned()));
-            }
-            None => {}
+    /// Require a known project before creating a project-specific setting or note.
+    pub(crate) fn check_memory_project(&self, project: &str) -> Result<(), Refusal> {
+        if project.trim().is_empty() || !self.store.has_project(project)? {
+            return Err(Refusal::NotFound(
+                "Select a project with a session first.".to_owned(),
+            ));
         }
-        if let Some(standing) = standing {
-            if standing && !note.standing && !self.standing_fits(&note) {
-                return Err(Refusal::Bad(
-                    "The standing conventions already take all the room every session has for \
-                     them. Unmark one first."
-                        .to_owned(),
-                ));
-            }
-            note.standing = standing;
-        }
-        self.store.put_note(&note)?;
-        self.refresh_prompts();
-        Ok(note)
-    }
-
-    /// Whether `note` can be marked as a standing convention: whether
-    /// the marked notes a session is shown with it leave it room (see
-    /// [`harlo_engine::memory::standing_fits`]). Those are the user's
-    /// and its project's; for a user note, the user's.
-    pub(crate) fn standing_fits(&self, note: &Note) -> bool {
-        let beside = self.store.notes(note.project.as_deref());
-        beside.is_ok_and(|beside| harlo_engine::memory::standing_fits(&beside, note))
-    }
-
-    /// Forgets note `id`. Notes it replaced stay replaced.
-    pub(crate) fn forget_note(&self, id: &str) -> Result<(), Refusal> {
-        if self.store.delete_note(id)? {
-            self.refresh_prompts();
-            Ok(())
-        } else {
-            Err(Refusal::NotFound(format!("No note {id}.")))
-        }
+        Ok(())
     }
 
     /// The memory for a turn of `session`: search of earlier sessions,
@@ -367,10 +291,11 @@ impl Server {
     ) -> Arc<dyn Memory> {
         Arc::new(SessionMemory {
             server: Arc::clone(self),
+            agent: owner(session).to_owned(),
             session: session.id.clone(),
             project: session.project_id.clone(),
             title: session.title.clone(),
-            notes: self.memory_on(),
+            notes: self.memory_files.is_ok() && self.memory_enabled(&session.project_id),
             standing,
         })
     }
@@ -567,29 +492,47 @@ impl Server {
         out
     }
 
-    /// The system prompt's notes section for `project`, when notes are on.
-    ///
-    /// With a `prompt` to choose by, the notes the section has no room
-    /// for are chosen for it (see [`harlo_engine::memory::render_chosen`]);
-    /// with none, the newest are shown.
-    pub(crate) fn notes_prompt(&self, project: &str, prompt: Option<&str>) -> String {
-        if !self.memory_on() {
+    pub(crate) fn memory_policy(&self, session: &crate::store::Session) -> &'static str {
+        if self.memory_enabled(&session.project_id) && self.memory_files.is_ok() {
+            harlo_engine::memory::WRITE_POLICY
+        } else {
+            ""
+        }
+    }
+
+    /// Permanent files only: daily notes are searchable, not instructions.
+    pub(crate) fn notes_prompt(&self, session: &crate::store::Session) -> String {
+        if !self.memory_enabled(&session.project_id) {
             return String::new();
         }
-        let Ok(notes) = self.store.notes(Some(project)) else {
+        let Ok(files) = self.documents() else {
             return String::new();
         };
-        let Some(prompt) = prompt else {
-            return harlo_engine::memory::render(&notes);
-        };
-        let matching: Vec<String> = self
-            .store
-            .find_notes(Some(project), &[], &asked_by(prompt), notes.len())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|note| note.id)
-            .collect();
-        harlo_engine::memory::render_chosen(&notes, &matching)
+        let agent = owner(session);
+        let mut sections = Vec::new();
+        for from in [MAIN, agent] {
+            let inherited = from != agent;
+            for path in [PROFILE, MEMORY] {
+                let project = (!inherited).then_some(session.project_id.as_str());
+                let Ok(entries) = files.file_entries(from, path) else {
+                    continue;
+                };
+                let notes: Vec<_> = entries
+                    .into_iter()
+                    .map(|e| e.note)
+                    .filter(|n| visible(n, project))
+                    .collect();
+                let rendered = harlo_engine::memory::render(&notes);
+                if let Some((_, text)) = rendered.split_once('\n') {
+                    let prefix = if inherited { "global/" } else { "" };
+                    sections.push(format!("{prefix}{path}:\n{}", text.trim_end()));
+                }
+            }
+            if !inherited {
+                break;
+            }
+        }
+        sections.join("\n\n")
     }
 }
 
@@ -647,6 +590,7 @@ impl Near {
 #[derive(Debug)]
 pub(crate) struct SessionMemory {
     server: Arc<Server>,
+    agent: String,
     session: String,
     project: String,
     title: Option<String>,
@@ -674,26 +618,123 @@ impl Memory for SessionMemory {
     }
 
     fn remember(&self, draft: Draft, message: &str) -> Result<Note, String> {
-        if !self.notes {
-            return Err("Notes are off.".to_owned());
+        self.persist(&draft, message, MEMORY, "")
+    }
+
+    fn save(
+        &self,
+        draft: Draft,
+        message: &str,
+        target: &str,
+        date: Option<&str>,
+        section: &str,
+    ) -> Result<String, String> {
+        let path = match target {
+            "memory" => MEMORY.to_owned(),
+            "daily" => journal(date)?,
+            _ => return Err("Unknown memory target.".to_owned()),
+        };
+        let note = self.persist(&draft, message, &path, section)?;
+        Ok(format!(
+            "Saved [{}] to {path} ({}): {}",
+            note.id,
+            note.scope.as_str(),
+            note.text
+        ))
+    }
+
+    fn search_memory(&self, query: &str, limit: usize) -> Result<String, String> {
+        let entries = self.matches(query, limit.clamp(1, 50))?;
+        let mut out = String::new();
+        for e in entries {
+            let prefix = if e.agent == self.agent { "" } else { "global/" };
+            let _ = writeln!(out, "{prefix}{}:{} {}", e.path, e.line, found_note(&e.note));
         }
-        let store = &self.server.store;
-        let replaced = match &draft.replaces {
-            Some(id) => {
-                let old = store
-                    .note(id)
-                    .map_err(|e| e.to_string())?
-                    .filter(|n| n.project.is_none() || n.project.as_deref() == Some(&self.project))
-                    .ok_or_else(|| format!("There is no note {id} to replace."))?;
-                Some(old)
+        if out.is_empty() {
+            return Ok("No matching memories.".to_owned());
+        }
+        Ok(out.chars().take(READ_CHARS).collect())
+    }
+
+    fn get_memory(&self, path: &str, start: usize, end: Option<usize>) -> Result<String, String> {
+        if start == 0 || end.is_some_and(|n| n < start) {
+            return Err("Use a one-based line range.".to_owned());
+        }
+        let (agent, path, project) = if let Some(path) = path.strip_prefix("global/") {
+            if !matches!(path, MEMORY | PROFILE) {
+                return Err("Only global preferences and permanent memories are shared.".to_owned());
             }
+            (MAIN, path, None)
+        } else {
+            (self.agent.as_str(), path, Some(self.project.as_str()))
+        };
+        let files = self.server.documents().map_err(|e| e.to_string())?;
+        self.check_enabled()?;
+        let mut out = String::new();
+        for entry in files.file_entries(agent, path)? {
+            if !visible(&entry.note, project) {
+                continue;
+            }
+            for (offset, line) in entry.note.text.lines().enumerate() {
+                let n = entry.line + offset;
+                if n >= start && end.is_none_or(|last| n <= last) {
+                    let _ = writeln!(out, "{n}: {line}");
+                }
+            }
+        }
+        Ok(out.chars().take(READ_CHARS).collect())
+    }
+}
+
+impl SessionMemory {
+    fn check_enabled(&self) -> Result<(), String> {
+        if self.notes && self.server.memory_enabled(&self.project) {
+            Ok(())
+        } else {
+            Err("Notes are off.".to_owned())
+        }
+    }
+
+    fn matches(&self, query: &str, limit: usize) -> Result<Vec<Entry>, String> {
+        let files = self.server.documents().map_err(|e| e.to_string())?;
+        self.check_enabled()?;
+        let mut found = files.search(&self.agent, &self.project, query, limit)?;
+        if self.agent != MAIN && found.len() < limit {
+            found.extend(files.search(MAIN, "", query, limit - found.len())?);
+        }
+        Ok(found)
+    }
+
+    fn persist(
+        &self,
+        draft: &Draft,
+        message: &str,
+        path: &str,
+        section: &str,
+    ) -> Result<Note, String> {
+        let files = self.server.documents().map_err(|e| e.to_string())?;
+        self.check_enabled()?;
+        let (before, existing) = files.document(&self.agent, path)?;
+        let replaced = match &draft.replaces {
             None => None,
+            Some(id) => Some(
+                existing
+                    .iter()
+                    .find(|e| {
+                        e.note.id == *id
+                            && visible(&e.note, Some(&self.project))
+                            && e.note.scope == draft.scope
+                    })
+                    .ok_or_else(|| format!("There is no note {id} to replace in this scope."))?,
+            ),
         };
         let mut note = Note {
             id: ascending_id("not"),
             scope: draft.scope,
             project: (draft.scope == Scope::Project).then(|| self.project.clone()),
-            text: draft.text.trim().to_owned(),
+            text: checked_text(&draft.text)
+                .map_err(|e| e.to_string())?
+                .to_owned(),
             source: Source {
                 session: self.session.clone(),
                 message: message.to_owned(),
@@ -701,32 +742,28 @@ impl Memory for SessionMemory {
             },
             created: now(),
             superseded_by: None,
-            // (A convention that changes is still one, unless the agent
-            // says the new note isn't.)
             standing: draft
                 .standing
-                .unwrap_or_else(|| replaced.as_ref().is_some_and(|old| old.standing)),
+                .unwrap_or_else(|| replaced.is_some_and(|e| e.note.standing)),
         };
-        // A mark past the conventions' share isn't made: every marked
-        // note is shown to every session, and that holds only within it.
-        // (The note it replaces gives its room up.)
         if note.standing {
-            let mut beside = store
-                .notes(note.project.as_deref())
-                .map_err(|e| e.to_string())?;
-            beside.retain(|n| replaced.as_ref().is_none_or(|old| old.id != n.id));
+            let beside: Vec<_> = existing
+                .iter()
+                .filter(|e| {
+                    visible(&e.note, note.project.as_deref())
+                        && Some(&e.note.id) != draft.replaces.as_ref()
+                })
+                .map(|e| e.note.clone())
+                .collect();
             note.standing = harlo_engine::memory::standing_fits(&beside, &note);
         }
-        store.put_note(&note).map_err(|e| e.to_string())?;
-        if let Some(mut old) = replaced {
-            old.superseded_by = Some(note.id.clone());
-            store.put_note(&old).map_err(|e| e.to_string())?;
+        if let Some(entry) = replaced {
+            files.replace_if(&self.agent, path, &before, entry, &note)
+        } else {
+            files.save_if(&self.agent, path, &before, section, &note)
         }
-        Ok(note)
     }
-}
 
-impl SessionMemory {
     /// The session `id` when this memory may read it: one of the project,
     /// or any with `everywhere`.
     ///
@@ -814,25 +851,21 @@ impl SessionMemory {
     /// The notes a search for `every` word lists, or for `some` of them:
     /// the best few, those that still hold before replaced ones.
     fn noted(&self, every: &[String], some: &[String]) -> Result<String, String> {
-        if !self.notes {
+        if !self.notes || !self.server.memory_enabled(&self.project) {
             return Ok(String::new());
         }
-        // (One more than is listed, to say when there are more.)
-        let mut found = self
-            .server
-            .store
-            .find_notes(Some(&self.project), every, some, NOTES_FOUND + 1)
-            .map_err(|e| e.to_string())?;
+        let query = if some.is_empty() { every } else { some };
+        let mut found = self.matches(&query.join(" "), NOTES_FOUND + 1)?;
         if found.is_empty() {
             return Ok(String::new());
         }
         let more = found.len() > NOTES_FOUND;
         found.truncate(NOTES_FOUND);
         // (A stable sort: the best first among those that hold.)
-        found.sort_by_key(|n| n.superseded_by.is_some());
+        found.sort_by_key(|n| n.note.superseded_by.is_some());
         let mut out = String::from("Notes:\n");
         for note in &found {
-            let _ = writeln!(out, "{}", found_note(note));
+            let _ = writeln!(out, "{}", found_note(&note.note));
         }
         if more {
             out.push_str("(More notes match less well. Other words find them.)\n");

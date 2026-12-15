@@ -29,6 +29,72 @@ fn add_wires(root: &std::path::Path) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn image_input_is_advertised_and_sent_to_responses() {
+    let sandbox = Sandbox::start().await;
+    let root = sandbox.dir.path();
+    add_wires(root);
+    let file = root.join("config/harlo/harlo.json");
+    let mut config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).expect("config")).expect("JSON");
+    config["providers"]["fake-responses"]["models"]["gpt-6.3-astra"] = serde_json::json!({
+        "name": "GPT-6.3 Astra", "modalities": { "input": ["text", "image"] }
+    });
+    config["model"] = serde_json::json!("fake-responses/gpt-6.3-astra");
+    std::fs::write(file, config.to_string()).expect("config");
+    let client = sandbox.client();
+    let project = sandbox.project();
+    let folder = project.to_str().expect("utf-8");
+    let model = client
+        .default_model(folder)
+        .await
+        .expect("default")
+        .expect("model");
+    assert_eq!(model.id, "gpt-6.3-astra");
+    assert!(model.images, "the default model advertises image input");
+    let models = client.models(folder).await.expect("models");
+    assert!(models.contains(&model));
+    assert!(models.iter().any(|m| m.id == "fake-coder" && !m.images));
+
+    let session = client.create_session(folder).await.expect("session");
+    let mut events = client.events().await.expect("events");
+    let mut prompt = Prompt::new("say picture received", Delivery::Queue);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(8, 8)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("PNG");
+    let image = harlo_client::Attachment::inline("image/png", png.get_ref(), "pasted.png");
+    let uri = image.uri.clone();
+    prompt.files.push(image);
+    client.prompt(&session.id, &prompt).await.expect("sent");
+    until(&mut events, |kind| match kind {
+        EventKind::Done { session_id, .. } if session_id == session.id => Some(()),
+        _ => None,
+    })
+    .await;
+    let log = std::fs::read_to_string(root.join("model.jsonl")).expect("log");
+    let picture = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|r| r["path"] == "/v1/responses" && r["body"]["model"] == model.id)
+        .find_map(|r| {
+            r["body"]["input"]
+                .as_array()?
+                .iter()
+                .filter(|m| m["role"] == "user")
+                .find_map(|m| {
+                    m["content"]
+                        .as_array()?
+                        .iter()
+                        .find(|p| p["type"] == "input_image")
+                        .cloned()
+                })
+        })
+        .expect("a Responses image part");
+    assert_eq!(picture["image_url"], uri);
+    assert_eq!(picture["detail"], "auto");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn both_apis_carry_reasoning_calls_and_answers() {
     let sandbox = Sandbox::start().await;
     let project = sandbox.project();

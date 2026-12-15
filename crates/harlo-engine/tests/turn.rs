@@ -103,6 +103,7 @@ fn turn(model: &Model, cwd: &Path, prompt: &str, careful: bool) -> Turn {
             model: "fake-coder".into(),
             variant: None,
         },
+        access: None,
         provider: ProviderSpec {
             id: "fake".into(),
             name: "Fake".into(),
@@ -878,6 +879,37 @@ async fn a_full_context_is_summarized_before_the_next_step() {
     );
     assert!(sent.contains("Carry on with the work"), "{sent}");
     assert!(!sent.contains("tool read"), "{sent}");
+}
+
+/// Neither a step nor a summary may fall back to the token in its original
+/// provider snapshot when a sign-in disappears.
+#[tokio::test]
+async fn a_missing_sign_in_stops_steps_and_compaction_before_sending() {
+    use harlo_engine::compaction::{Compaction, compact};
+
+    #[derive(Debug)]
+    struct SignedOut;
+    impl harlo_engine::Access for SignedOut {
+        fn token(&self) -> futures_util::future::BoxFuture<'_, Option<String>> {
+            Box::pin(std::future::ready(None))
+        }
+    }
+    let dir = tempfile::tempdir().expect("dir");
+    let model = Model::start(dir.path());
+    let mut turn = turn(&model, dir.path(), "say answer", false);
+    turn.access = Some(Arc::new(SignedOut));
+    let sink = Events::default();
+    let stop = CancellationToken::new();
+    let pending = Compaction::pending("summary".into(), "manual");
+    let summary = compact(pending, &turn, &sink, &stop).await;
+    assert_eq!(summary.status, "failed");
+    let gate = Person {
+        answer: Answer::Once,
+        asked: Mutex::default(),
+    };
+    let outcome = run(turn, &sink, &gate, &stop).await;
+    assert!(matches!(outcome, Outcome::Failed(error) if error.to_string().contains("sign-in")));
+    assert_eq!(requests(dir.path()).len(), 0);
 }
 
 /// Whether `request` offers the shell tool its way out of the sandbox.

@@ -9,6 +9,7 @@ import { LinkButton } from "timeline.slint";
 import { Icon, QuietBar, Press, Spinner } from "widgets.slint";
 import { ChangesPanel } from "changes.slint";
 import { FilesPanel } from "files.slint";
+import { MemoryPanel } from "memory.slint";
 import { NotesPanel } from "notes.slint";
 import { ViewLines } from "views.slint";
 
@@ -315,8 +316,10 @@ component SubagentItem inherits Press {
     in property <SubagentRow> entry;
     height: 48px;
     label: root.entry.agent + ": " + root.entry.title;
-    about: root.entry.waiting ? (root.entry.asking ? "Asks a question" : "Waits for approval")
-        : root.entry.busy ? "Working" : root.entry.detail;
+    private property <string> status: root.entry.waiting
+        ? (root.entry.asking ? "Asking" : "Needs approval")
+        : root.entry.busy ? "Running" : "Done";
+    about: root.status + (root.entry.detail == "" ? "" : " · " + root.entry.detail);
     selected: root.entry.selected;
     lit: Theme.selected-tint;
     clicked => { Logic.open-session(root.entry.id); }
@@ -336,11 +339,36 @@ component SubagentItem inherits Press {
             alignment: center;
             spacing: 2px;
             horizontal-stretch: 1;
-            Text {
-                text: root.entry.agent;
-                overflow: elide;
-                font-size: Size.small;
-                color: Theme.text-weak;
+            HorizontalLayout {
+                spacing: Space.xs;
+                Text {
+                    text: root.entry.agent;
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    overflow: elide;
+                    font-size: Size.small;
+                    color: Theme.text-weak;
+                }
+                if root.entry.waiting: Icon {
+                    text: root.entry.asking ? Icons.circle-question : Icons.shield-alert;
+                    font-size: Size.small;
+                    color: Theme.icon-warning-base;
+                }
+                if root.entry.busy && !root.entry.waiting: Spinner { size: Size.status; }
+                Text {
+                    text: root.status;
+                    font-size: Size.status;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    color: root.entry.waiting ? Theme.icon-warning-base
+                        : root.entry.busy ? Theme.accent-ink : Theme.text-weak;
+                }
+                if !root.entry.waiting && !root.entry.busy && root.entry.detail != "": Text {
+                    text: "· " + root.entry.detail;
+                    vertical-alignment: center;
+                    font-size: Size.status;
+                    color: root.selected || root.hovered ? Theme.text-weak : Theme.text-weaker;
+                }
             }
             Text {
                 text: root.entry.title;
@@ -348,19 +376,6 @@ component SubagentItem inherits Press {
                 font-size: Size.label;
                 color: root.entry.selected ? Theme.text-strong : Theme.text-base;
             }
-        }
-        if root.entry.waiting: Icon {
-            text: root.entry.asking ? Icons.circle-question : Icons.shield-alert;
-            color: root.entry.asking ? Theme.accent-ink : Theme.icon-warning-base;
-        }
-        if root.entry.busy && !root.entry.waiting: Spinner { }
-        if !root.entry.busy && !root.entry.waiting: Text {
-            text: root.entry.detail;
-            vertical-alignment: center;
-            font-size: Size.small;
-            // On the row under the pointer or selected, the secondary
-            // colour, which reads on those washes.
-            color: root.selected || root.hovered ? Theme.text-weak : Theme.text-weaker;
         }
     }
 }
@@ -378,22 +393,37 @@ component SubagentsPanel inherits Rectangle {
     }
     if State.subagents-note != "": Note { text: State.subagents-note; }
     // The subagents are one Tab stop; Up and Down move along them.
-    if State.subagents-note == "": Body {
-        VerticalLayout {
-            spacing: 2px;
-            for entry[index] in State.subagent-rows: SubagentItem {
-                entry: entry;
-                tab-stop: root.keyed < 0 ? index == 0 : index == root.keyed;
-                grab: root.grab;
-                changed focused => {
-                    if self.focused {
-                        root.keyed = index;
-                    } else if root.keyed == index {
-                        root.keyed = -1;
+    if State.subagents-note == "": VerticalLayout {
+        Body {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 2px;
+                for entry[index] in State.subagent-rows: SubagentItem {
+                    entry: entry;
+                    tab-stop: root.keyed < 0 ? index == 0 : index == root.keyed;
+                    grab: root.grab;
+                    changed focused => {
+                        if self.focused {
+                            root.keyed = index;
+                        } else if root.keyed == index {
+                            root.keyed = -1;
+                        }
                     }
+                    step(dx, dy) => { root.go(index + dy, State.subagent-rows.length) }
+                    edge(last) => { root.go(last ? State.subagent-rows.length - 1 : 0, State.subagent-rows.length) }
                 }
-                step(dx, dy) => { root.go(index + dy, State.subagent-rows.length) }
-                edge(last) => { root.go(last ? State.subagent-rows.length - 1 : 0, State.subagent-rows.length) }
+            }
+        }
+        if State.subagents-count > State.subagents-working: HorizontalLayout {
+            padding: Space.m;
+            alignment: center;
+            LinkButton {
+                text: "Clear Subagents";
+                about: "Hide finished subagents from this panel without deleting their sessions";
+                clicked => {
+                    root.keyed = -1;
+                    Logic.clear-subagents();
+                }
             }
         }
     }
@@ -447,6 +477,7 @@ component AsideItem inherits VerticalLayout {
         link-color: Theme.link-ink;
         selectable: true;
         selection-background-color: Theme.selection;
+        selection-foreground-color: Theme.text-strong;
         link-clicked(url) => { Logic.link(url); }
     }
 }
@@ -515,7 +546,8 @@ export component PanelBody inherits Rectangle {
     }
     if root.panel == 4: FilesPanel { }
     if root.panel == 5: NotesPanel { }
-    if root.panel == 6: AsidesPanel { }
-    // Plugins' panels come after the seven of Harlo's own.
-    if root.panel >= 7: PluginPanel { }
+    if root.panel == 6 && !State.memory-page: Body { MemoryPanel { } }
+    if root.panel == 7: AsidesPanel { }
+    // Plugins follow the built-in panels.
+    if root.panel >= State.panels-shown.length: PluginPanel { }
 }

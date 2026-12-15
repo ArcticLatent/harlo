@@ -1,28 +1,24 @@
 //! The Files panel's tree and the editor tab: the open file's text with its
 //! line numbers and colours, its picture, or why it doesn't show.
 //!
-//! The text is coloured again only when it changes, and not at all past a
-//! size where that would slow typing down.
+//! The text is coloured again only where it changes (`code`), and not at all
+//! past a size where opening it would take too long.
 
 // Rust guideline compliant 2026-10-09
 
-use std::fmt::Write as _;
 use std::rc::Rc;
 
-use harlo_core::files::{Listing, name_of};
+use harlo_core::files::{Listing, MAX_OPEN};
 use harlo_core::theme::Tokens;
 use harlo_video::Options;
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer, StyledText, VecModel};
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
+use super::code::Code;
 use super::videos::Videos;
 use super::{sync, timeline};
 use crate::app::{App, FileBody, OpenFile, Outside, Panel};
 use crate::file_icons::{self, Flavor};
-use crate::markdown::escaped;
 use crate::ui::{EditorCard, FileRow, State};
-
-/// The most a file can hold and still be coloured as it's typed in.
-const COLOURED_BYTES: usize = 256 * 1024;
 
 /// The Files panel's tree and what the editor last showed.
 pub struct Files {
@@ -32,10 +28,10 @@ pub struct Files {
     /// Counts the times the field was given new text.
     revision: i32,
     /// The text last coloured, and the theme's tokens it was coloured
-    /// with, so unchanged text isn't coloured again.
+    /// with, so unchanged text isn't looked through again.
     coloured: (String, Option<Tokens>),
-    /// The line count the numbers were last written for.
-    lines: usize,
+    /// The text in its colours.
+    code: Code,
     /// The file whose picture shows.
     picture: Option<String>,
 }
@@ -58,7 +54,7 @@ impl Files {
             loaded: None,
             revision: 0,
             coloured: (String::new(), None),
-            lines: 0,
+            code: Code::new(state),
             picture: None,
         }
     }
@@ -153,12 +149,8 @@ impl Files {
                 if source != self.coloured.0 || self.coloured.1.as_ref() != Some(&app.tokens) {
                     source.clone_into(&mut self.coloured.0);
                     self.coloured.1 = Some(app.tokens);
-                    state.set_editor_colored(colour(source, &file.path, &app.tokens, timeline));
-                }
-                let lines = source.split('\n').count();
-                if lines != self.lines {
-                    self.lines = lines;
-                    state.set_editor_numbers(numbers(lines).into());
+                    let highlighter = timeline.highlighter(&app.tokens);
+                    self.code.show(source, &file.path, highlighter);
                 }
                 self.picture = None;
             }
@@ -185,7 +177,8 @@ fn card(file: &OpenFile) -> EditorCard {
         FileBody::Text(text) => {
             card.body = 1;
             card.text = true;
-            card.can_save = text.dirty && !text.saving;
+            card.can_save =
+                text.dirty && !text.saving && !matches!(text.outside, Some(Outside::Changed(_)));
             if let Some(error) = &text.error {
                 card.status = format!("Couldn't save: {error}").into();
                 card.failed = true;
@@ -199,55 +192,23 @@ fn card(file: &OpenFile) -> EditorCard {
                 Some(Outside::Removed) => 2,
                 None => 0,
             };
-            if file.closing {
-                card.closing = match &file.then_open {
-                    Some((_, next)) => format!(
-                        "Save your changes to {} before opening {}?",
-                        file.name(),
-                        name_of(next)
-                    ),
-                    None => format!("Save your changes to {} before closing?", file.name()),
-                }
-                .into();
+            if let Some(question) = file.question() {
+                card.closing = question.into();
             }
         }
         FileBody::Image(_) | FileBody::Svg(_) => card.body = 2,
         FileBody::Video => card.body = 3,
         FileBody::Binary => card.note = "This file isn't text, so it can't be edited here.".into(),
         FileBody::TooLarge(bytes) => {
-            card.note = format!(
-                "This file is {}, too large to open here.",
-                megabytes(*bytes)
-            )
-            .into();
+            let size = bytes.map_or_else(
+                || format!("more than {}", megabytes(MAX_OPEN as u64)),
+                megabytes,
+            );
+            card.note = format!("This file is {size}, too large to open here.").into();
         }
         FileBody::Failed(error) => card.note = format!("Couldn't open it: {error}").into(),
     }
     card
-}
-
-/// `source` coloured for the language its path names; plain when it's
-/// large, or has tabs, whose width the coloured copy can't match.
-fn colour(source: &str, path: &str, t: &Tokens, timeline: &mut timeline::Rows) -> StyledText {
-    let language = path.rsplit_once('.').map_or("", |(_, extension)| extension);
-    let markup = if source.len() > COLOURED_BYTES || source.contains('\t') {
-        escaped(source)
-    } else {
-        timeline.highlighter(t).markup(language, source)
-    };
-    StyledText::from_markdown(&markup).unwrap_or_else(|_| StyledText::from_plain_text(source))
-}
-
-/// The line numbers from 1 to `lines`, one a line.
-fn numbers(lines: usize) -> String {
-    let mut out = String::with_capacity(lines * 5);
-    for n in 1..=lines {
-        if n > 1 {
-            out.push('\n');
-        }
-        let _ = write!(out, "{n}");
-    }
-    out
 }
 
 /// A picture from its file's bytes, or an empty one when it can't be read.
@@ -268,10 +229,10 @@ fn picture(bytes: &[u8], svg: bool) -> Image {
 }
 
 /// A size in megabytes, such as "12.5 MB".
-fn megabytes(bytes: usize) -> String {
+fn megabytes(bytes: u64) -> String {
     /// Bytes in a megabyte.
-    const MB: usize = 1024 * 1024;
-    let tenths = bytes * 10 / MB;
+    const MB: u64 = 1024 * 1024;
+    let tenths = bytes / (MB / 10);
     format!("{}.{} MB", tenths / 10, tenths % 10)
 }
 

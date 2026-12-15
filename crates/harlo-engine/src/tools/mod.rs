@@ -33,6 +33,9 @@ const LOOKING: &[&str] = &[
     "question",
     "todowrite",
     "skill",
+    "memory_save",
+    "memory_search",
+    "memory_get",
     "remember",
     "search_sessions",
     "webfetch",
@@ -248,7 +251,34 @@ pub enum Plan {
         /// it.
         most: usize,
     },
-    /// Keeps a note for later sessions.
+    /// Saves permanent memory or a daily note.
+    MemorySave {
+        /// The note and its approval scope.
+        draft: crate::memory::Draft,
+        /// Either `memory` or `daily`.
+        target: &'static str,
+        /// The requested day, or today when absent.
+        date: Option<String>,
+        /// An optional heading, empty when absent.
+        section: String,
+    },
+    /// Searches the current agent's visible memory.
+    MemorySearch {
+        /// Words to search for.
+        query: String,
+        /// Maximum number of matches.
+        limit: usize,
+    },
+    /// Reads a range of lines from a memory file.
+    MemoryGet {
+        /// A path relative to memory, not the project folder.
+        path: String,
+        /// First line, numbered from one.
+        start: usize,
+        /// Last line, inclusive.
+        end: Option<usize>,
+    },
+    /// Keeps a note for a legacy call.
     Remember {
         /// The note.
         draft: crate::memory::Draft,
@@ -595,6 +625,8 @@ impl Plan {
                 })
             }
             "glob" | "grep" => Ok(search_call(name, text("pattern")?, input, cwd)),
+            "memory_save" | "memory_search" | "memory_get" => memory_call(name, input),
+            "search_sessions" => session_call(input),
             "remember" => remember(input),
             "question" => Ok(Self::Question {
                 questions: crate::question::parse(input)?,
@@ -606,25 +638,6 @@ impl Plan {
             "todowrite" => Ok(Self::TodoWrite {
                 todos: crate::todo::parse(input)?,
             }),
-            "search_sessions" => {
-                use crate::memory::{Find, Lookup};
-                let given = |key: &str| {
-                    input
-                        .get(key)
-                        .and_then(Value::as_str)
-                        .filter(|v| !v.is_empty())
-                        .map(str::to_owned)
-                };
-                let find = match (given("message"), given("session")) {
-                    (Some(message), _) => Find::Message(message),
-                    (None, Some(session)) => Find::Session(session),
-                    (None, None) => Find::Words(text("query")?),
-                };
-                let everywhere = input.get("everywhere").and_then(Value::as_bool) == Some(true);
-                Ok(Self::SearchSessions {
-                    lookup: Lookup { find, everywhere },
-                })
-            }
             "shell" => shell_call(input),
             "webfetch" => text("url").map(|url| Self::WebFetch { url }),
             "websearch" => text("query").map(|query| Self::WebSearch { query }),
@@ -650,18 +663,21 @@ impl Plan {
                 | Self::Grep { .. }
                 | Self::WebFetch { .. }
                 | Self::WebSearch { .. }
+                | Self::MemorySearch { .. }
+                | Self::MemoryGet { .. }
         )
     }
 
     /// What the call needs permission for.
     #[must_use]
     pub fn permission(&self) -> Permission {
+        let single = |action: &'static str, resource: &str| Permission {
+            action: action.into(),
+            resources: vec![resource.to_owned()],
+            metadata: Map::new(),
+        };
         match self {
-            Self::Read { shown, .. } => Permission {
-                action: "read".into(),
-                resources: vec![shown.clone()],
-                metadata: Map::new(),
-            },
+            Self::Read { shown, .. } => single("read", shown),
             Self::Write {
                 shown,
                 before,
@@ -682,24 +698,17 @@ impl Plan {
                 resources: vec![shown.clone()],
                 metadata: files_metadata(shown, Some(before), after),
             },
-            Self::Glob { pattern, .. } => Permission {
-                action: "glob".into(),
-                resources: vec![pattern.clone()],
-                metadata: Map::new(),
-            },
-            Self::Grep { pattern, .. } => Permission {
-                action: "grep".into(),
-                resources: vec![pattern.clone()],
-                metadata: Map::new(),
-            },
-            Self::Remember { draft } => Permission {
-                action: match draft.scope {
-                    crate::memory::Scope::Project => "remember".into(),
-                    crate::memory::Scope::User => crate::rules::REMEMBER_USER.into(),
-                },
-                resources: vec![draft.text.clone()],
-                metadata: Map::new(),
-            },
+            Self::Glob { pattern, .. } => single("glob", pattern),
+            Self::Grep { pattern, .. } => single("grep", pattern),
+            Self::MemorySearch { query, .. } => single("memory_search", query),
+            Self::MemoryGet { path, .. } => single("memory_get", path),
+            Self::Remember { draft } | Self::MemorySave { draft, .. } => {
+                let action = match draft.scope {
+                    crate::memory::Scope::Project => "remember",
+                    crate::memory::Scope::User => crate::rules::REMEMBER_USER,
+                };
+                single(action, &draft.text)
+            }
             Self::Question { questions } => Permission {
                 action: "question".into(),
                 resources: questions.iter().map(|q| q.question.clone()).collect(),
@@ -720,11 +729,7 @@ impl Plan {
                 resources: vec![id.clone()],
                 metadata: Map::new(),
             },
-            Self::SearchSessions { lookup } => Permission {
-                action: lookup.action().into(),
-                resources: vec![lookup.asked().to_owned()],
-                metadata: Map::new(),
-            },
+            Self::SearchSessions { lookup } => single(lookup.action(), lookup.asked()),
             Self::Shell { command, .. } => Permission {
                 action: "shell".into(),
                 resources: vec![command.clone()],
@@ -735,16 +740,8 @@ impl Plan {
                 resources: vec!["*".to_owned()],
                 metadata: Map::new(),
             },
-            Self::WebFetch { url } => Permission {
-                action: "webfetch".into(),
-                resources: vec![url.clone()],
-                metadata: Map::new(),
-            },
-            Self::WebSearch { query } => Permission {
-                action: "websearch".into(),
-                resources: vec![query.clone()],
-                metadata: Map::new(),
-            },
+            Self::WebFetch { url } => single("webfetch", url),
+            Self::WebSearch { query } => single("websearch", query),
             Self::External {
                 name,
                 namespace,
@@ -968,7 +965,10 @@ impl Plan {
                 })
             }
             Self::Glob { .. } | Self::Grep { .. } => self.search(cwd).await,
-            Self::Remember { .. } => Err("Notes aren't kept on this server.".to_owned()),
+            Self::Remember { .. }
+            | Self::MemorySave { .. }
+            | Self::MemorySearch { .. }
+            | Self::MemoryGet { .. } => Err("Notes aren't kept on this server.".to_owned()),
             Self::SearchSessions { .. } => {
                 Err("Earlier sessions can't be searched here.".to_owned())
             }
@@ -1053,6 +1053,117 @@ impl Plan {
             changed: Vec::new(),
             pictures: Vec::new(),
         })
+    }
+}
+
+/// Looks up a conversation by message, session or query.
+fn session_call(input: &Map<String, Value>) -> Result<Plan, String> {
+    use crate::memory::{Find, Lookup};
+
+    let given = |key: &str| {
+        input
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+    };
+    let find = match (given("message"), given("session")) {
+        (Some(message), _) => Find::Message(message.to_owned()),
+        (None, Some(session)) => Find::Session(session.to_owned()),
+        (None, None) => Find::Words(
+            input
+                .get("query")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "search_sessions needs `query`, as text.".to_owned())?
+                .to_owned(),
+        ),
+    };
+    let everywhere = input.get("everywhere").and_then(Value::as_bool) == Some(true);
+    Ok(Plan::SearchSessions {
+        lookup: Lookup { find, everywhere },
+    })
+}
+
+/// Checks memory arguments without resolving paths against the working directory.
+fn memory_call(name: &str, input: &Map<String, Value>) -> Result<Plan, String> {
+    use crate::memory::{Draft, Scope};
+
+    let optional = |key: &str| {
+        input
+            .get(key)
+            .map(|v| {
+                v.as_str()
+                    .map(str::trim)
+                    .ok_or_else(|| format!("{name} needs `{key}` as text."))
+            })
+            .transpose()
+    };
+    let required = |key: &str| {
+        optional(key)?
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{name} needs nonempty `{key}`."))
+    };
+    let number = |key: &str| {
+        input
+            .get(key)
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("{name} needs `{key}` as a positive integer."))
+            })
+            .transpose()
+    };
+    match name {
+        "memory_search" => Ok(Plan::MemorySearch {
+            query: required("query")?,
+            limit: number("limit")?.unwrap_or(8),
+        }),
+        "memory_get" => {
+            let path = required("path")?;
+            if path.contains(['\\', ':', '\0'])
+                || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+            {
+                return Err(
+                    "memory_get needs a path relative to memory. Use read for project files."
+                        .to_owned(),
+                );
+            }
+            let start = number("startLine")?.unwrap_or(1);
+            let end = number("endLine")?;
+            if end.is_some_and(|last| last < start) {
+                return Err("memory_get's endLine must not precede startLine.".to_owned());
+            }
+            Ok(Plan::MemoryGet { path, start, end })
+        }
+        "memory_save" => {
+            let scope = match optional("scope")? {
+                None | Some("global") => Scope::User,
+                Some("project") => Scope::Project,
+                Some(_) => return Err("memory_save's scope must be global or project.".to_owned()),
+            };
+            let target = match optional("target")? {
+                None | Some("memory") => "memory",
+                Some("daily") => "daily",
+                Some(_) => return Err("memory_save's target must be memory or daily.".to_owned()),
+            };
+            let section = optional("section")?.unwrap_or_default();
+            if section.contains(['\r', '\n']) {
+                return Err("memory_save's section must be a single heading.".to_owned());
+            }
+            Ok(Plan::MemorySave {
+                draft: Draft {
+                    text: required("content")?,
+                    scope,
+                    replaces: None,
+                    standing: input.get("standing").and_then(Value::as_bool),
+                },
+                target,
+                date: optional("date")?.map(str::to_owned),
+                section: section.to_owned(),
+            })
+        }
+        _ => Err(format!("Unknown memory tool `{name}`.")),
     }
 }
 
@@ -1286,6 +1397,77 @@ mod tests {
         match v {
             Value::Object(map) => map,
             _ => Map::new(),
+        }
+    }
+
+    #[test]
+    fn memory_writes_share_the_legacy_approvals_but_default_to_global() {
+        let plan = |name, args| Plan::new(name, &input(args), Path::new(".")).expect("valid call");
+        let global = plan("memory_save", json!({"content": "Use tabs."}));
+        let user = plan("remember", json!({"text": "Use tabs.", "scope": "user"}));
+        assert_eq!(global.permission(), user.permission());
+        assert_eq!(global.permission().action, crate::rules::REMEMBER_USER);
+        assert!(!global.together());
+        assert!(matches!(
+            global,
+            Plan::MemorySave {
+                target: "memory",
+                date: None,
+                ..
+            }
+        ));
+
+        let daily = plan(
+            "memory_save",
+            json!({
+                "content": "Use tabs.", "target": "daily", "scope": "project",
+                "date": "2026-12-02", "section": "Style"
+            }),
+        );
+        let project = plan("remember", json!({"text": "Use tabs."}));
+        assert_eq!(daily.permission(), project.permission());
+        assert_eq!(daily.permission().action, "remember");
+        assert!(
+            matches!(daily, Plan::MemorySave { target: "daily", date: Some(date), section, .. }
+            if date == "2026-12-02" && section == "Style")
+        );
+    }
+
+    #[test]
+    fn memory_reads_use_relative_paths_and_one_based_ranges() {
+        let plan = |name, args| Plan::new(name, &input(args), Path::new("."));
+        let search = plan("memory_search", json!({"query": "tabs"})).expect("query");
+        assert!(search.together());
+        assert!(matches!(search, Plan::MemorySearch { limit: 8, .. }));
+        let get = plan(
+            "memory_get",
+            json!({"path": "global/USER.md", "endLine": 4}),
+        )
+        .expect("range");
+        assert!(get.together());
+        assert!(matches!(
+            get,
+            Plan::MemoryGet {
+                start: 1,
+                end: Some(4),
+                ..
+            }
+        ));
+        for (name, args) in [
+            ("memory_get", json!({"path": "../USER.md"})),
+            ("memory_get", json!({"path": "/MEMORY.md"})),
+            ("memory_get", json!({"path": "MEMORY.md", "startLine": 0})),
+            (
+                "memory_get",
+                json!({"path": "MEMORY.md", "startLine": 3, "endLine": 2}),
+            ),
+            ("memory_search", json!({"query": "   "})),
+            ("memory_search", json!({"query": "tabs", "limit": -1})),
+            ("memory_save", json!({"content": "rule", "scope": false})),
+            ("memory_save", json!({"content": "rule", "scope": "folder"})),
+            ("memory_save", json!({"content": "rule", "target": "other"})),
+        ] {
+            assert!(plan(name, args).is_err(), "{name}");
         }
     }
 

@@ -97,10 +97,12 @@ impl App {
     }
 
     /// Follows a job the server reports started or ended.
-    pub(super) fn job_changed(&mut self, kind: &EventKind) {
+    pub(super) fn job_changed(&mut self, kind: &EventKind) -> Task<Message> {
         let EventKind::JobUpdated(job) = kind else {
-            return;
+            return Task::none();
         };
+        let read = super::Read::Jobs(job.session_id.clone());
+        let refresh = self.requests.cancel(&read);
         let jobs = self
             .per_session
             .jobs
@@ -122,6 +124,12 @@ impl App {
                 drop -= usize::from(gone);
                 !gone
             });
+        }
+        if refresh {
+            self.requests
+                .latest(read, self.load_jobs(job.session_id.clone()))
+        } else {
+            Task::none()
         }
     }
 }

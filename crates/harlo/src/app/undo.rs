@@ -44,6 +44,13 @@ pub struct StagedUndo<'a> {
     pub agent: Option<&'a [FileDiff]>,
 }
 
+impl Undos {
+    pub(super) fn interrupt(&mut self) {
+        self.busy.clear();
+        self.checking.clear();
+    }
+}
+
 impl App {
     /// Applies a message about undoing a turn.
     pub(super) fn undo_action(&mut self, message: Message) -> Task<Message> {
@@ -93,7 +100,7 @@ impl App {
                 {
                     self.composer.set(&text);
                 }
-                return self.load_history(session);
+                return self.load_history(session, super::When::Now);
             }
             // Other messages are routed elsewhere by `apply`.
             _ => {}
@@ -133,7 +140,7 @@ impl App {
             self.undos.prompts.insert(session.clone(), text.to_owned());
         }
         let id = session.clone();
-        Task::perform(
+        self.requests.scoped(Task::perform(
             async move {
                 // The agent's changes first: once staged, the restore is on disk.
                 let to = last.as_deref().filter(|last| *last != message_id);
@@ -146,7 +153,7 @@ impl App {
                     .map_err(|e| e.to_string())
             },
             move |result| Message::UndoStaged(session.clone(), result),
-        )
+        ))
     }
 
     /// Fetches the agent's changes for a session's staged undo, if it has one
@@ -174,13 +181,13 @@ impl App {
             .filter(|last| *last != from)
             .map(str::to_owned);
         let id = session.to_owned();
-        Task::perform(
+        self.requests.scoped(Task::perform(
             async move {
                 let agent = client.diff_since(&id, &from, last.as_deref()).await;
                 (id, agent.map_err(|e| e.to_string()))
             },
             |(id, result)| Message::UndoChecked(id, result),
-        )
+        ))
     }
 
     /// Keeps a staged undo, or cancels it and puts every file back.
@@ -192,7 +199,7 @@ impl App {
             return Task::none();
         }
         let id = session.clone();
-        Task::perform(
+        self.requests.scoped(Task::perform(
             async move {
                 let result = if kept {
                     client.commit_revert(&id).await
@@ -206,6 +213,6 @@ impl App {
                 kept,
                 result,
             },
-        )
+        ))
     }
 }

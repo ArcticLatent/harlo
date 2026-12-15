@@ -4,7 +4,7 @@
 
 import { Theme, Size, Fonts, Space } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, Requests, Keyboard } from "data.slint";
+import { State, Logic, Requests, Keyboard, CodePiece } from "data.slint";
 import { Icon, HLine, VLine, Dot, Regions } from "widgets.slint";
 import { CardButton } from "waiting.slint";
 import { VideoPlayer } from "video.slint";
@@ -87,6 +87,9 @@ component CodeView inherits Rectangle {
             input.anchor-position-byte-offset);
     }
 
+    /// A line's height, to a small fraction of a pixel.
+    property <length> line: ruler.preferred-height / ruler.times;
+
     /// Where the cursor is, in the field.
     property <Point> caret;
     /// Brings the cursor into view as it moves.
@@ -111,12 +114,22 @@ component CodeView inherits Rectangle {
     HorizontalLayout {
         // The line numbers, scrolled with the text.
         Rectangle {
-            width: numbers.preferred-width + 2 * Code.padding;
+            width: widest.preferred-width + 2 * Code.padding;
             clip: true;
-            numbers := Text {
+            widest := Text {
+                property <CodePiece> last: State.editor-pieces[State.editor-pieces.length - 1];
+                visible: false;
+                text: self.last.first + self.last.lines;
+                font-family: Fonts.listing;
+                font-size: Code.size;
+                accessible-role: none;
+            }
+            for piece in State.editor-pieces: Text {
                 x: Code.padding;
-                y: flick.content-y + Code.padding;
-                text: State.editor-numbers;
+                y: flick.content-y + Code.padding + piece.first * root.line;
+                width: widest.preferred-width;
+                height: piece.lines * root.line;
+                text: piece.numbers;
                 horizontal-alignment: right;
                 font-family: Fonts.listing;
                 font-size: Code.size;
@@ -130,16 +143,29 @@ component CodeView inherits Rectangle {
             content-width: max(self.width, input.preferred-width + 2 * Code.padding);
             content-height: max(self.height, input.preferred-height + 2 * Code.padding);
 
+            // Slint rounds a text's height up, and gives each line its main
+            // font's, whatever the letters: one line of a huge text tells
+            // its ratio. (In here its size doesn't count for the layout.)
+            ruler := Text {
+                property <float> times: 100000;
+                visible: false;
+                width: 0px;
+                height: 0px;
+                text: "0";
+                font-family: Fonts.listing;
+                font-size: Code.size * self.times;
+                accessible-role: none;
+            }
             TouchArea {
                 mouse-cursor: MouseCursor.text;
                 clicked => { input.focus(); }
             }
-            StyledText {
+            for piece in State.editor-pieces: StyledText {
                 x: Code.padding;
-                y: Code.padding;
+                y: Code.padding + piece.first * root.line;
                 width: input.width;
-                height: input.height;
-                text: State.editor-colored;
+                height: piece.lines * root.line;
+                text: piece.text;
                 default-font-family: Fonts.listing;
                 default-font-size: Code.size;
                 default-color: Theme.text-base;

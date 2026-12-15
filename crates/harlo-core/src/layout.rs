@@ -398,6 +398,9 @@ pub struct Tabs {
     pub active: Option<String>,
     /// IDs of the sessions with an unread answer, sorted.
     pub unread: Vec<String>,
+    /// Finished child sessions hidden from the panel, by ID and last update in milliseconds.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub cleared_subagents: BTreeMap<String, i64>,
     /// When the newest run Harlo heard of from this server ended, in
     /// milliseconds since the Unix epoch; 0 before it heard of one. Runs
     /// that ended later did so while Harlo wasn't following the server.
@@ -408,7 +411,10 @@ impl Tabs {
     /// Whether there is nothing here worth keeping.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.open.is_empty() && self.unread.is_empty() && self.followed == 0
+        self.open.is_empty()
+            && self.unread.is_empty()
+            && self.cleared_subagents.is_empty()
+            && self.followed == 0
     }
 }
 

@@ -979,6 +979,7 @@ export component Field inherits Rectangle {
                 color: Theme.text-strong;
                 font-size: root.text-size;
                 selection-background-color: Theme.selection;
+                selection-foreground-color: Theme.text-strong;
                 accessible-label: root.label != "" ? root.label : root.placeholder;
                 edited => { root.edited(self.text); }
                 accepted => { root.accepted(); }

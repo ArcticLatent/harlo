@@ -5,6 +5,8 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::fs;
+use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 use frizbee::{Config, Matcher};
@@ -123,6 +125,131 @@ pub fn inside(root: &Path, path: &str) -> Result<PathBuf, String> {
         return Err(format!("{path} isn't inside the project's folder."));
     }
     Ok(root.join(relative))
+}
+
+/// What must still be on disk when a save commits.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Expected {
+    Any,
+    Missing,
+    Digest([u8; 32]),
+}
+
+/// Stages a save beside `file` (from `inside`), returning false on conflict.
+///
+/// # Errors
+///
+/// Fails on unsafe paths, non-regular files and I/O errors.
+pub(crate) fn save(root: &Path, file: &Path, bytes: &[u8], expected: Expected) -> io::Result<bool> {
+    let parent = file
+        .parent()
+        .ok_or_else(|| io::Error::other("Name a file."))?;
+    let relative = parent.strip_prefix(root).map_err(io::Error::other)?;
+    let mut folder = root.to_owned();
+    // Don't follow a link out of the project, even to create a missing folder.
+    for part in relative.components() {
+        folder.push(part);
+        match folder.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => return Err(io::Error::other("A folder is a link or isn't a directory.")),
+            Err(e) if e.kind() == ErrorKind::NotFound => break,
+            Err(e) => return Err(e),
+        }
+    }
+    let existing = match file.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => {
+            return Err(io::Error::other(
+                "Not a regular file. Can't save through a link.",
+            ));
+        }
+        Ok(_) if matches!(expected, Expected::Missing) => return Ok(false),
+        Ok(meta) => {
+            // A writable folder alone shouldn't let us replace a read-only file.
+            if meta.permissions().readonly() {
+                return Err(io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "The file is read-only.",
+                ));
+            }
+            Some(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .read(matches!(expected, Expected::Digest(_)))
+                    .open(file)?,
+            )
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            if matches!(expected, Expected::Digest(_)) {
+                return Ok(false);
+            }
+            fs::create_dir_all(parent)?;
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    let mut temp = tempfile::Builder::new();
+    temp.prefix(".harlo-save-");
+    #[cfg(unix)]
+    if existing.is_none() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // Match ordinary file creation, subject to the user's umask.
+        temp.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut temp = temp.tempfile_in(parent)?;
+    temp.write_all(bytes)?;
+    if let Some(current) = existing {
+        let before = current.metadata()?;
+        temp.as_file().set_permissions(before.permissions())?;
+        temp.as_file().sync_all()?;
+        if let Expected::Digest(digest) = expected
+            && !matches_digest(&current, digest)?
+        {
+            return Ok(false);
+        }
+        if !still_current(file, &before)? {
+            return Ok(false);
+        }
+        temp.persist(file)?;
+    } else {
+        temp.as_file().sync_all()?;
+        // A file created while we staged the bytes must win.
+        match temp.persist_noclobber(file) {
+            Ok(_) => (),
+            Err(e) if e.error.kind() == ErrorKind::AlreadyExists => return Ok(false),
+            Err(e) => return Err(e.error),
+        }
+    }
+    Ok(true)
+}
+
+/// An external editor can replace the path while we hash the open file.
+fn still_current(file: &Path, before: &fs::Metadata) -> io::Result<bool> {
+    let after = match file.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+            return Ok(false);
+        }
+    }
+    Ok(after.is_file()
+        && before.permissions() == after.permissions()
+        && before.len() == after.len()
+        && before.modified()? == after.modified()?)
+}
+
+fn matches_digest(current: &fs::File, digest: [u8; 32]) -> io::Result<bool> {
+    use sha2::{Digest as _, Sha256};
+    // The file may have grown arbitrarily since it was opened in the editor.
+    let mut bytes = Vec::new();
+    current
+        .take(harlo_core::files::MAX_OPEN as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes.len() <= harlo_core::files::MAX_OPEN && Sha256::digest(&bytes)[..] == digest)
 }
 
 #[cfg(test)]

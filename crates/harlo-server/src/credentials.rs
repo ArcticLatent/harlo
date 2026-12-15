@@ -160,6 +160,27 @@ impl Store {
         Ok(id)
     }
 
+    /// Updates tokens without changing the sign-in's identity. Signing out or
+    /// signing in again while refresh was in flight invalidates this write.
+    pub(crate) fn rotate_credential(&self, id: &str, next: &Value) -> Result<bool, Error> {
+        self.conn()
+            .execute(
+                "UPDATE credential SET value = ?1 WHERE id = ?2",
+                rusqlite::params![next.to_string(), id],
+            )
+            .map(|changed| changed == 1)
+    }
+
+    /// Looks up just the sign-in bound to a running turn.
+    pub(crate) fn sign_in(&self, id: &str) -> Result<Value, Error> {
+        let value: String = self.conn().query_row(
+            "SELECT value FROM credential WHERE id = ?1 AND active = 1",
+            [id],
+            |row| row.get(0),
+        )?;
+        Ok(serde_json::from_str(&value).unwrap_or(Value::Null))
+    }
+
     /// Removes credential `id`; whether it was there.
     ///
     /// # Errors
@@ -522,7 +543,13 @@ impl Server {
     /// The catalog providers signed in with a credential or a key in the
     /// environment and the model servers running on this computer, that
     /// `configured` doesn't already have.
-    pub(crate) fn signed_in(&self, configured: &[ProviderSpec]) -> Vec<ProviderSpec> {
+    /// The optional ID binds only a catalog-provided `ChatGPT` sign-in,
+    /// never a configured server or an API key with the same provider name.
+    pub(crate) fn signed_in(
+        &self,
+        configured: &[ProviderSpec],
+    ) -> (Vec<ProviderSpec>, Option<String>) {
+        let mut chatgpt = None;
         let catalog = self.catalog();
         let credentials = self.store.credentials().unwrap_or_default();
         let mut out: Vec<ProviderSpec> = catalog
@@ -536,6 +563,12 @@ impl Server {
                 });
                 if let Some(c) = kept {
                     let value = &c["value"];
+                    if e.id == "openai"
+                        && value["methodID"] == crate::oauth::CHATGPT
+                        && value["type"] == "oauth"
+                    {
+                        chatgpt = c["id"].as_str().map(str::to_owned);
+                    }
                     let key = value["key"].as_str().or_else(|| value["access"].as_str());
                     e.provider(
                         key.map(str::to_owned),
@@ -551,8 +584,11 @@ impl Server {
         // The model servers running on this computer.
         let local = self.local_providers(configured);
         out.retain(|p| !local.iter().any(|l| l.id == p.id));
+        if local.iter().any(|l| l.id == "openai") {
+            chatgpt = None;
+        }
         out.extend(local);
-        out
+        (out, chatgpt)
     }
 
     /// The global configuration with the providers the person signed in to.
@@ -561,7 +597,7 @@ impl Server {
     /// signed in to in Settings is kept as a credential instead.
     pub(crate) fn with_sign_ins(&self) -> harlo_engine::Config {
         let (mut global, _) = self.global();
-        let signed_in = self.signed_in(&global.providers);
+        let (signed_in, _) = self.signed_in(&global.providers);
         global.providers.extend(signed_in);
         global
     }

@@ -1,117 +1,81 @@
-"""Settings → Memory: notes between sessions. Turned on, a note the agent
-keeps shows with the session it came from, and is corrected, marked as a
-standing convention and unmarked, and then forgotten from Settings. A correction the agent didn't keep is suggested
-with the message it comes from, kept with its words changed, and another
-is dismissed."""
+"""Direct agent saves, manual project and global notes, filters, delete and undo."""
 
-import json
-import os
-
-from _common import close_sheet, open_project_session, send, settings
-
-
-
-def edit_button(e):
-    return e.label.startswith("Edit: ")
+from _common import bars, close_sheet, open_project_session, send, settings
 
 
 def run(h, s):
-    s.step("Settings → Memory")
-    settings(h, "Memory")
-    h.until("the Memory page",
-            lambda: h.find("Keep notes between sessions", role="Checkbox"))
-    s.expect(h.says("None yet."), "no notes yet")
-
-    s.step("turned on, the agent keeps a note")
-    h.click("Keep notes between sessions", role="Checkbox")
-    h.settle(1)
-    close_sheet(h)
     session = open_project_session(h, title="Cache choice")
-    send(h, 'tool remember {"text":"Cache in SQLite: one file, no server to run."} ;; say Kept.')
+    project = h.api("GET", f"/api/session/{session}")["data"]["projectID"]
+
+    def notes():
+        return h.api("GET", f"/harlo/notes?projectID={project}")["data"]
+
+    s.step("turn on memory for this server")
+    settings(h, "Memory")
+    h.wait_says("Memory is off on this server.")
+    h.shot("disabled")
+    h.click("Allow memory on this server", role="Checkbox")
+    h.until("memory enabled", lambda: h.api("GET", "/harlo/memory")["enabled"])
+    close_sheet(h)
+    s.step("the open Memory panel picks up the agent’s project decision")
+    h.click("Memory", where=bars(h))
+    h.wait("Add memory", role="Button")
+    send(h, 'tool memory_save {"content":"Cache in SQLite.","scope":"project","section":"Storage"} ;; say Kept.')
     h.wait_says("Kept.", timeout=30)
-
-    s.step("the note shows with its source")
-    settings(h, "Memory")
-    # The page shows the note's text with its source under it (the
-    # transcript behind the sheet has the text too, without the source).
-    h.wait_says("Cache in SQLite: one file, no server to run.\nFrom “Cache choice”", timeout=15)
-    h.shot("kept")
-
-    s.step("corrected")
-    h.click(None, role="Button", where=edit_button)
+    h.until("saved note", lambda: len(notes()) == 1)
+    s.expect(notes()[0]["source"]["session"] == session, "source session retained")
+    h.wait("Edit: Cache in SQLite.", role="Button")
+    h.shot("memory-panel")
+    h.click("Manage memory")
+    h.wait("Edit Markdown", role="Button")
+    h.wait_says("Storage")
+    h.click("Edit: Cache in SQLite.")
     h.fill("Note", "Cache in SQLite, one file per project.")
-    h.click("Save Note")
-    h.wait_says("Cache in SQLite, one file per project.\nFrom", timeout=15)
-    s.expect(not h.says("no server to run.\nFrom"), "the old text is gone")
-    h.shot("corrected")
-
-    s.step("marked as a standing convention, and unmarked")
-    project = h.api("GET", f"/api/session/{session}")["data"]["projectID"]
-    marks = lambda: [bool(n.get("standing")) for n in h.api("GET", f"/harlo/notes?projectID={project}")["data"]]
-    h.click(None, role="Button", where=edit_button)
     h.click("A standing convention", role="Checkbox")
-    h.until("the note marked", lambda: marks() == [True], timeout=15)
-    h.shot("marking")
+    h.click("Save note")
+    h.wait_says("Standing convention")
+    s.expect(notes()[0]["standing"], "marked as a convention")
+    s.step("manual entry, search by section and filter by scope")
+    h.click("Add note")
+    h.click("Global")
+    h.fill("Section", "Preferences")
+    h.fill("Note", "Use metric units.")
+    h.click("Save note")
+    h.wait_says("Use metric units.")
+    h.shot("managed")
+    h.click("Project (1)")
+    h.wait_gone("Edit: Use metric units.", role="Button")
+    h.click("All (2)")
+    h.fill("Search memory", "preferences")
+    h.wait_says("Use metric units.")
+    h.wait_gone("Edit: Cache in SQLite, one file per project.", role="Button")
+    h.fill("Search memory", "")
+    h.click("Select all")
+    h.wait_says("2 selected")
+    h.shot("selected")
+    s.step("bulk delete then undo restores the file and its scopes")
+    h.click("Delete selected")
+    h.wait_says("No notes in this file.")
+    s.expect(not notes(), "deleted both")
+    row = h.wait("Edit Markdown", role="Button")
+    h.click("Undo", where=lambda e: abs(e.y - row.y) < 5)
+    h.wait_says("Use metric units.")
+    s.expect({n["scope"] for n in notes()} == {"project", "user"}, "restored both scopes")
+
+    s.step("a stale edit cannot overwrite another client's Markdown")
+    h.click("Edit: Use metric units.")
+    h.fill("Note", "Use whole meters.")
+    path = "/harlo/memory/workspace"
+    file = h.api("GET", path)
+    edited = file["raw"] + "\n- Keep the conversion table.\n"
+    h.api("PUT", path, {
+        "agent": file["agent"], "path": file["path"], "expected": file["raw"],
+        "change": {"action": "write", "content": edited},
+    })
+    h.click("Save note")
+    h.wait_says("This memory file changed.")
+    s.expect(h.api("GET", path)["raw"] == edited, "other client's edit kept")
     h.click("Cancel")
-    h.wait_says("Standing convention", timeout=15)
-    h.shot("standing")
-    h.click(None, role="Button", where=edit_button)
-    h.click("A standing convention", role="Checkbox")
-    h.until("the note unmarked", lambda: marks() == [False], timeout=15)
-    h.click("Cancel")
-    h.until("the mark gone from its row", lambda: not h.says("Standing convention"), timeout=15)
-
-    s.step("forgotten")
-    h.click(None, role="Button", where=edit_button)
-    h.click("Forget")
-    h.until("the note gone", lambda: not h.says("one file per project.\nFrom"), timeout=15)
-    s.expect(h.says("None yet."), "no notes left")
-    h.shot("forgotten")
-
-    s.step("a correction the agent missed is suggested")
-    # (The Forget button took the focus with it, so Escape has nowhere to go.)
-    h.click("Close")
-    h.wait_gone("Search settings", role="TextInput")
-    project = h.api("GET", f"/api/session/{session}")["data"]["projectID"]
-    scripts = os.path.join(h.info["sandbox"], "scripts.json")
-    correction = "No, cache in Postgres: the servers share it."
-    with open(scripts, "w") as f:
-        json.dump({
-            correction: 'tool read {"path":"a.txt"} ;; say Postgres it is.',
-            "<notes>": json.dumps([
-                {"text": "Cache in Postgres: the servers share it.", "kind": "correction",
-                 "message": "{person}"},
-                {"text": "a.txt is read before every change.", "kind": "pitfall",
-                 "message": "{person}"},
-            ]),
-        }, f)
-    send(h, correction)
-    h.wait_says("Postgres it is.", timeout=30)
-    h.until("the suggestions",
-            lambda: len(h.api("GET", f"/harlo/proposals?projectID={project}")["data"]) == 2,
-            timeout=30)
-    os.remove(scripts)
-    settings(h, "Memory")
-    h.wait_says("Suggested", timeout=15)
-    h.wait_says("Cache in Postgres: the servers share it.\nFrom “Cache choice” · for this project",
-                timeout=15)
-    s.expect(h.says("A correction you gave"), "what kind it is")
-    h.shot("suggested")
-
-    s.step("looked at, it shows the message it comes from")
-    h.click("Review: A correction you gave")
-    h.wait_says(f"“{correction}”", timeout=15)
-    h.shot("reviewed")
-
-    s.step("kept with its words changed")
-    h.fill("Note", "Cache in Postgres, shared by every server.")
-    h.click("Keep Note")
-    h.wait_says("Cache in Postgres, shared by every server.\nFrom “Cache choice”", timeout=15)
-    s.expect(not h.says("A correction you gave"), "no longer suggested")
-
-    s.step("the other is dismissed")
-    h.click("Review: Something that went wrong")
-    h.click("Dismiss")
-    h.until("no suggestions left", lambda: not h.says("Suggested"), timeout=15)
-    s.expect(not h.says("a.txt is read before every change."), "a dismissed one is no note")
-    h.shot("decided")
+    h.click("Refresh")
+    h.element("Keep the conversion table.", "Text", 0)
+    h.wait_says("Keep the conversion table.")

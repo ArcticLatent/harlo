@@ -300,8 +300,16 @@ export enum Shape {
     rule,
     /// A one-line row: a thought, a tool call, a note, a stop.
     line,
-    /// The header of a run of tool calls.
-    group,
+    /// What the agent does now.
+    live,
+    /// What a turn's work came to: the file it changed, or how many, and
+    /// what opens its steps.
+    work,
+    /// One of several files the work changed, or what lists the rest.
+    file,
+    /// One step of the work, or a call of a script's: a verb and what it
+    /// acted on.
+    step,
     /// Lines of a tool's diff, in a sunken box.
     diff,
     /// Work handed to a subagent.
@@ -357,10 +365,27 @@ export struct DiffLine {
 
 /// One of the session's prompts, on the rail that jumps to it.
 export struct PromptMark {
-    /// The prompt's row in the timeline.
+    /// The message ID stays the same as history arrives.
+    key: string,
+    /// The prompt's row, or -1 while only its preview is available.
     row: int,
     /// The prompt's first line.
     text: string,
+}
+
+export enum ReadingFace { strong, emphasis, strike, code, link, syntax }
+/// A stretch of a cell's words in a face of its own; a link has its address.
+export struct ReadingSpan { start: int, end: int, face: ReadingFace, ink: color, link: string }
+export struct ReadingCell { text: string, spans: [ReadingSpan], tone: color }
+
+/// What opens the steps of a turn's work.
+export struct StepsLine {
+    key: string,
+    /// How many there were and how long they took, such as "5 steps · 41 s".
+    words: string,
+    /// How many failed, such as "1 failed"; empty for none.
+    failed: string,
+    open: bool,
 }
 
 /// One row of a session's timeline.
@@ -370,16 +395,27 @@ export struct TimelineRow {
     key: string,
     /// Space above the row.
     gap: length,
-    /// Indented, inside an open group of tool calls.
-    nested: bool,
+    /// Whether it's a piece of the box around the work, which starts and
+    /// ends on its first and last row.
+    boxed: bool,
+    first: bool,
+    last: bool,
+    /// Whether a line across the box parts it from the row above.
+    divided: bool,
+    /// Whether it's under a step, in line with what that acted on.
+    under: bool,
+    /// What a press on the row opens or closes, and what opens the work's
+    /// steps.
+    opens: string,
+    steps: StepsLine,
     /// A prompt's, an answer block's or a code block's text.
     text: styled-text,
-    /// A line's label, a group's summary, a subagent's name, a diff's file.
+    /// A line's label, a step's verb, a subagent's name, a file's.
     /// (For `pictures` rows: the tool that returned them.)
     label: string,
-    /// A diff's file's icon by its type.
+    /// A file's icon by its type.
     icon: image,
-    /// What a line acts on, or a subagent's task.
+    /// What a line or a step acts on, a file's folder, or a subagent's task.
     detail: string,
     /// Whether the detail is code, such as a command.
     mono: bool,
@@ -392,17 +428,22 @@ export struct TimelineRow {
     items: [ListEntry],
     /// A table's lines, the heading first.
     table: [TableLine],
-    /// The agent whose turn starts at this row, named before it; empty for
-    /// none.
-    turn: string,
-    turn-color: color,
-    /// The model that answers the turn, by its name; empty when unknown.
-    turn-model: string,
+    /// Styled runs for the optional reader, one cell per paragraph, list item or table cell.
+    reading: [ReadingCell],
+    /// Tab-separated table cells for copying, instead of the padded accessibility label.
+    tabular: string,
+    /// Whether it holds HTML, which only the native text shows as written.
+    html: bool,
+    /// An answer block. Its zero-based position is in `file`.
+    answer: bool,
+    /// Whether a press on the row opens or closes what's under it, such as
+    /// a thought's words.
+    folds: bool,
     /// Whether it's working, and breathes.
     working: bool,
     /// A heading's level, from 1.
     level: int,
-    /// Whether a group's calls show below it.
+    /// Whether what's under it shows.
     open: bool,
     /// Whether a prompt can be undone (offered under the pointer), and
     /// whether it's still on its way.
@@ -418,7 +459,8 @@ export struct TimelineRow {
     chips: [Chip],
     /// A prompt's pictures, or the pictures a tool returned.
     pictures: [Thumb],
-    /// A subagent's child session, to open.
+    /// A subagent's child session, to open; for what the agent does now,
+    /// the call running a command that can go to the background.
     child: string,
     /// The words of a line's button, such as "Continue" after a stop;
     /// empty for none.
@@ -433,15 +475,14 @@ export struct TimelineRow {
     bottom: bool,
 }
 
-/// A line above the session's composer: what the agent does, its todos, a
-/// subagent at work, or a queued prompt.
+/// A line above the session's composer: its todos, a subagent at work, or a
+/// queued prompt.
 export struct InboxRow {
-    /// 0 activity, 1 todos, 2 a subagent, 3 a queued prompt, 4 the
+    /// 1 todos, 2 a subagent, 3 a queued prompt, 4 the
     /// session's goal, 5 a background job.
     kind: int,
     /// The queued prompt's or the subagent session's ID; for the goal,
-    /// the `/goal` word its action sends; for the activity, the call
-    /// running a command that can go to the background.
+    /// the `/goal` word its action sends.
     id: string,
     glyph: string,
     glyph-color: color,
@@ -779,6 +820,15 @@ export struct FileRow {
 
 /// The file in the editor: its path, what shows, how saving stands, and
 /// any question to answer.
+/// Some lines of the editor's text, coloured: how many lines come before
+/// them, how many they are, and their numbers.
+export struct CodePiece {
+    first: int,
+    lines: int,
+    text: styled-text,
+    numbers: string,
+}
+
 export struct EditorCard {
     path: string,
     /// 0 a note, 1 the text, 2 a picture, 3 a video.
@@ -999,11 +1049,49 @@ export struct MeterLine {
     level: int,
 }
 
+/// The selected memory file and the initial values of its editor.
+export struct MemoryFile {
+    semantic: bool,
+    merge-target: string,
+    originals: [string],
+    off-reason: string,
+    ready: bool,
+    loading: bool,
+    busy: bool,
+    error: string,
+    agent: string,
+    path: string,
+    agents: [string],
+    journal: [string],
+    can-undo: bool,
+    query: string,
+    filter: string,
+    globals: int,
+    projects: int,
+    selected: int,
+    editing: bool,
+    raw: bool,
+    adding: bool,
+    text: string,
+    section: string,
+    project: bool,
+    project-name: string,
+    standing: bool,
+}
+
+export struct MemoryRow {
+    index: int,
+    text: string,
+    heading: string,
+    detail: string,
+    selected: bool,
+}
+
 export global State {
     // The shell.
     in property <bool> sidebar-shown: true;
     in property <length> sidebar-width: 272px;
-    in property <[bool]> panels-shown: [false, false, false, false, false, false, false];
+    in property <[bool]> panels-shown: [false, false, false, false, false, false, false, false];
     /// The tool panel on screen, by number, or -1; with `maximized` it
     /// covers the space between the rails.
     in property <int> panel: -1;
@@ -1041,6 +1129,9 @@ export global State {
     /// page starts at its top.
     in property <string> sheet-page;
     in property <[SheetRow]> sheet-rows;
+    in property <bool> memory-page;
+    in property <MemoryFile> memory;
+    in property <[MemoryRow]> memories;
     /// The row of `sheet-rows` the page scrolls to each time
     /// `sheet-reveals` changes, as when a button takes the person to it.
     in property <int> sheet-reveal: -1;
@@ -1122,9 +1213,9 @@ export global State {
     /// How many of the open session's subagents work or wait, counted on
     /// the panel's rail button.
     in property <int> subagents-working;
-    /// Whether the right rail shows its panels' names: the window has
-    /// the room.
-    /// How many subagents the open session has, at work or done.
+    /// At least one is running rather than waiting for the user.
+    in property <bool> subagents-running;
+    /// All rows remaining in the panel, including finished work.
     in property <int> subagents-count;
     /// How many files the open session changed.
     in property <int> changes-count;
@@ -1147,14 +1238,13 @@ export global State {
     in property <[FileRow]> file-rows;
     /// The editor: its file, its text with the cursor and selection (by
     /// byte), which the field reloads when the revision moves, the text
-    /// coloured, the line numbers, and a picture.
+    /// coloured and numbered in pieces, and a picture.
     in property <EditorCard> editor-card;
     in property <string> editor-text;
     in property <int> editor-cursor;
     in property <int> editor-anchor;
     in property <int> editor-revision;
-    in property <styled-text> editor-colored;
-    in property <string> editor-numbers;
+    in property <[CodePiece]> editor-pieces;
     in property <image> editor-picture;
     /// The Notes panel: the folder's name, whether the note is read yet,
     /// its text with the cursor and selection (by byte), which the field
@@ -1224,6 +1314,10 @@ export global State {
     in property <[MenuItem]> composer-menu;
     in property <int> composer-menu-highlight;
     in property <string> send-error;
+    in property <string> failed-id;
+    in property <string> failed-preview;
+    in property <string> failed-reason;
+    in property <int> failed-count;
     in property <bool> sending;
     /// The files and images attached to the message, and whether a pasted
     /// image is still being read.
@@ -1292,6 +1386,8 @@ export global State {
     /// Whether history from before the timeline's first row waits to be
     /// read: coming near the start asks for it.
     in property <bool> timeline-more;
+    /// How long what the agent does now has gone on, once it's long.
+    in property <string> live-time;
     /// How many rows last came before the row that was first, and a count
     /// that moves each time some do.
     in property <int> timeline-above;
@@ -1337,6 +1433,7 @@ export global Logic {
     /// Ask the open session's side question at this place again.
     callback retry-aside(int);
     callback toggle-panel(int);
+    callback clear-subagents();
     callback toggle-terminal();
     callback new-terminal();
     /// Remove an attachment from the message by its place.
@@ -1361,6 +1458,24 @@ export global Logic {
     callback settings-action(int, int);
     /// Save a row's text field, by its number.
     callback settings-text(int, string);
+
+    callback manage-memory();
+    callback memory-refresh();
+    callback memory-agent(string);
+    callback memory-file(string);
+    callback memory-search(string);
+    callback memory-filter(string);
+    callback memory-select(int);
+    callback memory-select-all();
+    callback memory-semantic();
+    callback memory-review();
+    callback memory-delete();
+    callback memory-undo();
+    callback memory-add();
+    callback memory-edit(int);
+    callback memory-markdown();
+    callback memory-cancel();
+    callback memory-save(string, string, bool, bool);
     /// Show the setup guide's step by its place, the next one (finishing
     /// after the last), or the one before.
     callback setup-step(int);
@@ -1498,17 +1613,25 @@ export global Logic {
     callback composer-edited(string, int, int);
     /// A key press in the composer; returns whether it was taken.
     callback composer-key(string, bool, bool, bool) -> bool;
+    callback composer-paste(string) -> bool;
     /// Row `index` of the `/` or `@` menu was clicked.
     callback composer-menu-pick(int);
     callback send();
+    callback retry-send(string);
+    callback edit-send(string);
+    callback copy-send(string);
+    callback discard-send(string);
+    callback next-send(string);
     callback attach();
     /// Starts dictation, or stops it and puts the words in.
     callback dictate();
     callback stop();
 
     callback open-panel(int);
-    callback toggle-group(string);
-    callback toggle-diff(string);
+    /// Opens or closes what a row's `opens` or `key` names.
+    callback toggle-row(string);
+    /// A second passed while the timeline says what the agent does.
+    callback live-tick();
     /// The reader came near the timeline's first row, with history before
     /// it still unread.
     callback timeline-near-start();
@@ -1627,4 +1750,55 @@ export global Requests {
     in-out property <length> anchor-x;
     in-out property <length> anchor-y;
     in-out property <length> anchor-height;
+}
+
+/// Physical rasterization uses the current scale and the timeline's logical column.
+export struct ReadingStyle {
+    width: length, scale: float, size: length, code-size: length,
+    family: string, mono: string, caret: color,
+    /// A table's lines, its heading row, and code inside a sentence.
+    border: color, panel: color, chip: color,
+    /// The box of a task still open, and of one that's done.
+    open: color, done: color,
+    /// The room inside a table's cells, its corners, and how far a list's
+    /// words stand in from its edge.
+    pad-x: length, pad-y: length, radius: length, indent: length,
+}
+/// A block's picture, see-through but for its words and lines. A table's
+/// header is left for the row to fill, so a selection goes between them.
+export struct ReadingImage { pixels: image, height: length, head-width: length, head-height: length }
+export struct ReadingMark { left: length, top: length, width: length, height: length }
+
+/// The optional reader shares the timeline's existing virtual rows.
+export global Reading {
+    in property <bool> enabled;
+    in property <int> revision;
+    in property <string> selected;
+    pure callback draw(TimelineRow, ReadingStyle) -> ReadingImage;
+    // A pointer grab stays with the pressed block, and ends without a word
+    // when the list recycles that block. So where the pointer is and whether
+    // it's dragging is kept here, and each visible row resolves a drag
+    // against its own actual on-screen bounds.
+    in-out property <length> pointer-x;
+    in-out property <length> pointer-y;
+    in-out property <int> probe;
+    /// Whether the left button holds a selection, moved far enough to be
+    /// more than a click.
+    in-out property <bool> dragging;
+    /// Whether the pointer, not a key, brought the keyboard here last.
+    in-out property <bool> quiet;
+    pure callback covered(int, TimelineRow, int) -> bool;
+    pure callback marks(int, TimelineRow, ReadingStyle, int) -> [ReadingMark];
+    /// The address of the link at a place in a block, or nothing.
+    pure callback link(TimelineRow, ReadingStyle, length, length) -> string;
+    callback point(int, ReadingStyle, length, length, bool);
+    /// The drag reached a row. One that isn't drawn here (false) counts whole.
+    callback reach(int, ReadingStyle, length, length, bool);
+    /// Selects the answer the selection starts in.
+    callback all();
+    callback copy();
+    /// Copies a whole code block.
+    callback copy-code(string);
+    callback clear();
+    callback validate();
 }

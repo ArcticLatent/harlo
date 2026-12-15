@@ -110,11 +110,10 @@ pub(crate) struct Live {
     pub(crate) ptys: HashMap<String, Arc<crate::pty::Terminal>>,
     /// Where random web searches stand.
     pub(crate) searches: crate::search::Searches,
-    /// The sessions being read for notes to propose, each with whether
-    /// it went idle again meanwhile and is to be read once more.
-    pub(crate) proposing: HashMap<String, bool>,
-    /// How often notes were turned on or off since the server started.
+    /// Version of the server-wide memory settings and manager edits.
     pub(crate) memory_changes: u64,
+    /// A project switch only invalidates its own prompts.
+    pub(crate) project_memory_changes: HashMap<String, u64>,
     /// What is known of the providers' use.
     pub(crate) usage: crate::usage::Usage,
     /// The parts of sessions' system prompts that are held still, by
@@ -122,16 +121,14 @@ pub(crate) struct Live {
     steady: HashMap<String, Steady>,
 }
 
-/// What a session's system prompt keeps saying while its conversation may
-/// be in a provider's cache: the notes, the date and the instruction
-/// files as they were.
-///
-/// A provider's cache holds a conversation from its start, system prompt
-/// first. A note kept in the session, an instruction file edited, or
-/// midnight, would change that start, and the whole conversation would be
-/// charged again as new.
+/// A warm session keeps its date, instructions and conversation recall stable
+/// for the provider cache. Memory is refreshed on each turn; Context reads
+/// exactly what was injected rather than the latest contents on disk.
 #[derive(Debug)]
 struct Steady {
+    /// The memory settings in effect when these notes were selected.
+    memory_changes: u64,
+    memory_agent: String,
     notes: String,
     /// The project's recent sessions, as the system prompt lists them;
     /// empty when it lists none.
@@ -161,7 +158,7 @@ struct SteadyParts {
 
 /// How long after a session's last turn a provider may still hold its
 /// conversation in cache, in milliseconds: the longest any offers, an
-/// hour. A session idle for longer gets today's notes and date.
+/// hour. A session idle for longer refreshes the date and recall.
 const WARM_MS: i64 = 60 * 60 * 1000;
 
 /// The global config file as last read.
@@ -198,6 +195,8 @@ fn text_of(config: &Config) -> Option<Value> {
 /// The server.
 pub struct Server {
     pub(crate) store: Store,
+    /// Server-owned Markdown files. A failed upgrade never falls back to stale notes.
+    pub(crate) memory_files: Result<Mutex<crate::workspaces::Workspaces>, String>,
     /// The global config file, read again when it changes.
     global: Mutex<Global>,
     /// The model catalog: the bundled one, or the last fetched.
@@ -207,6 +206,8 @@ pub struct Server {
     /// Held while sign-in tokens are refreshed: a refresh token works
     /// once, so two refreshes at a time would end the sign-in.
     pub(crate) refreshing: tokio::sync::Mutex<()>,
+    /// Serializes file saves, including aliases of the same path.
+    pub(crate) saving: Arc<tokio::sync::Mutex<()>>,
     /// The plugins in use, as last worked out.
     pub(crate) plugins: Mutex<crate::plugins::Cache>,
     /// MCP server connections.
@@ -301,7 +302,7 @@ impl Server {
         password: Option<String>,
         phone: Arc<crate::PhoneHost>,
         snapshots: PathBuf,
-        sealed: Vec<PathBuf>,
+        mut sealed: Vec<PathBuf>,
     ) -> Self {
         let global = Global {
             home: config_home.to_path_buf(),
@@ -311,14 +312,22 @@ impl Server {
         };
         let (events, _) = broadcast::channel(BACKLOG);
         let agents = harlo_engine::agents::builtins(&snapshots.with_file_name("plans"));
+        let root = snapshots.with_file_name("workspaces");
+        let memory_files = crate::memory_files::open(&store, &root).map(Mutex::new);
+        if let Err(why) = &memory_files {
+            tracing::error!(name: "memory.open.failed", error = %why, "memory workspace unavailable");
+        }
+        sealed.push(harlo_engine::tools::real_path(&root));
         end_unfinished(&store);
         crate::goals::pause_unfinished(&store);
         Self {
             store,
+            memory_files,
             global: Mutex::new(global),
             catalog: Mutex::new(Arc::new(harlo_engine::catalog::Catalog::bundled())),
             attempts: Mutex::default(),
             refreshing: tokio::sync::Mutex::default(),
+            saving: Arc::default(),
             plugins: Mutex::default(),
             mcp: crate::mcp::Mcp::default(),
             claude_models: Mutex::default(),
@@ -1045,9 +1054,6 @@ impl Server {
                 drop(live);
                 // A subagent's answer goes to the session that asked.
                 self.report_to_parent(&id, word);
-                if word == "succeeded" {
-                    self.propose_later(&id);
-                }
                 break;
             }
         }
@@ -1213,7 +1219,7 @@ impl Server {
         } = chosen;
         let directory = session.location.directory.clone();
         let links = self.mcp_ready(&directory).await;
-        let mut system = self.system_prompt(&directory, &folder, Some(session)).await;
+        let mut system = self.system_prompt(session, &folder).await;
         if let Some(own) = &agent.system {
             system = format!("{own}\n\n{system}");
         }
@@ -1226,6 +1232,16 @@ impl Server {
             cwd: PathBuf::from(&directory),
             agent: agent.id.clone(),
             model,
+            access: folder
+                .chatgpt
+                .as_ref()
+                .filter(|_| provider.id == "openai")
+                .map(|id| {
+                    Arc::new(crate::oauth::SignIn {
+                        server: Arc::clone(self),
+                        id: id.clone(),
+                    }) as Arc<dyn harlo_engine::Access>
+                }),
             provider,
             system,
             rules,
@@ -1374,9 +1390,7 @@ impl Server {
                 model.provider, model.model
             )
         })?;
-        let mut system = self
-            .system_prompt(&session.location.directory, &folder, Some(session))
-            .await;
+        let mut system = self.system_prompt(session, &folder).await;
         if let Some(own) = &agent.system {
             system = format!("{own}\n\n{system}");
         }
@@ -1440,14 +1454,9 @@ impl Server {
             recent,
             recall,
             ..
-        } = self.steady_parts(
-            Some(session),
-            &git::project_id(directory).await,
-            &chosen.folder.config,
-            found,
-        );
+        } = self.steady_parts(session, &chosen.folder.config, found);
         let own = chosen.agent.system.as_deref().unwrap_or_default();
-        [own, &notes, &recent, &recall]
+        [own, self.memory_policy(session), &notes, &recent, &recall]
             .iter()
             .map(|section| section.trim())
             .filter(|section| !section.is_empty())
@@ -1458,49 +1467,48 @@ impl Server {
     /// The notes section, what `config` asks for of earlier sessions (a
     /// list of the recent ones, what they said that bears on the task),
     /// the date and the instruction files for the system prompt of
-    /// `session` (none: a prompt of its own) in `project`, where the
-    /// files now read `found`.
+    /// `session`, where the files now read `found`.
     ///
-    /// A session gets the ones its last turn got, while that turn is
-    /// recent enough for a provider to still hold the conversation. So
-    /// what is chosen by a prompt is chosen by the one a session began
-    /// with, or went on with after a long rest, and stays as it is.
+    /// Memory follows the files on disk. Recent sessions, recall and date
+    /// remain stable while the provider may still hold the conversation.
     fn steady_parts(
         &self,
-        session: Option<&Session>,
-        project: &str,
+        session: &Session,
         config: &harlo_engine::Config,
         found: Vec<Instruction>,
     ) -> SteadyParts {
-        let Some(session) = session else {
-            return SteadyParts {
-                notes: self.notes_prompt(project, None),
-                recent: String::new(),
-                recall: String::new(),
-                date: today(),
-                instructions: found,
-            };
-        };
         let time = now();
-        if let Some(kept) = lock(&self.live).steady.get_mut(&session.id)
-            && time - kept.used < WARM_MS
+        // Permanent Markdown can change outside the server. Re-read it even
+        // on warm turns, without rebuilding unrelated recall or instructions.
+        let memory_changes = lock(&self.live).memory_epoch(&session.project_id);
+        let notes = self.notes_prompt(session);
         {
-            kept.used = time;
-            return SteadyParts {
-                notes: kept.notes.clone(),
-                recent: kept.recent.clone(),
-                recall: kept.recall.clone(),
-                date: kept.date.clone(),
-                instructions: kept.instructions.clone(),
-            };
+            let mut live = lock(&self.live);
+            let changes = live.memory_epoch(&session.project_id);
+            if let Some(kept) = live.steady.get_mut(&session.id)
+                && changes == memory_changes
+                && kept.memory_changes == changes
+                && kept.memory_agent == crate::memory_files::owner(session)
+                && time - kept.used < WARM_MS
+            {
+                kept.used = time;
+                kept.notes.clone_from(&notes);
+                return SteadyParts {
+                    notes,
+                    recent: kept.recent.clone(),
+                    recall: kept.recall.clone(),
+                    date: kept.date.clone(),
+                    instructions: kept.instructions.clone(),
+                };
+            }
         }
-        let asked = if config.recall || config.ranked_notes {
+        let asked = if config.recall {
             self.asked_of(&session.id)
         } else {
             String::new()
         };
-        let parts = SteadyParts {
-            notes: self.notes_prompt(project, config.ranked_notes.then_some(asked.as_str())),
+        let mut parts = SteadyParts {
+            notes,
             recent: if config.recent_sessions {
                 self.recent_prompt(session)
             } else {
@@ -1514,9 +1522,18 @@ impl Server {
             date: today(),
             instructions: found,
         };
-        lock(&self.live).steady.insert(
+        let mut live = lock(&self.live);
+        // A switch may have cleared the cache while we read the notes.
+        // Neither send them nor put them back, even after an off/on cycle.
+        if live.memory_epoch(&session.project_id) != memory_changes {
+            parts.notes.clear();
+            return parts;
+        }
+        live.steady.insert(
             session.id.clone(),
             Steady {
+                memory_changes,
+                memory_agent: crate::memory_files::owner(session).to_owned(),
                 notes: parts.notes.clone(),
                 recent: parts.recent.clone(),
                 recall: parts.recall.clone(),
@@ -1621,19 +1638,36 @@ impl Server {
     /// Lets every session's next turn read the notes afresh: a person
     /// changed them, and means it for the sessions going too.
     pub(crate) fn refresh_prompts(&self) {
-        lock(&self.live).steady.clear();
+        let mut live = lock(&self.live);
+        live.memory_changes += 1;
+        live.steady.clear();
     }
 
-    /// The system prompt for `session` (none: a prompt of its own) in
-    /// `directory`: the agent's prompt, the project's instructions, the
-    /// notes, what the configuration asks for of the project's earlier
-    /// sessions, then the environment and the date.
-    async fn system_prompt(
-        &self,
-        directory: &str,
-        folder: &crate::folder::Folder,
-        session: Option<&Session>,
-    ) -> String {
+    /// Returns only the notes already included in this session's prompt.
+    ///
+    /// A missing cache or a prompt without notes gives an empty string.
+    /// Reading Context doesn't refresh the cache or extend its lifetime.
+    pub(crate) fn context_memory(&self, session: &Session) -> Option<String> {
+        let live = lock(&self.live);
+        if !self.memory_enabled(&session.project_id) {
+            return None;
+        }
+        let notes = live
+            .steady
+            .get(&session.id)
+            .filter(|kept| {
+                kept.memory_changes == live.memory_epoch(&session.project_id)
+                    && kept.memory_agent == crate::memory_files::owner(session)
+            })
+            .map_or("", |kept| kept.notes.trim_end());
+        Some(notes.to_owned())
+    }
+
+    /// The system prompt for `session`: the agent's prompt, the project's
+    /// instructions, the notes, what the configuration asks for of the
+    /// project's earlier sessions, then the environment and the date.
+    async fn system_prompt(&self, session: &Session, folder: &crate::folder::Folder) -> String {
+        let directory = &session.location.directory;
         let root = git::toplevel(directory).await;
         let found = self.instructions(directory, folder).await;
         let SteadyParts {
@@ -1642,12 +1676,7 @@ impl Server {
             recall,
             date,
             instructions: found,
-        } = self.steady_parts(
-            session,
-            &git::project_id(directory).await,
-            &folder.config,
-            found,
-        );
+        } = self.steady_parts(session, &folder.config, found);
         let mut prompt = BASE_PROMPT.to_owned();
         if self.confining() {
             prompt.push_str("\n\n");
@@ -1657,11 +1686,7 @@ impl Server {
             prompt.push_str("\n\n");
             prompt.push_str(&harlo_engine::instructions::render(&found));
         }
-        if !notes.is_empty() {
-            prompt.push_str("\n\n");
-            prompt.push_str(notes.trim_end());
-        }
-        for section in [&recent, &recall] {
+        for section in [self.memory_policy(session), &notes, &recent, &recall] {
             if !section.is_empty() {
                 prompt.push_str("\n\n");
                 prompt.push_str(section.trim_end());
@@ -1999,10 +2024,10 @@ impl Sink for Hooks {
                 json!({ "agent": agent, "model": model, "assistantMessageID": message, "started": time }),
                 true,
             ),
-            Event::RetryScheduled { message, attempt, at, error, status } => self.send(
+            Event::RetryScheduled { message, attempt, max_attempts, at, error, status } => self.send(
                 "session.retry.scheduled",
                 json!({
-                    "assistantMessageID": message, "attempt": attempt, "at": at,
+                    "assistantMessageID": message, "attempt": attempt, "maxAttempts": max_attempts, "at": at,
                     "error": { "type": "provider", "message": error, "status": status },
                 }),
                 true,
@@ -2214,3 +2239,6 @@ fn today() -> String {
 fn jsonc_value(text: &str) -> Option<Value> {
     jsonc_parser::parse_to_serde_value(text, &jsonc_parser::ParseOptions::default()).ok()
 }
+
+#[cfg(test)]
+mod rotation;

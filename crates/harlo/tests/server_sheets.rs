@@ -20,6 +20,10 @@ use support::{Ui, demo, ui};
 
 /// The window connected to `sandbox`.
 fn window(sandbox: &Sandbox) -> Ui {
+    window_with(sandbox, demo::snapshot())
+}
+
+fn window_with(sandbox: &Sandbox, snapshot: harlo_core::workspace::Snapshot) -> Ui {
     let mut app = demo::new_app();
     let _ = app.update(Message::Tick(demo::now()));
     let _ = app.update(Message::Server(Update::Connected(Arc::new(Connected {
@@ -27,7 +31,7 @@ fn window(sandbox: &Sandbox) -> Ui {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
-        snapshot: demo::snapshot(),
+        snapshot,
     }))));
     app.new_folder = Some(sandbox.project_str());
     ui(app)
@@ -168,7 +172,7 @@ fn settings_experimental_turns_the_servers_features_on_and_off_in_harlos_config(
         tasks.until(&ui, WAIT, |ui| ui.shows("Todo list")),
         "the features, once the config is read"
     );
-    // The server's defaults: outlines, and notes chosen for the task.
+    // The server's defaults: outlines and agent-marked conventions.
     assert_eq!(
         ui.app().sheets.experiments.on,
         Load::Loaded(vec![Experiment::Outline, Experiment::RankedNotes])
@@ -179,7 +183,7 @@ fn settings_experimental_turns_the_servers_features_on_and_off_in_harlos_config(
         "Cached instructions",
         "Recent sessions",
         "Recall",
-        "Notes chosen for the task",
+        "Agent-marked conventions",
         "Progress notes",
     ] {
         assert!(ui.shows(name), "{name} has its switch");
@@ -317,221 +321,435 @@ fn settings_git_reads_scratch_git_and_turns_snapshots_off_in_harlos_config() {
     assert_eq!(ui.app().preferences.commit_model, None);
 }
 
-#[test]
-fn settings_memory_marks_a_note_as_a_standing_convention_and_unmarks_it() {
-    let mut tasks = Tasks::new();
-    let sandbox = tasks.block_on(Sandbox::start());
-    let client = sandbox.client();
-    tasks.block_on(client.set_notes_on(true)).expect("notes on");
-    let session = tasks
-        .block_on(client.create_session(&sandbox.project_str()))
-        .expect("session");
-    tasks.block_on(turn_until_looked(
-        &sandbox,
-        &session.id,
-        r#"tool remember {"text":"Every change gets a changelog line.","scope":"user"} ;; say Kept."#,
-        1,
-    ));
-    let standing = |tasks: &mut Tasks| {
-        let notes = tasks.block_on(client.notes(None)).expect("notes");
-        assert_eq!(notes.len(), 1, "{notes:?}");
-        notes[0].standing
-    };
-    assert!(!standing(&mut tasks), "an ordinary note at first");
-
-    let ui = window(&sandbox);
-    let switch = |ui: &Ui| {
-        ui.find("A standing convention")
-            .into_iter()
-            .find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
-    };
-    let shown = |ui: &Ui| match &ui.app().sheets.memory.kept {
-        Load::Loaded(kept) => kept.notes.first().map(|n| n.standing),
-        _ => None,
-    };
-    ui.press("Settings");
-    ui.section("Memory");
-    assert!(
-        tasks.until(&ui, WAIT, |ui| shown(ui) == Some(false)),
-        "the note, once loaded"
-    );
-    // Its row says nothing of conventions, and has no switch until the
-    // note is opened.
-    assert!(!ui.shows("Standing convention"));
-    assert!(switch(&ui).is_none());
-    ui.press("Edit: Kept just now");
-    let off = switch(&ui).expect("the switch");
-    assert_eq!(off.accessible_checked(), Some(false));
-
-    // Marked: the server has it so, the switch is on, and the note stays
-    // open.
-    off.invoke_accessible_default_action();
-    assert!(
-        tasks.until(&ui, WAIT, |ui| shown(ui) == Some(true)),
-        "marked as standing"
-    );
-    assert!(standing(&mut tasks), "the server's note is marked");
-    let on = switch(&ui).expect("the switch, still shown");
-    assert_eq!(on.accessible_checked(), Some(true));
-    // Closed, its row says what it is.
-    ui.press("Cancel");
-    assert!(ui.shows("Standing convention"), "the row says so");
-
-    // Unmarked again, its words as they were.
-    ui.press("Edit: Kept just now");
-    switch(&ui)
-        .expect("the switch")
+fn flip_memory(ui: &Ui, label: &str) {
+    ui.find(label)
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
+        .unwrap_or_else(|| panic!("missing memory checkbox: {label}"))
         .invoke_accessible_default_action();
-    assert!(
-        tasks.until(&ui, WAIT, |ui| shown(ui) == Some(false)),
-        "unmarked"
-    );
-    assert!(!standing(&mut tasks), "the server's note is ordinary again");
-    ui.press("Cancel");
-    assert!(!ui.shows("Standing convention"));
-    let notes = tasks.block_on(client.notes(None)).expect("notes");
-    assert_eq!(notes[0].text, "Every change gets a changelog line.");
 }
 
-/// How many requests to propose notes `sandbox`'s scripted model answered.
-fn note_looks(sandbox: &Sandbox) -> usize {
-    std::fs::read_to_string(sandbox.root().join("model.jsonl"))
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| l.contains("Propose notes from this stretch of a session."))
-        .count()
+fn memory_text(ui: &Ui, label: &str) -> String {
+    ui.find(label)
+        .into_iter()
+        .find_map(|e| e.accessible_value())
+        .unwrap_or_else(|| panic!("missing memory field: {label}"))
+        .to_string()
 }
 
-/// Sends `text` to `session` on `sandbox`'s server, allows what its agent
-/// asks about, and waits until the session was read for notes `looks`
-/// times in all.
-async fn turn_until_looked(sandbox: &Sandbox, session: &str, text: &str, looks: usize) {
-    use harlo_core::server::{Delivery, PermissionReply, Prompt};
-
-    let client = sandbox.client();
-    client
-        .prompt(session, &Prompt::new(text, Delivery::Queue))
-        .await
-        .expect("prompt");
-    server::wait_for("the session to be read for notes", || async {
-        for asked in client.permissions(session).await.ok()? {
-            client
-                .reply_permission(session, &asked.id, PermissionReply::Once, None)
-                .await
-                .ok()?;
-        }
-        (note_looks(sandbox) >= looks).then_some(())
-    })
-    .await;
+fn memory_ready(ui: &Ui, path: &str) -> bool {
+    matches!(&ui.app().sheets.memory.file, Load::Loaded(file) if file.path == path)
 }
 
 #[test]
-fn settings_memory_shows_proposed_notes_to_keep_changed_or_dismiss() {
+fn memory_without_a_project_only_offers_the_server_switch() {
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let ui = window_with(&sandbox, harlo_core::workspace::Snapshot::default());
+    ui.press("Settings");
+    ui.section("Memory");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Allow memory on this server")));
+    assert!(!ui.shows("Use memory in this project"));
+    assert!(ui.shows("Open a project to change its memory setting or add project notes."));
+}
+
+#[test]
+fn project_memory_follows_the_settings_page_not_the_open_chat() {
     let mut tasks = Tasks::new();
     let sandbox = tasks.block_on(Sandbox::start());
     let client = sandbox.client();
-    tasks.block_on(client.set_notes_on(true)).expect("notes on");
+    let elsewhere = sandbox.root().join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("second project");
+    let first = tasks
+        .block_on(client.create_session(&sandbox.project_str()))
+        .expect("first session");
+    let other = tasks
+        .block_on(client.create_session(elsewhere.to_str().expect("folder")))
+        .expect("second session");
+    let ui = window_with(
+        &sandbox,
+        harlo_core::workspace::Snapshot {
+            projects: tasks.block_on(client.projects()).expect("projects"),
+            sessions: vec![first.clone(), other.clone()],
+            ..Default::default()
+        },
+    );
+    let loaded = |on| {
+        move |ui: &Ui| {
+            matches!(
+                ui.app().sheets.projects.memory,
+                Load::Loaded(settings) if settings.project_enabled == on
+            )
+        }
+    };
+    ui.send(Message::OpenSession(first.id));
+    ui.open("Memory");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Add memory")));
+    ui.press("Add memory");
+    ui.fill("Note", "A draft for the first project");
+    ui.press("Settings for elsewhere");
+    assert!(tasks.until(&ui, WAIT, loaded(true)));
+    flip_memory(&ui, "Use memory in this project");
+    assert!(tasks.until(&ui, WAIT, loaded(false)));
+    let settings = tasks
+        .block_on(client.memory_settings(&first.project_id))
+        .expect("first settings");
+    assert!(!settings.enabled && settings.project_enabled);
+    assert!(
+        !tasks
+            .block_on(client.memory_settings(&other.project_id))
+            .expect("second settings")
+            .project_enabled
+    );
+    ui.press("Close");
+    assert_eq!(memory_text(&ui, "Note"), "A draft for the first project");
+    ui.press("Settings");
+    assert!(tasks.until(&ui, WAIT, loaded(false)));
+    ui.fill("Search settings", "memory");
+    assert!(ui.shows("Manage memory"));
+    assert!(!ui.shows("Use memory in this project"));
+    ui.fill("Search settings", "");
+    // Navigate before the previous project's read finishes.
+    ui.press("Back to Projects");
+    ui.press("project");
+    assert!(tasks.until(&ui, WAIT, loaded(true)));
+    flip_memory(&ui, "Use memory in this project");
+    assert!(tasks.until(&ui, WAIT, loaded(false)));
+    ui.press("Close");
+    assert_eq!(memory_text(&ui, "Note"), "A draft for the first project");
+    assert!(matches!(&ui.app().sheets.memory.file, Load::Loaded(file) if !file.project_enabled));
+    ui.press("Cancel");
+    ui.press("Manage memory");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Allow memory on this server")));
+    flip_memory(&ui, "Allow memory on this server");
+    assert!(
+        tasks.until(&ui, WAIT, |ui| matches!(&ui.app().sheets.memory.file,
+        Load::Loaded(file) if file.enabled && !file.project_enabled))
+    );
+    flip_memory(&ui, "Use memory in this project");
+    assert!(
+        tasks.until(&ui, WAIT, |ui| matches!(&ui.app().sheets.memory.file,
+        Load::Loaded(file) if file.project_enabled))
+    );
+    ui.section("Projects");
+    assert!(tasks.until(&ui, WAIT, loaded(true)));
+    assert!(matches!(ui.app().sheets.projects.memory, Load::Loaded(settings) if settings.enabled));
+}
+
+#[test]
+fn settings_memory_switches_scopes_and_edits_standing_notes() {
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let client = sandbox.client();
     let session = tasks
         .block_on(client.create_session(&sandbox.project_str()))
         .expect("session");
-
-    // A note for all sessions, kept by the agent; then the person says
-    // otherwise, and the agent keeps nothing.
-    tasks.block_on(turn_until_looked(
+    let project = session.project_id.clone();
+    let ui = window_with(
         &sandbox,
-        &session.id,
-        r#"tool remember {"text":"Answer at length.","scope":"user"} ;; say Kept."#,
-        1,
-    ));
-    let old = tasks.block_on(client.notes(None)).expect("notes");
-    assert_eq!(old.len(), 1, "{old:?}");
-    std::fs::write(
-        sandbox.root().join("scripts.json"),
-        serde_json::json!({
-            "Keep your answers short from now on.": r#"tool read {"path":"a.txt"} ;; say Short it is."#,
-            "<notes>": format!(
-                r#"[{{"text":"Keep answers short.","kind":"correction","scope":"user","message":"{{person}}","replaces":"{}"}},
-                    {{"text":"Reading a.txt needs no question first.","kind":"pitfall","scope":"user","message":"{{person}}"}}]"#,
-                old[0].id
-            ),
-        })
-        .to_string(),
-    )
-    .expect("the scripts");
-    tasks.block_on(turn_until_looked(
-        &sandbox,
-        &session.id,
-        "Keep your answers short from now on.",
-        2,
-    ));
-    tasks.block_on(server::wait_for("the proposals", || async {
-        (client.note_proposals(None).await.ok()?.len() == 2).then_some(())
-    }));
+        harlo_core::workspace::Snapshot {
+            projects: tasks.block_on(client.projects()).expect("projects"),
+            sessions: vec![session],
+            ..Default::default()
+        },
+    );
+    ui.press("Settings");
+    ui.section("Memory");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Agent: main")));
+    flip_memory(&ui, "Allow memory on this server");
+    assert!(
+        tasks.until(&ui, WAIT, |ui| matches!(&ui.app().sheets.memory.file,
+        Load::Loaded(file) if file.enabled))
+    );
+    flip_memory(&ui, "Use memory in this project");
+    assert!(
+        tasks.until(&ui, WAIT, |ui| matches!(&ui.app().sheets.memory.file,
+        Load::Loaded(file) if !file.project_enabled))
+    );
 
+    // Managing the files doesn't require turning memory back on.
+    ui.press("Add note");
+    ui.fill("Section", "Build");
+    ui.press("Project");
+    flip_memory(&ui, "A standing convention");
+    let draft = "a".repeat(1_001);
+    ui.fill("Note", &draft);
+    ui.press("Save note");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.app().sheets.memory.error.is_some()));
+    assert_eq!(memory_text(&ui, "Note"), draft);
+    assert_eq!(memory_text(&ui, "Section"), "Build");
+    ui.fill("Note", "Run tests first.");
+    ui.press("Save note");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Project (1)")));
+    let read = || client.memory_workspace("main", "MEMORY.md", Some(&project));
+    let saved = tasks.block_on(read()).expect("saved");
+    assert!(saved.enabled && !saved.project_enabled);
+    let entry = &saved.entries[0];
+    assert!(entry.note.standing);
+    assert_eq!(entry.section, "Build");
+    assert_eq!(entry.project, Some(project.clone()));
+    ui.press("Global (0)");
+    assert!(!ui.shows("Run tests first."));
+    ui.press("Project (1)");
+    ui.press_on_page("Edit: Run tests first.");
+    assert_eq!(memory_text(&ui, "Note"), "Run tests first.");
+    ui.press("Global");
+    flip_memory(&ui, "A standing convention");
+    ui.fill("Note", "Run tests after each edit.");
+    ui.press("Save note");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Global (1)")));
+    let changed = tasks.block_on(read()).expect("edited");
+    assert_eq!(changed.entries.len(), 1);
+    let changed = &changed.entries[0];
+    assert_eq!(changed.note.id, entry.note.id);
+    assert_eq!(changed.note.text, "Run tests after each edit.");
+    assert!(!changed.note.standing);
+    assert_eq!(changed.project, None);
+}
+
+#[test]
+fn settings_memory_searches_sections_and_restores_only_the_version_it_deleted() {
+    use harlo_core::server::MemoryChange;
+
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let client = sandbox.client();
     let ui = window(&sandbox);
     ui.press("Settings");
     ui.section("Memory");
-    assert!(
-        tasks.until(&ui, WAIT, |ui| ui.shows("Suggested")),
-        "the proposals, once loaded"
-    );
-    // Each says what it is, where it comes from and what it would replace.
-    assert!(ui.shows("A correction you gave"));
-    assert!(ui.shows("Replaces a note"));
-    assert!(ui.shows("Something that went wrong"));
-    let title = session.title.clone().unwrap_or_default();
-    let shown = ui.app().sheets.memory.kept.clone();
-    let Load::Loaded(shown) = shown else {
-        panic!("the page isn't loaded");
-    };
-    let from = shown.proposals[0].source.title.clone().unwrap_or(title);
-    assert!(
-        ui.shows(&format!(
-            "Keep answers short.\nFrom “{from}” · for all your sessions · would replace “Answer at length.”"
-        )),
-        "the first proposal's line"
-    );
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Edit Markdown")));
+    ui.press("USER.md");
+    assert!(tasks.until(&ui, WAIT, |ui| memory_ready(ui, "USER.md")));
+    ui.press("Edit Markdown");
+    let contents =
+        "## Format\n- Show examples.\n- Keep headings short.\n\n## Language\n- Use English.\n";
+    ui.fill("Markdown", contents);
+    ui.press("Save Markdown");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("All (3)")));
+    ui.fill("Search memory", "fOrMaT");
+    assert!(!ui.shows("Use English."));
+    ui.press("Select all");
+    assert!(ui.shows("2 selected in this file"));
+    ui.press("Delete selected");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("All (1)")));
+    ui.press("Undo");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("All (3)")));
+    assert!(!ui.shows("Undo"));
+    let read = || client.memory_workspace("main", "USER.md", None);
+    assert_eq!(tasks.block_on(read()).expect("restored").raw, contents);
+    ui.press("Clear search");
+    ui.fill("Search memory", "examples");
+    ui.press("Select all");
+    ui.press("Delete selected");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("All (2)")));
+    let before = tasks.block_on(read()).expect("two notes");
+    let external = "A different editor was here.";
+    tasks
+        .block_on(client.change_memory(
+            "main",
+            "USER.md",
+            None,
+            &before.raw,
+            &MemoryChange::Write {
+                content: external.into(),
+            },
+        ))
+        .expect("external edit");
+    ui.press("Undo");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.app().sheets.memory.error.is_some()));
+    ui.press("Edit Markdown");
+    let draft = "## Keep\n- My unsaved draft.";
+    ui.fill("Markdown", draft);
+    ui.press("Save Markdown");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.app().sheets.memory.error.is_some()));
+    assert_eq!(memory_text(&ui, "Markdown"), draft);
+    assert_eq!(tasks.block_on(read()).expect("unchanged").raw, external);
+    ui.press("Cancel");
+    ui.press("Refresh");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows(external)));
+}
 
-    // Looked at: its words in a field, the message it comes from, the
-    // note it replaces. Kept with the words changed.
-    ui.press("Review: A correction you gave");
-    assert!(ui.shows("“Keep your answers short from now on.”"));
-    assert!(ui.shows("Keeping it replaces"));
-    assert!(ui.shows("“Answer at length.”"));
-    ui.fill("Note", "Keep answers short: a few lines.");
-    ui.press("Keep Note");
-    assert!(
-        tasks.until(&ui, WAIT, |ui| matches!(
-            &ui.app().sheets.memory.kept,
-            Load::Loaded(kept) if kept.proposals.len() == 1 && kept.notes.len() == 2
-        )),
-        "kept as a note"
-    );
-    let notes = tasks.block_on(client.notes(None)).expect("notes");
-    let new = notes
-        .iter()
-        .find(|n| n.text == "Keep answers short: a few lines.")
-        .expect("the new note");
-    assert_eq!(new.source.session, session.id);
-    assert_eq!(new.source.message, shown.proposals[0].source.message);
-    let replaced = notes.iter().find(|n| n.id == old[0].id).expect("the old");
-    assert_eq!(replaced.superseded_by.as_deref(), Some(new.id.as_str()));
-    assert!(ui.shows("Replaced"), "the old note says it was replaced");
+#[test]
+fn settings_memory_changes_agents_and_opens_daily_journals() {
+    use harlo_core::server::MemoryChange;
 
-    // The other is dismissed, and the section goes.
-    ui.press("Review: Something that went wrong");
-    ui.press("Dismiss");
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let client = sandbox.client();
+    let day = "memory/2024-04-08.md";
+    tasks
+        .block_on(client.change_memory(
+            "writer",
+            day,
+            None,
+            "",
+            &MemoryChange::Write {
+                content: "- Solar eclipse".into(),
+            },
+        ))
+        .expect("writer's journal");
+    let ui = window(&sandbox);
+    ui.press("Settings");
+    ui.section("Memory");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Agent: main")));
+    ui.press("Agent: main");
+    ui.press("writer");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Agent: writer")));
+    ui.press("Journal");
+    ui.press(day);
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Solar eclipse")));
+    ui.press("Today");
     assert!(
-        tasks.until(&ui, WAIT, |ui| matches!(
-            &ui.app().sheets.memory.kept,
-            Load::Loaded(kept) if kept.proposals.is_empty()
-        )),
-        "dismissed"
+        tasks.until(&ui, WAIT, |ui| matches!(&ui.app().sheets.memory.file,
+        Load::Loaded(file) if file.path.starts_with("memory/") && file.path != day))
     );
-    assert!(!ui.shows("Suggested"));
-    assert_eq!(
-        tasks.block_on(client.notes(None)).expect("notes").len(),
-        2,
-        "a dismissed proposal is no note"
+    ui.press("Add note");
+    ui.fill("Note", "Do not save");
+    ui.press("Cancel");
+    ui.press("Add note");
+    assert_eq!(memory_text(&ui, "Note"), "");
+    ui.press("Cancel");
+    ui.press("Agent: writer");
+    ui.press("main");
+    assert!(tasks.until(&ui, WAIT, |ui| memory_ready(ui, "MEMORY.md")));
+    ui.press("Journal");
+    assert!(!ui.shows(day));
+}
+
+#[test]
+fn memory_panel_follows_the_project_and_links_to_the_full_manager() {
+    use harlo::app::Panel;
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let client = sandbox.client();
+    let elsewhere = sandbox.root().join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("second project");
+    let first = tasks
+        .block_on(client.create_session(&sandbox.project_str()))
+        .expect("first session");
+    let other = tasks
+        .block_on(client.create_session(elsewhere.to_str().expect("folder")))
+        .expect("second session");
+    tasks.block_on(client.set_notes_on(true)).expect("enable");
+    for (project, text) in [
+        (None, "Use metric units."),
+        (Some(first.project_id.as_str()), "Use SQLite."),
+        (Some(other.project_id.as_str()), "Use Postgres."),
+    ] {
+        tasks
+            .block_on(client.add_note(project, text))
+            .expect("save");
+    }
+    let ui = window_with(
+        &sandbox,
+        harlo_core::workspace::Snapshot {
+            projects: tasks.block_on(client.projects()).expect("projects"),
+            sessions: vec![first.clone(), other.clone()],
+            ..Default::default()
+        },
     );
+    ui.send(Message::OpenSession(first.id));
+    ui.open("Memory");
+    assert_eq!(ui.app().panel, Some(Panel::Memory));
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Use SQLite.")));
+    assert!(ui.shows("Use metric units.") && !ui.shows("Use Postgres."));
+    ui.fill("Search memory", "SQLite");
+    assert!(!ui.shows("Use metric units."));
+    ui.press("Clear search");
+    ui.press("Edit: Use SQLite.");
+    ui.fill("Note", "Use SQLite locally.");
+    ui.press("Save note");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Use SQLite locally.")));
+    ui.press("Undo memory change");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Use SQLite.")));
+    ui.send(Message::OpenSession(other.id));
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Use Postgres.")));
+    assert!(!ui.shows("Use SQLite."));
+    ui.press("Manage memory");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Use SQLite.")
+        && ui.shows("Edit Markdown")));
+    ui.press("Close");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Manage memory")));
+    assert!(!ui.shows("Use SQLite."));
+    ui.press("Memory");
+    assert_eq!(ui.app().panel, None);
+}
+
+#[test]
+fn memory_panel_follows_another_agent_even_during_a_save() {
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let client = sandbox.client();
+    let main = tasks
+        .block_on(client.create_session(&sandbox.project_str()))
+        .expect("main session");
+    let plan = tasks
+        .block_on(client.create_session(&sandbox.project_str()))
+        .expect("second session");
+    tasks
+        .block_on(client.set_agent(&plan.id, "plan"))
+        .expect("plan agent");
+    let ui = window_with(
+        &sandbox,
+        harlo_core::workspace::Snapshot {
+            projects: tasks.block_on(client.projects()).expect("projects"),
+            sessions: tasks.block_on(client.sessions(None)).expect("sessions"),
+            ..Default::default()
+        },
+    );
+    ui.send(Message::OpenSession(main.id));
+    ui.open("Memory");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Agent: main")));
+    ui.press("Add memory");
+    ui.fill("Note", "Only for main.");
+    ui.press("Save note");
+    // Switch before the task driver can deliver the save result.
+    ui.send(Message::OpenSession(plan.id));
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Agent: plan")));
+    assert!(!ui.shows("Only for main."));
+}
+
+#[test]
+fn memory_review_requires_confirmation_and_can_restore_the_original_file() {
+    use harlo_core::server::MemoryChange;
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let client = sandbox.client();
+    let before = "## Storage\n- Use SQLite for storage.\n- Use SQLite for data storage.\n## Travel\n- A fast car\n";
+    tasks
+        .block_on(client.change_memory(
+            "main",
+            "MEMORY.md",
+            None,
+            "",
+            &MemoryChange::Write {
+                content: before.into(),
+            },
+        ))
+        .expect("seed file");
+    let read = || client.memory_workspace("main", "MEMORY.md", None);
+    let ui = window(&sandbox);
+    ui.open("Memory");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("A fast car")));
+    ui.fill("Search memory", "automobile");
+    assert!(!ui.shows("A fast car"));
+    ui.press("Include related");
+    assert!(ui.shows("A fast car"));
+    ui.press("Manage memory");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("All (3)")));
+    flip_memory(&ui, "Select: Use SQLite for storage.");
+    ui.press("Find similar");
+    assert!(memory_text(&ui, "Note").contains("Use SQLite for data storage."));
+    ui.press("Cancel");
+    assert_eq!(tasks.block_on(read()).expect("unchanged").raw, before);
+    flip_memory(&ui, "Select: Use SQLite for storage.");
+    flip_memory(&ui, "Select: Use SQLite for data storage.");
+    ui.press("Merge selected");
+    ui.fill("Note", "Use SQLite locally.");
+    ui.press("Merge notes");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("All (2)")));
+    assert!(ui.shows("A fast car") && ui.shows("Use SQLite locally."));
+    ui.press("Undo");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("All (3)")));
+    assert_eq!(tasks.block_on(read()).expect("restored").raw, before);
 }

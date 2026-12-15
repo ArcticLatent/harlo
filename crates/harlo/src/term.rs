@@ -674,7 +674,7 @@ impl Palette {
             indexed,
             foreground: lay(t.text_base),
             background: lay(back),
-            selection: over(t.surface_selected.alpha(crate::theme::SELECTION), back),
+            selection: crate::theme::selection(t),
             cursor: lay(t.text_base),
         }
     }

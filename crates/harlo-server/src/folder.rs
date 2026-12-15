@@ -17,6 +17,8 @@ use crate::server::Server;
 pub(crate) struct Folder {
     /// The configuration, merged.
     pub config: Config,
+    /// The sign-in that supplied the catalog's `OpenAI` provider, if any.
+    pub chatgpt: Option<String>,
     /// The config documents it was merged from, global first.
     pub documents: Vec<(PathBuf, Value)>,
     /// The config folders: the global one, then the project's `.harlo`
@@ -162,7 +164,7 @@ impl Server {
         if config.providers.is_empty() {
             config.providers.clone_from(&global.providers);
         }
-        let signed_in = self.signed_in(&config.providers);
+        let (signed_in, chatgpt) = self.signed_in(&config.providers);
         config.providers.extend(signed_in);
         for provider in &mut config.providers {
             provider.system_first = config.cached_instructions;
@@ -209,6 +211,7 @@ impl Server {
         dirs.extend(project);
         Folder {
             config,
+            chatgpt,
             documents,
             dirs,
             plugins: plugins.iter().map(|plugin| plugin.root.clone()).collect(),

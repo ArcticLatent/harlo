@@ -190,9 +190,19 @@ pub enum Kind {
         message_id: String,
         error: String,
     },
+    /// A step received the first token of its reply.
+    FirstToken {
+        session_id: String,
+        message_id: String,
+    },
     /// A failed model request will be retried.
     RetryScheduled {
         session_id: String,
+        message_id: String,
+        /// HTTP status of the failed request, when available.
+        status: Option<u16>,
+        /// Attempt limit, including the first request.
+        max_attempts: u64,
         /// Which attempt comes next.
         attempt: u64,
         /// When, in milliseconds since the Unix epoch.
@@ -372,6 +382,7 @@ impl Kind {
             | Self::StepEnded { session_id, .. }
             | Self::UsageUpdated { session_id, .. }
             | Self::StepFailed { session_id, .. }
+            | Self::FirstToken { session_id, .. }
             | Self::RetryScheduled { session_id, .. }
             | Self::InboxDeliveryChanged { session_id, .. }
             | Self::CompactionStarted { session_id }
@@ -579,8 +590,18 @@ fn decode(kind: &str, data: Value) -> Result<Kind, serde_json::Error> {
             message_id: text_of(&data, "assistantMessageID"),
             error: error_of(&data),
         },
+        "session.step.first-token" => Kind::FirstToken {
+            session_id: session_of(&data),
+            message_id: text_of(&data, "assistantMessageID"),
+        },
         "session.retry.scheduled" => Kind::RetryScheduled {
             session_id: session_of(&data),
+            message_id: text_of(&data, "assistantMessageID"),
+            status: data["error"]["status"]
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok()),
+            // Servers predating maxAttempts used eight tries, including the first.
+            max_attempts: data["maxAttempts"].as_u64().unwrap_or(8),
             attempt: data["attempt"].as_u64().unwrap_or(1),
             at: data["at"].as_f64().unwrap_or_default(),
             error: error_of(&data),

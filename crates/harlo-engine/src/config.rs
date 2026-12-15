@@ -134,6 +134,8 @@ pub struct ModelSpec {
     pub id: String,
     /// The name shown for it.
     pub name: String,
+    /// Whether the model advertises image input.
+    pub images: bool,
     /// Its context window in tokens, when known.
     pub context: Option<u64>,
     /// The most it writes in one reply, when known.
@@ -296,12 +298,8 @@ pub struct Config {
     /// in a project whose sessions use the same words one is recalled
     /// that has nothing to do with the prompt).
     pub recall: bool,
-    /// Whether the notes a system prompt has no room for are chosen for
-    /// the task, not by age alone, and `remember` can mark a standing
-    /// convention (`experimental.rankedNotes`, on unless turned off: with
-    /// 116 notes, three times what a prompt has room for, new sessions
-    /// followed 16 of 16 decisions only the notes held, against 6 of 16
-    /// with the newest notes alone).
+    /// Whether the model may mark notes as standing conventions
+    /// (`experimental.rankedNotes`, on unless turned off).
     pub ranked_notes: bool,
     /// Extra skill folders (`skills`).
     pub skills: Vec<String>,
@@ -666,6 +664,7 @@ fn provider(id: &str, p: &Value) -> Option<ProviderSpec> {
         .map(|(model, m)| ModelSpec {
             id: model.clone(),
             name: m["name"].as_str().unwrap_or(model).to_owned(),
+            images: crate::catalog::image_input(m),
             context: m["limit"]["context"].as_u64(),
             output: m["limit"]["output"].as_u64(),
             body: m["body"].as_object().cloned().unwrap_or_default(),

@@ -312,8 +312,7 @@ pub enum Experiment {
     /// A new session's system prompt carries what earlier sessions said
     /// in the words of its first request (`recall`).
     Recall,
-    /// The notes a system prompt has no room for are chosen for the
-    /// task (`rankedNotes`).
+    /// Agents may mark standing conventions when saving notes (`rankedNotes`).
     RankedNotes,
     /// Models that write notes between tool calls show those in place of
     /// summaries of their reasoning (`progressUpdates`).

@@ -26,6 +26,27 @@ use tokio_util::sync::CancellationToken;
 
 use crate::server::{Refusal, Server, lock};
 
+/// A running turn follows token rotations, not account changes.
+#[derive(Debug)]
+pub(crate) struct SignIn {
+    pub server: Arc<Server>,
+    pub id: String,
+}
+
+impl harlo_engine::Access for SignIn {
+    fn token(&self) -> futures_util::future::BoxFuture<'_, Option<String>> {
+        Box::pin(async {
+            let mut value = self.server.store.sign_in(&self.id).ok()?;
+            if stale(&value) {
+                // Shares the timer's lock and rechecks expiry under the lock.
+                self.server.fresh_sign_ins().await;
+                value = self.server.store.sign_in(&self.id).ok()?;
+            }
+            value["access"].as_str().map(str::to_owned)
+        })
+    }
+}
+
 /// The method's ID and label, as clients list it.
 pub(crate) const CHATGPT: &str = "chatgpt-token-sharing";
 
@@ -605,25 +626,31 @@ impl Server {
             ])
             .await;
             let email = value["metadata"]["email"].as_str().unwrap_or_default();
-            let integration = c["integrationID"].as_str().unwrap_or_default();
-            let label = c["label"].as_str().unwrap_or_default();
+            let id = c["id"].as_str().unwrap_or_default();
             match refreshed.map(|t| credential(&t, client, email)) {
                 Ok(Ok(next)) => {
-                    let _ = self.store.put_credential(integration, label, &next);
+                    match self.store.rotate_credential(id, &next) {
+                        Ok(true) => {
+                            tracing::info!(name: "oauth.rotated", "refreshed the ChatGPT sign-in");
+                        }
+                        Ok(false) => {} // The person signed out while waiting.
+                        Err(_) => {
+                            tracing::warn!(name: "oauth.store.failed", "couldn't keep the new ChatGPT sign-in");
+                        }
+                    }
                 }
                 Err((code, _))
                     if code.starts_with("invalid_")
                         || code.contains("expired")
                         || code.contains("reused") =>
                 {
-                    tracing::warn!(name: "oauth.ended", code = %code, "OpenAI ended the ChatGPT sign-in");
-                    let _ = self
-                        .store
-                        .delete_credential(c["id"].as_str().unwrap_or_default());
+                    tracing::warn!(name: "oauth.ended", "OpenAI ended the ChatGPT sign-in");
+                    let _ = self.store.delete_credential(id);
                     self.integrations_changed();
                 }
-                Ok(Err(why)) | Err((_, why)) => {
-                    tracing::warn!(name: "oauth.refresh.failed", error = %why, "trying again in a minute");
+                Ok(Err(_)) | Err(_) => {
+                    // The token endpoint's error body may include credentials.
+                    tracing::warn!(name: "oauth.refresh.failed", "trying again in a minute");
                 }
             }
         }

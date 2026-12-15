@@ -14,7 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[doc(inline)]
 pub use harlo_client::{
     About, Event, EventKind, Failure, FileDiff, Form, History, InboxItem, Message, ModelRef, Part,
-    Permission, Project as ServerProject, Report, Revert, Session, Tokens, ToolCall, ToolStatus,
+    Permission, Project as ServerProject, PromptPreview, Report, Revert, Session, Tokens, ToolCall,
+    ToolStatus,
 };
 
 use crate::sessions::{Project, SessionSummary, Worktree, folder_name};

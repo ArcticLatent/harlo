@@ -3,7 +3,7 @@
 
 import { Theme, Size } from "theme.slint";
 import { State } from "data.slint";
-import { Composer, PickerChip } from "composer.slint";
+import { Composer, FailedSend, PickerChip } from "composer.slint";
 import { ErrorLine, Region, Regions } from "widgets.slint";
 
 export component Home inherits Rectangle {
@@ -51,12 +51,17 @@ export component Home inherits Rectangle {
         HorizontalLayout {
             alignment: center;
             composer := Composer {
+                draft-limit: min(root.height / 4, 14 * Size.text);
                 width: root.column;
                 placeholder: "Ask, or describe what to build · Tab switches agents";
                 hint: State.home-hint;
             }
         }
 
+        if State.failed-count > 0: HorizontalLayout {
+            alignment: center;
+            FailedSend { width: root.column; }
+        }
         if State.send-error != "": HorizontalLayout {
             alignment: center;
             padding-top: 8px;

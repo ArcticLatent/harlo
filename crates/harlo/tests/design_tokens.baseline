@@ -7,7 +7,7 @@ changes.slint font-size 6
 changes.slint length 59
 changes.slint radius 1
 composer.slint font-size 14
-composer.slint length 96
+composer.slint length 95
 composer.slint shadow 2
 data.slint length 3
 editor.slint length 26
@@ -21,7 +21,7 @@ panels.slint length 39
 pictures.slint length 34
 pictures.slint radius 1
 session.slint font-size 6
-session.slint length 45
+session.slint length 42
 session.slint radius 2
 session.slint shadow 2
 sheets.slint font-size 5
@@ -30,9 +30,8 @@ sheets.slint radius 16
 sidebar.slint font-size 3
 sidebar.slint length 53
 terminal.slint length 14
-timeline.slint font-size 4
-timeline.slint length 101
-timeline.slint radius 1
+timeline.slint font-size 2
+timeline.slint length 65
 waiting.slint font-size 2
 waiting.slint length 46
 widgets.slint duration 1

@@ -40,6 +40,12 @@ impl View {
         self.parts.iter().any(ViewPart::shows_media)
     }
 
+    /// Whether it has something to press or fill in, anywhere in its parts.
+    #[must_use]
+    pub fn has_controls(&self) -> bool {
+        self.parts.iter().any(ViewPart::has_controls)
+    }
+
     /// Where the pictures and videos it shows are, in order.
     #[must_use]
     pub fn media(&self) -> Vec<&str> {
@@ -372,6 +378,33 @@ pub enum ViewPart {
 }
 
 impl ViewPart {
+    /// Whether it is, or holds, a button or a form.
+    #[must_use]
+    pub fn has_controls(&self) -> bool {
+        match self {
+            Self::Button { .. } | Self::Form { .. } => true,
+            Self::Stack(parts)
+            | Self::Row(parts)
+            | Self::Section {
+                children: parts, ..
+            } => parts.iter().any(Self::has_controls),
+            Self::Image(_)
+            | Self::Gallery(_)
+            | Self::Video(_)
+            | Self::Heading(_)
+            | Self::Text { .. }
+            | Self::Markdown(_)
+            | Self::Badge { .. }
+            | Self::Progress { .. }
+            | Self::KeyValue(_)
+            | Self::Table { .. }
+            | Self::List(_)
+            | Self::Divider
+            | Self::Empty(_)
+            | Self::Log(_) => false,
+        }
+    }
+
     /// Whether it is, or holds, a picture or a video.
     #[must_use]
     pub fn shows_media(&self) -> bool {

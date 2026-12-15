@@ -218,6 +218,7 @@ mod tests {
             todos: None,
             pictures: Vec::new(),
             error: None,
+            command: None,
             script: None,
             answers: Vec::new(),
             failure: None,

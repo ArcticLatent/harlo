@@ -867,9 +867,6 @@ pub struct Crew {
     pub children: HashMap<String, ChildState>,
     /// Agents by ID, for their names and colours.
     pub agents: HashMap<String, CrewAgent>,
-    /// The agent the session runs now, which answers a prompt still
-    /// streaming.
-    pub current: Option<String>,
     /// For a subagent's session, the name of the agent that handed it its
     /// work, which its first prompt is from.
     pub asked_by: Option<String>,
@@ -877,9 +874,6 @@ pub struct Crew {
     pub asking: HashSet<String>,
     /// Models' names for people, by provider and model ID.
     pub models: HashMap<(String, String), String>,
-    /// The model the session runs now, which answers a prompt still
-    /// streaming.
-    pub current_model: Option<harlo_core::workspace::ModelRef>,
 }
 
 impl Crew {

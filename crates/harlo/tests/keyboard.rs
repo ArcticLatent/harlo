@@ -107,6 +107,8 @@ fn the_footer_is_one_tab_stop_and_the_arrow_keys_move_along_it() {
     assert_eq!(ui.keyboard_on(), "Context");
     ui.key(Key::End);
     assert_eq!(ui.keyboard_on(), "Side questions");
+    ui.key(Key::LeftArrow);
+    assert_eq!(ui.keyboard_on(), "Memory");
     ui.key(Key::Tab);
     assert_ne!(ui.keyboard_on(), "Context");
 }

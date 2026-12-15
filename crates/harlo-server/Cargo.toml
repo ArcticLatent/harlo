@@ -37,6 +37,7 @@ serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std"] }
 semver = { workspace = true }
 sha2 = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "process", "time", "signal"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true, features = ["std"] }
@@ -48,7 +49,6 @@ plist = { workspace = true, features = ["serde"] }
 [dev-dependencies]
 tokio-tungstenite = { workspace = true, features = ["connect"] }
 reqwest = { workspace = true, features = ["stream", "rustls", "json"] }
-tempfile = { workspace = true }
 # Stand-in engines for the local models tests: archives and checksums.
 tar = { workspace = true }
 flate2 = { workspace = true }

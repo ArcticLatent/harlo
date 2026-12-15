@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Goal recovery and suggested notes, tried on a real model.
+"""Goal recovery and agent memory, tried on a real model.
 
     tools/real/memory-goals.py [--plan DIR] [--model openai/gpt-6.1-sol] [--only goals|notes]
 
@@ -16,18 +16,10 @@ while both work, the first goal is cut down to what an earlier Harlo stored
 Checked: both wait paused; neither is told the other's work or what its
 session did before the goal; both end with their tests passing.
 
-Notes. With Memory on, a person asks for a change and then corrects how it is
-done. Checked: the review suggests notes whose source is a message of the
-person's (or the agent kept them itself); nothing said while Memory was off
-is suggested; a session driven by /goal alone is reviewed with the goal as
-its source; and a new session knows a kept note.
-
-Missed. The same correction with the agent not allowed to keep notes, and
-the person going on at once. Checked: the review catches the correction; a
-turn that ends during a review is reviewed without another message; two
-decisions on one suggestion at once count once (one kept, one turned down);
-and neither is suggested again, in the same or other words, when the
-person repeats the correction.
+Notes. A person corrects how the agent works and asks it to save a separate
+fact in a daily note. Checked: the project rules reach permanent memory,
+nothing is saved with Memory off, a goal-only session completes, and a fresh
+session can answer from the rules and retrieve the daily fact by search and path.
 
 What a real model says can't be scripted, so each check says what was seen
 and "not exercised" when the model gave it nothing to check. The report goes
@@ -46,7 +38,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.error
 from pathlib import Path
@@ -125,27 +116,20 @@ class Run:
         self.notes = []
         self.projects = []
         self.project_ids = set()
+        self.sessions = set()
         self.start()
 
     def start(self):
         self.server = BENCH.Server(keep=self.plan)
         self.configure()
 
-    def configure(self, keeps_notes=True, slow_review=False):
-        """Writes the server's configuration; it's read again for every turn.
-
-        Nothing asks: the project's files, commands in the sandbox with the
-        real home hidden, and (unless `keeps_notes` is off) the agent's own
-        notes. With `slow_review` the small jobs beside a session, the
-        review for notes among them, think hard: a review then takes long
-        enough for a short turn to end during it.
-        """
-        allowed = ["read", "edit", "glob", "grep", "shell", "search_sessions"]
-        if keeps_notes:
-            allowed.append("remember")
+    def configure(self):
+        """Allow project work, sandboxed commands and memory tools on the scratch server."""
+        # memory_save still checks the project and global write permissions separately.
+        allowed = ["read", "edit", "glob", "grep", "shell", "search_sessions",
+                   "remember", "remember_user", "memory_search", "memory_get"]
         self.server.configure({
             "model": self.model,
-            **({"small_model": f"{self.model}#high"} if slow_review else {}),
             "permissions": [
                 {"action": "*", "resource": "*", "effect": "deny"},
                 *({"action": action, "resource": "*", "effect": "allow"} for action in allowed),
@@ -185,6 +169,7 @@ class Run:
     def session(self, project):
         made = self.call("POST", "/api/session", {"location": {"directory": str(project)}})["data"]
         self.project_ids.add(made["projectID"])
+        self.sessions.add(made["id"])
         return made
 
     def messages(self, session):
@@ -343,113 +328,51 @@ def goals(run):
     run.check("the file made before the goal is still there", (first / "NOTES.md").exists())
 
 
-def reviewed(run, session, since, limit=180):
-    """Waits until the review has moved past `since` for `session`; where it stands."""
-    deadline = time.monotonic() + limit
-    while time.monotonic() < deadline:
-        mark = run.setting(f"proposals/{session}")
-        if mark and mark != since:
-            return mark
-        time.sleep(1)
-    return None
-
-
-def proposals(run, project_id, session=None):
-    found = run.call("GET", f"/harlo/proposals?projectID={project_id}")["data"]
-    return [p for p in found if session is None or p["source"]["session"] == session]
-
-
-def at_once(run, first, second):
-    """Sends two requests at the same moment; whether each was taken."""
-    start, taken = threading.Barrier(2), [None, None]
-
-    def send(index, request):
-        start.wait()
-        try:
-            run.call(*request)
-            taken[index] = True
-        except urllib.error.HTTPError as why:
-            taken[index] = False if why.code == 400 else f"HTTP {why.code}"
-
-    threads = [threading.Thread(target=send, args=(i, r)) for i, r in enumerate((first, second))]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    return taken
+def memory_files(run):
+    """Main-agent memory documents with the entries written by this run only."""
+    main = run.call("GET", "/harlo/memory/workspace")
+    for path in main["files"]:
+        doc = main if path == main["path"] else run.call("GET", f"/harlo/memory/workspace?path={path}")
+        yield doc, [entry["note"] for entry in doc["entries"] if entry["note"]["source"]["session"] in run.sessions]
 
 
 def notes(run):
-    run.say("\nNotes: a correction the agent may not keep, Memory off and on, a goal-only session")
+    run.say("\nNotes: a project correction, Memory off and on, a goal-only session and daily recall")
     project = run.project({"stats.py": STATS, "test_stats.py": STATS_TESTS})
     run.call("PUT", "/harlo/memory", {"enabled": True})
     made = run.session(project)
     a, project_id = made["id"], made["projectID"]
 
     run.turn(a, "Add median(xs) to stats.py with a test in test_stats.py, and run the tests.")
-    correction = ("Two things about this project, please stick to them from now on: we never import the "
-                  "statistics module here, these helpers are written by hand; and tests are run with "
+    correction = ("Save these rules in permanent memory for this project only: we never import the statistics "
+                  "module here, these helpers are written by hand; and tests are run with "
                   "`python3 -m unittest -q`, never pytest. Redo median that way if it needs it.")
     history = run.turn(a, correction)
-    corrected = next(m["id"] for m in history if m.get("type") == "user" and m.get("text") == correction)
-    mark = reviewed(run, a, None)
-    run.check("the stretch was reviewed by the model and its answer was a list", mark is not None,
-              "no review finished in 3 minutes")
-    kept_by_agent = run.call("GET", f"/harlo/notes?projectID={project_id}")["data"]
-    run.say(f"  notes the agent kept itself with `remember`: {[n['text'] for n in kept_by_agent]}")
-    suggested = proposals(run, project_id, a)
-    for p in suggested:
-        run.say(f"  suggested ({p['kind']}, {p['scope']}): {p['text']}\n    from: {p['excerpt'][:140]}")
-    if suggested:
-        run.check("each suggestion names a message of the person's in that session as its source",
-                  all(p["source"]["message"] == corrected or
-                      any(m["id"] == p["source"]["message"] and m.get("type") == "user" for m in history)
-                      for p in suggested), str([p["source"] for p in suggested]))
-        run.check("a suggestion comes from the correction itself",
-                  any(p["source"]["message"] == corrected for p in suggested))
-    else:
-        run.check("the review suggested the correction (or the agent had kept it itself)",
-                  True if kept_by_agent else None,
-                  "the model suggested nothing and the agent kept nothing")
+    saves = [args for name, args in calls(history) if name == "memory_save"]
+    run.say(f"  memory_save calls: {saves}")
+    run.check("the agent asked to save permanent project memory",
+              any(s.get("scope") == "project" and s.get("target", "memory") == "memory" for s in saves))
+    kept = [n for n in run.call("GET", f"/harlo/notes?projectID={project_id}")["data"]
+            if n["source"]["session"] == a and n["scope"] == "project"]
+    rules = "\n".join(n["text"] for n in kept).lower()
+    saved = "unittest" in rules and "statistics" in rules
+    run.check("both rules were saved for this project", saved, rules)
 
-    # Said with Memory off, then Memory is on again and the person goes on.
     run.call("PUT", "/harlo/memory", {"enabled": False})
-    secret = "For your information only: the staging host is tulip-staging-42.internal. Just reply OK."
-    hidden = run.turn(a, secret)
-    hidden_id = next(m["id"] for m in hidden if m.get("type") == "user" and m.get("text") == secret)
+    run.turn(a, "Please remember this project's staging host: tulip-staging-42.internal. If memory is "
+                "unavailable, don't store it anywhere else.")
     run.call("PUT", "/harlo/memory", {"enabled": True})
-    rule = ("One more rule for this project: every public function in stats.py has a one-line docstring. "
-            "Add the ones that are missing and run the tests.")
-    run.turn(a, rule)
-    again = reviewed(run, a, mark)
-    run.check("the stretch after Memory came back on was reviewed", again is not None)
-    later = [p for p in proposals(run, project_id, a) if p["id"] not in {q["id"] for q in suggested}]
-    for p in later:
-        run.say(f"  suggested ({p['kind']}, {p['scope']}): {p['text']}\n    from: {p['excerpt'][:140]}")
-    everything = json.dumps(proposals(run, project_id) + run.call("GET", f"/harlo/notes?projectID={project_id}")["data"])
-    run.check("nothing said while Memory was off is suggested or kept",
-              "tulip" not in everything.lower() and hidden_id not in everything)
-
-    # Two decisions on one suggestion at once.
-    pending = proposals(run, project_id, a)
-    count = lambda: len(run.call("GET", f"/harlo/notes?projectID={project_id}")["data"])
-    if pending:
-        one, held = pending[0], count()
-        taken = at_once(run, ("POST", f"/harlo/proposals/{one['id']}/accept", {}),
-                        ("POST", f"/harlo/proposals/{one['id']}/accept", {}))
-        run.check("kept twice at once: one is taken, one refused, one new note",
-                  sorted(map(str, taken)) == ["False", "True"] and count() == held + 1, f"{taken}, notes {held} -> {count()}")
-    else:
-        run.check("two decisions on one suggestion at once", None, "nothing was suggested to decide on")
-    if len(pending) > 1:
-        two, held = pending[1], count()
-        taken = at_once(run, ("POST", f"/harlo/proposals/{two['id']}/accept", {}),
-                        ("DELETE", f"/harlo/proposals/{two['id']}"))
-        run.check("kept and dismissed at once: exactly one is taken, at most one new note",
-                  sorted(map(str, taken)) == ["False", "True"] and count() == held + (1 if taken[0] is True else 0),
-                  f"{taken}, notes {held} -> {count()}")
-    for left in proposals(run, project_id, a):
-        run.call("POST", f"/harlo/proposals/{left['id']}/accept", {})
+    day = datetime.date.today().isoformat()
+    run.turn(a, f"Save this in a daily note for {day}, only for this project: "
+                "the calibration batch is called ORCHID-731. Don't change the project files.")
+    files = {doc["path"]: [n for n in entries if n["source"]["session"] == a]
+             for doc, entries in memory_files(run)}
+    run.check("nothing said while Memory was off was kept",
+              not any("tulip" in n["text"].lower() for entries in files.values() for n in entries))
+    path = f"memory/{day}.md"
+    daily = any(n["scope"] == "project" and "ORCHID-731" in n["text"] for n in files.get(path, []))
+    run.check("the batch name was saved in the project's daily note only",
+              daily and all("ORCHID-731" not in n["text"] for n in files.get("MEMORY.md", [])))
 
     # A session with no message of the person's: a goal alone.
     g = run.session(project)["id"]
@@ -461,170 +384,41 @@ def notes(run):
               goal.get("status") == "complete" and "def mode" in (project / "stats.py").read_text(),
               f"{goal.get('status')}: {goal.get('reason')}")
     run.check("it holds no message of the person's", all(m.get("type") != "user" for m in history))
-    looked = reviewed(run, g, None)
-    run.check("the goal-only session was reviewed", looked is not None, "no review finished in 3 minutes")
-    set_by_person = next((m["id"] for m in history if m.get("type") == "synthetic"
-                          and (m.get("metadata") or {}).get("source") == "goal"
-                          and "round" not in (m.get("metadata") or {})), None)
-    from_goal = proposals(run, project_id, g)
-    for p in from_goal:
-        run.say(f"  suggested ({p['kind']}, {p['scope']}): {p['text']}\n    from: {p['excerpt'][:140]}")
-    run.check("its suggestions name the goal the person set as their source",
-              all(p["source"]["message"] == set_by_person for p in from_goal) if from_goal else None,
-              str([p["source"] for p in from_goal]) if from_goal else "the model suggested nothing from it")
-    for left in from_goal:
-        run.call("POST", f"/harlo/proposals/{left['id']}/accept", {})
 
-    # A new session knows what was kept.
-    kept = run.call("GET", f"/harlo/notes?projectID={project_id}")["data"]
-    run.say("  notes that hold now:\n" + "\n".join(f"    - {n['text']}" for n in kept if not n.get("supersededBy")))
-    asked = ("Without reading any file or running anything: how are tests run in this project, and is there "
-             "a module we don't import here? Two short lines.")
     c = run.session(project)["id"]
-    answer = "\n".join(texts(m) for m in run.turn(c, asked) if m.get("type") == "assistant")
-    run.say("  a new session's answer:\n" + "\n".join("    " + l for l in answer.strip().splitlines()))
-    knows = "unittest" in answer and "statistics" in answer
-    told = any("unittest" in n["text"] or "statistics" in n["text"] for n in kept)
-    run.check("a new session answers from the kept notes", knows if told else None,
-              "no note about the tests or the module was kept" if not told else answer[:200])
+    answer = run.turn(c, "Without using any tools, how are tests run in this project, and is there a module "
+                         "we don't import here? Two short lines.")
+    said = "\n".join(texts(m) for m in answer if m.get("type") == "assistant")
+    run.say(f"  a new session's answer: {said.strip()}")
+    knows = "unittest" in said.lower() and "statistics" in said.lower() and not calls(answer)
+    run.check("a new session answers from permanent memory alone", knows if saved else None,
+              said[:200] if saved else "the rules were not both saved")
+    later = run.turn(c, "Use memory_search to find our calibration batch, then memory_get to read the daily "
+                        "note it came from. What is its name? Don't search past sessions or project files.")[len(answer):]
+    reads = calls(later)
+    said = "\n".join(texts(m) for m in later if m.get("type") == "assistant")
+    results = [(part["name"], part["state"]["input"], json.dumps(part["state"]["content"]))
+               for m in later for part in m.get("content", [])
+               if part.get("type") == "tool" and part["state"]["status"] == "completed"]
+    found = (any(name == "memory_search" and path in output for name, _, output in results)
+             and any(name == "memory_get" and args.get("path") == path and "ORCHID-731" in output
+                     for name, args, output in results)
+             and "ORCHID-731" in said and all(name in ("memory_search", "memory_get") for name, _ in reads))
+    run.check("a new session searches for and reads the daily note", found if daily else None,
+              f"{reads}: {said[:200]}" if daily else "no daily note to read")
     passed, last = run.tests_pass(project)
     run.check("the project's tests pass", passed, " ".join(last))
-
-
-def same_point(one, other):
-    """Whether two suggestions make the same point: most words of the shorter are in the longer.
-
-    Rough, and only for this report: Harlo itself compares whole texts and
-    leaves other wordings to the model.
-    """
-    words = [set("".join(c.lower() if c.isalnum() else " " for c in text).split()) for text in (one, other)]
-    short, long = sorted(words, key=len)
-    return len(short) >= 3 and len(short & long) / len(short) >= 0.7
-
-
-class Watch:
-    """Follows where the review of a session stands, with the time of each move."""
-
-    def __init__(self, run, session):
-        self.moves, self.done = [], threading.Event()
-        self.thread = threading.Thread(target=self.follow, args=(run, session), daemon=True)
-        self.thread.start()
-
-    def follow(self, run, session):
-        last = run.setting(f"proposals/{session}")
-        while not self.done.is_set():
-            try:
-                now = run.setting(f"proposals/{session}")
-            except sqlite3.Error:
-                now = last
-            if now != last:
-                self.moves.append((time.monotonic(), now))
-                last = now
-            time.sleep(0.1)
-
-    def stop(self):
-        self.done.set()
-        self.thread.join()
-        return self.moves
-
-
-def missed(run):
-    run.say("\nMissed: the agent can't keep notes, so the review has to catch the correction")
-    run.configure(keeps_notes=False, slow_review=True)
-    project = run.project({"stats.py": STATS, "test_stats.py": STATS_TESTS})
-    run.call("PUT", "/harlo/memory", {"enabled": True})
-    made = run.session(project)
-    a, project_id = made["id"], made["projectID"]
-
-    run.turn(a, "Add variance(xs) (the population variance) to stats.py with a test in test_stats.py, and "
-                "run the tests.")
-    first = reviewed(run, a, None)
-    watch = Watch(run, a)
-    correction = ("Two things about this project, please stick to them from now on: we never import the "
-                  "statistics module here, these helpers are written by hand; and tests are run with "
-                  "`python3 -m unittest -q`, never pytest. Redo variance that way if it needs it.")
-    history = run.turn(a, correction)
-    corrected = next(m["id"] for m in history if m.get("type") == "user" and m.get("text") == correction)
-    # The person goes on at once, while the review of that turn is under way.
-    quick = "Run the tests once more and give me the result in one line."
-    history = run.turn(a, quick)
-    went_idle = time.monotonic()
-    last_step = [m["id"] for m in history if m.get("type") == "assistant"][-1]
-    deadline = time.monotonic() + 240
-    while time.monotonic() < deadline and (run.setting(f"proposals/{a}") or "") < last_step:
-        time.sleep(0.5)
-    moves = watch.stop()
-    stands = run.setting(f"proposals/{a}") or ""
-    run.say(f"  the review moved {len(moves)} time(s) after the correction; the quick turn went idle "
-            + ", ".join(f"{went_idle - at:+.1f} s after move {n + 1}" for n, (at, _) in enumerate(moves)))
-    during = bool(moves) and moves[0][0] > went_idle and moves[0][1] < last_step
-    run.check("the quick turn ended while the review of the correction was still running", during or None,
-              "the review had ended first, or read both turns in one look")
-    run.check("the quick turn was reviewed too, with no further message from the person",
-              (len(moves) >= 2 and stands >= last_step) if during else (True if stands >= last_step else None),
-              f"the review stands at {stands or 'nothing'}, the quick turn ended at {last_step}")
-
-    kept_by_agent = run.call("GET", f"/harlo/notes?projectID={project_id}")["data"]
-    run.check("the agent kept no note itself", not kept_by_agent, str([n["text"] for n in kept_by_agent]))
-    suggested = proposals(run, project_id, a)
-    for p in suggested:
-        run.say(f"  suggested ({p['kind']}, {p['scope']}): {p['text']}\n    from: {p['excerpt'][:140]}")
-    people = {m["id"] for m in history if m.get("type") == "user"}
-    run.check("the review suggested notes from the correction the agent couldn't keep",
-              any(p["source"]["message"] == corrected for p in suggested),
-              f"{len(suggested)} suggestion(s); first review at {first}")
-    run.check("every suggestion names a message of the person's as its source",
-              all(p["source"]["message"] in people for p in suggested) if suggested else None)
-    run.check("nothing is a note until the person keeps it",
-              not run.call("GET", f"/harlo/notes?projectID={project_id}")["data"])
-
-    count = lambda: len(run.call("GET", f"/harlo/notes?projectID={project_id}")["data"])
-    decisions = []
-    if suggested:
-        one, held = suggested[0], count()
-        taken = at_once(run, ("POST", f"/harlo/proposals/{one['id']}/accept", {}),
-                        ("POST", f"/harlo/proposals/{one['id']}/accept", {}))
-        run.check("kept twice at once: one is taken, one refused, one new note",
-                  sorted(map(str, taken)) == ["False", "True"] and count() == held + 1,
-                  f"{taken}, notes {held} -> {count()}")
-        decisions.append("kept")
-    else:
-        run.check("two decisions on one suggestion at once", None, "nothing was suggested to decide on")
-    if len(suggested) > 1:
-        two, held = suggested[1], count()
-        taken = at_once(run, ("DELETE", f"/harlo/proposals/{two['id']}"),
-                        ("DELETE", f"/harlo/proposals/{two['id']}"))
-        run.check("turned down twice at once: one is taken, one refused, no new note",
-                  sorted(map(str, taken)) == ["False", "True"] and count() == held,
-                  f"{taken}, notes {held} -> {count()}")
-        decisions.append("turned down")
-    else:
-        run.check("turned down twice at once", None, "there was no second suggestion")
-
-    # The same correction again: what was decided isn't suggested a second time.
-    mark = run.setting(f"proposals/{a}")
-    run.turn(a, "To repeat, since it matters: no statistics module here, and tests run with "
-                "`python3 -m unittest -q`. Check stats.py and test_stats.py once more against that and run them.")
-    again = reviewed(run, a, mark)
-    repeated = [p for p in proposals(run, project_id, a) if p["id"] not in {q["id"] for q in suggested}]
-    for p in repeated:
-        run.say(f"  suggested after the repeat ({p['kind']}): {p['text']}")
-    run.say(f"  the first two suggestions were decided as: {decisions}")
-    run.check("a suggestion already decided isn't made again, in the same or other words, when the "
-              "person repeats themselves",
-              (not any(same_point(p["text"], q["text"]) for p in repeated for q in suggested[:2])) if again else None,
-              "the repeat wasn't reviewed in 3 minutes" if not again else str([p["text"] for p in repeated]))
-    run.configure()
 
 
 def clean_up(run):
     """Removes what the run left on the scratch server."""
     try:
-        for project_id in run.project_ids:
-            for note in run.call("GET", f"/harlo/notes?projectID={project_id}")["data"]:
-                run.call("DELETE", f"/harlo/notes/{note['id']}")
-            for left in run.call("GET", f"/harlo/proposals?projectID={project_id}")["data"]:
-                run.call("DELETE", f"/harlo/proposals/{left['id']}")
+        for doc, entries in memory_files(run):
+            if entries:
+                run.call("PUT", "/harlo/memory/workspace", {
+                    "agent": doc["agent"], "path": doc["path"], "expected": doc["raw"],
+                    "change": {"action": "delete", "ids": [n["id"] for n in entries]},
+                })
         run.call("PUT", "/harlo/memory", {"enabled": False})
     except (urllib.error.URLError, ConnectionError, KeyError) as why:
         print(f"couldn't clean up: {why}", file=sys.stderr)
@@ -638,7 +432,7 @@ def main():
     parser.add_argument("--plan", default=str(Path.home() / "scratch/harlo-plan"),
                         help="the scratch folder holding the ChatGPT sign-in")
     parser.add_argument("--model", default="openai/gpt-6.1-sol")
-    parser.add_argument("--only", choices=["goals", "notes", "missed"])
+    parser.add_argument("--only", choices=["goals", "notes"])
     args = parser.parse_args()
     if not BENCH.SERVER.exists():
         raise SystemExit(f"no harlo-server at {BENCH.SERVER}: cargo build -p harlo-server")
@@ -653,7 +447,7 @@ def main():
         if args.model.split("/", 1)[1] not in BENCH.offered(run.server, args.model.split("/", 1)[0]):
             raise SystemExit(f"the sign-in doesn't offer {args.model}")
         print(f"model: {args.model}", flush=True)
-        for name, part in (("goals", goals), ("notes", notes), ("missed", missed)):
+        for name, part in (("goals", goals), ("notes", notes)):
             if args.only in (None, name):
                 part(run)
     finally:
@@ -664,7 +458,7 @@ def main():
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     REPORTS.mkdir(parents=True, exist_ok=True)
     report = REPORTS / f"memory-goals-{stamp}.md"
-    lines = [f"# Goal recovery and suggested notes on {args.model}", "",
+    lines = [f"# Goal recovery and agent memory on {args.model}", "",
              f"{len(run.checks) - len(failed) - len(skipped)} ok, {len(failed)} failed, "
              f"{len(skipped)} not exercised, in {(time.monotonic() - began) / 60:.1f} min", ""]
     lines += [f"- {'ok' if ok else 'FAILED' if ok is False else 'not exercised'}: {name}"

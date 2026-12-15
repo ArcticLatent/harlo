@@ -63,6 +63,11 @@ MARKDOWN = (
 )
 
 
+def counted(e):
+    """Whether `e` is the line counting a turn's steps, such as "2 steps · 4 s"."""
+    return re.match(r"\d+ steps?( ·|$)", e.label)
+
+
 def ask(h, prompt, steps):
     """Sends `prompt` as a person would type it, with the scripted model's
     answer kept for it in the sandbox: `steps`, each a list of
@@ -158,12 +163,12 @@ def scene_chat(g):
          [("say", "Edited a.txt and planned the rest.")]])
     h.wait_says("planned the rest", timeout=40)
     h.settle(1)
-    g.cap("tools", "Tool calls folded into a summary, an edit with its diff, and a todo list")
-    summary = h.find(None, role="Button", where=lambda e: e.label.startswith("Tool activity"))
+    g.cap("tools", "What a turn changed and its steps counted under the answer, and a todo list")
+    summary = h.find(None, role="Button", where=counted)
     if summary:
         h.click(summary[0].label)
         h.settle(0.8)
-        g.cap("tools-open", "The tool summary opened: each call with its time")
+        g.cap("tools-open", "The steps opened: what was done, and to what")
         h.click(summary[0].label)
     # An icon button's name, over it, and a prompt mark's, beside it.
     h.hover("Permissions", role="Button")
@@ -321,16 +326,16 @@ def scene_states(g):
                   "```rust\nfn rule_1(input: &str) -> Option<Token> { lex(input) }\n```")]])
     h.wait_says("create it next", timeout=60)
     h.settle(1)
-    g.cap("long-end", "A long run's end: the tool summary, the todo strip and the answer")
-    summary = h.find(None, role="Button", where=lambda e: e.label.startswith("Tool activity"))
+    g.cap("long-end", "A long run's end: the answer, the file it changed and the todo strip")
+    summary = h.find(None, role="Button", where=counted)
     if summary:
         h.click(summary[-1].label)
         h.settle(0.8)
-        g.cap("long-tools", "The run's tool calls opened: search, reads, a new file, an edit, a failed read")
+        g.cap("long-tools", "The run's steps opened: search, reads, a new file, an edit, a failed read")
         for _ in range(3):
             h.scroll("Timeline", 250)
         h.settle(0.6)
-        g.cap("long-tools-edit", "Further down: the edit's diff in the transcript")
+        g.cap("long-tools-edit", "Further down the opened steps")
         h.click(summary[-1].label)
         h.settle(0.5)
     h.click(None, role="TextInput", where=composer)
@@ -890,11 +895,14 @@ def scene_codemode(g):
          [("say", "There are no schedules yet, so there was nothing stale to pause.")]])
     h.wait_says("nothing stale to pause", timeout=60)
     h.settle(1)
-    g.cap("script", "A script: what it's for, on one line")
-    h.click("Show the script", role=None)
+    h.click(None, where=counted)
+    h.settle(0.6)
+    g.cap("script", "A script among the steps: what it's for, on one line")
+    script = lambda e: e.label.startswith("Ran ")
+    h.click(None, where=script)
     h.settle(0.8)
     g.cap("whole", "The script and each tool it called, shown on asking")
-    h.click("Hide the script", role=None)
+    h.click(None, where=script)
     h.settle(0.5)
 
 

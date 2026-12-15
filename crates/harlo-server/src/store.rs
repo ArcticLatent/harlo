@@ -1,5 +1,5 @@
 //! What the server keeps on disk: sessions, their messages (indexed for
-//! search), every durable event in order, notes and settings.
+//! search), every durable event in order and settings.
 //!
 //! One SQLite file. Events carry a sequence number that only grows, so a
 //! client that reconnects can name the last one it saw and get the rest.
@@ -16,8 +16,6 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-use crate::proposals::{Proposal, State};
 
 /// A failure to read or write the store.
 pub type Error = rusqlite::Error;
@@ -221,19 +219,6 @@ pub struct Store {
     reads: Option<Mutex<Connection>>,
 }
 
-/// What came of deciding a proposed note.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Decided {
-    /// There is no such proposal.
-    Missing,
-    /// It was accepted or dismissed before; nothing changed.
-    Already,
-    /// It is now this note.
-    Kept(Box<Note>),
-    /// It is now dismissed.
-    Dismissed,
-}
-
 /// How long a connection waits for the other to let go of the file.
 const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -325,37 +310,19 @@ impl Store {
              CREATE TABLE IF NOT EXISTS message (
                  id TEXT PRIMARY KEY, session TEXT NOT NULL, body TEXT NOT NULL);
              CREATE INDEX IF NOT EXISTS message_by_session ON message (session, id);
+             CREATE INDEX IF NOT EXISTS prompts_by_session ON message (session, id)
+                 WHERE json_extract(body, '$.type') = 'user';
              CREATE TABLE IF NOT EXISTS event (
                  seq INTEGER PRIMARY KEY AUTOINCREMENT, aggregate TEXT NOT NULL, body TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS decision (
                  request TEXT PRIMARY KEY, session TEXT NOT NULL, reply TEXT NOT NULL,
                  message TEXT, time INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS note (
-                 id TEXT PRIMARY KEY, project TEXT, body TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS proposal (
-                 id TEXT PRIMARY KEY, project TEXT, body TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS project (id TEXT PRIMARY KEY, settings TEXT NOT NULL);
              CREATE VIRTUAL TABLE IF NOT EXISTS message_text
                  USING fts5(text, session UNINDEXED, message UNINDEXED);
              CREATE VIRTUAL TABLE IF NOT EXISTS message_words
-                 USING fts5vocab(message_text, 'row');
-             CREATE VIRTUAL TABLE IF NOT EXISTS note_text USING fts5(text, note UNINDEXED);
-             CREATE TRIGGER IF NOT EXISTS note_text_added AFTER INSERT ON note BEGIN
-                 INSERT INTO note_text (text, note)
-                     VALUES (json_extract(new.body, '$.text'), new.id);
-             END;
-             CREATE TRIGGER IF NOT EXISTS note_text_changed AFTER UPDATE ON note BEGIN
-                 DELETE FROM note_text WHERE note = old.id;
-                 INSERT INTO note_text (text, note)
-                     VALUES (json_extract(new.body, '$.text'), new.id);
-             END;
-             CREATE TRIGGER IF NOT EXISTS note_text_removed AFTER DELETE ON note BEGIN
-                 DELETE FROM note_text WHERE note = old.id;
-             END;
-             INSERT INTO note_text (text, note)
-                 SELECT json_extract(body, '$.text'), id FROM note
-                 WHERE id NOT IN (SELECT note FROM note_text);",
+                 USING fts5vocab(message_text, 'row');",
         )?;
         Self::make_approvals(&conn)?;
         Self::make_automations(&conn)?;
@@ -523,266 +490,36 @@ impl Store {
         Ok((counted(all), each))
     }
 
-    /// The notes that match the words asked for, best first, at most
-    /// `limit`: the user's and `project`'s, replaced ones included.
-    ///
-    /// Those with every word of `every` come first, then those with at
-    /// least one of `some`, the ones with the most and the rarest of them
-    /// first. Words match whole, never as a part of a longer one.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the read fails.
-    pub fn find_notes(
-        &self,
-        project: Option<&str>,
-        every: &[String],
-        some: &[String],
-        limit: usize,
-    ) -> Result<Vec<Note>, Error> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT n.body FROM note_text t JOIN note n ON n.id = t.note
-             WHERE note_text MATCH ?1 AND (n.project IS NULL OR n.project = ?2)
-             ORDER BY rank LIMIT ?3",
-        )?;
-        let most = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mut notes: Vec<Note> = Vec::new();
-        for (words, join) in [(every, " "), (some, " OR ")] {
-            if words.is_empty() || notes.len() >= limit {
-                continue;
-            }
-            let found = stmt
-                .query_map(params![query(words, join), project, most], |r| {
-                    r.get::<_, String>(0)
-                })?
-                .map(|b| serde_json::from_str::<Note>(&b?).map_err(json_error))
-                .collect::<Result<Vec<_>, _>>()?;
-            for note in found {
-                if notes.len() < limit && !notes.iter().any(|n| n.id == note.id) {
-                    notes.push(note);
-                }
+    /// Reads pre-workspace notes for a one-time conversion. Never promotes a proposal.
+    pub(crate) fn legacy_memory(&self) -> Result<(Vec<Note>, Value), Error> {
+        let conn = self.reader();
+        let exists = |table: &str| -> Result<bool, Error> {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |r| r.get(0),
+            )
+        };
+        let mut notes = Vec::new();
+        if exists("note")? {
+            let mut stmt = conn.prepare("SELECT body FROM note ORDER BY id")?;
+            for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                notes.push(serde_json::from_str(&row?).map_err(json_error)?);
             }
         }
-        Ok(notes)
-    }
-
-    /// Saves a note, new or changed.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the write fails.
-    pub fn put_note(&self, note: &Note) -> Result<(), Error> {
-        let body = serde_json::to_string(note).map_err(json_error)?;
-        self.conn().execute(
-            "INSERT INTO note (id, project, body) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET project = excluded.project, body = excluded.body",
-            params![note.id, note.project, body],
-        )?;
-        Ok(())
-    }
-
-    /// Note `id`, if it's kept.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the read fails.
-    pub fn note(&self, id: &str) -> Result<Option<Note>, Error> {
-        self.conn()
-            .query_row("SELECT body FROM note WHERE id = ?1", [id], |r| {
-                r.get::<_, String>(0)
-            })
-            .optional()?
-            .map(|b| serde_json::from_str(&b).map_err(json_error))
-            .transpose()
-    }
-
-    /// The user's notes and, with `project`, that project's, oldest first;
-    /// replaced ones included.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the read fails.
-    pub fn notes(&self, project: Option<&str>) -> Result<Vec<Note>, Error> {
-        let conn = self.conn();
-        let mut stmt = conn
-            .prepare("SELECT body FROM note WHERE project IS NULL OR project = ?1 ORDER BY id")?;
-        stmt.query_map([project], |r| r.get::<_, String>(0))?
-            .map(|b| serde_json::from_str(&b?).map_err(json_error))
-            .collect()
-    }
-
-    /// Forgets note `id`; whether there was one.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the write fails.
-    pub fn delete_note(&self, id: &str) -> Result<bool, Error> {
-        Ok(self
-            .conn()
-            .execute("DELETE FROM note WHERE id = ?1", [id])?
-            > 0)
-    }
-
-    /// Saves a proposed note, new or decided.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the write fails.
-    pub fn put_proposal(&self, proposal: &Proposal) -> Result<(), Error> {
-        let body = serde_json::to_string(proposal).map_err(json_error)?;
-        self.conn().execute(
-            "INSERT INTO proposal (id, project, body) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET project = excluded.project, body = excluded.body",
-            params![proposal.id, proposal.project, body],
-        )?;
-        Ok(())
-    }
-
-    /// Proposed note `id`, if there is one.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the read fails.
-    pub fn proposal(&self, id: &str) -> Result<Option<Proposal>, Error> {
-        self.conn()
-            .query_row("SELECT body FROM proposal WHERE id = ?1", [id], |r| {
-                r.get::<_, String>(0)
-            })
-            .optional()?
-            .map(|b| serde_json::from_str(&b).map_err(json_error))
-            .transpose()
-    }
-
-    /// The notes proposed for the user and, with `project`, for that
-    /// project, oldest first; decided ones included.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the read fails.
-    pub fn proposals(&self, project: Option<&str>) -> Result<Vec<Proposal>, Error> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT body FROM proposal WHERE project IS NULL OR project = ?1 ORDER BY id",
-        )?;
-        stmt.query_map([project], |r| r.get::<_, String>(0))?
-            .map(|b| serde_json::from_str(&b?).map_err(json_error))
-            .collect()
-    }
-
-    /// The proposed note `id` as `all` reads it, with whether it still
-    /// waits for the person.
-    fn undecided(all: &Transaction<'_>, id: &str) -> Result<Result<Proposal, Decided>, Error> {
-        let body: Option<String> = all
-            .query_row("SELECT body FROM proposal WHERE id = ?1", [id], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        let Some(body) = body else {
-            return Ok(Err(Decided::Missing));
-        };
-        let proposal: Proposal = serde_json::from_str(&body).map_err(json_error)?;
-        Ok(if proposal.state == State::Pending {
-            Ok(proposal)
+        let mut proposals = Vec::<Value>::new();
+        if exists("proposal")? {
+            let mut stmt = conn.prepare("SELECT body FROM proposal ORDER BY id")?;
+            for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                proposals.push(serde_json::from_str(&row?).map_err(json_error)?);
+            }
+        }
+        let backup = if notes.is_empty() && proposals.is_empty() {
+            Value::Null
         } else {
-            Err(Decided::Already)
-        })
-    }
-
-    /// Stores `proposal`, decided, as part of `all`.
-    fn decide(all: &Transaction<'_>, proposal: &Proposal) -> Result<(), Error> {
-        let body = serde_json::to_string(proposal).map_err(json_error)?;
-        all.execute(
-            "UPDATE proposal SET body = ?2 WHERE id = ?1",
-            params![proposal.id, body],
-        )?;
-        Ok(())
-    }
-
-    /// Keeps proposed note `id` as the note `note_id`, made at `at`, that
-    /// says `text`, or what was proposed.
-    ///
-    /// All of it happens or none: the proposal is seen to wait for the
-    /// person, the note is stored with the proposal's source, the note it
-    /// would replace (while that one still holds) is marked replaced by
-    /// it, and the proposal is marked accepted. Of two decisions made at
-    /// once, the second finds the proposal [`Decided::Already`].
-    ///
-    /// # Errors
-    ///
-    /// Fails when a read or a write fails; nothing is changed then.
-    pub fn keep_proposal(
-        &self,
-        id: &str,
-        text: Option<&str>,
-        note_id: &str,
-        at: i64,
-    ) -> Result<Decided, Error> {
-        let conn = self.conn();
-        let all = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
-        let mut proposal = match Self::undecided(&all, id)? {
-            Ok(proposal) => proposal,
-            Err(decided) => return Ok(decided),
+            serde_json::json!({"notes": notes, "proposals": proposals})
         };
-        let note = Note {
-            id: note_id.to_owned(),
-            scope: proposal.scope,
-            project: proposal.project.clone(),
-            text: text.unwrap_or(&proposal.text).trim().to_owned(),
-            source: proposal.source.clone(),
-            created: at,
-            superseded_by: None,
-            standing: proposal.standing,
-        };
-        all.execute(
-            "INSERT INTO note (id, project, body) VALUES (?1, ?2, ?3)",
-            params![
-                note.id,
-                note.project,
-                serde_json::to_string(&note).map_err(json_error)?
-            ],
-        )?;
-        let replaced: Option<String> = match &proposal.replaces {
-            Some(old) => all
-                .query_row("SELECT body FROM note WHERE id = ?1", [old], |r| r.get(0))
-                .optional()?,
-            None => None,
-        };
-        if let Some(body) = replaced {
-            let mut old: Note = serde_json::from_str(&body).map_err(json_error)?;
-            if old.superseded_by.is_none() {
-                old.superseded_by = Some(note.id.clone());
-                all.execute(
-                    "UPDATE note SET body = ?2 WHERE id = ?1",
-                    params![old.id, serde_json::to_string(&old).map_err(json_error)?],
-                )?;
-            }
-        }
-        proposal.text.clone_from(&note.text);
-        proposal.state = State::Accepted;
-        proposal.note = Some(note.id.clone());
-        Self::decide(&all, &proposal)?;
-        all.commit()?;
-        Ok(Decided::Kept(Box::new(note)))
-    }
-
-    /// Turns proposed note `id` down, when it still waits for the person;
-    /// it is kept, so it isn't proposed again.
-    ///
-    /// # Errors
-    ///
-    /// Fails when a read or a write fails; nothing is changed then.
-    pub fn dismiss_proposal(&self, id: &str) -> Result<Decided, Error> {
-        let conn = self.conn();
-        let all = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
-        let mut proposal = match Self::undecided(&all, id)? {
-            Ok(proposal) => proposal,
-            Err(decided) => return Ok(decided),
-        };
-        proposal.state = State::Dismissed;
-        Self::decide(&all, &proposal)?;
-        all.commit()?;
-        Ok(Decided::Dismissed)
+        Ok((notes, backup))
     }
 
     /// Setting `key`, if it was set.
@@ -917,6 +654,15 @@ impl Store {
         Ok(out)
     }
 
+    /// Whether this store knows a session for the given project.
+    pub(crate) fn has_project(&self, project: &str) -> Result<bool, Error> {
+        self.reader().query_row(
+            "SELECT EXISTS(SELECT 1 FROM session WHERE json_extract(info, '$.projectID') = ?1)",
+            [project],
+            |row| row.get(0),
+        )
+    }
+
     /// Removes session `id` and its messages for good.
     ///
     /// # Errors
@@ -933,10 +679,9 @@ impl Store {
         all.execute("DELETE FROM message WHERE session = ?1", [id])?;
         all.execute("DELETE FROM event WHERE aggregate = ?1", [id])?;
         all.execute("DELETE FROM session WHERE id = ?1", [id])?;
-        // Its goal and the goal's checkpoint go with it, and where the
-        // look for notes to propose had come to.
+        // Remove its goal, checkpoint and any legacy review cursors.
         all.execute(
-            "DELETE FROM setting WHERE key IN ('goal/' || ?1, 'proposals/' || ?1)",
+            "DELETE FROM setting WHERE key IN ('goal/' || ?1, 'proposals/' || ?1, 'imported/' || ?1)",
             [id],
         )?;
         all.commit()?;
@@ -1149,6 +894,32 @@ impl Store {
         let more = page.len() > limit;
         page.truncate(limit);
         Ok((page, more))
+    }
+
+    /// Prompt IDs and short labels before the newest page, oldest first.
+    pub(crate) fn earlier_prompts(&self, session: &str, before: &str) -> Result<Vec<Value>, Error> {
+        // Match the partial index so a long run of tool results costs no reads.
+        let conn = self.reader();
+        let mut stmt = conn.prepare(
+            "SELECT id, json_extract(body, '$.text') FROM message
+             WHERE session = ?1 AND id < ?2 AND json_extract(body, '$.type') = 'user'
+             ORDER BY id",
+        )?;
+        stmt.query_map([session, before], |row| {
+            let id: String = row.get(0)?;
+            let text: String = row.get(1)?;
+            // Enough for a one-line rail tooltip, even when a whole file was pasted.
+            let label: String = text
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or_default()
+                .chars()
+                .take(160)
+                .collect();
+            Ok(serde_json::json!({ "id": id, "text": label }))
+        })?
+        .collect()
     }
 
     /// The message with ID `id`, and the session it's in.
@@ -1610,177 +1381,47 @@ mod tests {
         assert_eq!(after[0].body["type"], "b");
     }
 
-    /// A pending proposal `id` that would replace note `replaces`.
-    fn proposed(id: &str, replaces: &str) -> Proposal {
-        Proposal {
-            id: id.to_owned(),
-            scope: harlo_engine::memory::Scope::Project,
-            project: Some("p".to_owned()),
-            text: "Cache in SQLite.".to_owned(),
-            kind: crate::proposals::Kind::Correction,
-            source: harlo_engine::memory::Source {
-                session: "ses_1".to_owned(),
-                message: "msg_1".to_owned(),
-                title: None,
-            },
-            excerpt: "No, SQLite.".to_owned(),
-            created: 1,
-            replaces: Some(replaces.to_owned()),
-            state: State::Pending,
-            note: None,
-            standing: false,
-        }
-    }
-
-    /// Runs `first` and `second` at the same moment on two threads.
-    fn at_once(
-        first: impl FnOnce() -> Decided + Send,
-        second: impl FnOnce() -> Decided + Send,
-    ) -> [Decided; 2] {
-        let start = std::sync::Barrier::new(2);
-        std::thread::scope(|threads| {
-            let a = threads.spawn(|| {
-                start.wait();
-                first()
-            });
-            let b = threads.spawn(|| {
-                start.wait();
-                second()
-            });
-            [a.join().expect("first"), b.join().expect("second")]
-        })
-    }
-
     #[test]
-    fn notes_kept_before_they_were_indexed_are_found_once_the_store_opens() {
-        let dir = tempfile::tempdir().expect("scratch");
-        let path = dir.path().join("store.db");
-        let note = |id: &str, project: &str, text: &str| Note {
-            id: id.to_owned(),
-            scope: harlo_engine::memory::Scope::Project,
-            project: Some(project.to_owned()),
-            text: text.to_owned(),
-            source: harlo_engine::memory::Source {
-                session: "ses_0".to_owned(),
-                message: "msg_0".to_owned(),
-                title: None,
-            },
-            created: 0,
-            superseded_by: None,
-            standing: false,
-        };
-        let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
-        let store = Store::open(&path).expect("store");
-        store
-            .put_note(&note("not_1", "p", "Cache in Redis."))
-            .expect("kept");
-        store
-            .put_note(&note("not_2", "q", "Cache in memory."))
-            .expect("kept");
-        // As a store from before notes were indexed has it.
-        store
-            .conn()
-            .execute("DELETE FROM note_text", [])
-            .expect("emptied");
-        let found = store.find_notes(Some("p"), &words("cache"), &[], 5);
-        assert_eq!(found.expect("read"), []);
-        drop(store);
-        let store = Store::open(&path).expect("store");
-        let found = |every: &str, some: &str| -> Vec<String> {
-            let (every, some) = (words(every), words(some));
-            let every = if every[0].is_empty() { &[][..] } else { &every };
-            store
-                .find_notes(Some("p"), every, &some, 5)
-                .expect("read")
-                .into_iter()
-                .map(|n| n.id)
-                .collect()
-        };
-        // The project's own, by a whole word, in whatever case.
-        assert_eq!(found("cache", "cache"), ["not_1"]);
-        assert_eq!(found("cach", "cach"), [] as [&str; 0]);
-        // Changed, it is found by its new words only; forgotten, not at all.
-        store
-            .put_note(&note("not_1", "p", "Cache in SQLite."))
-            .expect("changed");
-        assert_eq!(found("", "redis sqlite"), ["not_1"]);
-        assert_eq!(found("redis", "redis"), [] as [&str; 0]);
-        let rows: i64 = store
-            .conn()
-            .query_row("SELECT count(*) FROM note_text", [], |r| r.get(0))
-            .expect("count");
-        assert_eq!(rows, 2);
-        assert!(store.delete_note("not_1").expect("forgotten"));
-        assert_eq!(found("", "sqlite cache"), [] as [&str; 0]);
-    }
-
-    #[test]
-    fn of_two_decisions_on_a_proposal_at_once_one_wins() {
-        let dir = tempfile::tempdir().expect("scratch");
-        let store = Store::open(&dir.path().join("store.db")).expect("store");
-        let old = Note {
-            id: "not_old".to_owned(),
-            scope: harlo_engine::memory::Scope::Project,
-            project: Some("p".to_owned()),
-            text: "Cache in Redis.".to_owned(),
-            source: harlo_engine::memory::Source {
-                session: "ses_0".to_owned(),
-                message: "msg_0".to_owned(),
-                title: None,
-            },
-            created: 0,
-            superseded_by: None,
-            standing: false,
-        };
-        for round in 0..40 {
-            store.put_note(&old).expect("the old note");
-            let id = format!("prp_{round}");
-            store.put_proposal(&proposed(&id, "not_old")).expect("put");
-            let before = store.notes(Some("p")).expect("notes").len();
-            let keep = |note: String| {
-                let (store, id) = (&store, id.as_str());
-                move || store.keep_proposal(id, None, &note, 5).expect("keep")
-            };
-            // Even rounds: kept twice. Odd rounds: kept and dismissed.
-            let both = if round % 2 == 0 {
-                at_once(keep(format!("not_a{round}")), keep(format!("not_b{round}")))
-            } else {
-                at_once(keep(format!("not_a{round}")), || {
-                    store.dismiss_proposal(&id).expect("dismiss")
-                })
-            };
-            let lost = both.iter().filter(|d| **d == Decided::Already).count();
-            assert_eq!(lost, 1, "one decision finds it decided: {both:?}");
-            let kept: Vec<&Note> = both
-                .iter()
-                .filter_map(|d| match d {
-                    Decided::Kept(note) => Some(&**note),
-                    _ => None,
-                })
-                .collect();
-            let notes = store.notes(Some("p")).expect("notes");
-            assert_eq!(notes.len(), before + kept.len(), "{both:?}");
-            let stored = store.proposal(&id).expect("read").expect("the proposal");
-            let replaced = notes.iter().find(|n| n.id == "not_old").expect("old");
-            if let Some(note) = kept.first() {
-                assert_eq!(kept.len(), 1, "at most one new note: {both:?}");
-                assert_eq!(stored.state, State::Accepted);
-                assert_eq!(stored.note.as_deref(), Some(note.id.as_str()));
-                assert_eq!(replaced.superseded_by.as_deref(), Some(note.id.as_str()));
-                assert_eq!(note.source.message, "msg_1");
-            } else {
-                assert!(both.contains(&Decided::Dismissed), "{both:?}");
-                assert_eq!(stored.state, State::Dismissed);
-                assert_eq!(
-                    replaced.superseded_by, None,
-                    "dismissed, it replaces nothing"
-                );
-            }
-        }
+    fn legacy_memory_keeps_unconfirmed_suggestions_out_of_active_entries() {
+        let temp = tempfile::tempdir().expect("scratch");
+        let db = temp.path().join("legacy.sqlite");
+        let root = temp.path().join("workspaces");
+        let store = Store::open(&db).expect("store");
         assert_eq!(
-            store.keep_proposal("prp_none", None, "not_x", 5),
-            Ok(Decided::Missing)
+            store.legacy_memory().expect("new"),
+            (Vec::new(), Value::Null)
         );
-        assert_eq!(store.dismiss_proposal("prp_none"), Ok(Decided::Missing));
+        store.conn().execute_batch(r#"CREATE TABLE note (id TEXT,body TEXT);
+            CREATE TABLE proposal (id TEXT,body TEXT);
+            INSERT INTO note VALUES('n','{"id":"n","scope":"project","projectID":"p","text":"Keep","source":{"session":"s","message":"m"},"created":1}');
+            INSERT INTO proposal VALUES('q','{"state":"pending","text":"Do not keep"}');"#).expect("legacy database");
+        let (notes, backup) = store.legacy_memory().expect("read");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].text, "Keep");
+        assert_eq!(backup["proposals"][0]["state"], "pending");
+        assert_eq!(backup["notes"][0]["projectID"], "p");
+        let files = crate::memory_files::open(&store, &root).expect("import");
+        let active = files.file_entries("main", "MEMORY.md").expect("entries");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].note, notes[0]);
+        let bytes = std::fs::read(root.join(".legacy-v1/backup.json")).expect("backup");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).expect("json"),
+            backup
+        );
+        files
+            .delete("main", "MEMORY.md", &["n".to_owned()])
+            .expect("delete");
+        drop(store);
+        let store = Store::open(&db).expect("restart");
+        assert_eq!(store.legacy_memory().expect("unchanged").1, backup);
+        let files = crate::memory_files::open(&store, &root).expect("reopen");
+        assert_eq!(
+            files
+                .file_entries("main", "MEMORY.md")
+                .expect("entries")
+                .len(),
+            0
+        );
     }
 }

@@ -52,15 +52,6 @@ for a goal runs the script kept under "<goal>", when there is one; a
 round the reviewer sends it back for runs "<round>", and a goal taken up
 again runs "<resume>".
 
-A request to propose notes from a stretch of a session gets the JSON kept
-in scripts.json under "<notes>", or "[]". In it, {person} stands for the
-ID of the last message of the person's in the stretch, and {follow_up}
-for that of the last goal follow-up in it. A list under
-"<notes>" answers one request after another, its last entry from then on.
-"<notes_wait>" holds how many milliseconds pass before such a request is
-answered: one number for all, or a list for one request after another
-(none for the requests past its end).
-
 When the steps run out, the reply is "done.". A message without a
 script gets "ok.". A request to summarize the conversation (compaction)
 gets a filled-in summary in the server's template. Every request body is appended to the log, so a
@@ -97,7 +88,6 @@ HARLO_REVIEWER = "Review the session's goal now, as its reviewer rather than its
 
 # How the agent's first prompt for a goal starts.
 GOAL_START = "This session now has a goal."
-PROPOSE = "Propose notes from this stretch of a session."
 GOAL_ROUND = "The reviewer says the goal isn't met yet"
 GOAL_RESUME = "Pick the goal up again where it stopped."
 
@@ -197,27 +187,11 @@ def plan(messages):
     if script.startswith(TITLE_REQUEST) and "<message>" in script and script not in stored_scripts():
         first = script.split("<message>", 1)[1].split("</message>", 1)[0].strip()
         return [("say", first.splitlines()[0] if first else "New session")]
-    if script.startswith(PROPOSE):
-        stretch = script.partition("<transcript>")[2]
-        def named(who):
-            ids = [line.split("(", 1)[1].split(")", 1)[0] for line in stretch.splitlines()
-                   if line.startswith(who + " (msg_")]
-            return ids[-1] if ids else ""
-        asked = NOTES["asked"]
-        NOTES["asked"] += 1
-        answer = stored_scripts().get("<notes>", "[]")
-        if isinstance(answer, list):
-            answer = answer[min(asked, len(answer) - 1)] if answer else "[]"
-        wait = stored_scripts().get("<notes_wait>", 0)
-        if isinstance(wait, list):
-            wait = wait[asked] if asked < len(wait) else 0
-        answer = answer.replace("{person}", named("Person"))
-        return [("wait", str(wait)), ("say", answer.replace("{follow_up}", named("Goal follow-up")))]
     if script.startswith((REVIEWER, HARLO_REVIEWER)):
         verdict = stored_scripts().get("<reviewer>", MET)
         if isinstance(verdict, list):
-            asked = NOTES["reviewed"]
-            NOTES["reviewed"] += 1
+            asked = VERDICTS["reviewed"]
+            VERDICTS["reviewed"] += 1
             verdict = verdict[min(asked, len(verdict) - 1)] if verdict else MET
         return [("say", verdict)]
     for preamble in (SUBAGENT_PREAMBLE, HARLO_SUBAGENT_PREAMBLE):
@@ -309,9 +283,8 @@ def pieces(text, size=24):
 
 # How many requests each flaky step has had, by its request's last message.
 FLAKY = {}
-# How many requests to propose notes were answered, and how many verdicts
-# of a goal's reviewer were given from a list.
-NOTES = {"asked": 0, "reviewed": 0}
+# How many verdicts of a goal's reviewer were given from a list.
+VERDICTS = {"reviewed": 0}
 
 
 class Handler(BaseHTTPRequestHandler):

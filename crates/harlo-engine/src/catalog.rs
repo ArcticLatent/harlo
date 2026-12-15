@@ -219,6 +219,24 @@ fn converses(m: &Value) -> bool {
     m["type"].as_str().is_none_or(|kind| kind == "chat")
 }
 
+/// Reads input types from a configured model, a full catalog, or its snapshot.
+pub(crate) fn image_input(model: &Value) -> bool {
+    // The snapshot flattens modalities.input to input. A list of actual
+    // formats takes precedence over the older, less specific attachment flag.
+    [
+        &model["capabilities"]["input"],
+        &model["modalities"]["input"],
+        &model["input"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_array)
+    .find(|types| !types.is_empty())
+    .map_or_else(
+        || model["attachment"] == true,
+        |types| types.iter().any(|kind| kind == "image"),
+    )
+}
+
 /// Catalog model `m` of a provider on package `package`, as a
 /// [`ModelSpec`].
 fn model(id: &str, m: &Value, package: &str) -> ModelSpec {
@@ -227,6 +245,7 @@ fn model(id: &str, m: &Value, package: &str) -> ModelSpec {
     ModelSpec {
         id: id.to_owned(),
         name: m["name"].as_str().unwrap_or(id).to_owned(),
+        images: image_input(m),
         context: m["limit"]["context"].as_u64(),
         output: m["limit"]["output"].as_u64(),
         prices: if cost.is_object() {
@@ -312,6 +331,29 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_input_survives_catalog_trimming() {
+        let catalog = Catalog::parse(
+            r#"{ "shop": { "models": {
+            "full": { "modalities": { "input": ["text", "image"] } },
+            "legacy": { "attachment": true },
+            "snapshot": { "input": ["text", "image"] },
+            "text": { "attachment": true, "input": ["text", "pdf"] },
+            "unknown": {}
+        } } }"#,
+        )
+        .expect("catalog");
+        let images: Vec<_> = catalog
+            .get("shop")
+            .expect("provider")
+            .models
+            .iter()
+            .filter(|m| m.images)
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(images, ["full", "legacy", "snapshot"]);
+    }
 
     #[test]
     fn the_bundled_catalog_reads_with_wires_and_bases() {

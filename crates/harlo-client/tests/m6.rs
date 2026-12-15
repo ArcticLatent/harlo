@@ -9,7 +9,8 @@
 mod support;
 
 use harlo_client::{
-    CommandSetup, Delivery, EventKind, FileChange, Message, ModelRef, Part, Prompt, Tokens,
+    CommandSetup, Delivery, EventKind, FileChange, FileRead, Message, ModelRef, Part, Prompt,
+    Tokens,
 };
 use support::{Sandbox, WAIT, wait_for, wait_idle};
 
@@ -347,12 +348,12 @@ async fn files_list_read_write_and_report_changes() {
     assert!(src.iter().any(|e| e.path == "src/deep" && e.directory));
 
     let bytes = client
-        .read_file(&folder, "odd name ü.txt")
+        .read_file(&folder, "odd name ü.txt", 7)
         .await
         .expect("read");
-    assert_eq!(bytes, "héllo\n".as_bytes());
+    assert_eq!(bytes, FileRead::Whole("héllo\n".into()));
     let _missing = client
-        .read_file(&folder, "missing.txt")
+        .read_file(&folder, "missing.txt", 7)
         .await
         .expect_err("a missing file can't be read");
 

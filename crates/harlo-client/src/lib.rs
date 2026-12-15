@@ -44,13 +44,13 @@ pub use automation::{
 #[doc(inline)]
 pub use catalog::{Agent, Command, FileMatch, McpResource, Model, Skill};
 #[doc(inline)]
-pub use client::{Client, Events, Piece, Streamed};
+pub use client::{Client, Events, FileRead, Piece, Streamed};
 #[doc(inline)]
 pub use daemon::{
-    CompactionWindow, Note, NoteScope, NoteSource, OfficialPlugin, PhoneDevice, PhoneRelay,
-    PhoneState, PhoneWanted, Plugin, PluginOption, PluginPanel, PluginRequirement, PluginSetting,
-    PluginSettingKind, PluginState, PluginTask, PluginTaskRun, Proposal, ProposalKind,
-    ProviderUsage, PublishedPlugin, UsageAmount, UsageLimit,
+    CompactionWindow, MemoryChange, MemoryEntry, MemorySettings, MemoryWorkspace, Note, NoteScope,
+    NoteSource, OfficialPlugin, PhoneDevice, PhoneRelay, PhoneState, PhoneWanted, Plugin,
+    PluginOption, PluginPanel, PluginRequirement, PluginSetting, PluginSettingKind, PluginState,
+    PluginTask, PluginTaskRun, ProviderUsage, PublishedPlugin, UsageAmount, UsageLimit,
 };
 #[doc(inline)]
 pub use endpoint::{Endpoint, SharedService, parse_registration, read_registration};
@@ -85,8 +85,9 @@ pub use tool_host::{ToolHost, ToolOutcome, ToolRun, ToolSpec};
 pub use types::{
     About, Answer, CallFact, Choice, Condition, Delivery, Effect, Failure, Field, FieldKind,
     FileDiff, Form, Goal, GoalStatus, History, InboxItem, Message, ModelRef, PROJECT_COLORS, Part,
-    Permission, PermissionReply, Picture, Project, ProjectChange, Report, Revert, Rule, ScriptCall,
-    ServerInfo, Session, SessionContext, ShellRun, ShellStatus, Tokens, ToolCall, ToolStatus,
+    Permission, PermissionReply, Picture, Project, ProjectChange, PromptPreview, Report, Revert,
+    Rule, ScriptCall, ServerInfo, Session, SessionContext, ShellRun, ShellStatus, Tokens, ToolCall,
+    ToolStatus,
 };
 #[doc(inline)]
 pub use view::{

@@ -244,12 +244,13 @@ pub enum Setting {
     Phone,
     /// [`Preferences::phone_relay`].
     PhoneRelay,
-    /// Whether the note being corrected is a standing convention: the
-    /// server's, changed there.
-    StandingNote,
     /// Whether the server keeps notes between sessions: the server's
     /// setting, not a preference.
     Notes,
+    /// Whether the active session’s project participates when the server keeps notes.
+    ProjectNotes,
+    /// Memory for the project displayed in Projects, not necessarily the active one.
+    ShownProjectNotes,
     /// [`Preferences::check_updates`].
     CheckUpdates,
     /// Whether agents' commands run in the server's sandbox: its config,
@@ -262,7 +263,7 @@ pub enum Setting {
 
 impl Setting {
     /// Every setting, in the order the UI numbers them.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::ReopenTabs,
         Self::Glass,
         Self::StartAtLogin,
@@ -281,7 +282,6 @@ impl Setting {
         Self::Phone,
         Self::PhoneRelay,
         Self::Notes,
-        Self::StandingNote,
         Self::CheckUpdates,
         Self::Sandbox,
         Self::Experiment(Experiment::Todo),
@@ -292,6 +292,8 @@ impl Setting {
         Self::Experiment(Experiment::Recall),
         Self::Experiment(Experiment::RankedNotes),
         Self::Experiment(Experiment::ProgressUpdates),
+        Self::ProjectNotes,
+        Self::ShownProjectNotes,
     ];
 }
 
@@ -342,8 +344,6 @@ pub enum Field {
     McpUrl,
     /// Another computer to follow, as what follows `ssh`.
     Computer,
-    /// The corrected text of the note being edited.
-    NoteText,
     /// Where a plugin to add comes from: an address or a folder.
     PluginSource,
     /// What the shown plugin asks a person to fill in, by its place.
@@ -357,7 +357,7 @@ pub enum Field {
 
 impl Field {
     /// Every field, in the order the UI numbers them.
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 54] = [
         Self::Identity(Identity::Name),
         Self::Identity(Identity::Email),
         Self::QuietFrom,
@@ -394,7 +394,6 @@ impl Field {
         Self::McpCommand,
         Self::McpUrl,
         Self::Computer,
-        Self::NoteText,
         Self::PluginSource,
         Self::PluginSetting(0),
         Self::PluginSetting(1),
@@ -860,6 +859,9 @@ impl App {
         let before = models_shown(self);
         let guiding = self.sheets.open == Some(Sheet::Setup);
         let mut task = self.apply_sheet(event);
+        if !self.memory_settings() && !self.sheets.memory.in_panel() {
+            self.sheets.memory.close_editor();
+        }
         // However the guide closes, it's done with until asked for again.
         if guiding && self.sheets.open != Some(Sheet::Setup) && !self.preferences.setup_done {
             self.preferences.setup_done = true;
@@ -878,10 +880,7 @@ impl App {
                 self.sheets.open = Some(sheet);
                 return match sheet {
                     Sheet::Stats => self.load_stats(),
-                    Sheet::Settings => {
-                        self.sheets.query.clear();
-                        self.open_settings()
-                    }
+                    Sheet::Settings => self.reopen_settings(),
                     Sheet::Setup => self.open_setup(),
                 };
             }
@@ -1005,12 +1004,7 @@ impl App {
                 self.load_plugins()
             }
             Section::Tools => Task::batch([self.load_mcp(), self.load_setup()]),
-            Section::Memory => {
-                self.sheets.memory.editing = None;
-                self.sheets.memory.reviewing = None;
-                self.sheets.memory.error = None;
-                self.load_memory()
-            }
+            Section::Memory => self.load_memory(),
             // The sound system's: for the name of its default microphone.
             Section::Voice => self.list_microphones(),
             Section::Appearance => {
@@ -1096,7 +1090,8 @@ impl App {
                 return self.schedule_event(super::ScheduleEvent::ToggleAllowed);
             }
             Setting::Notes => return self.memory_event(super::MemoryEvent::Toggle),
-            Setting::StandingNote => return self.memory_event(super::MemoryEvent::Standing),
+            Setting::ShownProjectNotes => return self.toggle_project_memory(),
+            Setting::ProjectNotes => return self.memory_event(super::MemoryEvent::ToggleProject),
             Setting::Sandbox => {
                 return self.approval_event(super::ApprovalEvent::ToggleSandbox);
             }
@@ -1142,7 +1137,6 @@ impl App {
             }
             Field::McpName | Field::McpCommand | Field::McpUrl => self.mcp_text(field, value),
             Field::Computer => self.add_computer(value),
-            Field::NoteText => self.memory_event(super::MemoryEvent::Save(value.to_owned())),
             Field::PluginSource => self.plugin_event(super::PluginEvent::Add(value.to_owned())),
             Field::PluginSetting(at) => {
                 self.plugin_event(super::PluginEvent::Fill(usize::from(at), value.to_owned()))
@@ -1214,7 +1208,8 @@ impl App {
             | Setting::Phone
             | Setting::PhoneRelay
             | Setting::Notes
-            | Setting::StandingNote
+            | Setting::ProjectNotes
+            | Setting::ShownProjectNotes
             | Setting::Sandbox
             | Setting::Experiment(_)
             | Setting::CheckUpdates => {
@@ -1267,7 +1262,6 @@ impl App {
             | Field::McpUrl
             | Field::ModelFilter
             | Field::Computer
-            | Field::NoteText
             | Field::PluginSource
             | Field::PluginSetting(_)
             | Field::TaskInput(_)
@@ -1408,6 +1402,17 @@ impl App {
         self.sheets.open = Some(Sheet::Setup);
         self.sheets.step = Step::Providers;
         Task::batch([self.load_git(), self.load_setup()])
+    }
+
+    /// Reopens the previous section, reloading project-specific notes if visible.
+    fn reopen_settings(&mut self) -> Task<Message> {
+        self.sheets.query.clear();
+        let open = self.open_settings();
+        if self.sheets.section == Section::Memory {
+            Task::batch([open, self.load_memory()])
+        } else {
+            open
+        }
     }
 
     /// Reads what Settings shows from the server and this computer.

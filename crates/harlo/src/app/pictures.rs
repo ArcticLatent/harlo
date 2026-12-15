@@ -1,8 +1,8 @@
 //! Pictures in a session: the ones the user sent and the ones the agent's
 //! tools returned, as thumbnails, in a grid, and one at a time in the viewer.
 //!
-//! Pictures are decoded off the window's thread: thumbnails once for each
-//! picture shown, the whole picture while the viewer shows it.
+//! Pictures are decoded off the window's thread: thumbnails once per
+//! size shown, the whole picture while the viewer shows it.
 
 // Rust guideline compliant 2026-10-09
 
@@ -16,9 +16,18 @@ use harlo_core::timeline::Entry;
 use super::{App, Message};
 use crate::task::{Effect, Task};
 
-/// The longest side a thumbnail is decoded at, in pixels: twice the
-/// largest it's drawn, for sharp edges on dense screens.
-const THUMB_SIDE: u32 = 240;
+/// Each surface has a different display size and needs its own sampling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Preview {
+    /// An attachment in the composer.
+    Draft,
+    /// A sent picture or a tool result.
+    Timeline,
+    /// The session's picture grid.
+    Grid,
+    /// A plugin view, which can show the entire rectangle.
+    Plugin,
+}
 
 /// How many thumbnails are kept before the ones not in use are let go.
 const KEPT_THUMBS: usize = 400;
@@ -27,7 +36,7 @@ const KEPT_THUMBS: usize = 400;
 #[derive(Debug, Clone)]
 pub enum PictureEvent {
     /// A thumbnail was decoded, or couldn't be.
-    Thumbed(u64, Option<Arc<Pixels>>),
+    Thumbed((u64, Preview), Option<Arc<Pixels>>),
     /// Show the picture with this key in the viewer.
     View(u64),
     /// Show this picture in the viewer: one a plugin's view showed, which
@@ -104,8 +113,8 @@ pub struct PicturesState {
     /// Where pictures are saved to be shown in their folder; `None` without
     /// a folder for cached files.
     pub folder: Option<PathBuf>,
-    /// Each picture's thumbnail, by its key.
-    pub thumbs: HashMap<u64, Thumb>,
+    /// Thumbnails by picture and display size.
+    pub thumbs: HashMap<(u64, Preview), Thumb>,
     /// The picture the viewer shows, if it's open.
     pub viewing: Option<Viewing>,
     /// Whether the session's pictures show in a grid.
@@ -161,30 +170,40 @@ impl App {
             self.pictures.viewing = None;
             self.pictures.grid = false;
         }
-        let mut shown: Vec<Picture> = (self.draft.attached.iter())
-            .filter_map(|a| a.picture.clone())
-            .collect();
-        if let Some(id) = self.active.clone() {
-            shown.extend(self.session_pictures(&id).into_iter().map(|s| s.picture));
+        let mut shown = HashMap::new();
+        for picture in self
+            .draft
+            .attached
+            .iter()
+            .filter_map(|a| a.picture.as_ref())
+        {
+            shown.insert((picture.key, Preview::Draft), Arc::clone(&picture.data));
+        }
+        if let Some(id) = &self.active {
+            for sent in self.session_pictures(id) {
+                let Picture { key, data, .. } = sent.picture;
+                if self.pictures.grid {
+                    shown.insert((key, Preview::Grid), Arc::clone(&data));
+                }
+                shown.insert((key, Preview::Timeline), data);
+            }
         }
         let thumbs = &mut self.pictures.thumbs;
         if thumbs.len() > KEPT_THUMBS {
-            // Plugins' views keep theirs while they show them.
             let views = &self.views;
-            thumbs.retain(|key, _| shown.iter().any(|p| p.key == *key) || views.shows(*key));
+            thumbs.retain(|key, _| {
+                shown.contains_key(key) || (key.1 == Preview::Plugin && views.shows(key.0))
+            });
         }
-        let mut seen = std::collections::HashSet::new();
-        shown.retain(|picture| !thumbs.contains_key(&picture.key) && seen.insert(picture.key));
-        let tasks: Vec<_> = shown
-            .into_iter()
-            .map(|picture| {
-                thumbs.insert(picture.key, Thumb::Decoding);
-                let key = picture.key;
-                Task::perform(decode(picture.data, Some(THUMB_SIDE)), move |pixels| {
+        let mut tasks = Vec::new();
+        for (key, data) in shown {
+            if let std::collections::hash_map::Entry::Vacant(slot) = thumbs.entry(key) {
+                slot.insert(Thumb::Decoding);
+                tasks.push(Task::perform(decode(data, Some(key.1)), move |pixels| {
                     Message::Pictures(PictureEvent::Thumbed(key, pixels))
-                })
-            })
-            .collect();
+                }));
+            }
+        }
         Task::batch(tasks)
     }
 
@@ -296,18 +315,44 @@ impl App {
     }
 }
 
-/// Decodes `data`, fitted within `side` pixels when given, off the window's
-/// thread; `None` when it isn't a picture this build reads.
-pub(super) async fn decode(data: Arc<[u8]>, side: Option<u32>) -> Option<Arc<Pixels>> {
+/// Matches the centered cover crop of a square picture tile.
+fn tile(picture: image::DynamicImage, limit: u32) -> image::RgbaImage {
+    let (width, height) = (picture.width(), picture.height());
+    if width.max(height) <= limit {
+        return picture.into_rgba8();
+    }
+    // Crop before sampling: fitting a wide screenshot first discards most
+    // of its vertical detail. Borrow the crop instead of copying the source.
+    let short = width.min(height);
+    let square = image::imageops::crop_imm(
+        &picture,
+        (width - short) / 2,
+        (height - short) / 2,
+        short,
+        short,
+    );
+    let side = short.min(limit);
+    image::imageops::resize(&*square, side, side, image::imageops::FilterType::Lanczos3)
+}
+
+/// Decodes a picture off the window thread, returning `None` for unreadable data.
+pub(super) async fn decode(data: Arc<[u8]>, preview: Option<Preview>) -> Option<Arc<Pixels>> {
     tokio::task::spawn_blocking(move || {
         let picture = image::load_from_memory(&data).ok()?;
-        let picture = match side {
-            Some(side) if picture.width().max(picture.height()) > side => {
-                picture.thumbnail(side, side)
+        // Twice each logical side covers 2× displays. On a 1× display the
+        // renderer averages pairs of pixels instead of skipping fine detail.
+        let rgba = match preview {
+            Some(Preview::Draft) => tile(picture, 2 * 30),
+            Some(Preview::Timeline) => tile(picture, 2 * 110),
+            Some(Preview::Grid) => tile(picture, 2 * 150),
+            Some(Preview::Plugin)
+                if picture.width().max(picture.height()) > super::views::PICTURE_SIDE =>
+            {
+                let side = super::views::PICTURE_SIDE;
+                picture.thumbnail(side, side).into_rgba8()
             }
-            _ => picture,
+            None | Some(Preview::Plugin) => picture.into_rgba8(),
         };
-        let rgba = picture.into_rgba8();
         Some(Arc::new(Pixels {
             width: rgba.width(),
             height: rgba.height(),

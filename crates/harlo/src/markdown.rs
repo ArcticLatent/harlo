@@ -6,8 +6,7 @@
 //! an answer into blocks lets the timeline draw those as rows of their own,
 //! and keeps each row short however long the answer grows.
 //!
-//! Inline text takes the theme's reply colours: [`painted`] wraps code
-//! spans, bold and italic text in colour tags.
+//! Inline code keeps its Markdown delimiters so it uses the code font.
 
 // Rust guideline compliant 2026-10-09
 
@@ -21,12 +20,13 @@ use harlo_core::theme::{Rgba, Tokens};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{
-    Color, FontStyle, ScopeSelectors, StyleModifier, Theme, ThemeItem, ThemeSettings,
+    Color, FontStyle, HighlightState, ScopeSelectors, StyleModifier, Theme, ThemeItem,
+    ThemeSettings,
 };
-use syntect::parsing::SyntaxSet;
+use syntect::parsing::{ParseState, SyntaxSet};
 
 /// One block of an answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Block {
     /// A paragraph, as inline Markdown.
     Text(String),
@@ -55,15 +55,21 @@ pub enum Block {
 }
 
 /// One item of a list in an answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ListItem {
     /// How deeply it's nested: 0 in the outermost list.
     pub depth: u8,
-    /// Its marker: a bullet, or its number such as `2.`.
+    /// Its marker: a bullet, its number such as `2.`, or a task's box.
     pub marker: String,
     /// Its own words as inline Markdown, without the lists nested in it.
     pub text: String,
 }
+
+/// The markers of a task that's done and of one that isn't, which the
+/// timeline draws as boxes.
+pub const DONE: &str = "☑";
+/// See [`DONE`].
+pub const OPEN: &str = "☐";
 
 /// The Markdown the timeline reads: tables and struck-out text besides the
 /// basics. Nothing that rewrites the words, such as curling quotes or turning
@@ -76,7 +82,23 @@ const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TAB
 /// closing fence yet) holds everything after its opening fence.
 #[must_use]
 pub fn blocks(markdown: &str) -> Vec<Block> {
-    let markdown = &*pictures_as_links(markdown);
+    split(markdown).blocks
+}
+
+/// A text's blocks, and what stays of them when more is written after it.
+struct Split {
+    blocks: Vec<Block>,
+    /// How many blocks come before the last two top-level elements.
+    settled: usize,
+    /// Where the line the first of those begins on starts.
+    open: usize,
+}
+
+fn split(markdown: &str) -> Split {
+    let (markdown, open) = pictures_as_links(markdown);
+    let markdown = &*markdown;
+    // How many blocks come before each of the last two elements.
+    let mut before = [0; 2];
     let mut out = Vec::new();
     let mut depth = 0_usize;
     let mut start = 0;
@@ -87,6 +109,7 @@ pub fn blocks(markdown: &str) -> Vec<Block> {
             Event::Start(tag) => {
                 if depth == 0 {
                     start = range.start;
+                    before = [before[1], out.len()];
                     match &tag {
                         Tag::CodeBlock(kind) => {
                             let language = match kind {
@@ -127,10 +150,14 @@ pub fn blocks(markdown: &str) -> Vec<Block> {
                 if let Some((_, body)) = &mut code {
                     body.push_str(&text);
                 } else if depth == 0 {
+                    before = [before[1], out.len()];
                     out.push(Block::Text(text.into_string()));
                 }
             }
-            Event::Rule if depth == 0 => out.push(Block::Rule),
+            Event::Rule if depth == 0 => {
+                before = [before[1], out.len()];
+                out.push(Block::Rule);
+            }
             _ => {}
         }
     }
@@ -141,19 +168,78 @@ pub fn blocks(markdown: &str) -> Vec<Block> {
             text: text.trim_end_matches('\n').to_owned(),
         });
     }
-    out
+    Split {
+        blocks: out,
+        settled: before[0],
+        open,
+    }
 }
 
-/// `markdown` with each picture (`![words](path)`) written as a link to it.
+/// The blocks of a text that mostly grows at its end, such as an answer
+/// being written.
+///
+/// What's added can change only the last top-level element and the one before
+/// it (a line that starts with a lone `|` joins a table once more follows),
+/// so only the text from there on is read again, however long the text before.
+#[derive(Debug, Default)]
+pub struct Growing {
+    text: String,
+    /// Where the part to read again starts, and how many blocks come before.
+    from: usize,
+    settled: usize,
+}
+
+impl Growing {
+    /// Takes in `text`, and returns how many of its first blocks are as they
+    /// were after the last call, and the blocks after those.
+    ///
+    /// Together they are what [`blocks`] returns for `text`.
+    pub fn follow(&mut self, text: &str) -> (usize, Vec<Block>) {
+        if let Some(added) = text.strip_prefix(self.text.as_str()) {
+            self.text.push_str(added);
+        } else {
+            text.clone_into(&mut self.text);
+            (self.from, self.settled) = (0, 0);
+        }
+        // A picture may name its file by a definition anywhere in the text.
+        if text.contains("![") && text.contains("]:") {
+            (self.from, self.settled) = (0, 0);
+            return (0, blocks(text));
+        }
+        let kept = self.settled;
+        let split = split(&text[self.from..]);
+        // An element that shows nothing, such as a definition, stays with
+        // the block before it.
+        if split.settled < split.blocks.len() {
+            self.from += split.open;
+            self.settled += split.settled;
+        }
+        (kept, split.blocks)
+    }
+}
+
+/// `markdown` with each picture (`![words](path)`) written as a link to it,
+/// and where in `markdown` the last two top-level elements start, at the
+/// beginning of their line.
 ///
 /// The window draws no pictures inside text, so a picture would show as its
 /// raw Markdown. As a link it reads as its words, or its file's name when it
 /// has none, and opens the file when pressed. Pictures in code are left as
 /// they are written.
-fn pictures_as_links(markdown: &str) -> Cow<'_, str> {
+fn pictures_as_links(markdown: &str) -> (Cow<'_, str>, usize) {
+    let mut depth = 0_usize;
+    let mut starts = [0; 2];
     let mut pictures: Vec<(Range<usize>, String)> = Vec::new();
     let mut open: Option<(Range<usize>, String, String)> = None;
     for (event, range) in Parser::new_ext(markdown, OPTIONS).into_offset_iter() {
+        match &event {
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ if depth == 0 => starts = [starts[1], range.start],
+            _ => {}
+        }
+        if matches!(event, Event::Start(_)) {
+            depth += 1;
+        }
         match event {
             Event::Start(Tag::Image { dest_url, .. }) if open.is_none() => {
                 open = Some((range, dest_url.into_string(), String::new()));
@@ -171,15 +257,17 @@ fn pictures_as_links(markdown: &str) -> Cow<'_, str> {
             _ => {}
         }
     }
+    // An element's place leaves out its line's indent, which counts.
+    let open = markdown[..starts[0]].rfind('\n').map_or(0, |end| end + 1);
     if pictures.is_empty() {
-        return Cow::Borrowed(markdown);
+        return (Cow::Borrowed(markdown), open);
     }
     let mut out = markdown.to_owned();
     // From the end, so the places still ahead stay right.
     for (range, link) in pictures.into_iter().rev() {
         out.replace_range(range, &link);
     }
-    Cow::Owned(out)
+    (Cow::Owned(out), open)
 }
 
 /// A Markdown link to `path` reading `words`, or the file's name without them.
@@ -241,10 +329,55 @@ fn finish(
 /// paragraphs, headings, lists and code, with the markup gone.
 #[must_use]
 pub fn plain(markdown: &str) -> String {
-    let mut out = String::with_capacity(markdown.len());
-    for event in Parser::new_ext(markdown, OPTIONS) {
+    plain_with(markdown, |_, _| {})
+}
+
+/// Reports the UTF-8 output offset before each Markdown event.
+pub(crate) fn plain_with(markdown: &str, visit: impl FnMut(&Event<'_>, usize)) -> String {
+    words(Parser::new_ext(markdown, OPTIONS), visit)
+}
+
+/// One line of inline Markdown, such as a heading's or a table cell's, as
+/// plain text.
+///
+/// What would start a block at the head of a line is only words here: a
+/// heading `24. Reading` keeps its number, and a cell `- 5` its sign.
+#[must_use]
+pub fn plain_line(source: &str) -> String {
+    plain_line_with(source, |_, _| {})
+}
+
+/// [`plain_line`], reporting the output offset before each Markdown event.
+pub(crate) fn plain_line_with(source: &str, visit: impl FnMut(&Event<'_>, usize)) -> String {
+    // Markdown has no block that starts with a no-break space, and emphasis
+    // may open right after one.
+    let line = format!("{GUARD}{source}");
+    let mut guarded = true;
+    let events = Parser::new_ext(&line, OPTIONS).map(|event| match event {
+        Event::Text(text) if guarded => {
+            guarded = false;
+            let kept = text.strip_prefix(GUARD).unwrap_or(&text).to_owned();
+            Event::Text(kept.into())
+        }
+        event => event,
+    });
+    words(events, visit)
+}
+
+/// Stands before a line so that nothing in it starts a block.
+const GUARD: char = '\u{a0}';
+
+/// The words of `events`, and `visit` told of each with the length so far.
+fn words<'a>(
+    events: impl Iterator<Item = Event<'a>>,
+    mut visit: impl FnMut(&Event<'_>, usize),
+) -> String {
+    let mut out = String::new();
+    for event in events {
+        visit(&event, out.len());
         match event {
             Event::Text(text) | Event::Code(text) => out.push_str(&text),
+            Event::InlineHtml(tag) if is_break(&tag) => out.push(' '),
             // Breaks, and the ends of blocks, so words don't run together.
             Event::SoftBreak
             | Event::HardBreak
@@ -261,6 +394,24 @@ pub fn plain(markdown: &str) -> String {
         }
     }
     out
+}
+
+/// Whether an HTML tag is only a line break, such as `<br>` or `<br/>`.
+fn is_break(tag: &str) -> bool {
+    let name = tag
+        .trim_start_matches('<')
+        .trim_end_matches(['>', '/', ' ']);
+    name.eq_ignore_ascii_case("br")
+}
+
+/// Whether `source` holds HTML other than line breaks.
+pub(crate) fn holds_html(source: &str) -> bool {
+    source.contains('<')
+        && Parser::new_ext(source, OPTIONS).any(|event| match event {
+            Event::Html(_) => true,
+            Event::InlineHtml(tag) => !is_break(&tag),
+            _ => false,
+        })
 }
 
 fn heading_level(level: pulldown_cmark::HeadingLevel) -> u8 {
@@ -347,6 +498,14 @@ fn list_items(source: &str) -> Vec<ListItem> {
                 });
                 open.push((items.len() - 1, range.start));
             }
+            // A task's box stands where its bullet would.
+            Event::TaskListMarker(done) => {
+                if let Some((at, from)) = open.last_mut() {
+                    let marker = if done { DONE } else { OPEN };
+                    marker.clone_into(&mut items[*at].marker);
+                    *from = range.end;
+                }
+            }
             Event::End(TagEnd::Item) => {
                 if let Some((at, from)) = open.pop()
                     && items[at].text.is_empty()
@@ -387,7 +546,7 @@ pub fn aligned(rows: &[Vec<String>]) -> String {
     let rows: Vec<Vec<String>> = (rows.iter())
         .map(|row| {
             row.iter()
-                .map(|cell| plain(cell).trim().to_owned())
+                .map(|cell| plain_line(cell).trim().to_owned())
                 .collect()
         })
         .collect();
@@ -434,6 +593,11 @@ pub struct Highlighter {
     tokens: Tokens,
 }
 
+/// Where colouring stands between two lines: what a comment or a string left
+/// open, say. Equal states colour the lines after them the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CodeState(HighlightState, ParseState);
+
 impl std::fmt::Debug for Highlighter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Highlighter").finish_non_exhaustive()
@@ -475,13 +639,56 @@ impl Highlighter {
     /// Code in a language it doesn't know comes out uncoloured.
     #[must_use]
     pub fn markup(&self, language: &str, code: &str) -> String {
+        self.markup_with(language, code, |_, _| {})
+    }
+
+    /// Reports syntax colors against the original, unescaped code bytes.
+    pub(crate) fn markup_with(
+        &self,
+        language: &str,
+        code: &str,
+        visit: impl FnMut(Range<usize>, Color),
+    ) -> String {
+        self.color_lines(&mut self.fresh_lines(language), code, visit)
+    }
+
+    /// What colours a text in `language` line by line from its start.
+    fn fresh_lines(&self, language: &str) -> HighlightLines<'_> {
         let syntax = self
             .syntaxes
             .find_syntax_by_token(language)
             .unwrap_or_else(|| self.syntaxes.find_syntax_plain_text());
+        HighlightLines::new(syntax, &self.theme)
+    }
+
+    /// [`Highlighter::markup`] of a piece of a longer text, from where
+    /// `state` says the lines before it left off; it moves on to this
+    /// piece's end. `None` is the start of the text.
+    pub(crate) fn markup_from(
+        &self,
+        language: &str,
+        state: &mut Option<CodeState>,
+        code: &str,
+    ) -> String {
+        let mut lines = state.take().map_or_else(
+            || self.fresh_lines(language),
+            |CodeState(colors, parser)| HighlightLines::from_state(&self.theme, colors, parser),
+        );
+        let out = self.color_lines(&mut lines, code, |_, _| {});
+        let (colors, parser) = lines.state();
+        *state = Some(CodeState(colors, parser));
+        out
+    }
+
+    fn color_lines(
+        &self,
+        lines: &mut HighlightLines<'_>,
+        code: &str,
+        mut visit: impl FnMut(Range<usize>, Color),
+    ) -> String {
         let plain = self.theme.settings.foreground;
-        let mut lines = HighlightLines::new(syntax, &self.theme);
         let mut out = String::with_capacity(code.len() * 2);
+        let mut line_start = 0;
         for (index, line) in code.split('\n').enumerate() {
             if index > 0 {
                 out.push('\n');
@@ -492,6 +699,8 @@ impl Highlighter {
                 .unwrap_or_default();
             let start = out.len();
             let mut leading = true;
+            let mut byte = line_start;
+            line_start += line.len() + 1;
             for (style, piece) in regions {
                 let piece = piece.trim_end_matches('\n');
                 if piece.is_empty() {
@@ -499,8 +708,10 @@ impl Highlighter {
                 }
                 let colour = Some(style.foreground).filter(|c| Some(*c) != plain);
                 if let Some(c) = colour {
+                    visit(byte..byte + piece.len(), c);
                     let _ = write!(out, "<font color=\"{}\">", hex(c));
                 }
+                byte += piece.len();
                 escape_into(&mut out, piece, &mut leading);
                 if colour.is_some() {
                     out.push_str("</font>");
@@ -638,47 +849,37 @@ fn escape_into(out: &mut String, text: &str, leading: &mut bool) {
     }
 }
 
-/// Inline Markdown with its bold text in the strongest text colour, and the
-/// rest as it was.
-///
-/// Answers keep colour for links and leave meaning to the type: bold is
-/// bold and a shade stronger than the text around it, italics slant, and
-/// code spans take the code font, none of them borrowing the colours that
-/// mean waiting, done or pressable. The colour is wrapped around the bold
-/// span's own Markdown, so the window still draws it bold, and code inside
-/// it in the code font.
+/// Emphasizes bold text with the theme's strongest text color.
 #[must_use]
 pub fn painted(t: &Tokens, source: &str) -> String {
-    // Each tag's place in the text, and its rank among tags at one place:
-    // closing tags before opening ones, an inner span closing first and an
-    // outer one opening first.
-    let mut tags: Vec<(usize, (u8, usize), String)> = Vec::new();
-    let mut span = |start: usize, end: usize, color: Rgba| {
-        let length = end - start;
-        tags.push((start, (1, usize::MAX - length), font(t, color)));
-        tags.push((end, (0, length), "</font>".to_owned()));
-    };
-    let mut open: Vec<usize> = Vec::new();
+    inline(t, source, None)
+}
+
+/// Colors inline code while preserving its monospace formatting.
+pub(crate) fn transcript(t: &Tokens, source: &str) -> String {
+    inline(t, source, Some(t.syntax_function))
+}
+
+fn inline(t: &Tokens, source: &str, code: Option<Rgba>) -> String {
+    // Parser offsets refer to the original Markdown. Copy intervening runs
+    // verbatim so links, emphasis and escaped punctuation still parse.
+    let mut out = String::with_capacity(source.len());
+    let mut from = 0;
     for (event, range) in Parser::new(source).into_offset_iter() {
-        match event {
-            Event::Start(Tag::Strong) => open.push(range.start),
-            Event::End(TagEnd::Strong) => {
-                if let Some(start) = open.pop() {
-                    span(start, range.end, t.text_strong);
-                }
+        let (at, end, markup) = match event {
+            Event::Start(Tag::Strong) => (range.start, range.start, font(t, t.text_strong)),
+            Event::End(TagEnd::Strong) => (range.end, range.end, "</font>".to_owned()),
+            Event::Code(_) => {
+                let Some(tone) = code else { continue };
+                (range.start, range.end, colored(t, tone, &source[range]))
             }
-            _ => {}
-        }
+            _ => continue,
+        };
+        out.push_str(&source[from..at]);
+        out.push_str(&markup);
+        from = end;
     }
-    if tags.is_empty() {
-        return source.to_owned();
-    }
-    tags.sort_by_key(|(at, rank, _)| (*at, *rank));
-    let mut out = source.to_owned();
-    // From the end, so the places still ahead stay right.
-    for (at, _, tag) in tags.into_iter().rev() {
-        out.insert_str(at, &tag);
-    }
+    out.push_str(&source[from..]);
     out
 }
 
@@ -797,6 +998,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_line_keeps_what_would_start_a_block_on_its_own() {
+        for (source, words) in [
+            ("24. Reading a *file* once", "24. Reading a file once"),
+            ("- 5", "- 5"),
+            ("> 90%", "> 90%"),
+            ("# of `runs`", "# of runs"),
+            ("---", "---"),
+            ("__Total__", "Total"),
+            ("~~old~~ new", "old new"),
+            ("", ""),
+        ] {
+            assert_eq!(plain_line(source).trim(), words, "{source:?}");
+        }
+        // The offsets are those of the words alone.
+        let mut bold = Vec::new();
+        plain_line_with("1. **Two** three", |event, at| {
+            if matches!(
+                event,
+                Event::Start(Tag::Strong) | Event::End(TagEnd::Strong)
+            ) {
+                bold.push(at);
+            }
+        });
+        assert_eq!(bold, [3, 6]);
+    }
+
+    #[test]
     fn what_a_person_set_in_backticks_shows_as_code_and_nothing_else_changes() {
         assert_eq!(
             escaped_with_code("Run `git log --oneline -3` *now*"),
@@ -876,6 +1104,55 @@ mod tests {
             aligned(&[vec!["a".into(), "bb".into()], vec!["1".into(), "2".into()]]),
             "a  bb\n─────\n1  2"
         );
+    }
+
+    /// Text with the constructs whose meaning what follows them can change.
+    const TRICKY: &str = "Intro\n===\ntext `co\nde` *a\n\n- one\n  - two\n\n    in it\n\n   \
+        three\n\n1. a\n2\n2. b\n\n    code\n\n    more\n\npara\n    lazy\n---\n\n| a | b |\n|---|---|\n\
+        | 1 | `x\\|y` |\nafter\n\n> quote\nlazy\n> - in\n\n>\n\n~~~md\n```\n![no](x.png)\n~~~\n\
+        ![pic](a b.png) ![pic](</a b.png>)\n\n  ```rust\n  fn a() {}\n\n  ```\n***\n<div>\n\nhtml\n\
+        </div>\n\n<!-- c\n\nd -->\n\n[ref]: /url\n[ref] and arr[0]: x\n\n[last]: /there\n\n* * *\n+ \n\n  z\n\
+        \n# h #\n#no\n## \n\tשלום 日本 👩‍👩‍👧\r\n\r\nend\n\n```py\nopen\n\nstill";
+
+    #[test]
+    fn a_growing_text_splits_as_the_whole_would_at_every_length() {
+        // Pictures and definitions apart: with both, the whole is read again.
+        for text in [TRICKY.replace("]:", "] "), TRICKY.replace("![", "[")] {
+            // Letter by letter, and in pieces as they stream in.
+            for step in [1, 3, 24] {
+                let mut growing = Growing::default();
+                let mut shown: Vec<Block> = Vec::new();
+                let ends = text.char_indices().map(|(at, _)| at).step_by(step);
+                for end in ends.chain([text.len()]) {
+                    let text = &text[..end];
+                    let (kept, fresh) = growing.follow(text);
+                    shown.truncate(kept);
+                    shown.extend(fresh);
+                    assert_eq!(shown, blocks(text), "after {text:?}");
+                }
+                assert!(growing.settled > 20, "{growing:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_growing_text_that_changes_or_defines_its_pictures_is_read_whole() {
+        let mut growing = Growing::default();
+        let mut shown: Vec<Block> = Vec::new();
+        for text in [
+            "one\n\ntwo\n\nthree",
+            "one\n\nother",
+            "one\n\nother\n\nthree",
+            "",
+            "![a][pic]\n\ntwo\n\nthree",
+            "![a][pic]\n\ntwo\n\nthree\n\n[pic]: there.png",
+            "![a][pic]\n\ntwo\n\nthree\n\n[pic]: there.png\n\nfour",
+        ] {
+            let (kept, fresh) = growing.follow(text);
+            shown.truncate(kept);
+            shown.extend(fresh);
+            assert_eq!(shown, blocks(text), "after {text:?}");
+        }
     }
 
     #[test]
@@ -1033,6 +1310,19 @@ mod tests {
             "the text is kept: {shown}"
         );
         assert_eq!(painted(&t, "no spans here"), "no spans here");
+    }
+
+    #[test]
+    fn transcript_code_stays_literal_inside_emphasis_and_links() {
+        let t = crate::theme::default_tokens();
+        let markup = transcript(&t, "**Run `a_b <c> *d*`** or [`x`](https://example.org)");
+        assert!(markup.contains("`a_b <c> *d*`"));
+        assert!(markup.contains("`x`"));
+        assert_eq!(markup.matches(&font(&t, t.syntax_function)).count(), 2);
+        let styled = slint::StyledText::from_markdown(&markup).expect("valid markup");
+        let shown = format!("{styled:?}");
+        assert!(shown.contains("Run a_b <c> *d* or x"), "{shown}");
+        assert!(shown.contains("https://example.org"), "{shown}");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -71,6 +72,16 @@ pub struct Piece {
     pub total: Option<u64>,
     /// Its media type, when the server says.
     pub mime: Option<String>,
+}
+
+/// A file read up to a limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileRead {
+    /// All of its bytes.
+    Whole(Vec<u8>),
+    /// It holds more than the limit: this many bytes, when the server says.
+    /// The rest wasn't downloaded.
+    TooLarge(Option<u64>),
 }
 
 /// A client for one server.
@@ -161,12 +172,18 @@ impl Client {
         let ranged = header(reqwest::header::CONTENT_RANGE);
         let partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         let length = response.content_length();
-        let mut bytes = response.bytes().await?.to_vec();
+        // A server that sends it all is heard only as far as the piece goes.
+        let wanted = if partial {
+            most
+        } else {
+            last.saturating_add(1)
+        };
+        let (mut bytes, ended) = Self::up_to(response, wanted).await?;
         let total = if partial {
             ranged.and_then(|r| r.rsplit_once('/').and_then(|(_, t)| t.parse().ok()))
         } else {
             // A server that sent it all: the piece asked for is cut from it.
-            let all = length.or_else(|| u64::try_from(bytes.len()).ok());
+            let all = length.or_else(|| ended.then(|| u64::try_from(bytes.len()).ok()).flatten());
             let start = usize::try_from(from).unwrap_or(usize::MAX).min(bytes.len());
             let end = usize::try_from(last.saturating_add(1))
                 .unwrap_or(usize::MAX)
@@ -203,6 +220,27 @@ impl Client {
         }
         let body = response.text().await.unwrap_or_default();
         Err(Error::status(status.as_u16(), &body))
+    }
+
+    /// At most `most` bytes of a body, and whether that's all of it.
+    ///
+    /// The connection closes on the rest.
+    async fn up_to(mut response: Response, most: u64) -> Result<(Vec<u8>, bool), Error> {
+        let most = usize::try_from(most).unwrap_or(usize::MAX);
+        // The length is the server's word: room is made for it only as far
+        // as the limit goes.
+        let length = response.content_length().unwrap_or_default();
+        let length = usize::try_from(length).unwrap_or(usize::MAX);
+        let mut bytes = Vec::with_capacity(length.min(most));
+        while let Some(chunk) = response.chunk().await? {
+            let room = most - bytes.len();
+            if chunk.len() > room {
+                bytes.extend_from_slice(&chunk[..room]);
+                return Ok((bytes, false));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((bytes, true))
     }
 
     pub(crate) async fn json(builder: RequestBuilder) -> Result<Value, Error> {
@@ -926,13 +964,21 @@ impl Client {
             .collect())
     }
 
-    /// Reads a file, `path` relative to `directory`, as bytes.
+    /// Reads a file, `path` relative to `directory`, of at most `most` bytes.
+    ///
+    /// A larger one isn't downloaded: the read stops at the length the
+    /// server declares, or at the limit when it declares none or a wrong one.
     ///
     /// # Errors
     ///
     /// Fails when the file doesn't exist, lies outside `directory`, or the
     /// server can't be reached.
-    pub async fn read_file(&self, directory: &str, path: &str) -> Result<Vec<u8>, Error> {
+    pub async fn read_file(
+        &self,
+        directory: &str,
+        path: &str,
+        most: usize,
+    ) -> Result<FileRead, Error> {
         let mut url = reqwest::Url::parse(self.endpoint.url())
             .map_err(|e| Error::other(format!("server address: {e}")))?;
         url.path_segments_mut()
@@ -943,7 +989,16 @@ impl Client {
         let req = self
             .authorized(self.http.get(url))
             .query(&[("location[directory]", directory)]);
-        Ok(Self::send(req).await?.bytes().await?.to_vec())
+        let most = u64::try_from(most).unwrap_or(u64::MAX);
+        let response = Self::send(req).await?;
+        let length = response.content_length();
+        if length.is_some_and(|n| n > most) {
+            return Ok(FileRead::TooLarge(length));
+        }
+        Ok(match Self::up_to(response, most).await? {
+            (bytes, true) => FileRead::Whole(bytes),
+            (_, false) => FileRead::TooLarge(None),
+        })
     }
 
     /// Writes `content` to a file, `path` relative to `directory`, creating
@@ -958,17 +1013,66 @@ impl Client {
         path: &str,
         content: Vec<u8>,
     ) -> Result<(), Error> {
+        let req = self.file_upload(Method::POST, directory, path, content);
+        Self::send(req).await.map(drop)
+    }
+
+    /// Saves a file only if its previous text still matches `expected`.
+    ///
+    /// `None` requires a missing file; `Some("")` requires an empty one.
+    /// Returns `true` on save and `false` on conflict, including deletion.
+    /// The server compares exact bytes, including line endings.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server can't check or write the file, doesn't support
+    /// checked saves, or can't be reached. Never retries an unchecked write.
+    pub async fn write_file_checked(
+        &self,
+        directory: &str,
+        path: &str,
+        content: Vec<u8>,
+        expected: Option<&str>,
+    ) -> Result<bool, Error> {
+        use sha2::Digest as _;
+
+        let expected = expected.map_or_else(
+            || "missing".to_owned(),
+            |text| hex::encode(sha2::Sha256::digest(text.as_bytes())),
+        );
+        // An older server would ignore a new parameter on POST and overwrite
+        // the file. It can't mistake PUT for an unconditional save.
         let req = self
-            .request(Method::POST, "/api/experimental/fs/write")
+            .file_upload(Method::PUT, directory, path, content)
+            .query(&[("expected", expected)]);
+        match Self::send(req).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.http_status() == Some(409) => Ok(false),
+            Err(error) if matches!(error.http_status(), Some(404 | 405 | 501)) => {
+                Err(Error::other(
+                    "This server can't check for file changes. Update Harlo's server before saving.",
+                ))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn file_upload(
+        &self,
+        method: Method,
+        directory: &str,
+        path: &str,
+        content: Vec<u8>,
+    ) -> RequestBuilder {
+        self.request(method, "/api/experimental/fs/write")
             .query(&[("location[directory]", directory), ("path", path)])
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-            .body(content);
-        Self::send(req).await.map(drop)
+            .body(content)
     }
 
     /// Asks the server to report changes to a file as [`EventKind::FileChanged`](crate::EventKind::FileChanged).
     ///
-    /// A watch lasts a day; asking again renews it.
+    /// Pair each call with a call to [`Self::unwatch_file`].
     ///
     /// # Errors
     ///
@@ -991,6 +1095,30 @@ impl Client {
             .request(Method::DELETE, "/api/experimental/fs/watch")
             .query(&[("location[directory]", directory)])
             .json(&json!({ "path": path }));
+        Self::send(req).await.map(drop)
+    }
+
+    /// Register, renew or release one editor's watch across connections.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server rejects the path or cannot be reached.
+    pub async fn set_editor_watch(
+        &self,
+        directory: &str,
+        path: &str,
+        editor: &str,
+        enabled: bool,
+    ) -> Result<(), Error> {
+        let method = if enabled {
+            Method::POST
+        } else {
+            Method::DELETE
+        };
+        let req = self
+            .request(method, "/api/experimental/fs/watch")
+            .query(&[("location[directory]", directory)])
+            .json(&json!({ "path": path, "editor": editor }));
         Self::send(req).await.map(drop)
     }
 
@@ -1078,6 +1206,8 @@ impl Client {
     ) -> Result<History, Error> {
         let path = format!("/api/session/{session_id}/message");
         let mut newest_first = Vec::new();
+        let mut earlier_prompts = Vec::new();
+        let mut took = HashMap::new();
         loop {
             // (The server may give fewer than asked for at a time.)
             let left = count.saturating_sub(newest_first.len()).max(1).to_string();
@@ -1086,15 +1216,24 @@ impl Client {
                 .query(&[("limit", left.as_str())]);
             req = match &cursor {
                 Some(c) => req.query(&[("cursor", c.as_str())]),
-                None => req.query(&[("order", "desc")]),
+                None => req.query(&[("order", "desc"), ("prompts", "true")]),
             };
-            let v = Self::json(req).await?;
+            let mut v = Self::json(req).await?;
+            if cursor.is_none() && v["prompts"].is_array() {
+                earlier_prompts = serde_json::from_value(v["prompts"].take())?;
+            }
             let page = v["data"].as_array().cloned().unwrap_or_default();
             cursor = v["cursor"]["next"]
                 .as_str()
                 .filter(|_| !page.is_empty())
                 .map(str::to_owned);
             for item in page {
+                if item["type"] == "assistant"
+                    && let Some(spent) = crate::types::step_took(&item)
+                    && let Some(id) = item["id"].as_str()
+                {
+                    took.insert(id.to_owned(), spent);
+                }
                 newest_first.push(Message::from_json(item)?);
             }
             if cursor.is_none() || newest_first.len() >= count {
@@ -1105,6 +1244,8 @@ impl Client {
         Ok(History {
             messages: newest_first,
             earlier: cursor,
+            earlier_prompts,
+            took,
         })
     }
 
@@ -1322,8 +1463,7 @@ impl Client {
         let v =
             Self::json(self.request(Method::GET, &format!("/api/session/{session_id}/context")))
                 .await?;
-        let messages = v["data"].as_array().map(Vec::as_slice).unwrap_or_default();
-        Ok(SessionContext::from_json(messages))
+        Ok(SessionContext::from_json(&v))
     }
 
     /// Returns the branch checked out in `directory`, when it's in a

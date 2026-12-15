@@ -99,6 +99,87 @@ pub struct PhoneState {
     pub connected: Vec<String>,
 }
 
+/// Server and project switches, independent of any agent or memory file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySettings {
+    /// Whether the server allows agents to use memory.
+    pub enabled: bool,
+    /// Whether this project participates when server memory is on.
+    pub project_enabled: bool,
+}
+
+/// A single agent workspace file, with its entries in document order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryWorkspace {
+    /// Whether the server lets agents use memory.
+    pub enabled: bool,
+    /// Whether this project participates when memory is enabled.
+    pub project_enabled: bool,
+    /// Owner of this file.
+    pub agent: String,
+    /// Available workspace owners, including the main agent.
+    pub agents: Vec<String>,
+    /// Relative path, resolving `today` to the server's current journal.
+    pub path: String,
+    /// Long-term, profile and journal files in this workspace.
+    pub files: Vec<String>,
+    /// Exact Markdown used for conflict checks and undo.
+    pub raw: String,
+    /// All scopes in this file. Agent reads are separately scoped by the server.
+    pub entries: Vec<MemoryEntry>,
+}
+
+/// A memory and its position in the open Markdown file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MemoryEntry {
+    /// The saved decision.
+    pub note: Note,
+    /// Its project, or none for a global memory.
+    pub project: Option<String>,
+    /// Markdown section title, if present.
+    pub section: String,
+    /// First line, starting at one.
+    pub line: usize,
+}
+
+/// One edit to the current version of a memory file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub enum MemoryChange {
+    /// Add or update one entry.
+    Save {
+        /// Existing entry, or none to add.
+        id: Option<String>,
+        /// The new wording.
+        text: String,
+        /// Who should receive this memory.
+        scope: NoteScope,
+        /// Markdown heading.
+        section: String,
+        /// Whether it is a standing rule.
+        standing: bool,
+    },
+    /// Combine active entries of the same scope, keeping the first one's identity.
+    Merge {
+        /// Selected IDs, in file order.
+        ids: Vec<String>,
+        /// Reviewed replacement for the selected entries.
+        text: String,
+    },
+    /// Remove selected entries from this file together.
+    Delete {
+        /// Entries to delete.
+        ids: Vec<String>,
+    },
+    /// Replace the document, including its headings and metadata.
+    Write {
+        /// New Markdown content.
+        content: String,
+    },
+}
+
 /// Who a note is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,6 +191,8 @@ pub enum NoteScope {
 }
 
 /// Where a note came from.
+///
+/// Notes added manually have empty session and message IDs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteSource {
     /// The session.
@@ -193,44 +276,6 @@ pub struct UsageAmount {
     pub value: f64,
     /// Its currency's code, such as `USD`.
     pub currency: String,
-}
-
-/// What kind of thing a proposed note is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProposalKind {
-    /// The person told the agent to do something differently.
-    Correction,
-    /// Something settled about the project.
-    Decision,
-    /// Something that went wrong and will again.
-    Pitfall,
-}
-
-/// A note the server proposes to keep, waiting for the person.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Proposal {
-    /// Its ID.
-    pub id: String,
-    /// Who the note would be for.
-    pub scope: NoteScope,
-    /// What the note would say.
-    pub text: String,
-    /// What kind of thing it is.
-    pub kind: ProposalKind,
-    /// The session and the message it comes from.
-    pub source: NoteSource,
-    /// What that message says, cut short.
-    #[serde(default)]
-    pub excerpt: String,
-    /// When it was proposed, in Unix milliseconds.
-    pub created: i64,
-    /// The kept note it contradicts and would replace, if any.
-    #[serde(default)]
-    pub replaces: Option<String>,
-    /// Whether the note would be a standing convention.
-    #[serde(default)]
-    pub standing: bool,
 }
 
 /// Where a plugin stands on the server.
@@ -821,6 +866,88 @@ impl Client {
         Ok(v["enabled"].as_bool() == Some(true))
     }
 
+    /// Reads both memory switches without fetching an agent's notes.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server is unreachable or doesn't report both settings.
+    pub async fn memory_settings(&self, project: &str) -> Result<MemorySettings, Error> {
+        let request = self
+            .request(Method::GET, "/harlo/memory")
+            .query(&[("projectID", project)]);
+        Ok(serde_json::from_value(Self::json(request).await?)?)
+    }
+
+    /// Loads one agent's memory file for management.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server cannot read this workspace or predates memory files.
+    pub async fn memory_workspace(
+        &self,
+        agent: &str,
+        path: &str,
+        project: Option<&str>,
+    ) -> Result<MemoryWorkspace, Error> {
+        let mut request = self
+            .request(Method::GET, "/harlo/memory/workspace")
+            .query(&[("agent", agent), ("path", path)]);
+        if let Some(project) = project {
+            request = request.query(&[("projectID", project)]);
+        }
+        Ok(serde_json::from_value(Self::json(request).await?)?)
+    }
+
+    /// Applies a memory edit only if the file still matches `expected`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server is unavailable, the document changed or the edit is invalid.
+    pub async fn change_memory(
+        &self,
+        agent: &str,
+        path: &str,
+        project: Option<&str>,
+        expected: &str,
+        change: &MemoryChange,
+    ) -> Result<MemoryWorkspace, Error> {
+        let request = self.request(Method::PUT, "/harlo/memory/workspace").json(
+            &serde_json::json!({
+                "agent":agent,"path":path,"projectID":project,"expected":expected,"change":change,
+            }),
+        );
+        Ok(serde_json::from_value(Self::json(request).await?)?)
+    }
+
+    /// Sets whether a project participates in server memory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server is unavailable or rejects the project.
+    pub async fn set_project_memory(&self, project: &str, enabled: bool) -> Result<(), Error> {
+        let request = self
+            .request(Method::PUT, "/harlo/memory/project")
+            .json(&serde_json::json!({"projectID": project, "enabled": enabled}));
+        Self::json(request).await.map(drop)
+    }
+
+    /// Adds a project note, or a personal note with no project.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server is unavailable or refuses the note.
+    pub async fn add_note(&self, project: Option<&str>, text: &str) -> Result<(), Error> {
+        let scope = if project.is_some() {
+            NoteScope::Project
+        } else {
+            NoteScope::User
+        };
+        let request = self
+            .request(Method::POST, "/harlo/notes")
+            .json(&serde_json::json!({"projectID": project, "scope": scope, "text": text}));
+        Self::json(request).await.map(drop)
+    }
+
     /// The models given an auto-compact window, each with its window.
     ///
     /// # Errors
@@ -924,57 +1051,6 @@ impl Client {
     /// Fails when there's no such note.
     pub async fn forget_note(&self, id: &str) -> Result<(), Error> {
         Self::send(self.request(Method::DELETE, &format!("/harlo/notes/{id}")))
-            .await
-            .map(drop)
-    }
-
-    /// Whether the server proposes notes the agent missed.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the server can't be reached or rejects the password.
-    pub async fn proposes_notes(&self) -> Result<bool, Error> {
-        let info = Self::json(self.request(Method::GET, "/api/info")).await?;
-        Ok(info["capabilities"]["proposals"].as_bool() == Some(true))
-    }
-
-    /// The notes proposed for the user and for project `project` that wait
-    /// for the person, oldest first.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the server can't be reached or doesn't propose notes.
-    pub async fn note_proposals(&self, project: Option<&str>) -> Result<Vec<Proposal>, Error> {
-        let mut request = self.request(Method::GET, "/harlo/proposals");
-        if let Some(project) = project {
-            request = request.query(&[("projectID", project)]);
-        }
-        let v = Self::json(request).await?;
-        Ok(serde_json::from_value(v["data"].clone())?)
-    }
-
-    /// Keeps proposal `id` as a note that says `text`.
-    ///
-    /// The note it would replace, if it names one, is replaced.
-    ///
-    /// # Errors
-    ///
-    /// Fails when there's no such proposal, it was already decided, or
-    /// the text is empty.
-    pub async fn accept_proposal(&self, id: &str, text: &str) -> Result<(), Error> {
-        let request = self
-            .request(Method::POST, &format!("/harlo/proposals/{id}/accept"))
-            .json(&serde_json::json!({ "text": text }));
-        Self::json(request).await.map(drop)
-    }
-
-    /// Turns proposal `id` down; it isn't proposed again.
-    ///
-    /// # Errors
-    ///
-    /// Fails when there's no such proposal or it was already decided.
-    pub async fn dismiss_proposal(&self, id: &str) -> Result<(), Error> {
-        Self::send(self.request(Method::DELETE, &format!("/harlo/proposals/{id}")))
             .await
             .map(drop)
     }

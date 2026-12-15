@@ -13,6 +13,8 @@ futures-util = { workspace = true }
 getrandom = { workspace = true, features = ["std"] }
 base64 = { workspace = true, features = ["std"] }
 gray_matter = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
 percent-encoding = { workspace = true }
 rmcp = { workspace = true }
 reqwest = { workspace = true, features = ["json", "stream", "query"] }
@@ -30,4 +32,4 @@ workspace = true
 
 [dev-dependencies]
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "time", "fs"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "time", "fs", "net", "io-util"] }

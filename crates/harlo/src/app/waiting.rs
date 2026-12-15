@@ -221,7 +221,7 @@ impl App {
         if !self.answering.insert(request.clone()) {
             return Task::none();
         }
-        Task::perform(
+        self.requests.scoped(Task::perform(
             async move {
                 let result = client
                     .reply_permission(&session, &request, reply, reason.as_deref())
@@ -229,7 +229,7 @@ impl App {
                 (session, request, settled(result))
             },
             |(session, request, result)| Message::Answered(session, request, result),
-        )
+        ))
     }
 
     /// Changes one field of a question's answers, and clears its problems.
@@ -279,7 +279,7 @@ impl App {
         if !self.answering.insert(form.id.clone()) {
             return Task::none();
         }
-        Task::perform(
+        self.requests.scoped(Task::perform(
             async move {
                 let result = client
                     .reply_form(&form.session_id, &form.id, &answers)
@@ -287,7 +287,7 @@ impl App {
                 (form.session_id, form.id, settled(result))
             },
             |(session, id, result)| Message::Answered(session, id, result),
-        )
+        ))
     }
 
     /// Dismisses a question without answering it.
@@ -306,13 +306,13 @@ impl App {
         if !self.answering.insert(form.id.clone()) {
             return Task::none();
         }
-        Task::perform(
+        self.requests.scoped(Task::perform(
             async move {
                 let result = client.cancel_form(&form.session_id, &form.id).await;
                 (form.session_id, form.id, settled(result))
             },
             |(session, id, result)| Message::Answered(session, id, result),
-        )
+        ))
     }
 
     /// Sets how much the open session may do without asking, or the next new one.

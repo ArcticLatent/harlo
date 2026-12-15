@@ -87,6 +87,14 @@ fn offered(ui: &Ui, name: &str) -> bool {
 }
 
 #[test]
+fn a_legacy_text_only_listing_does_not_reject_a_pasted_image() {
+    let ui = offering(vec![model("model", "GPT-6.3 Astra", "gpt", None)]);
+    ui.send(Message::Pasted(Some(vec![1, 2, 3])));
+    assert!(ui.app().send_error.is_none());
+    assert_eq!(ui.app().draft.attached.len(), 1);
+}
+
+#[test]
 fn recent_models_show_and_a_switch_shows_or_hides_each() {
     let ui = window();
     assert!(offered(&ui, "New Model"), "the newest of its family");

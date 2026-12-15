@@ -85,8 +85,8 @@ fn words(experiment: Experiment) -> (&'static str, &'static str) {
             "A new session is shown what earlier ones said about its task. Costs more tokens.",
         ),
         Experiment::RankedNotes => (
-            "Notes chosen for the task",
-            "With more notes than fit, a session gets the ones that bear on its task.",
+            "Agent-marked conventions",
+            "Let agents mark a rule as a standing convention when they save it.",
         ),
         Experiment::ProgressUpdates => (
             "Progress notes",

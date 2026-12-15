@@ -16,7 +16,7 @@ use slint::{SharedString, VecModel};
 
 use harlo_core::sessions::{SessionSummary, compact_age};
 
-use super::sync;
+use super::{offset, sync};
 use crate::app::{Answer, App, ContextFacts, Panel, capitalized};
 use crate::markdown;
 use crate::model::{TODO_SETTING, compact, dollars};
@@ -78,9 +78,7 @@ impl Lists {
         if app.panel_shown(Panel::Todos) {
             self.todos(app, state);
         }
-        if app.panel_shown(Panel::Subagents) {
-            self.subagents(app, state);
-        }
+        self.subagents(app, state);
         if app.panel_shown(Panel::Asides) {
             self.asides(app, state);
         }
@@ -108,24 +106,43 @@ impl Lists {
         );
     }
 
-    /// The Subagents panel: the session's subagents, newest first, each
-    /// opening its own session.
+    /// Count visible work even with the panel closed. Only running work pulses.
     fn subagents(&self, app: &App, state: &State<'_>) {
-        let parent = app.subagent_parent();
-        let note = match parent {
-            _ if app.active.is_none() => "No session selected.",
-            Some(parent) if !parent.children.is_empty() => "",
-            _ => {
-                "No subagents in this session. An agent starts one to work on part of a task apart."
+        let shown = app.panel_shown(Panel::Subagents);
+        let mut rows = Vec::new();
+        let mut count = 0;
+        let mut working = 0;
+        let mut running = false;
+        for child in app.panel_subagents() {
+            count += 1;
+            if child.busy || child.waiting {
+                working += 1;
             }
-        };
-        state.set_subagents_note(note.into());
-        sync(
-            &self.subagents,
-            parent
-                .map(|p| p.children.iter().map(|c| subagent_row(app, c)).collect())
-                .unwrap_or_default(),
-        );
+            running |= child.busy && !child.waiting;
+            if shown {
+                rows.push(subagent_row(app, child));
+            }
+        }
+        state.set_subagents_count(offset(count));
+        state.set_subagents_working(offset(working));
+        state.set_subagents_running(running);
+        if shown {
+            let note = if app.active.is_none() {
+                "No session selected."
+            } else if rows.is_empty()
+                && app
+                    .subagent_parent()
+                    .is_some_and(|p| !p.children.is_empty())
+            {
+                "Finished subagents cleared. You can still open them from the conversation."
+            } else if rows.is_empty() {
+                "No subagents in this session. An agent starts one to work on part of a task apart."
+            } else {
+                ""
+            };
+            state.set_subagents_note(note.into());
+            sync(&self.subagents, rows);
+        }
     }
 
     /// The Context panel.

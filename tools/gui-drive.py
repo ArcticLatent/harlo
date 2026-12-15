@@ -60,6 +60,9 @@ With HARLO_GUI_ATTACH='{"dir": …, "url": …, "password": …, "project": …}
 already running there (tools/real/showcase.py's, on real models), and `stop`
 leaves that server running. `server-restart` isn't for such a server.
 
+With HARLO_GUI_BINARY=<path> at `start`, that Harlo is run, such as a
+release build to measure; set HARLO_GUI_NOBUILD=1 with it.
+
 With HARLO_GUI_SHARED=1 at `start`, Harlo takes the sandbox for Harlo's
 server on this computer (and opens there, as "Local") (a registration in
 Harlo's scratch state folder) and the sandbox's config folder as its own, so
@@ -331,7 +334,8 @@ def cmd_start(args):
     state = {
         "sandbox": values["DIR"], "url": values["URL"], "password": values["PASSWORD"],
         "project": values["PROJECT"], "gui_root": gui_root, "display": None,
-        "binary": f"{REPO}/target/{'mcp/' if mcp else ''}debug/harlo", "shots": 0, "clip_pids": [],
+        "binary": os.environ.get("HARLO_GUI_BINARY")
+        or f"{REPO}/target/{'mcp/' if mcp else ''}debug/harlo", "shots": 0, "clip_pids": [],
         "mcp_port": free_port() if mcp else None,
         "shared": os.environ.get("HARLO_GUI_SHARED") == "1",
         "attached": bool(attach),

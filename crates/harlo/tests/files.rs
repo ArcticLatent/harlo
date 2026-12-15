@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use harlo::app::{FilesEvent, Message, OpenFile};
-use harlo_core::server::{FileChange, FileMatch, Update};
+use harlo_core::server::{FileChange, FileMatch, FileRead, Update};
 use harlo_core::workspace::{Event, EventKind};
 use i_slint_backend_testing::AccessibleRole;
 use slint::ComponentHandle as _;
@@ -67,9 +67,11 @@ fn key(root: &str, path: &str) -> String {
 fn open(ui: &Ui, root: &str, path: &str, text: &str) -> String {
     ui.send(files(FilesEvent::Open(path.into())));
     let key = key(root, path);
+    let request = ui.app().shown_file().expect("open file").request;
     ui.send(files(FilesEvent::Read {
+        request,
         key: key.clone(),
-        bytes: Ok(text.as_bytes().to_vec()),
+        bytes: Ok(Some(FileRead::Whole(text.as_bytes().to_vec()))),
     }));
     key
 }
@@ -183,9 +185,11 @@ fn clicking_a_file_opens_it_in_the_editor_tab() {
     ui.press("README.md");
     assert_eq!(ui.app().fs.shown, Some(key(&root, "README.md")));
     assert!(ui.shows("Opening…") || ui.shows("Opening the file…"));
+    let request = ui.app().shown_file().expect("open file").request;
     ui.send(files(FilesEvent::Read {
+        request,
         key: key(&root, "README.md"),
-        bytes: Ok(b"# Demo\n".to_vec()),
+        bytes: Ok(Some(FileRead::Whole(b"# Demo\n".to_vec()))),
     }));
     assert_eq!(ui.tabs("README.md").len(), 1, "its tab");
     let field = ui
@@ -194,6 +198,9 @@ fn clicking_a_file_opens_it_in_the_editor_tab() {
         .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
         .expect("the editor");
     assert_eq!(field.accessible_value().as_deref(), Some("# Demo\n"));
+    // A short file fills the tab and no more: nothing hidden in the editor
+    // stretches it past the window, where the keyboard would lose it.
+    assert!(field.size().height < 2000.0, "{:?}", field.size());
 }
 
 #[test]
@@ -298,17 +305,21 @@ fn a_change_on_disk_reloads_or_asks() {
     let key = open(&ui, &root, "README.md", "one\n");
 
     // No unsaved changes: the new text simply takes over.
-    ui.send(files(FilesEvent::Reread {
+    let request = ui.app().shown_file().expect("open file").request;
+    ui.send(files(FilesEvent::Read {
+        request,
         key: key.clone(),
-        bytes: Ok(b"two\n".to_vec()),
+        bytes: Ok(Some(FileRead::Whole(b"two\n".to_vec()))),
     }));
     assert_eq!(ui.app().file_text(&key).as_deref(), Some("two\n"));
 
     // With unsaved changes, the tab asks.
     type_text(&ui, "README.md", "mine two\n");
-    ui.send(files(FilesEvent::Reread {
+    let request = ui.app().shown_file().expect("open file").request;
+    ui.send(files(FilesEvent::Read {
+        request,
         key: key.clone(),
-        bytes: Ok(b"three\n".to_vec()),
+        bytes: Ok(Some(FileRead::Whole(b"three\n".to_vec()))),
     }));
     assert!(ui.shows("This file changed on disk while you had unsaved changes."));
     assert!(ui.app().file_text(&key).is_some_and(|t| t.contains("mine")));
@@ -318,9 +329,11 @@ fn a_change_on_disk_reloads_or_asks() {
 
     // Deleted while edited: it says saving puts it back.
     type_text(&ui, "README.md", "again three\n");
-    ui.send(files(FilesEvent::Reread {
+    let request = ui.app().shown_file().expect("open file").request;
+    ui.send(files(FilesEvent::Read {
+        request,
         key,
-        bytes: Err("not found".into()),
+        bytes: Ok(None),
     }));
     assert!(ui.shows("This file was deleted on disk. Saving puts it back."));
 }
@@ -352,9 +365,11 @@ fn one_editor_tab_takes_each_file_opened() {
     let picture = key(&root, "logo.png");
     assert_eq!(ui.app().fs.open.len(), 1, "the picture took README's tab");
     assert!(!ui.app().fs.open.iter().any(|f| f.key == readme));
+    let request = ui.app().shown_file().expect("open file").request;
     ui.send(files(FilesEvent::Read {
+        request,
         key: picture.clone(),
-        bytes: Ok(vec![0x89, b'P', b'N', b'G']),
+        bytes: Ok(Some(FileRead::Whole(vec![0x89, b'P', b'N', b'G']))),
     }));
     assert!(
         ui.app().file_text(&picture).is_none(),
@@ -392,7 +407,7 @@ fn opening_another_file_asks_about_unsaved_changes() {
 
     // Cancel keeps it; asking again and not saving opens the other file.
     ui.press("Cancel");
-    assert!(ui.app().fs.open.iter().all(|f| f.then_open.is_none()));
+    assert!(!ui.shows("Save your changes to README.md before opening notes.txt?"));
     ui.send(files(FilesEvent::Open("notes.txt".into())));
     ui.press("Don't save");
     let notes = key(&root, "notes.txt");
@@ -400,9 +415,11 @@ fn opening_another_file_asks_about_unsaved_changes() {
     assert_eq!(ui.app().fs.open.len(), 1);
 
     // Saving first works too: the other file opens once the save lands.
+    let request = ui.app().shown_file().expect("open file").request;
     ui.send(files(FilesEvent::Read {
+        request,
         key: notes.clone(),
-        bytes: Ok(b"n\n".to_vec()),
+        bytes: Ok(Some(FileRead::Whole(b"n\n".to_vec()))),
     }));
     type_text(&ui, "notes.txt", "n y\n");
     ui.send(files(FilesEvent::Open("README.md".into())));
@@ -480,4 +497,95 @@ fn the_keyboard_moves_along_the_tree_as_one_tab_stop() {
         !["src", "target", "README.md", "logo.png"].contains(&after.as_str()),
         "{after}"
     );
+}
+
+#[test]
+fn quitting_or_switching_servers_waits_for_the_editor() {
+    use harlo::app::UpdateEvent;
+    use harlo_core::server::Location;
+
+    let (ui, root) = with_tree();
+    let key = open(&ui, &root, "README.md", "base");
+    type_text(&ui, "README.md", "mine");
+    ui.send(Message::OpenSession(PI_UPDATE.into()));
+    ui.send(Message::Quit);
+    assert!(ui.shows("Save your changes to README.md before quitting Harlo?"));
+    ui.press("Cancel");
+    assert!(dirty(&ui));
+    ui.send(Message::Update(UpdateEvent::Restart));
+    assert!(ui.shows("Save your changes to README.md before restarting Harlo?"));
+    ui.press("Cancel");
+    let there = Location::Ssh {
+        target: "other".into(),
+    };
+    ui.send(Message::PickLocation(there.clone()));
+    assert!(ui.shows("Save your changes to README.md before switching servers?"));
+    assert_eq!(ui.app().location, Location::Local);
+    ui.press("Save first");
+    ui.send(files(FilesEvent::Saved {
+        key: key.clone(),
+        text: "mine".into(),
+        result: Err("disk full".into()),
+    }));
+    assert_eq!(ui.app().location, Location::Local);
+    assert!(dirty(&ui));
+    ui.press("Save first");
+    ui.send(files(FilesEvent::Saved {
+        key,
+        text: "mine".into(),
+        result: Ok(()),
+    }));
+    assert_eq!(ui.app().location, there);
+    assert!(ui.app().fs.open.is_empty());
+}
+
+#[test]
+fn a_cancelled_save_and_quit_cannot_close_the_editor() {
+    let (ui, root) = with_tree();
+    let key = open(&ui, &root, "README.md", "base");
+    type_text(&ui, "README.md", "mine");
+    ui.send(Message::Quit);
+    ui.press("Save first");
+    ui.press("Cancel");
+    ui.send(files(FilesEvent::Saved {
+        key: key.clone(),
+        text: "mine".into(),
+        result: Ok(()),
+    }));
+    assert_eq!(ui.app().file_text(&key).as_deref(), Some("mine"));
+    assert!(!dirty(&ui));
+}
+
+#[test]
+fn reconnect_keeps_edits_and_checks_for_conflicts_again_on_save() {
+    let (ui, root) = with_tree();
+    let key = open(&ui, &root, "README.md", "base");
+    let old = ui.app().shown_file().expect("open").request;
+    type_text(&ui, "README.md", "mine");
+    ui.send(demo::connected(demo::snapshot()));
+    let request = ui.app().shown_file().expect("still open").request;
+    assert_ne!(old, request);
+    let received = |request, text: &str| {
+        files(FilesEvent::Read {
+            key: key.clone(),
+            request,
+            bytes: Ok(Some(FileRead::Whole(text.as_bytes().to_vec()))),
+        })
+    };
+    ui.send(received(request, "theirs"));
+    ui.send(received(old, "base"));
+    assert_eq!(ui.app().file_text(&key).as_deref(), Some("mine"));
+    ui.send(files(FilesEvent::Save(key.clone())));
+    assert!(ui.shows("Load the new version"));
+    assert!(!ui.shows("Saving…"));
+    ui.press("Keep mine");
+    ui.press("Save");
+    assert!(ui.shows("Saving…"));
+    ui.send(files(FilesEvent::Conflict(key.clone())));
+    let again = ui.app().shown_file().expect("still open").request;
+    assert_ne!(request, again);
+    ui.send(received(again, "newer"));
+    ui.press("Load the new version");
+    assert_eq!(ui.app().file_text(&key).as_deref(), Some("newer"));
+    assert!(!dirty(&ui));
 }

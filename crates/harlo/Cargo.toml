@@ -36,6 +36,8 @@ mimalloc = { workspace = true }
 rfd = { workspace = true, features = ["xdg-portal"] }
 arboard = { workspace = true, features = ["image-data", "wayland-data-control"] }
 png = { workspace = true }
+# Local file URIs copied by file managers.
+percent-encoding = { workspace = true }
 # Project icons kept on the server as `data:` URLs.
 base64 = { workspace = true, features = ["std"] }
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
@@ -47,6 +49,8 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macr
 futures-util = { workspace = true, features = ["std"] }
 # Answers as blocks, and code coloured by language.
 pulldown-cmark = { workspace = true }
+parley = { workspace = true }
+skia-safe = { workspace = true }
 syntect = { workspace = true, features = ["default-fancy"] }
 # Code points of the icons the window shows by kind, such as a tab's.
 lucide-icons = { workspace = true }

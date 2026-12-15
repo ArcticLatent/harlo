@@ -34,7 +34,7 @@ use crate::app::{
 };
 use crate::model::{compact as tokens_text, dollars as money};
 use crate::theme::color;
-use crate::ui::{DayBar, SettingsSection, SheetRow, StatTile, State, ThemeCard};
+use crate::ui::{DayBar, MemoryRow, SettingsSection, SheetRow, StatTile, State, ThemeCard};
 use harlo_core::git::Identity;
 use harlo_core::hosting::{Account, Service};
 use harlo_core::notifications::{Kind, VARIABLES, clock, sound_name};
@@ -157,6 +157,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
 /// The pages' lists.
 pub struct Sheets {
     rows: Rc<VecModel<SheetRow>>,
+    memories: Rc<VecModel<MemoryRow>>,
     tiles: Rc<VecModel<StatTile>>,
     days: Rc<VecModel<DayBar>>,
     dark_themes: Rc<VecModel<ThemeCard>>,
@@ -176,6 +177,7 @@ impl Sheets {
     pub fn new(state: &State<'_>, marks: Rc<Marks>) -> Self {
         let sheets = Self {
             rows: Rc::new(VecModel::default()),
+            memories: Rc::new(VecModel::default()),
             tiles: Rc::new(VecModel::default()),
             days: Rc::new(VecModel::default()),
             dark_themes: Rc::new(VecModel::default()),
@@ -184,6 +186,7 @@ impl Sheets {
         };
         state.set_dark_theme_cards(ModelRc::from(Rc::clone(&sheets.dark_themes)));
         state.set_light_theme_cards(ModelRc::from(Rc::clone(&sheets.light_themes)));
+        state.set_memories(ModelRc::from(Rc::clone(&sheets.memories)));
         state.set_sheet_rows(ModelRc::from(Rc::clone(&sheets.rows)));
         state.set_stat_tiles(ModelRc::from(Rc::clone(&sheets.tiles)));
         state.set_stat_days(ModelRc::from(Rc::clone(&sheets.days)));
@@ -216,6 +219,7 @@ impl Sheets {
 
     /// Fills the open page.
     pub fn show(&self, app: &App, state: &State<'_>) {
+        memory::show(app, state, &self.memories);
         let Some(sheet) = app.sheets.open else {
             state.set_sheet(0);
             sync(&self.dark_themes, Vec::new());
@@ -435,6 +439,9 @@ fn group_icon(section: Section) -> Icon {
 /// starts at its top.
 fn page_key(app: &App, section: Section) -> String {
     let sheets = &app.sheets;
+    if section == Section::Memory {
+        return format!("Memory {:?}", sheets.memory.editor);
+    }
     format!(
         "{section:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
         sheets.under,
@@ -1985,11 +1992,8 @@ fn project_rows(app: &App, marks: &Marks) -> Vec<SheetRow> {
     };
     let server = app.server_project(&project.directory);
     // The way back is in the line that says where the page is.
-    let mut rows = vec![pair(
-        &project.name,
-        &home_relative(app, &project.directory),
-        3,
-    )];
+    let directory = home_relative(app, &project.directory);
+    let mut rows = vec![pair(&project.name, &directory, 3)];
     if let Some(why) = &page.error {
         rows.push(pair("Not changed", why, 2));
     }
@@ -2028,6 +2032,7 @@ fn project_rows(app: &App, marks: &Marks) -> Vec<SheetRow> {
             clear.setting = crate::window::CLEAR_ICON;
             rows.push(clear);
         }
+        rows.extend(memory::project_rows(app));
     }
 
     rows.push(heading("New sessions"));

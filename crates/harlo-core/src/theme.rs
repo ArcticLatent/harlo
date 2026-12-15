@@ -348,12 +348,20 @@ impl Rgba {
         }
     }
 
+    /// How light this colour looks, from 0 (black) to 1 (white), in even
+    /// steps to the eye: Oklab's lightness.
+    #[must_use]
+    pub fn lightness(self) -> f32 {
+        self.oklab()[0]
+    }
+
     /// The colour of this one's hue at `lightness` (Oklab's): as strong as
     /// this one where a screen can show that, else as strong as it can.
     ///
     /// Cutting a colour a screen can't show to one it can would turn its
     /// hue; fading it towards grey keeps it.
-    fn at_lightness(self, lightness: f32) -> Self {
+    #[must_use]
+    pub fn at_lightness(self, lightness: f32) -> Self {
         let [_, green_red, blue_yellow] = self.oklab();
         let shows = |light: [f32; 3]| {
             light

@@ -140,3 +140,52 @@ fn a_maximized_note_shows_what_was_typed() {
     ui.open("Restore");
     assert_eq!(field(&ui).as_deref(), Some("Ship on Friday"));
 }
+
+#[tokio::test]
+async fn quitting_flushes_the_latest_edit_even_if_an_earlier_save_is_in_flight() {
+    use futures_util::StreamExt as _;
+    use harlo::app::Panel;
+    use harlo::task::{Action, Effect};
+    use harlo_core::layout::Store;
+
+    let scratch = tempfile::tempdir().expect("scratch");
+    let store = Store::new(scratch.path().join("notes.db"));
+    let mut app = demo::new_app().saving_to(store.clone());
+    let _ = app.update(Message::OpenPanel(Panel::Notes));
+    let key = app.note_key();
+    let _ = app.update(notes(NotesEvent::Loaded {
+        key: key.clone(),
+        text: Ok(String::new()),
+    }));
+    let edit = |text: &str| notes(NotesEvent::Edit(key.clone(), Edit::at(text, text.len())));
+    let _ = app.update(edit("one"));
+    let first = app.update(notes(NotesEvent::SaveDue {
+        key: key.clone(),
+        edit: 1,
+    }));
+    let _ = app.update(edit("two"));
+    let quit = app.update(Message::Quit);
+    let mut pending = vec![quit, first];
+    let mut exited = false;
+    while let Some(task) = pending.pop() {
+        let Some(mut stream) = task.into_stream() else {
+            continue;
+        };
+        while let Some(action) = stream.next().await {
+            match action {
+                Action::Output(message @ Message::Notes(NotesEvent::Saved { .. })) => {
+                    pending.push(app.update(message));
+                }
+                Action::Effect(Effect::Quit) => {
+                    assert_eq!(
+                        store.load_note(&key.location, &key.folder).expect("read"),
+                        "two"
+                    );
+                    exited = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(exited, "the last write allows the pending quit");
+}

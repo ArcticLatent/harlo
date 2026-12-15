@@ -2,11 +2,11 @@
 // (what the agent does, its todos, subagents, queued prompts), and the
 // composer.
 
-import { Theme, Size } from "theme.slint";
+import { Theme, Size, Space, Motion, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, Requests, InboxRow } from "data.slint";
+import { State, Logic, Requests, InboxRow, Reading } from "data.slint";
 import { Icon, Press, HLine, Breathing, Spinner, ErrorLine, Region, Regions, FocusRing } from "widgets.slint";
-import { Composer, ContextBar, PickerChip, Pickers } from "composer.slint";
+import { Composer, FailedSend, ContextBar, PickerChip, Pickers } from "composer.slint";
 import { Timeline, TimelineScrollbar, PromptRail } from "timeline.slint";
 import { WaitingCards } from "waiting.slint";
 import { PictureViewer, PictureGrid } from "pictures.slint";
@@ -57,21 +57,17 @@ component Progress inherits Rectangle {
 component InboxLine inherits Rectangle {
     in property <InboxRow> item;
 
-    height: 30px;
-    // What the agent does is a bare line; the rest are boxed.
-    background: root.item.kind == 0 ? transparent : Theme.surface-raised-base;
+    height: max(30px, 2 * Size.small);
+    clip: true;
+    background: Theme.surface-raised-base;
     border-radius: Size.radius;
 
     HorizontalLayout {
-        padding-left: root.item.kind == 0 ? 4px : 12px;
-        padding-right: root.item.kind == 0 ? 4px : 8px;
+        padding-left: 12px;
+        padding-right: 8px;
         spacing: 8px;
 
-        if root.item.working && root.item.kind == 0: Spinner {
-            size: 13px;
-            tint: root.item.glyph-color;
-        }
-        if !root.item.working || root.item.kind != 0: Icon {
+        Icon {
             width: 14px;
             text: root.item.glyph;
             font-size: 13px;
@@ -95,14 +91,16 @@ component InboxLine inherits Rectangle {
             text: root.item.text;
             vertical-alignment: center;
             horizontal-stretch: root.item.detail == "" ? 1 : 0;
+            max-lines: 1;
             overflow: elide;
             font-size: Size.small;
-            color: root.item.kind == 0 ? Theme.text-weak : Theme.text-base;
+            color: Theme.text-base;
         }
         if root.item.detail != "": Text {
             text: root.item.detail;
             vertical-alignment: center;
             horizontal-stretch: 1;
+            max-lines: 1;
             overflow: elide;
             font-size: Size.small;
             color: Theme.text-weak;
@@ -134,8 +132,6 @@ component InboxLine inherits Rectangle {
                         Logic.goal-command(root.item.id);
                     } else if root.item.kind == 5 {
                         Logic.stop-job(root.item.id);
-                    } else if root.item.kind == 0 {
-                        Logic.move-command(root.item.id);
                     } else {
                         Logic.steer-queued(root.item.id);
                     }
@@ -387,12 +383,40 @@ export component SessionView inherits Rectangle {
         timeline.to-end();
     }
 
+    // After the gesture, treat further changes as content, not input.
+    wheel := Timer {
+        interval: Motion.wheel-settle;
+        running: false;
+        triggered => {
+            self.running = false;
+            timeline.finish-scroll();
+        }
+    }
     follow := Timer {
         interval: 0ms;
         running: false;
         triggered => {
             self.running = false;
             timeline.catch-up();
+        }
+    }
+
+    // A selection dragged to the timeline's edge scrolls it, the faster the
+    // further out the pointer is. It runs only while there is more to show.
+    property <length> over: !Reading.dragging ? 0px
+        : min(0px, Reading.pointer-y - timeline.absolute-position.y - Space.edge)
+            + max(0px, Reading.pointer-y - timeline.absolute-position.y - timeline.height + Space.edge);
+    // Rows that a step brought in are asked on the next turn, once laid out.
+    property <bool> unasked;
+    Timer {
+        interval: Motion.step;
+        running: root.over != 0px && (root.unasked || timeline.can-drag(root.over));
+        triggered => {
+            Reading.probe += 1;
+            root.unasked = timeline.can-drag(root.over);
+            if root.unasked {
+                timeline.drag-by(clamp(root.over / 4, -Space.edge, Space.edge));
+            }
         }
     }
 
@@ -412,6 +436,19 @@ export component SessionView inherits Rectangle {
             accessible-label: "Conversation";
             entered => { self.focus(); }
             key-pressed(event) => {
+                Reading.quiet = false;
+                if Reading.selected != "" && event.text == Key.Escape {
+                    Reading.clear();
+                    return accept;
+                }
+                if Reading.selected != "" && event.modifiers.control && event.text == "c" {
+                    Reading.copy();
+                    return accept;
+                }
+                if Reading.enabled && event.modifiers.control && event.text == "a" {
+                    Reading.all();
+                    return accept;
+                }
                 if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
                     return reject;
                 }
@@ -442,11 +479,30 @@ export component SessionView inherits Rectangle {
                 reject
             }
             timeline := Timeline {
+                scrolling => {
+                    wheel.running = true;
+                    wheel.restart();
+                }
                 end-moved => {
                     follow.running = true;
                 }
             }
-            if self.has-focus: FocusRing { }
+            // What's scrolled up goes under the header: it fades into the
+            // page, in the header's shadow. Gone at the very top, and come
+            // by degrees over the first lines scrolled.
+            Rectangle {
+                y: 0;
+                height: Elevation.under-header;
+                opacity: clamp(-timeline.content-y / self.height, 0, 1);
+                background: @linear-gradient(180deg, Theme.background-base 0%,
+                    Theme.background-base.transparentize(0.35) 35%, Theme.background-base.transparentize(1) 100%);
+                Rectangle {
+                    y: 0;
+                    height: parent.height / 2;
+                    background: @linear-gradient(180deg, Theme.shadow-weak, Theme.shadow-weak.transparentize(1));
+                }
+            }
+            if self.has-focus && !Reading.quiet: FocusRing { }
         }
         HorizontalLayout {
             // Room between the timeline's last words and what sits above
@@ -473,6 +529,7 @@ export component SessionView inherits Rectangle {
                 if State.context-strip.shown: ContextBar { }
                 if !State.context-strip.shown: Rectangle { height: 4px; }
                 composer := Composer {
+                    draft-limit: min(root.height / 4, 14 * Size.text);
                     placeholder: State.session-placeholder;
                     busy: State.session-busy;
                     picks: true;
@@ -483,6 +540,7 @@ export component SessionView inherits Rectangle {
                     // beside Send.
                     room: root.column;
                 }
+                if State.failed-count > 0: FailedSend { }
                 if State.send-error != "": ErrorLine {
                     text: State.send-error;
                 }
@@ -498,14 +556,15 @@ export component SessionView inherits Rectangle {
     // The rail sits in the space right of the column, which narrows for it.
     // Its marks keep clear of the foot, where the button to the end stands.
     PromptRail {
-        visible: timeline.railed && timeline.shown < 1;
+        // A whole page of tool calls can fold into one row. The older
+        // prompts must still be reachable even without a scrollbar.
+        visible: timeline.railed && (timeline.shown < 1 || State.prompt-marks[0].row < 0);
         x: reading.x + (timeline.width + root.column) / 2 + (root.gutter - self.width) / 2;
         y: reading.y + 24px;
         height: timeline.height - 48px;
         foot: self.y + self.height - jump.y + 4px;
         reading-row: timeline.reading-row;
-        fraction: timeline.fraction;
-        jump(row) => { timeline.jump-to(row); }
+        jump(index) => { timeline.choose(index); }
     }
 
     TimelineScrollbar {

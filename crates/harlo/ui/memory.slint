@@ -1,0 +1,469 @@
+// Memory panel and Settings: one server-owned Markdown file at a time.
+
+import { State, Logic, MemoryRow } from "data.slint";
+import { Theme, Size, Fonts, Space } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Field, Press, Switch, Icon, IconButton, HLine } from "widgets.slint";
+
+component Action inherits Press {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> risky;
+    in property <bool> choice;
+    label: root.text;
+    enabled: !State.memory.busy;
+    height: max(Size.control, Size.label + Space.l);
+    preferred-width: words.preferred-width + 2 * Space.l;
+    min-width: Size.control;
+    max-width: words.preferred-width + 2 * Space.l;
+    outlined: !root.choice || root.selected;
+    rest: root.primary ? Theme.surface-interactive-base : root.choice ? transparent : Theme.control-fill;
+    lit: Theme.selected-tint;
+    hover: root.primary ? Theme.surface-interactive-hover : Theme.surface-base-hover;
+    border-color: root.selected ? Theme.border-interactive-base : root.risky ? Theme.risky-edge
+        : root.hovered ? Theme.control-edge-hover : Theme.control-edge;
+    accessible-checkable: root.choice;
+    accessible-checked: root.selected;
+    words := Text {
+        text: root.text;
+        width: parent.width - 2 * Space.m;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: Size.label;
+        font-weight: 500;
+        color: !root.enabled ? Theme.text-weaker : root.risky ? Theme.risky-ink
+            : root.primary ? Theme.text-on-interactive-base : root.selected ? Theme.selected-ink : Theme.text-strong;
+        accessible-role: none;
+    }
+}
+
+component Hint inherits Text {
+    font-size: Size.small;
+    color: Theme.text-weak;
+    wrap: word-wrap;
+    accessible-role: text;
+}
+
+component Title inherits Text {
+    font-size: Size.text;
+    font-weight: 600;
+    color: Theme.text-strong;
+    wrap: word-wrap;
+    accessible-role: text;
+}
+
+component Files inherits VerticalLayout {
+    private property <bool> agents-open;
+    private property <bool> journal-open;
+    spacing: Space.m;
+    HorizontalLayout {
+        spacing: Space.s;
+        Action {
+            text: "Agent: " + State.memory.agent;
+            selected: root.agents-open;
+            clicked => { root.agents-open = !root.agents-open; root.journal-open = false; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if State.memory.can-undo: Action {
+            text: "Undo";
+            about: "Restore this file before the last change";
+            clicked => { Logic.memory-undo(); }
+        }
+        Action { text: "Edit Markdown"; clicked => { Logic.memory-markdown(); } }
+        Action { text: "Refresh"; clicked => { Logic.memory-refresh(); } }
+    }
+    if root.agents-open: VerticalLayout {
+        spacing: Space.xs;
+        Hint { text: "Choose an agent to open its own memory files."; }
+        for agent in State.memory.agents: Action {
+            text: agent;
+            choice: true;
+            selected: agent == State.memory.agent;
+            clicked => { root.agents-open = false; Logic.memory-agent(agent); }
+        }
+    }
+    HorizontalLayout {
+        spacing: Space.xs;
+        for file in ["MEMORY.md", "USER.md", "Today", "Journal"]: Action {
+            text: file;
+            choice: true;
+            selected: file == State.memory.path || (file == "Journal" && (root.journal-open || State.memory.path.starts-with("memory/")));
+            clicked => {
+                root.agents-open = false;
+                if file == "Journal" {
+                    root.journal-open = !root.journal-open;
+                } else {
+                    root.journal-open = false;
+                    Logic.memory-file(file == "Today" ? "today" : file);
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if root.journal-open: VerticalLayout {
+        spacing: Space.xs;
+        Hint { text: State.memory.journal.length == 0 ? "No daily files yet. Open Today to start one." : "Daily journals · newest first"; }
+        for file in State.memory.journal: Action {
+            text: file;
+            choice: true;
+            selected: file == State.memory.path;
+            clicked => { root.journal-open = false; Logic.memory-file(file); }
+        }
+    }
+    Hint {
+        text: State.memory.path == "MEMORY.md" ? "Long-term decisions and conventions. Global notes apply across projects; project notes belong to one project."
+            : State.memory.path == "USER.md" ? "Your profile and preferences for this agent."
+            : State.memory.path + " · Daily notes for this agent.";
+    }
+}
+
+component Result inherits VerticalLayout {
+    in property <MemoryRow> item;
+    spacing: Space.s;
+    if root.item.heading != "": Title { text: root.item.heading; }
+    HorizontalLayout {
+        padding-top: Space.xs;
+        padding-bottom: Space.s;
+        spacing: Space.m;
+        VerticalLayout {
+            alignment: start;
+            Press {
+                width: Space.xxl;
+                height: Space.xxl;
+                label: "Select: " + root.item.text;
+                selected: root.item.selected;
+                outlined: true;
+                lit: Theme.surface-interactive-base;
+                enabled: !State.memory.busy;
+                accessible-role: checkbox;
+                accessible-checkable: true;
+                accessible-checked: root.item.selected;
+                clicked => { Logic.memory-select(root.item.index); }
+                if root.item.selected: Icon { text: Icons.check; color: Theme.text-on-interactive-base; }
+            }
+        }
+        VerticalLayout {
+            spacing: Space.xs;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.text;
+                font-size: Size.text;
+                color: Theme.text-base;
+                wrap: word-wrap;
+                accessible-role: text;
+            }
+            Hint { text: root.item.detail; }
+        }
+        VerticalLayout {
+            alignment: start;
+            Action {
+                text: "Edit";
+                label: "Edit: " + root.item.text;
+                clicked => { Logic.memory-edit(root.item.index); }
+            }
+        }
+    }
+    HLine { }
+}
+
+component Related inherits Action {
+    text: "Include related";
+    choice: true;
+    selected: State.memory.semantic;
+    about: "Also match notes by meaning, using an offline model";
+    clicked => { Logic.memory-semantic(); }
+}
+
+component Browser inherits VerticalLayout {
+    spacing: Space.l;
+    Files { }
+    HorizontalLayout {
+        spacing: Space.s;
+        search := Field {
+            horizontal-stretch: 1;
+            label: "Search memory";
+            glyph: Icons.search;
+            placeholder: "Search notes or sections";
+            init => { self.text = State.memory.query; }
+            edited(text) => { Logic.memory-search(text); }
+        }
+        if search.text != "": IconButton {
+            glyph: Icons.close;
+            label: "Clear search";
+            clicked => { search.text = ""; Logic.memory-search(""); }
+        }
+        Related { }
+        Action { primary: true; text: "Add note"; clicked => { Logic.memory-add(); } }
+    }
+    HorizontalLayout {
+        spacing: Space.xs;
+        for scope in ["all", "global", "project"]: Action {
+            text: scope == "all" ? "All (\{State.memory.globals + State.memory.projects})"
+                : scope == "global" ? "Global (\{State.memory.globals})" : "Project (\{State.memory.projects})";
+            choice: true;
+            selected: State.memory.filter == scope;
+            clicked => { Logic.memory-filter(scope); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if State.memories.length > 0: Action {
+            text: State.memory.selected == State.memories.length ? "Clear selection" : "Select all";
+            clicked => { Logic.memory-select-all(); }
+        }
+    }
+    if State.memory.selected > 0: HorizontalLayout {
+        Hint { horizontal-stretch: 1; text: "\{State.memory.selected} selected in this file"; vertical-alignment: center; }
+        Action {
+            text: State.memory.selected == 1 ? "Find similar" : "Merge selected";
+            clicked => { Logic.memory-review(); }
+        }
+        Action { text: "Delete selected"; risky: true; clicked => { Logic.memory-delete(); } }
+    }
+    if State.memories.length == 0: Hint {
+        text: State.memory.globals + State.memory.projects == 0
+            ? "No notes in this file. Add a note or edit the Markdown directly."
+            : "No matching notes. Try another search or select All.";
+    }
+    for entry in State.memories: Result { item: entry; }
+}
+
+// The draft lives in this field, not in the results model. A failed save
+// leaves even a multiline draft and its selection where the user left them.
+component Draft inherits Rectangle {
+    out property <string> text: input.text;
+    height: (State.memory.raw ? 22 : 8) * Size.text;
+    background: Theme.field-fill;
+    border-radius: Size.radius;
+    border-width: Size.hairline;
+    border-color: input.has-focus ? Theme.border-interactive-focus : Theme.input-edge;
+    flick := Flickable {
+        width: parent.width - 2 * Space.l;
+        height: parent.height - 2 * Space.l;
+        content-width: self.width;
+        content-height: max(self.height, input.preferred-height);
+        input := TextInput {
+            width: flick.width;
+            height: flick.content-height;
+            single-line: false;
+            read-only: State.memory.busy;
+            wrap: word-wrap;
+            vertical-alignment: top;
+            font-family: State.memory.raw ? Fonts.mono : Fonts.sans;
+            font-size: State.memory.raw ? Size.code : Size.text;
+            color: Theme.text-strong;
+            selection-background-color: Theme.selection;
+            selection-foreground-color: Theme.text-strong;
+            accessible-label: State.memory.raw ? "Markdown" : "Note";
+            init => { self.text = State.memory.text; self.focus(); }
+            cursor-position-changed(at) => {
+                let top = at.y + flick.content-y;
+                if top < 0 {
+                    flick.content-y = -at.y;
+                } else if top + self.font-size * 1.6 > flick.height {
+                    flick.content-y = flick.height - at.y - self.font-size * 1.6;
+                }
+            }
+        }
+    }
+}
+
+component Editor inherits VerticalLayout {
+    private property <bool> merging: State.memory.originals.length > 0;
+    private property <bool> project;
+    private property <bool> standing;
+    private property <string> section;
+    init => {
+        self.project = State.memory.project;
+        self.standing = State.memory.standing;
+        self.section = State.memory.section;
+    }
+    spacing: Space.l;
+    Title {
+        text: (root.merging ? "Review merge" : State.memory.raw ? "Edit Markdown" : State.memory.adding ? "Add note" : "Edit note")
+            + " · " + State.memory.agent + " / " + State.memory.path;
+    }
+    if State.memory.raw: Hint {
+        text: "You’re editing the entire file, including other projects’ notes. Keep metadata comments with their notes to preserve scope and standing.";
+    }
+    if root.merging: VerticalLayout {
+        spacing: Space.s;
+        Hint { text: State.memory.merge-target; }
+        for original in State.memory.originals: Hint { text: "• " + original; }
+        Title { text: "Combined note"; }
+        Hint { text: "Check for conflicting details. Saving replaces these notes with one, keeping the first note’s section and source. You can undo this change."; }
+    }
+    if !State.memory.raw && !root.merging: VerticalLayout {
+        spacing: Space.m;
+        HorizontalLayout {
+            spacing: Space.s;
+            Action { text: "Global"; choice: true; selected: !root.project; clicked => { root.project = false; } }
+            Action {
+                text: "Project";
+                choice: true;
+                selected: root.project;
+                enabled: State.memory.project-name != "" && !State.memory.busy;
+                clicked => { root.project = true; }
+            }
+            Hint {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                text: root.project ? State.memory.project-name : State.memory.project-name == "" ? "Open a project for project notes." : "Across all projects";
+            }
+        }
+        Field { placeholder: "Section (optional)"; label: "Section"; text <=> root.section; }
+    }
+    draft := Draft { }
+    if !State.memory.raw && !root.merging: HorizontalLayout {
+        spacing: Space.l;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Space.xs;
+            Title { text: "A standing convention"; }
+            Hint { text: "Use for rules that apply to every task in this scope."; }
+        }
+        Switch {
+            label: "A standing convention";
+            on: root.standing;
+            toggled => { if !State.memory.busy { root.standing = !root.standing; } }
+        }
+    }
+    HorizontalLayout {
+        spacing: Space.s;
+        Rectangle { horizontal-stretch: 1; }
+        Action { text: "Cancel"; clicked => { Logic.memory-cancel(); } }
+        Action {
+            primary: true;
+            text: root.merging ? "Merge notes" : State.memory.raw ? "Save Markdown" : "Save note";
+            clicked => { Logic.memory-save(draft.text, root.section, root.project, root.standing); }
+        }
+    }
+}
+
+export component MemoryPage inherits VerticalLayout {
+    spacing: Space.l;
+    if State.memory.loading: Hint { text: "Loading memory…"; }
+    if State.memory.error != "": Hint { text: State.memory.error; color: Theme.risky-ink; }
+    if !State.memory.loading && !State.memory.ready: HorizontalLayout {
+        Action { text: "Refresh"; clicked => { Logic.memory-refresh(); } }
+    }
+    if State.memory.ready && !State.memory.editing: Browser { }
+    if State.memory.editing: Editor { }
+}
+
+/// A session-scoped view. Full files and other agents stay in Settings.
+export component MemoryPanel inherits VerticalLayout {
+    spacing: Space.l;
+    if State.memory.loading: Hint { text: "Loading memory…"; }
+    if State.memory.error != "": Hint { text: State.memory.error; color: Theme.risky-ink; }
+    if !State.memory.loading && !State.memory.ready: HorizontalLayout {
+        Action { text: "Retry"; clicked => { Logic.memory-refresh(); } }
+    }
+    if State.memory.editing: Editor { }
+    if State.memory.ready && !State.memory.editing: VerticalLayout {
+        spacing: Space.l;
+        HorizontalLayout {
+            spacing: Space.s;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: Space.xs;
+                Title { text: "Agent: " + State.memory.agent; }
+                Hint { text: State.memory.off-reason == "" ? "Memory on" : State.memory.off-reason; }
+            }
+            if State.memory.can-undo: IconButton {
+                glyph: Icons.undo;
+                label: "Undo memory change";
+                clicked => { Logic.memory-undo(); }
+            }
+            IconButton {
+                glyph: Icons.refresh;
+                label: "Refresh memory";
+                clicked => { Logic.memory-refresh(); }
+            }
+            IconButton {
+                glyph: Icons.settings;
+                label: "Manage memory";
+                clicked => { Logic.manage-memory(); }
+            }
+        }
+        if State.memory.off-reason != "": VerticalLayout {
+            spacing: Space.m;
+            Hint { text: "Agents won’t read or save memory. You can still edit it here."; }
+            Action { text: "Memory settings"; clicked => { Logic.manage-memory(); } }
+        }
+        HorizontalLayout {
+            spacing: Space.xs;
+            for file in ["Saved", "Profile", "Today"]: Action {
+                text: file;
+                choice: true;
+                selected: file == "Saved" ? State.memory.path == "MEMORY.md"
+                    : file == "Profile" ? State.memory.path == "USER.md" : State.memory.path.starts-with("memory/");
+                clicked => { Logic.memory-file(file == "Saved" ? "MEMORY.md" : file == "Profile" ? "USER.md" : "today"); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Space.s;
+            search := Field {
+                horizontal-stretch: 1;
+                label: "Search memory";
+                glyph: Icons.search;
+                placeholder: "Search memory";
+                init => { self.text = State.memory.query; }
+                edited(text) => { Logic.memory-search(text); }
+            }
+            if search.text != "": IconButton {
+                glyph: Icons.close;
+                label: "Clear search";
+                clicked => { search.text = ""; Logic.memory-search(""); }
+            }
+            IconButton {
+                glyph: Icons.plus;
+                label: "Add memory";
+                clicked => { Logic.memory-add(); }
+            }
+        }
+        if State.memory.query != "": HorizontalLayout {
+            Related { }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Hint {
+            text: State.memory.path == "MEMORY.md" ? "Long-term memories · Global and this project"
+                : State.memory.path == "USER.md" ? "Preferences for this agent"
+                : State.memory.path + " · Searchable, not included in every prompt";
+        }
+        if State.memories.length == 0: Hint {
+            text: State.memory.query != "" ? "No matching memories in this file."
+                : State.memory.path == "MEMORY.md" ? "No saved memories yet. Use + to add one or ask the agent to remember a decision."
+                : State.memory.path == "USER.md" ? "No preferences yet. Use + to describe how you like to work."
+                : "No journal entries for today.";
+        }
+        for entry in State.memories: VerticalLayout {
+            spacing: Space.m;
+            HLine { }
+            if entry.heading != "" && entry.heading != "Unsectioned": Title { text: entry.heading; }
+            HorizontalLayout {
+                spacing: Space.s;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Space.s;
+                    Text {
+                        text: entry.text;
+                        color: Theme.text-base;
+                        font-size: Size.text;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
+                    Hint { text: entry.detail; }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    IconButton {
+                        glyph: Icons.file-pen;
+                        label: "Edit: " + entry.text;
+                        tip: "Edit memory";
+                        clicked => { Logic.memory-edit(entry.index); }
+                    }
+                }
+            }
+        }
+    }
+}

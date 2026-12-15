@@ -69,12 +69,30 @@ async fn a_long_session_is_read_a_page_at_a_time() {
     let whole = ids(&client.messages(&session.id).await.expect("messages"));
     assert!(whole.len() >= 8, "prompts and answers: {whole:?}");
 
+    // Only the rail's labels and IDs, not earlier messages or their attachments.
+    let (_, end) = list(
+        &sandbox,
+        &session.id,
+        &[("order", "desc"), ("limit", "3"), ("prompts", "true")],
+    )
+    .await;
+    assert_eq!(end["data"].as_array().map(Vec::len), Some(3));
+    let previews = end["prompts"].as_array().expect("earlier prompt previews");
+    assert_eq!(previews.len(), 3);
+    assert_eq!(
+        previews[0],
+        serde_json::json!({"id": whole[0], "text": "say One."})
+    );
+    assert_eq!(previews[2]["text"], "say Three.");
+
     // The end first, then back a page at a time to the start.
     let mut page = client
         .recent_messages(&session.id, 3)
         .await
         .expect("the end");
     assert_eq!(ids(&page.messages), whole[whole.len() - 3..]);
+    assert_eq!(page.earlier_prompts.len(), 3);
+    assert_eq!(page.earlier_prompts[0].id, whole[0]);
     let mut read = ids(&page.messages);
     let mut pages = 1;
     while let Some(earlier) = page.earlier.take() {
@@ -83,6 +101,7 @@ async fn a_long_session_is_read_a_page_at_a_time() {
             .await
             .expect("the page before");
         assert!(page.messages.len() <= 3, "{:?}", ids(&page.messages));
+        assert_eq!(page.earlier_prompts, []);
         let mut joined = ids(&page.messages);
         joined.append(&mut read);
         read = joined;

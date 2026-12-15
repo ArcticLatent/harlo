@@ -217,7 +217,10 @@ fn rows(
                 ViewLineKind::Pictures(pictures) => {
                     row.kind = 6;
                     row.pictures = list(pictures.iter().map(|p| ViewPic {
-                        slot: slots.place(view_picture_key(plugin, &p.src)),
+                        slot: slots.place((
+                            view_picture_key(plugin, &p.src),
+                            crate::app::Preview::Plugin,
+                        )),
                         alt: p.alt.as_deref().unwrap_or_default().into(),
                         // Its own action, or else the picture viewer.
                         pressable: true,

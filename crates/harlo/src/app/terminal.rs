@@ -7,14 +7,20 @@
 //!
 //! On a server on this computer the shell runs here. On a server elsewhere
 //! the server runs it and the terminal connects to it; closing the tab
-//! removes it from the server.
+//! removes it from the server. Switching servers closes remote tabs, but
+//! leaves local shells running.
 
 // Rust guideline compliant 2026-10-09
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use futures_util::StreamExt as _;
+use futures_util::stream::{self, BoxStream};
 use harlo_core::server::{Client, Pty};
 use harlo_core::terminal::{self as remote, Input, Update};
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::{oneshot, watch};
 
 use super::{App, Message};
 use crate::task::{Effect, Handle, Task};
@@ -95,20 +101,29 @@ impl Shell {
 /// A shell the server runs.
 #[derive(Debug)]
 struct Remote {
-    /// The project folder the server keeps it under.
-    directory: String,
     /// The server's ID for it, once started.
     pty: Option<String>,
-    /// What the user typed, until the connection takes it over.
-    input: Option<UnboundedReceiver<Input>>,
-    /// The connection; dropping it closes the connection.
-    connection: Option<Handle>,
+    /// Dropping the tab tells the owning task to disconnect and delete the PTY.
+    _open: oneshot::Sender<()>,
+}
+
+/// The connection and project that own one remote PTY.
+struct Origin {
+    client: Client,
+    directory: String,
+    /// A server's follower owns its SSH tunnel. Keep it through the last DELETE.
+    _follower: Option<Arc<Handle>>,
+    /// Keeps shutdown waiting even if the tab closed before the server replied.
+    _pending: watch::Receiver<()>,
 }
 
 /// The open terminals, in the order they were started.
 #[derive(Debug, Default)]
 pub struct Terminals {
     shells: Vec<Shell>,
+    /// Each remote task holds a receiver until its last request finishes,
+    /// even when its tab is already gone.
+    pending: watch::Sender<()>,
     /// The number the next terminal gets; numbers aren't reused.
     next: u32,
     /// The program to start instead of `$SHELL`, and the folder to start it
@@ -150,6 +165,25 @@ impl Terminals {
     fn active_mut(&mut self) -> Option<&mut Shell> {
         let id = self.active?;
         self.get_mut(id)
+    }
+
+    /// Closes remote shells without changing the numbering or the local shells.
+    pub(super) fn close_remote(&mut self) {
+        self.shells.retain(|shell| shell.remote.is_none());
+        if self.active().is_none() {
+            self.active = self.shells.last().map(|shell| shell.id);
+        }
+        if self.shells.is_empty() {
+            self.shown = false;
+        }
+    }
+
+    /// Gives pending creations and removals time to finish before the pool stops.
+    pub(crate) async fn shutdown(&mut self) {
+        // A server that disappeared must not hold the app open indefinitely.
+        const GRACE: Duration = Duration::from_secs(3);
+        self.close_remote();
+        let _ = tokio::time::timeout(GRACE, self.pending.closed()).await;
     }
 
     /// Adds a terminal, sized to the strip, and shows it.
@@ -232,13 +266,28 @@ impl App {
             Event::Select(_) => {}
             Event::Close(id) => return self.end_terminal(id),
             Event::Signal(id, signal) => return self.terminal_signal(id, signal),
-            Event::Started(id, directory, started) => return self.started(id, directory, started),
+            Event::Started(id, _, started) => {
+                let Some(remote) = self.terminals.get_mut(id).and_then(|s| s.remote.as_mut())
+                else {
+                    return Task::none();
+                };
+                match started {
+                    Ok(pty) => remote.pty = Some(pty.id),
+                    Err(error) => {
+                        self.send_error = Some(format!("Couldn't start a terminal: {error}"));
+                        return self.end_terminal(id);
+                    }
+                }
+            }
             Event::Remote(id, Update::Output(bytes)) => {
                 if let Some(shell) = self.terminals.get_mut(id) {
                     shell.screen.feed(&bytes);
                 }
             }
             Event::Remote(id, Update::Ended(reason)) => {
+                if self.terminals.get(id).is_none() {
+                    return Task::none();
+                }
                 if let Some(reason) = reason {
                     self.send_error = Some(format!("The terminal's connection ended: {reason}"));
                 }
@@ -389,6 +438,7 @@ impl App {
         let id = self.terminals.next;
         self.terminals.next += 1;
         let (screen, receiver, input) = Screen::remote();
+        let (open, closed) = oneshot::channel();
         self.terminals.add(Shell {
             id,
             title: folder_name(&directory),
@@ -396,65 +446,22 @@ impl App {
             screen,
             then: None,
             remote: Some(Remote {
-                directory: directory.clone(),
                 pty: None,
-                input: Some(input),
-                connection: None,
+                _open: open,
             }),
         });
-        let start = Task::future(async move {
-            let started = client
-                .create_pty(&directory, &directory, program.as_deref())
-                .await
-                .map_err(|e| e.to_string());
-            Message::Terminal(Event::Started(id, directory, started))
-        });
+        let origin = Origin {
+            client,
+            directory,
+            _follower: self.following.clone(),
+            _pending: self.terminals.pending.subscribe(),
+        };
+        let run = stream::once(run_remote(origin, program, id, input, closed)).flatten();
         Task::batch([
-            start,
+            Task::stream(run),
             signals(id, receiver),
             Task::effect(Effect::Focus(VIEW)),
         ])
-    }
-
-    /// Connects terminal `id` to the shell the server started for it; removes
-    /// the shell when the terminal closed in the meantime.
-    fn started(
-        &mut self,
-        id: u32,
-        directory: String,
-        started: Result<Pty, String>,
-    ) -> Task<Message> {
-        let pty = match started {
-            Ok(pty) => pty,
-            Err(error) => {
-                self.send_error = Some(format!("Couldn't start a terminal: {error}"));
-                return self.end_terminal(id);
-            }
-        };
-        let Some(client) = self.client.clone() else {
-            return Task::none();
-        };
-        let Some(state) = self
-            .terminals
-            .get_mut(id)
-            .and_then(|shell| shell.remote.as_mut())
-        else {
-            return remove(client, directory, pty.id);
-        };
-        let Some(typed) = state.input.take() else {
-            return Task::none();
-        };
-        let input = futures_util::stream::unfold(typed, |mut typed| async move {
-            let item = typed.recv().await?;
-            Some((item, typed))
-        });
-        let updates = remote::follow(client, directory, pty.id.clone(), input);
-        let (task, handle) =
-            Task::stream(updates.map(move |update| Message::Terminal(Event::Remote(id, update))))
-                .abortable();
-        state.pty = Some(pty.id);
-        state.connection = Some(handle.abort_on_drop());
-        task
     }
 
     /// Ends a terminal: its tab closes and its shell stops, here or on the
@@ -487,22 +494,56 @@ impl App {
         if self.terminals.shells.is_empty() {
             self.terminals.shown = false;
         }
-        let ended = shell
-            .remote
-            .as_ref()
-            .and_then(|state| Some((state.directory.clone(), state.pty.clone()?)));
-        let removed = match (ended, self.client.clone()) {
-            (Some((directory, pty)), Some(client)) => remove(client, directory, pty),
-            _ => Task::none(),
-        };
-        Task::batch([removed, then, focus])
+        Task::batch([then, focus])
     }
 }
 
-/// Removes a shell from the server. One that's already gone is fine.
-fn remove(client: Client, directory: String, pty: String) -> Task<Message> {
-    Task::future(async move {
-        let _ = client.remove_pty(&directory, &pty).await;
-    })
-    .discard()
+/// Owns a PTY from its creation through removal, independently of the window's selection.
+async fn run_remote(
+    origin: Origin,
+    program: Option<String>,
+    id: u32,
+    typed: UnboundedReceiver<Input>,
+    mut closed: oneshot::Receiver<()>,
+) -> BoxStream<'static, Message> {
+    if !matches!(closed.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+        return stream::empty().boxed();
+    }
+    // Once sent, the request must run to completion: even a closed tab
+    // needs the server's ID to clean up the shell it started.
+    let directory = &origin.directory;
+    let started = origin
+        .client
+        .create_pty(directory, directory, program.as_deref())
+        .await;
+    let pty = match started {
+        Ok(pty) => pty,
+        Err(error) => {
+            let failed = Event::Started(id, origin.directory, Err(error.to_string()));
+            return stream::iter([Message::Terminal(failed)]).boxed();
+        }
+    };
+    let input = stream::unfold(typed, |mut typed| async move {
+        let item = typed.recv().await?;
+        Some((item, typed))
+    });
+    let key = pty.id.clone();
+    let updates = remote::follow(origin.client.clone(), directory.clone(), key.clone(), input);
+    let ready = Event::Started(id, directory.clone(), Ok(pty));
+    let connected =
+        stream::iter([ready]).chain(updates.map(move |update| Event::Remote(id, update)));
+    let remove = stream::once(async move {
+        // A shell that exited may already be gone. A stalled DELETE must
+        // not keep a former server's follower and SSH tunnel open forever.
+        const REMOVE_WAIT: Duration = Duration::from_secs(10);
+        let request = origin.client.remove_pty(&origin.directory, &key);
+        let _ = tokio::time::timeout(REMOVE_WAIT, request).await;
+        drop(origin);
+        stream::empty()
+    });
+    connected
+        .take_until(closed)
+        .map(Message::Terminal)
+        .chain(remove.flatten())
+        .boxed()
 }

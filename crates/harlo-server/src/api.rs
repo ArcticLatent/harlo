@@ -11,7 +11,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State, rejection::BytesRejection};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use base64::Engine as _;
 use futures_util::{Stream, StreamExt, stream};
+use harlo_core::files::MAX_OPEN;
 use harlo_engine::{Message, Rule, now};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -60,21 +61,26 @@ fn file_and_harlo_routes() -> Router<Arc<Server>> {
         .route("/api/fs/find", get(find_files))
         .route("/api/fs/list", get(list_files))
         .route("/api/fs/read/{*path}", get(read_file))
-        .route("/api/experimental/fs/write", post(write_file))
+        .route(
+            "/api/experimental/fs/write",
+            // The body is exactly the file. Leave JSON routes at Axum's default.
+            post(write_file)
+                .put(write_file)
+                .layer(DefaultBodyLimit::max(MAX_OPEN)),
+        )
         .route(
             "/api/experimental/fs/watch",
             post(watch_file).delete(unwatch_file),
         )
         .route("/harlo/memory", get(memory).put(set_memory))
+        .route("/harlo/memory/project", put(set_project_memory))
+        .route("/harlo/memory/workspace", get(workspace).put(change_memory))
         .route(
             "/harlo/compaction",
             get(compaction_windows).put(set_compaction_window),
         )
-        .route("/harlo/notes", get(notes))
+        .route("/harlo/notes", get(notes).post(add_note))
         .route("/harlo/notes/{id}", patch(correct_note).delete(forget_note))
-        .route("/harlo/proposals", get(proposals))
-        .route("/harlo/proposals/{id}", delete(dismiss_proposal))
-        .route("/harlo/proposals/{id}/accept", post(accept_proposal))
         .route("/harlo/plugins", get(plugins).post(add_plugin))
         .route("/harlo/plugin-gallery", get(plugin_gallery))
         .route("/harlo/official-plugins", get(official_plugins))
@@ -351,7 +357,7 @@ async fn info(headers: HeaderMap) -> Answer {
         "paths": { "tmp": std::env::temp_dir(), "home": dirs::home_dir() },
         "capabilities": {
             "server": "harlo", "persistentPty": false, "clientTools": true, "phone": true, "memory": true,
-            "proposals": true,
+            "memoryWorkspaces": true,
         },
     }))
 }
@@ -641,7 +647,17 @@ async fn messages(State(server): Shared, Path(id): Path<String>, Query(q): Param
         let order = if newest_first { "desc" } else { "asc" };
         format!("{order}:{}", last.id())
     });
-    ok(json!({ "data": list, "cursor": { "previous": null, "next": next } }))
+    let mut page = json!({ "data": list, "cursor": { "previous": null, "next": next } });
+    // Only the first descending page needs the outline, and only on request.
+    if newest_first
+        && past.is_none()
+        && more
+        && q.get("prompts").is_some_and(|v| v == "true")
+        && let Some(first) = list.last()
+    {
+        page["prompts"] = Value::Array(server.store.earlier_prompts(&id, first.id())?);
+    }
+    ok(page)
 }
 
 async fn session_diff(State(server): Shared, Path(id): Path<String>) -> Answer {
@@ -736,12 +752,16 @@ async fn cancel_inbox(State(server): Shared, Path((id, item)): Path<(String, Str
     done()
 }
 
-/// The messages the model reads now: from the last summary on.
+/// The messages since the last summary and any notes given to the model.
 async fn context(State(server): Shared, Path(id): Path<String>) -> Answer {
-    server.session(&id)?;
+    let session = server.session(&id)?;
     let messages = server.store.messages(&id)?;
     let current = harlo_engine::compaction::since_summary(&messages);
-    ok(json!({ "data": current }))
+    let mut response = json!({ "data": current });
+    if let Some(notes) = server.context_memory(&session) {
+        response["memory"] = Value::String(notes);
+    }
+    ok(response)
 }
 
 async fn inbox(State(server): Shared, Path(id): Path<String>) -> Answer {
@@ -1006,13 +1026,18 @@ async fn set_agent(
 }
 
 fn model_json(provider: &harlo_engine::ProviderSpec, m: &harlo_engine::ModelSpec) -> Value {
+    let input: &[&str] = if m.images {
+        &["text", "image"]
+    } else {
+        &["text"]
+    };
     json!({
         "id": m.id, "modelID": m.id, "providerID": provider.id, "name": m.name, "type": "chat",
         "enabled": true,
         // (What the provider says of it: clients keep retired models apart.)
         "status": if m.deprecated { "deprecated" } else { "active" },
         "variants": m.variants.iter().map(|v| json!({ "id": v.id })).collect::<Vec<_>>(),
-        "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
+        "capabilities": { "tools": true, "input": input, "output": ["text"] },
         "limit": { "context": m.context, "output": m.output },
     })
 }
@@ -1525,18 +1550,56 @@ async fn relayed(url: reqwest::Url, range: Option<header::HeaderValue>) -> Answe
         .map_err(|e| Refusal::Bad(e.to_string()))
 }
 
-async fn write_file(Query(q): Params, body: axum::body::Bytes) -> Answer {
+async fn write_file(
+    State(server): Shared,
+    method: axum::http::Method,
+    Query(q): Params,
+    body: Result<axum::body::Bytes, BytesRejection>,
+) -> Answer {
+    use crate::fs::Expected;
+
+    let body = match body {
+        Ok(bytes) => bytes,
+        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            let limit = MAX_OPEN / (1024 * 1024);
+            let message =
+                format!("The file exceeds the {limit} MiB save limit. Nothing was written.");
+            return Ok((error.status(), axum::Json(json!({ "message": message }))).into_response());
+        }
+        Err(error) => return Ok(error.into_response()),
+    };
+
     let root = folder_of(&q)?;
-    let path = q.get("path").cloned().unwrap_or_default();
-    let file = crate::fs::inside(&root, &path).map_err(Refusal::Bad)?;
-    if let Some(parent) = file.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| Refusal::Bad(format!("Couldn't make the folder for {path}: {e}")))?;
-    }
-    tokio::fs::write(&file, &body)
-        .await
-        .map_err(|e| Refusal::Bad(format!("Couldn't write {path}: {e}")))?;
+    let path = q
+        .get("path")
+        .ok_or_else(|| Refusal::Bad("Name the file to save.".to_owned()))?;
+    let file = crate::fs::inside(&root, path).map_err(Refusal::Bad)?;
+    let expected = match q.get("expected").map(String::as_str) {
+        None if method == axum::http::Method::POST => Expected::Any,
+        Some("missing") => Expected::Missing,
+        Some(hash) => {
+            let mut digest = [0; 32];
+            hex::decode_to_slice(hash, &mut digest).map_err(|e| {
+                Refusal::Bad(format!("Expected a SHA-256 digest or 'missing': {e}"))
+            })?;
+            Expected::Digest(digest)
+        }
+        None => {
+            return Err(Refusal::Bad(
+                "Specify the file's previous content.".to_owned(),
+            ));
+        }
+    };
+    // Keep the lock until replacement even if the client disconnects.
+    let guard = Arc::clone(&server.saving).lock_owned().await;
+    let saved = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        crate::fs::save(&root, &file, &body, expected).map(|saved| saved.then_some(file))
+    })
+    .await
+    .map_err(|e| Refusal::Bad(format!("Couldn't save {path}: {e}")))?
+    .map_err(|e| Refusal::Bad(format!("Couldn't write {path}: {e}")))?;
+    let file = saved.ok_or_else(|| Refusal::Exists(format!("{path} changed on disk.")))?;
     ok(json!({ "location": location(&q), "data": { "path": file } }))
 }
 
@@ -1544,6 +1607,7 @@ async fn write_file(Query(q): Params, body: axum::body::Bytes) -> Answer {
 #[derive(Deserialize)]
 struct Watched {
     path: String,
+    editor: Option<String>,
 }
 
 async fn watch_file(
@@ -1553,10 +1617,11 @@ async fn watch_file(
 ) -> Answer {
     let root = folder_of(&q)?;
     let file = crate::fs::inside(&root, &body.path).map_err(Refusal::Bad)?;
-    if !file.exists() {
+    // A reconnecting editor may be waiting for a deleted file to return.
+    if body.editor.is_none() && !file.exists() {
         return Err(Refusal::NotFound(format!("There's no {}.", body.path)));
     }
-    server.watch(&directory_of(&q), file);
+    server.watch(&directory_of(&q), file, body.editor);
     done()
 }
 
@@ -1567,7 +1632,7 @@ async fn unwatch_file(
 ) -> Answer {
     let root = folder_of(&q)?;
     let file = crate::fs::inside(&root, &body.path).map_err(Refusal::Bad)?;
-    server.unwatch(&file);
+    server.unwatch(&file, body.editor.as_deref());
     done()
 }
 
@@ -1600,8 +1665,60 @@ async fn set_compaction_window(
     ok(json!({ "data": server.compaction_windows() }))
 }
 
-async fn memory(State(server): Shared) -> Answer {
-    ok(json!({ "enabled": server.memory_on(), "looks": server.looks() }))
+async fn memory(State(server): Shared, Query(q): Params) -> Answer {
+    let project = q.get("projectID");
+    ok(json!({
+        "enabled": server.memory_on(), "workspaces": true,
+        "projectEnabled": project.is_none_or(|id| server.project_memory(id)),
+    }))
+}
+
+#[derive(Deserialize)]
+struct ProjectMemory {
+    #[serde(rename = "projectID")]
+    project: String,
+    enabled: bool,
+}
+
+async fn set_project_memory(
+    State(server): Shared,
+    axum::Json(change): axum::Json<ProjectMemory>,
+) -> Answer {
+    server.set_project_memory(&change.project, change.enabled)?;
+    ok(json!({"projectEnabled": change.enabled}))
+}
+
+async fn workspace(State(server): Shared, Query(q): Params) -> Answer {
+    let agent = q.get("agent").map_or("main", String::as_str);
+    let path = q.get("path").map_or("MEMORY.md", String::as_str);
+    ok(server.memory_workspace(agent, path, q.get("projectID").map(String::as_str))?)
+}
+
+async fn change_memory(
+    State(server): Shared,
+    axum::Json(request): axum::Json<crate::memory_files::Edit>,
+) -> Answer {
+    ok(server.change_memory(request)?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewNote {
+    #[serde(rename = "projectID")]
+    project: Option<String>,
+    scope: harlo_engine::memory::Scope,
+    text: String,
+}
+
+async fn add_note(State(server): Shared, axum::Json(note): axum::Json<NewNote>) -> Answer {
+    // A missing or misspelled project ID must never broaden the note's scope.
+    if (note.scope == harlo_engine::memory::Scope::Project) != note.project.is_some() {
+        return Err(Refusal::Bad(
+            "The note's scope doesn't match its project.".to_owned(),
+        ));
+    }
+    let note = server.add_note(note.project, &note.text)?;
+    ok(json!({"data": note}))
 }
 
 async fn set_memory(State(server): Shared, axum::Json(switch): axum::Json<MemorySwitch>) -> Answer {
@@ -1635,33 +1752,6 @@ async fn correct_note(
 
 async fn forget_note(State(server): Shared, Path(id): Path<String>) -> Answer {
     server.forget_note(&id)?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn proposals(State(server): Shared, Query(q): Params) -> Answer {
-    let waiting = server.proposals(q.get("projectID").map(String::as_str))?;
-    ok(json!({ "data": waiting }))
-}
-
-/// What a proposal is kept as, when the person changed its words.
-#[derive(Debug, Default, serde::Deserialize)]
-struct Accepted {
-    #[serde(default)]
-    text: Option<String>,
-}
-
-async fn accept_proposal(
-    State(server): Shared,
-    Path(id): Path<String>,
-    body: Option<axum::Json<Accepted>>,
-) -> Answer {
-    let text = body.and_then(|axum::Json(accepted)| accepted.text);
-    let note = server.accept_proposal(&id, text.as_deref())?;
-    ok(json!({ "data": note }))
-}
-
-async fn dismiss_proposal(State(server): Shared, Path(id): Path<String>) -> Answer {
-    server.dismiss_proposal(&id)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

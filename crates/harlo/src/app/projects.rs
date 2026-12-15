@@ -1,14 +1,14 @@
-//! Settings → Projects: each project's name, colour, icon and worktree
+//! Settings → Projects: each project's name, colour, icon, memory and worktree
 //! command (kept on the server, for every client), the model its new
 //! sessions start with (kept in Harlo), its worktrees, and removing it from
 //! Harlo.
 
 // Rust guideline compliant 2026-10-09
 
-use harlo_core::server::{PROJECT_COLORS, ProjectChange};
+use harlo_core::server::{MemorySettings, PROJECT_COLORS, ProjectChange};
 use harlo_core::workspace::Fetch;
 
-use super::sheets::{Event as SheetEvent, Section, Sheet};
+use super::sheets::{Event as SheetEvent, Load, Section, Sheet};
 use super::{App, Message};
 use crate::model::ModelChoice;
 use crate::task::Task;
@@ -30,6 +30,10 @@ pub enum ProjectEvent {
     /// Give the shown project colour `.0`, one of [`PROJECT_COLORS`], or
     /// none.
     Color(Option<usize>),
+    /// Memory settings for one visit to a project's page.
+    MemoryLoaded(u64, Result<MemorySettings, String>),
+    /// The project, its requested switch position and the server's reply.
+    MemorySaved(String, bool, Result<(), String>),
     /// Choose an image file for the shown project's icon.
     ChooseIcon,
     /// The image chosen, as a `data:` URL, or why it couldn't be read;
@@ -66,6 +70,10 @@ pub enum ProjectEvent {
 pub struct Projects {
     /// The folder of the project shown, if one is.
     pub shown: Option<String>,
+    /// The switches for this page, separate from the open chat's memory files.
+    pub memory: Load<MemorySettings>,
+    pub(super) memory_target: Option<(u64, String)>,
+    memory_serial: u64,
     /// Why the last change couldn't be made, if it couldn't.
     pub error: Option<String>,
     /// A worktree that has changes, by its folder, which removing needs
@@ -91,6 +99,29 @@ impl App {
                 };
                 self.show_project(Some(folder));
                 return task;
+            }
+            ProjectEvent::MemoryLoaded(serial, result) => {
+                let page = &mut self.sheets.projects;
+                if page.memory_serial == serial && page.memory_target.is_some() {
+                    page.memory = match result {
+                        Ok(settings) => Load::Loaded(settings),
+                        Err(why) => Load::Failed(why),
+                    };
+                }
+            }
+            ProjectEvent::MemorySaved(id, enabled, result) => {
+                if result.is_ok() && self.notes_project() == Some(&id) {
+                    self.project_memory_changed(enabled);
+                }
+                let page = &mut self.sheets.projects;
+                if page
+                    .memory_target
+                    .as_ref()
+                    .is_some_and(|(_, project)| *project == id)
+                {
+                    page.error = result.err();
+                    page.memory_target = None;
+                }
             }
             ProjectEvent::Color(color) => {
                 let color = color
@@ -155,6 +186,72 @@ impl App {
     fn shown_project_id(&self) -> Option<String> {
         let folder = self.sheets.projects.shown.as_deref()?;
         Some(self.workspace.project(folder)?.id.clone())
+    }
+
+    /// Fetch switches only while a known project's settings are visible.
+    pub(super) fn follow_project_memory(&mut self) -> Task<Message> {
+        let target = if self.sheets.open == Some(Sheet::Settings)
+            && self.sheets.section == Section::Projects
+            && self.sheets.query.trim().is_empty()
+            && self.client.is_some()
+        {
+            self.shown_project_id()
+                .filter(|id| !id.is_empty())
+                .map(|id| (self.requests.connection, id))
+        } else {
+            None
+        };
+        let page = &mut self.sheets.projects;
+        if page.memory_target == target {
+            return Task::none();
+        }
+        page.memory_target = target;
+        let (Some(client), Some((_, id))) = (self.client.clone(), &page.memory_target) else {
+            page.memory = Load::Idle;
+            return Task::none();
+        };
+        page.memory = Load::Loading;
+        page.memory_serial = page.memory_serial.wrapping_add(1);
+        let serial = page.memory_serial;
+        let id = id.clone();
+        Task::perform(
+            async move { client.memory_settings(&id).await.map_err(|e| e.to_string()) },
+            move |result| {
+                Message::Sheet(SheetEvent::Project(ProjectEvent::MemoryLoaded(
+                    serial, result,
+                )))
+            },
+        )
+    }
+
+    /// Save only the preference we loaded for the displayed project.
+    pub(super) fn toggle_project_memory(&mut self) -> Task<Message> {
+        let page = &self.sheets.projects;
+        let (Some(client), Some((connection, id)), Load::Loaded(settings)) =
+            (self.client.clone(), &page.memory_target, &page.memory)
+        else {
+            return Task::none();
+        };
+        if *connection != self.requests.connection || self.shown_project_id().as_ref() != Some(id) {
+            return Task::none();
+        }
+        let enabled = !settings.project_enabled;
+        let id = id.clone();
+        self.sheets.projects.memory = Load::Loading;
+        self.requests.scoped(Task::perform(
+            async move {
+                let result = client
+                    .set_project_memory(&id, enabled)
+                    .await
+                    .map_err(|e| e.to_string());
+                (id, result)
+            },
+            move |(id, result)| {
+                Message::Sheet(SheetEvent::Project(ProjectEvent::MemorySaved(
+                    id, enabled, result,
+                )))
+            },
+        ))
     }
 
     /// Saves `change` to the shown project, on the server.
@@ -291,7 +388,7 @@ impl App {
 
     /// Reloads the shown project's worktrees, though the server also says
     /// when they change.
-    fn refetch_worktrees(&self) -> Task<Message> {
+    fn refetch_worktrees(&mut self) -> Task<Message> {
         self.shown_project_id()
             .map_or_else(Task::none, |id| self.fetch(vec![Fetch::Worktrees(id)]))
     }

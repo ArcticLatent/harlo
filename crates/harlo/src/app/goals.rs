@@ -109,6 +109,7 @@ impl App {
     /// Follows a goal the server reports changed.
     pub(super) fn goal_changed(&mut self, kind: &EventKind) {
         if let EventKind::GoalChanged { session_id, goal } = kind {
+            self.requests.cancel(&super::Read::Goal(session_id.clone()));
             self.set_goal(session_id.clone(), goal.clone());
         }
     }

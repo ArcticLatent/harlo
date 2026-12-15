@@ -168,6 +168,15 @@ impl<M: Send + 'static> Task<M> {
         }
     }
 
+    /// The task, started once `first` is over.
+    #[must_use]
+    pub fn after(self, first: impl Future<Output = ()> + Send + 'static) -> Self {
+        let units = stream::select_all(self.units);
+        Self {
+            units: vec![first.map(|()| units).flatten_stream().boxed()],
+        }
+    }
+
     /// The task, and a handle that stops it.
     #[must_use]
     pub fn abortable(self) -> (Self, Handle) {

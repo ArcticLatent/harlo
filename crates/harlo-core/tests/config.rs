@@ -166,7 +166,7 @@ fn experimental_features_follow_the_servers_defaults_until_set() {
 
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let folder = scratch.path();
-    // Outlines and notes chosen for the task are on when nothing says
+    // Outlines and agent-marked conventions are on when nothing says
     // otherwise.
     assert_eq!(
         config::experiments(folder).expect("no file yet"),

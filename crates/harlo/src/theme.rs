@@ -95,7 +95,7 @@ pub fn apply(window: &AppWindow, t: &Tokens, theme_id: &str) {
     g.set_shadow(color(t.shadow_base));
     g.set_shadow_weak(color(t.shadow_weak));
     g.set_glass_fill(if is_light(t) { GLASS_LIGHT } else { GLASS_DARK });
-    g.set_selection(color(t.surface_selected.alpha(SELECTION)));
+    g.set_selection(color(selection(t)));
     g.set_selected_tint(color(t.surface_selected));
     g.set_prompt_fill(color(t.surface_prompt));
     g.set_surface_panel(color(t.surface_panel));
@@ -255,8 +255,40 @@ const WAITING_EDGE_STEP: f32 = 0.05;
 /// How much colour an added or removed diff line's background takes.
 const PATCH_TINT: f32 = 0.16;
 
-/// How opaque selected text's highlight is.
-pub(crate) const SELECTION: f32 = 0.3;
+/// How far selected text's highlight stands from the page (a contrast
+/// ratio): plain at a glance, as browsers and chat apps have it, without
+/// glaring. More would cost the words on it their contrast.
+const SELECTION_CONTRAST: f64 = 2.0;
+
+/// How many steps the highlight tries between the page and the text.
+const SELECTION_STEPS: u8 = 50;
+
+/// The highlight behind selected text: opaque, in the accent's own hue.
+///
+/// It moves from the page's lightness towards the text's until it stands
+/// out from the page, and stops where body text on it would read worse
+/// than 4.5:1. The accent keeps its strength, where mixing it with the
+/// page would leave a grey.
+#[must_use]
+pub fn selection(t: &Tokens) -> Rgba {
+    let page = t.background_base;
+    let (from, to) = (page.lightness(), t.text_base.lightness());
+    let mut best = page;
+    for step in 1..=SELECTION_STEPS {
+        let amount = f32::from(step) / f32::from(SELECTION_STEPS);
+        let wash = t
+            .text_interactive_base
+            .at_lightness(from + (to - from) * amount);
+        if t.text_base.contrast(wash) < TEXT_CONTRAST {
+            break;
+        }
+        best = wash;
+        if wash.contrast(page) >= SELECTION_CONTRAST {
+            break;
+        }
+    }
+    best
+}
 
 /// The outline of a card waiting on the user, in `accent`.
 ///

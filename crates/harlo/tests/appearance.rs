@@ -798,6 +798,25 @@ fn waiting_cards_outlines_stand_out_from_the_card_in_every_theme() {
 }
 
 #[test]
+fn selected_text_stands_out_and_reads_in_every_theme() {
+    let mut faint = Vec::new();
+    for theme in harlo_core::theme::bundled() {
+        let t = theme.tokens();
+        let wash = harlo::theme::selection(&t);
+        let (seen, read) = (wash.contrast(t.background_base), t.text_base.contrast(wash));
+        // (The softest themes leave little room between page and words.)
+        if seen < 1.3 || read < 4.5 {
+            faint.push(format!("{}: seen {seen:.2}, read {read:.2}", theme.id));
+        }
+    }
+    assert!(
+        faint.is_empty(),
+        "highlights too faint:\n{}",
+        faint.join("\n")
+    );
+}
+
+#[test]
 fn a_risky_buttons_label_reads_on_the_button_in_every_theme() {
     let mut faint = Vec::new();
     for theme in harlo_core::theme::bundled() {

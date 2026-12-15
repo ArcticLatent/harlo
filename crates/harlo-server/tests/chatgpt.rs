@@ -221,6 +221,16 @@ async fn a_token_that_ran_out_is_refreshed_once_before_a_model_is_asked() {
     // comes round again in a minute: nothing has refreshed this one.
     assert_eq!(refreshes.load(Ordering::SeqCst), 0);
 
+    let original = client
+        .integration("openai")
+        .await
+        .expect("integration")
+        .expect("signed in");
+    let id = original.connections[0]
+        .credential
+        .as_deref()
+        .expect("stored sign-in");
+
     // Two sessions set to work at the same moment, as after a restart.
     let first = client.create_session(&project).await.expect("session");
     let second = client.create_session(&project).await.expect("session");
@@ -247,6 +257,7 @@ async fn a_token_that_ran_out_is_refreshed_once_before_a_model_is_asked() {
         .expect("an answer")
         .expect("OpenAI");
     assert_eq!(signed.connections.len(), 1);
+    assert_eq!(signed.connections[0].credential.as_deref(), Some(id));
     client
         .prompt(&first.id, &Prompt::new("say Again.", Delivery::Queue))
         .await

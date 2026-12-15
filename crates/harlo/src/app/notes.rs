@@ -12,7 +12,8 @@ use std::fmt;
 
 use harlo_core::notes;
 
-use super::{App, Message, Panel};
+use super::leaving::{AfterClose, Exit};
+use super::{App, Message, Panel, SheetEvent};
 use crate::ids;
 use crate::task::{Effect, Task};
 use crate::text::{Cursor, Edit, Position, TextBox};
@@ -72,6 +73,8 @@ pub struct Note {
     saved: String,
     /// Counts edits, so only the last pause in typing saves.
     edits: u64,
+    /// The next write must wait for this one to finish.
+    saving: bool,
     /// Why the last load or save failed.
     pub error: Option<String>,
 }
@@ -94,6 +97,7 @@ impl Note {
             loaded: false,
             saved: String::new(),
             edits: 0,
+            saving: false,
             error: None,
         }
     }
@@ -101,7 +105,7 @@ impl Note {
     /// Whether the text differs from what's saved.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        self.content.text() != self.saved
+        self.content.as_str() != self.saved
     }
 }
 
@@ -110,6 +114,8 @@ impl Note {
 pub struct Notes {
     /// Notes by server and folder.
     pub by_key: HashMap<NoteKey, Note>,
+    /// Only exit after every outstanding write has succeeded.
+    exit: Option<Exit>,
 }
 
 impl App {
@@ -186,13 +192,34 @@ impl App {
             }
             NotesEvent::SaveDue { key, edit } => return self.save_note(key, edit),
             NotesEvent::Saved { key, text, result } => {
-                if let Some(note) = self.notes.by_key.get_mut(&key) {
-                    match result {
-                        Ok(()) => {
-                            note.saved = text;
-                            note.error = None;
-                        }
-                        Err(error) => note.error = Some(format!("Couldn't save the note: {error}")),
+                let Some(note) = self.notes.by_key.get_mut(&key) else {
+                    return Task::none();
+                };
+                note.saving = false;
+                if let Err(error) = result {
+                    note.error = Some(format!("Couldn't save the note: {error}"));
+                    if self.notes.exit.take().is_some() {
+                        self.send_error = Some(format!(
+                            "Harlo stayed open because the note for {} couldn't be saved: {error}",
+                            key.folder
+                        ));
+                        self.fs.shown = None;
+                        self.maximized = None;
+                        return Task::batch([
+                            self.sheet_event(SheetEvent::Close),
+                            Task::effect(Effect::Raise),
+                        ]);
+                    }
+                } else {
+                    note.saved = text;
+                    note.error = None;
+                    if let Some(exit) = self.notes.exit.take() {
+                        // A note or editor may have changed during the write.
+                        return self.leave(AfterClose::Exit(exit));
+                    }
+                    if note.is_dirty() {
+                        let edits = note.edits;
+                        return self.save_note(key, edits);
                     }
                 }
             }
@@ -234,13 +261,35 @@ impl App {
         })
     }
 
+    /// Bypass the typing delay, including for notes in other folders.
+    pub(super) fn flush_notes(&mut self, exit: Exit) -> Task<Message> {
+        let dirty: Vec<_> = self
+            .notes
+            .by_key
+            .iter()
+            .filter(|(_, note)| note.loaded && note.is_dirty() && !note.saving)
+            .map(|(key, note)| (key.clone(), note.edits))
+            .collect();
+        let writes = Task::batch(
+            dirty
+                .into_iter()
+                .map(|(key, edits)| self.save_note(key, edits)),
+        );
+        if self.notes.by_key.values().any(|note| note.saving) {
+            self.notes.exit = Some(exit);
+            writes
+        } else {
+            exit.finish()
+        }
+    }
+
     /// Writes a note, unless it was edited again since `edit` or is saved.
     fn save_note(&mut self, key: NoteKey, edit: u64) -> Task<Message> {
         let store = self.store.clone();
         let Some(note) = self.notes.by_key.get_mut(&key) else {
             return Task::none();
         };
-        if note.edits != edit || !note.is_dirty() {
+        if note.saving || note.edits != edit || !note.is_dirty() {
             return Task::none();
         }
         let text = note.content.text();
@@ -248,6 +297,7 @@ impl App {
             note.saved = text;
             return Task::none();
         };
+        note.saving = true;
         let (location, folder) = (key.location.clone(), key.folder.clone());
         Task::perform(
             store.save_note_later(location, folder, text.clone()),

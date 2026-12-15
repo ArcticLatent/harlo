@@ -15,15 +15,15 @@ use std::rc::Rc;
 
 use harlo_core::hosting::Service;
 use harlo_core::layout::Store;
-use harlo_core::server::{Location, PermissionReply};
+use harlo_core::server::{Location, NoteScope, PermissionReply};
 use slint::ComponentHandle as _;
 use slint::winit_030::{EventResult, WinitWindowAccessor as _, winit::event::WindowEvent};
 
 use crate::app::Load;
 use crate::app::{
-    self, App, ChangesEvent, ContextEvent, DialogEvent, DragEvent, Edge, FilesEvent, Message,
-    NotesEvent, Panel, ProjectEvent, ProviderEvent, ProviderPage, RowAt, RowEvent, ScheduleEvent,
-    SchedulePage, SheetEvent, TerminalEvent, UpdateEvent,
+    self, App, ChangesEvent, ContextEvent, DialogEvent, DragEvent, Edge, FilesEvent, MemoryEvent,
+    Message, NotesEvent, Panel, ProjectEvent, ProviderEvent, ProviderPage, RowAt, RowEvent,
+    ScheduleEvent, SchedulePage, SheetEvent, TerminalEvent, UpdateEvent,
 };
 use crate::keys::KeyPress;
 use crate::model::{self, Picker};
@@ -95,6 +95,20 @@ struct Controller {
 }
 
 impl Controller {
+    fn close_requested(&self) -> slint::CloseRequestResponse {
+        let keep = self
+            .shell
+            .try_borrow()
+            .is_ok_and(|shell| shell.app.tray && shell.app.preferences.keep_in_tray);
+        if keep {
+            slint::CloseRequestResponse::HideWindow
+        } else {
+            // Keep the window around for a possible save question or error.
+            self.dispatch(Message::Quit);
+            slint::CloseRequestResponse::KeepWindowShown
+        }
+    }
+
     /// Applies `message` and every message waiting, then shows the result.
     fn dispatch(&self, message: Message) {
         if let Some(log) = &self.log {
@@ -332,7 +346,7 @@ pub fn run(options: &Options) -> Result<(), RunError> {
                 Action::Effect(Effect::Raise),
                 Action::Output(Message::OpenSession(id)),
             ],
-            crate::tray::Choice::Quit => vec![Action::Effect(Effect::Quit)],
+            crate::tray::Choice::Quit => vec![Action::Output(Message::Quit)],
         };
         for action in actions {
             // Fails only once the window has gone.
@@ -358,13 +372,7 @@ pub fn run(options: &Options) -> Result<(), RunError> {
         log: None,
     });
     connect(&window, &controller);
-    let focus = Rc::clone(&controller);
-    window.window().on_winit_window_event(move |_, event| {
-        if let WindowEvent::Focused(focused) = event {
-            focus.dispatch(Message::Focused(*focused));
-        }
-        EventResult::Propagate
-    });
+    watch_focus(&window, &controller);
     let receiver = Rc::clone(&controller);
     slint::spawn_local(async move {
         while let Some(action) = actions.recv().await {
@@ -398,22 +406,38 @@ pub fn run(options: &Options) -> Result<(), RunError> {
     // Closing the window leaves Harlo in the tray, when there is one and
     // the user wants it; otherwise it quits.
     let closing = Rc::clone(&controller);
-    window.window().on_close_requested(move || {
-        let keep = closing
-            .shell
-            .try_borrow()
-            .is_ok_and(|shell| shell.app.tray && shell.app.preferences.keep_in_tray);
-        if !keep {
-            // Fails only once the event loop has ended.
-            let _ = slint::quit_event_loop();
-        }
-        slint::CloseRequestResponse::HideWindow
-    });
+    window
+        .window()
+        .on_close_requested(move || closing.close_requested());
     // Show the app before the first message arrives.
     controller.dispatch(Message::Resized(crate::fit::WINDOW.0, crate::fit::WINDOW.1));
     window.show()?;
-    slint::run_event_loop_until_quit()?;
+    let result = slint::run_event_loop_until_quit();
+    // Remote creations may still be waiting for their PTY IDs. Let their
+    // owning tasks finish cleanup before dropping the runtime and tunnels.
+    let mut shell = controller.shell.borrow_mut();
+    if let Some(handle) = shell.runtime.as_ref().map(Runtime::handle) {
+        handle.block_on(shell.app.terminals.shutdown());
+    }
+    result?;
     Ok(())
+}
+
+/// Tells the app when the window gets or loses the focus.
+fn watch_focus(window: &AppWindow, controller: &Rc<Controller>) {
+    let focus = Rc::clone(controller);
+    let weak = window.as_weak();
+    window.window().on_winit_window_event(move |_, event| {
+        if let WindowEvent::Focused(focused) = event {
+            focus.dispatch(Message::Focused(*focused));
+            // A button let go while another window has the pointer is never
+            // reported here: a drag must not go on scrolling by itself.
+            if !focused && let Some(window) = weak.upgrade() {
+                window.global::<crate::ui::Reading>().set_dragging(false);
+            }
+        }
+        EventResult::Propagate
+    });
 }
 
 /// Shows `window` again, out of the taskbar if minimized, and asks the
@@ -884,23 +908,8 @@ pub const PLUGIN_INPUTS: i32 = 21_000;
 /// See [`PLUGIN_CHOICES`].
 pub const INPUTS_PER_TASK: i32 = 16;
 
-/// Settings → Memory: correct the note numbered by its item.
-pub const EDIT_NOTE: i32 = 83;
-
-/// Settings → Memory: forget the note being corrected.
-pub const FORGET_NOTE: i32 = 84;
-
-/// Settings → Memory: stop correcting a note.
-pub const CANCEL_NOTE: i32 = 85;
-
-/// Settings → Memory: look at the proposed note numbered by its item.
-pub const REVIEW_PROPOSAL: i32 = 103;
-
-/// Settings → Memory: turn down the proposed note being looked at.
-pub const DISMISS_PROPOSAL: i32 = 104;
-
-/// Settings → Memory: open the session the proposed note came from.
-pub const OPEN_PROPOSAL_SESSION: i32 = 105;
+/// Search results in Settings: open the memory manager.
+pub const OPEN_MEMORY: i32 = 83;
 
 /// Settings → General: look for a new Harlo now.
 pub const CHECK_UPDATE: i32 = 88;
@@ -1215,16 +1224,7 @@ fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
         | STOP_SERVER_INSTALL
         | UPDATE_SERVER_THERE => local_action(number, item),
         CHOOSE_SCHEDULE_SESSION => Some(Message::TogglePicker(Picker::ScheduleSession)),
-        EDIT_NOTE => Some(Message::Memory(app::MemoryEvent::Edit(
-            usize::try_from(item).ok()?,
-        ))),
-        FORGET_NOTE => Some(Message::Memory(app::MemoryEvent::Forget)),
-        CANCEL_NOTE => Some(Message::Memory(app::MemoryEvent::Cancel)),
-        REVIEW_PROPOSAL => Some(Message::Memory(app::MemoryEvent::Review(
-            usize::try_from(item).ok()?,
-        ))),
-        DISMISS_PROPOSAL => Some(Message::Memory(app::MemoryEvent::Dismiss)),
-        OPEN_PROPOSAL_SESSION => Some(Message::Memory(app::MemoryEvent::OpenSource)),
+        OPEN_MEMORY => Some(Message::Sheet(SheetEvent::Section(app::Section::Memory))),
         OPEN_PLUGIN..=ADD_PUBLISHED_PLUGIN | RUN_PLUGIN_TASK..=SHOW_BROWSE_DETAIL => {
             plugin_action(number, item)
         }
@@ -1474,6 +1474,58 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
     send!(on_new_terminal, || Message::Terminal(TerminalEvent::New));
     send_with!(on_toggle_sheet, |_app, number| sheet_of(number)
         .map(|sheet| Message::Sheet(SheetEvent::Toggle(sheet))));
+    send!(on_manage_memory, || Message::Sheet(SheetEvent::Open(
+        app::Section::Memory
+    )));
+    send!(on_memory_refresh, || Message::Memory(MemoryEvent::Refresh));
+    send!(on_memory_agent, |agent| Message::Memory(
+        MemoryEvent::Agent(agent.to_string())
+    ));
+    send!(on_memory_file, |path| Message::Memory(MemoryEvent::File(
+        path.to_string()
+    )));
+    send!(on_memory_search, |query| Message::Memory(
+        MemoryEvent::Search(query.to_string())
+    ));
+    send!(on_memory_filter, |filter| Message::Memory(
+        MemoryEvent::Scope(match filter.as_str() {
+            "global" => Some(NoteScope::User),
+            "project" => Some(NoteScope::Project),
+            _ => None,
+        })
+    ));
+    send_with!(on_memory_select, |_app, index| Some(Message::Memory(
+        MemoryEvent::Select(usize::try_from(index).ok()?)
+    )));
+    send!(on_memory_select_all, || Message::Memory(
+        MemoryEvent::SelectAll
+    ));
+    send!(on_memory_semantic, || Message::Memory(
+        MemoryEvent::Semantic
+    ));
+    send!(on_memory_review, || Message::Memory(MemoryEvent::Review));
+    send!(on_memory_delete, || Message::Memory(MemoryEvent::Delete));
+    send!(on_memory_undo, || Message::Memory(MemoryEvent::Undo));
+    send!(on_memory_add, || Message::Memory(MemoryEvent::Note(None)));
+    send_with!(on_memory_edit, |_app, index| Some(Message::Memory(
+        MemoryEvent::Note(Some(usize::try_from(index).ok()?))
+    )));
+    send!(on_memory_markdown, || Message::Memory(
+        MemoryEvent::Markdown
+    ));
+    send!(on_memory_cancel, || Message::Memory(MemoryEvent::Cancel));
+    send!(on_memory_save, |text, section, project, standing| {
+        Message::Memory(MemoryEvent::Save {
+            text: text.to_string(),
+            section: section.to_string(),
+            scope: if project {
+                NoteScope::Project
+            } else {
+                NoteScope::User
+            },
+            standing,
+        })
+    });
     send!(on_close_sheet, || Message::Sheet(SheetEvent::Close));
     send_with!(on_open_section, |_app, number| section_of(number)
         .map(|section| Message::Sheet(SheetEvent::Open(section))));
@@ -1571,6 +1623,7 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         .map(Message::Maximize));
     send!(on_restore, || Message::Restore);
     send!(on_close_panel, || Message::ClosePanel);
+    send!(on_clear_subagents, || Message::ClearSubagents);
     send_with!(on_view_press, |_app, key, place, line, item| {
         let place = crate::app::ViewPlace::of(&key, place)?;
         let (line, item) = (usize::try_from(line).ok()?, usize::try_from(item).ok()?);
@@ -1770,6 +1823,26 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         }
     ));
     send!(on_send, || Message::Send);
+    send!(on_retry_send, |id| Message::Recover(
+        id.to_string(),
+        app::Recovery::Retry
+    ));
+    send!(on_edit_send, |id| Message::Recover(
+        id.to_string(),
+        app::Recovery::Edit
+    ));
+    send!(on_copy_send, |id| Message::Recover(
+        id.to_string(),
+        app::Recovery::Copy
+    ));
+    send!(on_discard_send, |id| Message::Recover(
+        id.to_string(),
+        app::Recovery::Discard
+    ));
+    send!(on_next_send, |id| Message::Recover(
+        id.to_string(),
+        app::Recovery::Next
+    ));
     send!(on_stop, || Message::Stop);
     send!(on_attach, || Message::Attach);
     send!(on_dictate, || Message::Voice(app::VoiceEvent::Toggle));
@@ -1794,14 +1867,12 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
     // The open session's timeline and the lines above its composer.
     send_with!(on_open_panel, |_app, number| present::panel_of(number)
         .map(Message::OpenPanel));
-    send_with!(on_toggle_group, |app, key| in_session(
+    send_with!(on_toggle_row, |app, key| in_session(
         app,
-        TimelineEvent::ToggleGroup(key.to_string())
+        TimelineEvent::Toggle(key.to_string())
     ));
-    send_with!(on_toggle_diff, |app, key| in_session(
-        app,
-        TimelineEvent::ToggleDiff(key.to_string())
-    ));
+    // Shown once more, for how long the work has gone on.
+    send!(on_live_tick, || Message::Settled);
     send_with!(on_timeline_near_start, |app| in_session(
         app,
         TimelineEvent::NearStart
@@ -1887,6 +1958,14 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
             true
         })
     });
+    let paste = Rc::clone(controller);
+    logic.on_composer_paste(move |text| {
+        if !text.is_empty() && crate::clipboard::image_path(&text).is_none() {
+            return false;
+        }
+        paste.dispatch(Message::PasteImage(text.to_string()));
+        true
+    });
     let composer = Rc::clone(controller);
     logic.on_composer_key(move |text, command, shift, alt| {
         let press = KeyPress::new(&text, command, shift, alt);
@@ -1898,18 +1977,10 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
                 .approval_key(&press)
                 .or_else(|| app::compose_key(&press, menu_open))
         });
-        match message {
-            // The field still pastes any text that's on the clipboard.
-            Some(message @ Message::PasteImage) => {
-                composer.dispatch(message);
-                false
-            }
-            Some(message) => {
-                composer.dispatch(message);
-                true
-            }
-            None => false,
-        }
+        message.is_some_and(|message| {
+            composer.dispatch(message);
+            true
+        })
     });
 }
 
@@ -2020,6 +2091,6 @@ fn refresh(panel: Panel) -> Option<Message> {
         Panel::Changes => Some(Message::Changes(ChangesEvent::Refresh)),
         Panel::Files => Some(Message::Files(FilesEvent::Refresh)),
         Panel::Plugin(_) => Some(Message::Views(crate::app::ViewEvent::Refresh)),
-        Panel::Todos | Panel::Subagents | Panel::Notes | Panel::Asides => None,
+        Panel::Todos | Panel::Subagents | Panel::Notes | Panel::Memory | Panel::Asides => None,
     }
 }

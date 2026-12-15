@@ -12,7 +12,6 @@ use super::glyph;
 use crate::app::{App, Panel};
 use crate::model::ChildState;
 use crate::theme::color;
-use crate::timeline::Activity;
 use crate::ui::{InboxRow, State};
 
 /// The kind of queued item the server adds itself, as a note to the agent.
@@ -106,18 +105,14 @@ pub fn header(app: &App, id: &str, state: &State<'_>) {
     });
 }
 
-/// The lines above session `id`'s composer: its goal, what the agent
-/// does, its todos, subagents at work, and prompts waiting for it.
+/// The lines above session `id`'s composer: its goal, its todos, subagents
+/// at work, and prompts waiting for it.
 #[must_use]
 pub fn inbox(app: &App, id: &str) -> Vec<InboxRow> {
     let t = &app.tokens;
     let mut rows = Vec::new();
     if let Some(goal) = app.goal(id) {
         rows.push(goal_row(t, goal));
-    }
-    // While a card asks the user, it says what the agent waits for.
-    if let Some(activity) = app.activity(id).filter(|_| !app.needs_user(id)) {
-        rows.push(activity_row(app, activity));
     }
     // The agent's list, while something on it is still to do. After a
     // run that was stopped it's no longer what the agent is doing; the
@@ -195,11 +190,7 @@ pub fn inbox(app: &App, id: &str) -> Vec<InboxRow> {
             }),
             glyph_color: color(t.icon_base),
             strong: if steering { "Steering" } else { "Queued" }.into(),
-            text: item
-                .text
-                .clone()
-                .unwrap_or_else(|| item.kind.clone())
-                .into(),
+            text: item.text.as_deref().unwrap_or(&item.kind).into(),
             note_color: color(t.text_weak),
             ..InboxRow::default()
         };
@@ -217,10 +208,30 @@ pub fn inbox(app: &App, id: &str) -> Vec<InboxRow> {
         }
         rows.push(row);
     }
+    for row in &mut rows {
+        preview(&mut row.text);
+        preview(&mut row.detail);
+    }
     rows
 }
 
-/// The line saying what the agent is doing, breathing until the run ends.
+/// Keep only the first nonempty line in the compact status preview.
+fn preview(text: &mut SharedString) {
+    if !text.contains(['\r', '\n']) {
+        return;
+    }
+    let mut lines = text
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let first = lines.next().unwrap_or_default();
+    *text = if lines.next().is_some() {
+        format!("{first} …").into()
+    } else {
+        first.into()
+    };
+}
+
 /// A job the session sent to the background, with Stop; `None` for a
 /// subagent, which shows in the subagents' rows with its own Stop.
 fn job_row(t: &Tokens, job: &Job) -> Option<InboxRow> {
@@ -286,70 +297,6 @@ fn goal_row(t: &Tokens, goal: &Goal) -> InboxRow {
         // A reached goal has nothing left to stop; Dismiss clears it.
         cancel: goal.status != GoalStatus::Complete,
         ..InboxRow::default()
-    }
-}
-
-fn activity_row(app: &App, activity: Activity) -> InboxRow {
-    let t: &Tokens = &app.tokens;
-    let agent = app.agent_name();
-    let mut accent = t.text_interactive_base;
-    // A command the agent waits for can be sent to the background.
-    let command = match &activity {
-        Activity::Running { command, .. } => command.clone(),
-        _ => None,
-    };
-    let (icon, says, detail) = match activity {
-        // It can't go on until someone approves; that's not "working".
-        Activity::Waiting { action, detail } => {
-            accent = t.icon_warning_base;
-            (
-                Icon::ShieldAlert,
-                format!("{agent} is waiting for approval to {action}"),
-                detail,
-            )
-        }
-        Activity::Sending => (Icon::ArrowUp, format!("Sending to {agent}…"), String::new()),
-        Activity::Thinking => (
-            Icon::LoaderCircle,
-            format!("{agent} is thinking…"),
-            String::new(),
-        ),
-        Activity::Writing => (
-            Icon::LoaderCircle,
-            format!("{agent} is writing…"),
-            String::new(),
-        ),
-        Activity::Running { label, detail, .. } => (
-            Icon::LoaderCircle,
-            format!("{agent} is {}", doing(&label)),
-            detail,
-        ),
-    };
-    InboxRow {
-        kind: 0,
-        glyph: glyph(icon),
-        glyph_color: color(accent),
-        text: says.into(),
-        detail: detail.into(),
-        working: true,
-        action: if command.is_some() { "Background" } else { "" }.into(),
-        id: command.unwrap_or_default().into(),
-        ..InboxRow::default()
-    }
-}
-
-/// What running the tool people call `label` is, after "Build is": a
-/// verb for those that have one, such as `writing`, else `running Bash`.
-fn doing(label: &str) -> String {
-    match label {
-        "Write" => "writing".to_owned(),
-        "Edit" | "Patch" => "editing".to_owned(),
-        "Read" => "reading".to_owned(),
-        "Find files" => "finding files".to_owned(),
-        "Search in files" => "searching in files".to_owned(),
-        "Fetch" => "fetching".to_owned(),
-        "Search" => "searching the web for".to_owned(),
-        _ => format!("running {label}"),
     }
 }
 

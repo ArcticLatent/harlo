@@ -256,21 +256,29 @@ impl App {
                 None => Task::none(),
             },
             ComputerEvent::Remove(index) => {
-                if index >= self.preferences.computers.len() {
+                let Some(target) = self.preferences.computers.get(index).cloned() else {
                     return Task::none();
+                };
+                if matches!(&self.location, Location::Ssh { target: here } if here == &target) {
+                    return self.leave(super::leaving::AfterClose::Forget(target));
                 }
-                let target = self.preferences.computers.remove(index);
-                let gone = Location::Ssh { target };
-                self.locations.retain(|l| *l != gone);
-                let mut tasks = vec![self.save_preferences()];
-                // Back to the first in the picker: Harlo's server on this
-                // computer, or the server Harlo was started with.
-                if self.location == gone {
-                    let first = self.locations.first().cloned().unwrap_or(Location::Local);
-                    tasks.push(self.pick_location(first));
-                }
-                Task::batch(tasks)
+                self.forget_computer(&target)
             }
         }
+    }
+
+    /// Forget a computer only after the user has resolved any unsaved file.
+    pub(super) fn forget_computer(&mut self, target: &str) -> Task<Message> {
+        self.preferences.computers.retain(|t| t != target);
+        let gone = Location::Ssh {
+            target: target.to_owned(),
+        };
+        self.locations.retain(|l| *l != gone);
+        let save = self.save_preferences();
+        if self.location != gone {
+            return save;
+        }
+        let first = self.locations.first().cloned().unwrap_or(Location::Local);
+        Task::batch([save, self.switch_location(first)])
     }
 }

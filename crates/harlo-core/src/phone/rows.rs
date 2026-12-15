@@ -92,6 +92,12 @@ impl Rows {
                     None if thought => self.push(Entry::Thought { key, text: delta }),
                     None => self.push(Entry::Answer { key, text: delta }),
                 },
+                Change::Remove(key) => {
+                    if let Some(&at) = self.index.get(&key) {
+                        self.entries.remove(at);
+                        self.reindex();
+                    }
+                }
                 Change::Reload => reload = true,
             }
         }
@@ -269,7 +275,9 @@ pub fn row(entry: &Entry) -> Value {
         } => {
             let level = if *warning { "warning" } else { "info" };
             match about {
-                About::Command(command) => notice(key, level, &format!("{text}: {command}")),
+                About::Command(command) | About::Background { command, .. } => {
+                    notice(key, level, &format!("{text}: {command}"))
+                }
                 About::Other | About::Undo => notice(key, level, text),
             }
         }
@@ -538,6 +546,7 @@ mod tests {
             todos: None,
             pictures: Vec::new(),
             error: Some(why.to_owned()),
+            command: None,
             script: None,
             answers: Vec::new(),
             failure: None,
@@ -572,6 +581,7 @@ mod tests {
             todos: None,
             pictures: Vec::new(),
             error: None,
+            command: None,
             script: Some(Box::new(Script {
                 code: "// Count the tests\nconst a = x < 2 && y;".to_owned(),
                 calls: vec![
@@ -622,6 +632,7 @@ mod tests {
             todos: None,
             pictures: Vec::new(),
             error: None,
+            command: None,
             script: Some(Box::new(Script {
                 code: String::new(),
                 calls,
