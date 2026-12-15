@@ -1,0 +1,30 @@
+# Separate dependency graph: building Harlo must not require GTK or WebKit.
+[workspace]
+
+[package]
+name = "harlo-transcript-lab"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[dependencies]
+ammonia = "=4.2.6"
+gtk = "=0.19.0"
+pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "renderer-software"] }
+wry = { version = "=0.58.2", default-features = false, features = ["os-webview"] }
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = "warn"
+
+[profile.dev]
+debug = 0
+opt-level = 1

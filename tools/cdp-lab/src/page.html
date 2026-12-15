@@ -1,0 +1,105 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Quarterly sales</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0; padding:30px; background:#f3f6fb; color:#162137; font:16px/1.5 system-ui}
+h1 {margin:0; font-size:30px}
+p {margin:4px 0; color:#56627b}
+nav {position:absolute;top:106px; display:flex; gap:10px}
+a {width:78px; line-height:36px; border:1px solid #ccd5e4; background:white; border-radius:24px; color:inherit; text-decoration:none; text-align:center}
+a[aria-current=true] {background:#192a48; color:white}
+main {position:absolute;top:172px; width:660px;display:grid;grid-template-columns:1fr 1fr;gap:12px}
+section {background:white;border:1px solid #dfe5f0;border-radius:13px;padding:16px 20px;min-height:126px}
+strong {display:block;font-size:31px;letter-spacing:-1px}
+small {color:#107353;font-weight:600}
+.wide {grid-column:1/-1}
+#bars {display:flex;height:182px;gap:12px;align-items:end;border-bottom:1px solid #d5ddea}
+i {background:#4180db;flex:1;border-radius:5px 5px 0 0;transition:height .28s}
+button,input {font:inherit;border-radius:8px;border:1px solid #bbc9dc;background:white;color:inherit;padding:7px 14px}
+button {cursor:pointer}
+input {display:block;width:100%;margin-top:8px}
+#motion {position:absolute;left:220px;top:106px}
+#scratch {position:absolute;top:642px;width:660px}
+#end {position:absolute;top:840px;padding-bottom:60px}
+#tags {position:fixed;inset:0;pointer-events:none}
+b {position:absolute;line-height:22px;width:22px;border-radius:7px;text-align:center;background:#b43307;color:white;font-size:14px}
+[data-mark] {outline:2px solid #eb622d}
+@keyframes pulse {to {transform:scaleY(.33)}}
+.running i {animation:pulse .9s infinite alternate;transform-origin:bottom}
+.running i:nth-child(odd) {animation-direction:alternate-reverse}
+</style>
+<h1>Quarterly sales</h1><p>Sample data · 2026</p>
+<nav><a href="#q2">Q2</a><a href="#q3">Q3</a></nav>
+<button id="motion">Animate chart</button>
+<main>
+<section>Revenue<strong id="revenue"></strong><small id="growth"></small></section>
+<section>Orders<strong id="orders"></strong><small>All channels</small></section>
+<section class="wide">Weekly revenue<div id="bars"></div><p>Week 1 – Week 12</p></section>
+</main>
+<label id="scratch">Quick note<input placeholder="Type here, then switch tabs" autocomplete="off"></label>
+<div id="end">End of dashboard · <button onclick="scrollTo(0,0)">Return to top</button></div>
+<script>
+const visits = Number(localStorage.getItem('visits')) + 1;
+localStorage.setItem('visits', visits);
+if (location.pathname === '/notes') {
+    document.title = 'Notes';
+    document.body.innerHTML = `<h1>Notes</h1><p>Local browser checks</p>
+    <main><section class="wide"><label>Draft<input placeholder="Try typing here" autocomplete="off"></label></section>
+    <section class="wide">Profile marker<strong>${visits} page loads</strong><p>Only a counter and a test cookie are saved.</p></section>
+    <section class="wide">WebAuthn API<strong>${typeof PublicKeyCredential === 'function' ? 'Exposed' : 'Unavailable'}</strong>
+    <p>This checks the interface only, not passkey sign-in.</p></section></main>`;
+} else {
+    document.querySelector('#motion').onclick = event => {
+        event.target.textContent = document.body.classList.toggle('running') ? 'Stop chart' : 'Animate chart';
+        draw();
+    };
+    const chart = document.getElementById('bars');
+    for (let n=0;n<12;n++) chart.append(document.createElement('i'));
+    function render() {
+        const third = location.hash === '#q3';
+        document.getElementById('revenue').textContent = third ? '$6.74M' : '$5.46M';
+        document.getElementById('growth').textContent = third ? '+23.4% vs Q2' : '+8.1% vs Q1';
+        document.getElementById('orders').textContent = third ? '128,430' : '105,700';
+        document.querySelectorAll('a').forEach(a => a.ariaCurrent = String(a.hash === (third ? '#q3' : '#q2')));
+        const heights = third ? [42,48,46,55,54,61,68,73,78,83,92,99] : [26,36,31,41,39,44,40,48,52,44,55,62];
+        heights.forEach((value,n) => chart.children[n].style.height = value + '%');
+        document.title = third ? 'Q3 · $6.74M' : 'Q2 · $5.46M';
+    }
+    addEventListener('hashchange',render);render();
+}
+const tags = document.body.appendChild(document.createElement('div'));
+tags.id = 'tags';
+const targets = [...document.querySelectorAll('a,button,input')];
+function locate(element) {
+    const r = element.getBoundingClientRect();
+    const x = r.x + r.width/2, y = r.y + r.height/2;
+    return document.elementFromPoint(x,y) === element ? {x,y,r} : null;
+}
+let marked = false;
+function draw() {
+    tags.replaceChildren();
+    targets.forEach((el,i) => {
+        const hit = marked && locate(el);
+        el.toggleAttribute('data-mark', !!hit);
+        if (!hit) return;
+        const badge = tags.appendChild(document.createElement('b'));
+        badge.textContent = i+1;
+        badge.style.left = Math.max(0,hit.r.left-11)+'px';
+        badge.style.top = Math.max(0,hit.r.top-11)+'px';
+    });
+}
+addEventListener('scroll', draw);
+addEventListener('resize', draw);
+window.lab = {
+    visits, returned: document.cookie.split('; ').includes('fixture=seen'),
+    marks(enabled) { marked = enabled; draw(); return true; },
+    resolve(id) {
+        const el = targets[id-1];
+        const hit = el && locate(el);
+        return hit && [hit.x,hit.y];
+    }
+};
+document.cookie = 'fixture=seen; SameSite=Strict; Max-Age=3600; Path=/';
+</script>

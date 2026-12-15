@@ -1,0 +1,115 @@
+component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    height: 36px;
+    border-radius: 8px;
+    background: root.active ? #b1d6ff : hit.has-hover ? #35445b : #232e40;
+    Text {
+        text: root.label; font-size: 14px;
+        color: root.active ? #111821 : #dee6f5;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component Lab inherits Window {
+    title: "Harlo · CDP lab";
+    background: #111720;
+    default-font-size: 14px;
+    min-width: 1040px; preferred-width: 1160px;
+    min-height: 812px; preferred-height: 840px;
+    in property <image> frame;
+    in property <int> active;
+    in property <bool> paused;
+    in property <bool> marked;
+    in property <bool> collapsed;
+    in property <bool> full-speed;
+    in property <bool> monitoring;
+    private property <bool> visible-preview: !root.paused && !root.collapsed;
+    in property <string> status: "Waiting for a browser frame…";
+    in property <string> profile;
+    callback choose(int);
+    callback click(int, int);
+    callback wheel(int, int, float, float);
+    callback key(string);
+    callback target(int);
+    callback marks(bool);
+    callback takeover(bool);
+    callback collapse(bool);
+    callback speed(bool);
+    HorizontalLayout {
+        padding: 24px; spacing: 24px;
+        VerticalLayout {
+            spacing: 16px;
+            Text { text: "Harlo"; color: #f2f6ff; font-size: 23px; font-weight: 700; }
+            Text { text: "CHROMIUM LAB"; color: #97b2d2; letter-spacing: 1.5px; font-size: 12px; }
+            Text { text: "What changed between Q2 and Q3?"; color: #e6ecf8; font-size: 17px; wrap: word-wrap; }
+            Text { text: "Show the numbered targets, then try a scripted click. You can also click, type or scroll directly in the preview."; color: #b1bfd3; wrap: word-wrap; }
+            if root.visible-preview: Action { label: root.marked ? "Hide targets" : "Show targets"; active: root.marked; clicked => { root.marks(!root.marked); } }
+            if root.visible-preview && root.active == 0: HorizontalLayout {
+                spacing: 8px;
+                Action { label: "Click #1 · Q2"; clicked => { root.target(1); } }
+                Action { label: "Click #2 · Q3"; clicked => { root.target(2); } }
+            }
+            Rectangle { vertical-stretch: 1; }
+            if root.visible-preview: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.monitoring ? "Monitoring · Every sixth frame" : "Live · Every frame";
+                    color: #b1bfd3;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Action { label: "Adaptive"; active: !root.full-speed; clicked => { root.speed(false); } }
+                    Action { label: "Full speed"; active: root.full-speed; clicked => { root.speed(true); } }
+                }
+            }
+            if !root.paused: Action {
+                label: root.collapsed ? "Show browser" : "Hide browser";
+                clicked => { root.collapse(!root.collapsed); }
+            }
+            Text { text: root.status; color: #a1dbca; wrap: word-wrap; }
+            Text { text: root.profile; color: #b1bfd3; wrap: word-wrap; }
+            Text { text: "Local demo · No agent connected"; color: #91a3bc; wrap: word-wrap; }
+        }
+        if !root.collapsed: VerticalLayout {
+            width: 720px; spacing: 8px; alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                Action { label: "Quarterly sales"; width: 154px; active: root.active == 0; clicked => { if !root.paused { root.choose(0); } } }
+                Action { label: "Notes"; width: 108px; active: root.active == 1; clicked => { if !root.paused { root.choose(1); } } }
+                Rectangle { horizontal-stretch: 1; }
+                Action { label: root.paused ? "Resume preview" : "Take control"; active: true; width: 158px; clicked => { root.takeover(!root.paused); } }
+            }
+            Rectangle {
+                height: 720px; background: #1a2332;
+                if root.paused: Text {
+                    text: "Preview paused\n\nUse the separate Chromium window.\nReturn here to resume this local tab.";
+                    color: #dee6f5; horizontal-alignment: center; vertical-alignment: center;
+                }
+                if !root.paused: FocusScope {
+                    width: 720px; height: 720px;
+                    key-pressed(event) => {
+                        if !event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt {
+                            root.key(event.text);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    Image { width: 720px; height: 720px; source: root.frame; }
+                    TouchArea {
+                        clicked => { parent.focus(); root.click(self.mouse-x / 1px, self.mouse-y / 1px); }
+                        scroll-event(event) => {
+                            root.wheel(self.mouse-x / 1px, self.mouse-y / 1px, -event.delta-x / 1px, -event.delta-y / 1px);
+                            return accept;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,31 @@
+# Local experiment; independent of the desktop and the server.
+[workspace]
+
+[package]
+name = "harlo-parley-lab"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[dependencies]
+arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }
+mimalloc = { version = "=0.1.52", default-features = false }
+parley = "=0.12.0"
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+skia-safe = "=0.157.0"
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit-x11", "backend-winit-wayland", "renderer-skia", "unstable-wgpu-30"] }
+vello = { version = "=0.12.1", default-features = false, features = ["wgpu"] }
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = "warn"
+
+[profile.dev]
+debug = 0

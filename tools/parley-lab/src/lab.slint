@@ -1,0 +1,133 @@
+export struct Tile {
+    image: image, clip-y: int, clip-width: int, clip-height: int,
+    left: float, top: float, pad: float,
+    width: float, height: float, row-height: float,
+    table: bool, header: bool, code: bool,
+}
+export struct Highlight { left: float, top: float, width: float, height: float }
+
+component Action inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    background: hit.pressed ? #394c65 : hit.has-hover ? #30435c : #233147;
+    border-radius: 7px;
+    height: 34px;
+    Text { text: root.label; color: #e6edf5; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component Lab inherits Window {
+    title: "Harlo · Parley lab";
+    background: #101724;
+    min-width: 550px; min-height: 380px;
+    preferred-width: 860px; preferred-height: 770px;
+    in property <[Tile]> tiles;
+    in property <[Highlight]> highlights;
+    in property <float> content-height;
+    in property <bool> streaming;
+    in property <string> status;
+    out property <float> paper-width: viewport.width / 1px;
+    out property <float> page-height: viewport.height / 1px;
+    in-out property <length> offset;
+    in property <bool> history;
+    in property <bool> gpu;
+    callback scroll();
+    changed offset => { root.scroll(); }
+    changed page-height => { root.reflow(); }
+    private property <length> maximum: max(0px, content-height * 1px - viewport.height);
+    changed maximum => { offset = min(offset, maximum); }
+    callback reflow();
+    changed paper-width => { root.reflow(); }
+    callback point(float, float, bool);
+    callback select-all();
+    callback clear();
+    callback copy(bool);
+    callback replay();
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta) && event.text == "c" { root.copy(false); return accept; }
+            if (event.modifiers.control || event.modifiers.meta) && event.text == "a" { root.select-all(); return accept; }
+            if event.text == Key.Escape { root.clear(); return accept; }
+            if event.text == Key.Home { root.offset = 0px; return accept; }
+            if event.text == Key.End { root.offset = root.maximum; return accept; }
+            if event.text == Key.PageDown { root.offset = min(root.maximum, root.offset + viewport.height * 0.9); return accept; }
+            if event.text == Key.PageUp { root.offset = max(0px, root.offset - viewport.height * 0.9); return accept; }
+            reject
+        }
+    }
+    HorizontalLayout {
+        x: viewport.x; y: 16px; width: viewport.width; height: 34px; spacing: 8px;
+        Text { text: root.gpu ? "Parley · GPU" : "Parley lab"; color: #f1f5fc; font-weight: 700; font-size: 18px; vertical-alignment: center; horizontal-stretch: 1; }
+        Action { width: 86px; label: root.streaming ? "Finish" : "Stream"; clicked => { if !root.history { root.offset = 0px; } root.replay(); } }
+        Action { width: 120px; label: "Copy selection"; clicked => { root.copy(false); } }
+        Action { width: 132px; label: "Copy Markdown"; clicked => { root.copy(true); } }
+    }
+    Rectangle { y: 65px; height: 1px; background: #263348; }
+    viewport := Rectangle {
+        x: (root.width - self.width)/2; y: 88px;
+        width: min(780px, root.width - 56px); height: root.height - 134px; clip: true;
+        for tile in root.tiles: Rectangle {
+            x: tile.left * 1px; y: tile.top * 1px - root.offset;
+            width: tile.width * 1px; height: tile.row-height * 1px;
+            background: tile.code ? #192538 : tile.header ? #213047 : tile.table ? #152031 : transparent;
+            border-width: tile.table ? 0.5px : 0px; border-color: #31415a;
+            border-radius: tile.code ? 9px : 0px;
+            Image {
+                x: tile.pad * 1px; y: tile.pad * 1px;
+                width: parent.width - 2*self.x; height: tile.height * 1px;
+                source: tile.image; image-fit: fill;
+                source-clip-y: tile.clip-y;
+                source-clip-width: tile.clip-width > 0 ? tile.clip-width : self.source.width;
+                source-clip-height: tile.clip-height > 0 ? tile.clip-height : self.source.height;
+            }
+        }
+        for mark in root.highlights: Rectangle {
+            x: mark.left * 1px; y: mark.top * 1px - root.offset;
+            width: mark.width * 1px; height: mark.height * 1px; background: #67a5ff66;
+        }
+        drag := TouchArea {
+            mouse-cursor: text;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left {
+                    if event.kind == PointerEventKind.down { keys.focus(); root.point(self.mouse-x/1px,(self.mouse-y + root.offset)/1px,false); }
+                    if event.kind == PointerEventKind.up { root.point(self.mouse-x/1px,(self.mouse-y + root.offset)/1px,true); }
+                }
+            }
+            moved => { if self.pressed { root.point(self.mouse-x/1px,(self.mouse-y + root.offset)/1px,true); } }
+            scroll-event(event) => {
+                root.offset = clamp(root.offset - event.delta-y, 0px, root.maximum);
+                if self.pressed { root.point(self.mouse-x/1px,(self.mouse-y + root.offset)/1px,true); }
+                accept
+            }
+        }
+    }
+    if root.maximum > 0px: TouchArea {
+        x: root.width - 24px; y: viewport.y; width: 24px; height: viewport.height;
+        private property <length> grab;
+        function seek() {
+            root.offset = root.maximum * clamp((self.mouse-y - grab) / (self.height - thumb.height), 0, 1);
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                keys.focus();
+                grab = self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height
+                    ? self.mouse-y - thumb.y : thumb.height / 2;
+                seek();
+            }
+        }
+        moved => { if self.pressed { seek(); } }
+        thumb := Rectangle {
+            width: 5px; border-radius: 3px; background: #50627e;
+            y: (parent.height - self.height) * root.offset / root.maximum;
+            height: max(32px, parent.height * (parent.height / (root.content-height * 1px)));
+        }
+    }
+    Text {
+        x: viewport.x; y: root.height - 36px; height: 24px; width: viewport.width;
+        color: #aebed6; font-size: 14px; text: root.status; overflow: elide;
+    }
+}

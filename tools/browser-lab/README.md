@@ -1,0 +1,58 @@
+# Harlo browser lab
+
+A Linux feasibility test, separate from the app and server. The native Slint shell embeds a fixed 720×720 Chromium surface. **Local demo only:** the two tabs use a bundled dashboard, not arbitrary URLs. There is no agent connection, debugging port, general script bridge or access to a real browser profile. Each launch creates a new temporary profile and removes it on normal exit.
+
+## Run
+
+From the repository root, run `tools/browser-lab/run.sh` on native Wayland. Use `tools/browser-lab/run.sh --shell-only` for the same executable without initializing the browser. The first build downloads CEF and needs several GiB of free build space. It uses a systemd user scope, a Rust 2024 toolchain (tested with 1.100.1), CMake, C/C++ tools and the usual Slint/Skia build prerequisites. The default cache is `target/browser-lab/`. Chromium needs working Linux sandbox support; don't disable it to get past a launch failure.
+
+The experiment deliberately targets one NVIDIA DRM render device with the NVIDIA Vulkan driver, not hybrid graphics or a general desktop configuration. Test at 1× scale with at least 1040×812 logical pixels. CPU frames aren't displayed as a fallback. If the browser is blank, check the native status text and terminal rather than counting the run as a success.
+
+1. The dashboard starts at **Q2**. **Run test click** sends a fixed pointer click to Q3 through CEF. Compare the changed revenue and chart. Try switching quarters directly and using Back and Forward.
+2. **Mark revenue** toggles a native overlay. It's a fixed rectangle, not an element locator or drawing tool.
+3. Open **Notes** to create a second browser view. Return to **Quarterly sales**: the first page should retain its selected quarter and annotation. Notes only detects whether the WebAuthn interface exists, not whether authentication will work.
+
+## How it works
+
+`cef` 156.7.0 (MIT/Apache-2.0 Rust bindings, CEF 156.0.31) supplies off-screen rendering and the WGPU 30 texture importer. `slint` 1.19.1 supplies Winit, Skia and the same WGPU version. `tempfile` 3.27.0 and `url` 2.5.9 create a throwaway profile and correctly encoded local file URL. The external CEF/Chromium runtime has separate licence, notice, distribution and security update requirements. It is not part of Harlo's dependency graph.
+
+CEF's windowless Alloy mode delivers a borrowed DMA-BUF. The importer copies synchronously while the callback owns the frame. A GPU blit converts BGRA to an RGBA render attachment that Slint accepts. This is not zero-copy. The unsafe boundary requires the same GPU and driver; the probe checks the single render node, driver, Vulkan adapter and NVIDIA modifier. Multi-GPU use would need explicit device matching. The 10 ms message pump is for the experiment, not an idle power optimization.
+
+## Linux WebAuthn follow-up
+
+The checks below used the same windowless binary (CEF 156.0.31, Chromium 156.0.8078.100) in a disposable directory with a private Wayland compositor, fresh profile, disconnected session bus and Chromium sandbox enabled. A temporary loopback-only DevTools connection drove **virtual** authenticators against a secure `http://localhost` origin. No screencast, real account, physical authenticator, external identity provider or production profile was involved. `run.sh` does not open this connection or run these tests.
+
+- Before emulation, `isUserVerifyingPlatformAuthenticatorAvailable()` returned false. Client capabilities reported `conditionalGet: true` but `passkeyPlatformAuthenticator`, `userVerifyingPlatformAuthenticator` and `hybridTransport` were false. This describes the isolated profile, not the availability of a phone or hardware key on a normal desktop.
+- With the test UI suppressed, virtual CTAP 2.1 internal **and** USB authenticators each registered a discoverable ES256 credential with user verification required. After reloads, both signed fresh challenges with and without an explicit credential ID. The verifier checked origin, challenge, RP ID hash, user presence and verification flags, credential and user IDs. OpenSSL verified all four signatures using the registration public keys and rejected altered inputs. Counters advanced 1 → 2 → 3. This tests browser processing, not persistence across restarts or a real provider.
+- With the test UI enabled and virtual presence withheld, Chromium opened a **separate Wayland window**, not pixels inside Slint’s browser texture. Clicking **USB security key** reached the insert/touch prompt. The request was canceled. In another run with virtual presence enabled and all three memory options below, the virtual USB credential registered. Selecting the synthetic account in Chromium’s native **Use a saved passkey** chooser completed discoverable sign-in. Both that and ID-directed sign-in passed the signature and tamper checks. Production prompts must remain under user control, separate from agent input.
+
+[CEF inherits Chrome’s browser client](https://github.com/chromiumembedded/cef/blob/e603d97dd5cb8b0e37d8f1daa2bc5c7eab1aa7a5/libcef/browser/chrome/chrome_content_browser_client_cef.h#L18-L20). [Chromium selects a virtual discovery factory during testing](https://github.com/chromium/chromium/blob/156.0.8078.100/content/browser/webauth/authenticator_common_impl.cc#L355-L368). The [normal discovery factory](https://github.com/chromium/chromium/blob/156.0.8078.100/device/fido/fido_discovery_factory.cc#L46-L108) includes USB HID and conditional hybrid discovery but no generic Linux internal authenticator. [Browser-provided passkeys](https://github.com/chromium/chromium/blob/156.0.8078.100/chrome/browser/webauthn/chrome_web_authentication_delegate.cc#L432-L472) have additional account, password sync and key-provider requirements. Do not assume access to another browser’s passkeys.
+
+## Measurements
+
+On an RTX 5090, private GPU-backed Wayland, 1360×960, whole-process-tree PSS in MiB, excluding compositor and GPU memory. Sampled after five seconds and again after opening Notes. The compact run used the process-local THP and glibc settings from `../transcript-lab/memory.py` (not the default). Example warm runs:
+
+| Profile | Shell only | Dashboard | Both tabs | First tab increment |
+| --- | ---: | ---: | ---: | ---: |
+| Default | 158 | 497 | 514 | 339 |
+| Compact | 153 | 483 | 507 | 331 |
+
+The shell baseline already links CEF. A separate first run was 181 → 571 MiB. The runtime and executable were on tmpfs, so the shared-memory column includes mapped code. These are not estimates of production memory, peak usage or arbitrary websites. Both pages share one local file; unrelated sites may require additional renderer processes.
+
+In a disposable variant reusing a scratch profile, the Notes storage counter advanced across two process launches. This verifies local storage only, not password saving, passkey persistence or cookie persistence. Real provider testing, live site compatibility, input and accessibility work and a secure agent interface remain open. Do not load untrusted pages in this probe.
+
+### Memory tuning follow-up
+
+Interleaved warm runs with fresh profiles on the same GPU and display, compact settings, original file dashboard, no debugger. Sampled at about 13 seconds; shell measurements bracketed the runs. Chromium sandbox, site isolation and DMA-BUF rendering stayed enabled. These options were tested in scratch, not added to the launcher.
+
+| Configuration | Tree PSS (MiB) |
+| --- | ---: |
+| Shell only | 154.7, 154.5 |
+| Compact baseline | 463.7, 462.9 |
+| Skip warm spare renderer only | 456.1 |
+| Low-end mode + V8 optimize-for-size only | 455.8 |
+| All three options | 456.2, 455.9 |
+
+The combined options (`--disable-features=SpareRendererForSitePerProcess --enable-low-end-device-mode --js-flags=--optimize-for-size`) saved about 7 MiB, not three independent savings. [Skipping the spare](https://github.com/chromium/chromium/blob/156.0.8078.100/content/public/common/content_features.cc#L1188-L1191) alone was comparable and may increase navigation latency. The first cold baseline was 538.4 MiB; comparing that with a warm tuned run would overstate the benefit. The mapped `libcef.so` share of PSS rose from 44.4 MiB in the linked shell to about 226 MiB with the page open. This is not all private heap memory. Stripping non-loaded debug sections would reduce disk size, not this working set.
+
+With a loopback debugger attached to load the animated `../cdp-lab/src/page.html` fixture, the tuned tree measured 468.3 MiB idle and 476.0 MiB moving. Chart motion was confirmed in compositor captures. Four-second moving CPU samples were 5.75% baseline and 6.5% tuned (one logical core = 100%); no claim of CPU improvement or equal presentation rates. A separate tuned trial measured 468.8 MiB both before and after a simulated Chromium memory-pressure notification. After a quarter change it used 472.0 MiB, then 425.9 MiB seven seconds after closing the page while leaving the shell and CEF initialized. That is not full runtime shutdown. A separately launched browser helper could make the cost temporary; this would require testing cross-process GPU transfer, profile lifecycle and prompt ownership.

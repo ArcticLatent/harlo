@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>start</title>
+<style>
+body {margin:0; background:#204060; color:white; font:16px/1.5 system-ui}
+#press {position:absolute; left:20px; top:20px; width:100px; height:60px; background:#c02020}
+#press.on {background:#20c020}
+input {position:absolute; left:20px; top:100px; width:200px; height:30px}
+#corner {position:fixed; right:0; bottom:0; width:40px; height:40px; background:#c0c020}
+#mover {position:absolute; left:0; top:200px; width:80px; height:80px; background:#c080ff}
+canvas {position:absolute; left:20px; top:300px}
+</style>
+<div id="press"></div><input id="text"><div id="mover"></div><div id="corner"></div>
+<canvas id="chart" width="600" height="300"></canvas>
+<script>
+// What a script outside can see of the page is its title.
+const press = document.getElementById('press'), text = document.getElementById('text');
+let moving = false, drawn = 0;
+press.onclick = () => { press.classList.toggle('on'); document.title = 'pressed ' + press.classList.contains('on'); };
+text.oninput = () => { document.title = 'typed ' + text.value; };
+text.onkeydown = event => { event.stopPropagation(); };
+const pen = document.getElementById('chart').getContext('2d');
+function step(now) {
+    if (!moving) return;
+    drawn++;
+    document.getElementById('mover').style.transform = `translateX(${300 + 280 * Math.sin(now / 400)}px)`;
+    pen.clearRect(0, 0, 600, 300); pen.strokeStyle = '#fff'; pen.beginPath();
+    for (let x = 0; x < 600; x += 2) pen.lineTo(x, 150 + 100 * Math.sin(x / 40 + now / 300));
+    pen.stroke();
+    requestAnimationFrame(step);
+}
+// The corner starts and stops the animation.
+document.getElementById('mover').onclick = () => {
+    moving = !moving; document.title = moving ? 'moving' : 'still ' + drawn; drawn = 0;
+    if (moving) requestAnimationFrame(step);
+    else document.getElementById('mover').style.transform = '';
+};
+addEventListener('keydown', event => { if (event.key === 'm') document.getElementById('mover').click(); });
+addEventListener('keypress', event => { if (event.target !== text && event.key === 'm') document.getElementById('mover').click(); });
+</script>

@@ -1,0 +1,74 @@
+component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    height: 36px;
+    border-radius: 8px;
+    background: root.active ? #b1d6ff : hit.has-hover ? #35445b : #232e40;
+    Text {
+        text: root.label; font-size: 14px;
+        color: root.active ? #111821 : #dee6f5;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component Lab inherits Window {
+    title: "Harlo · Browser lab";
+    background: #111720;
+    default-font-size: 14px;
+    min-width: 1040px; preferred-width: 1160px;
+    min-height: 812px; preferred-height: 840px;
+    in property <image> frame;
+    in property <int> active;
+    in property <string> status: "Waiting for a browser frame…";
+    out property <bool> marked;
+    callback choose(int);
+    callback click(int, int);
+    callback compare;
+    callback history(bool);
+    HorizontalLayout {
+        padding: 24px; spacing: 24px;
+        VerticalLayout {
+            spacing: 16px;
+            Text { text: "Harlo"; color: #f2f6ff; font-size: 23px; font-weight: 700; }
+            Text { text: "BROWSER LAB"; color: #97b2d2; letter-spacing: 1.5px; font-size: 12px; }
+            Text {
+                text: "Compare these two quarters and show the change in revenue.";
+                color: #e6ecf8; font-size: 17px; wrap: word-wrap;
+            }
+            Text {
+                text: "Run a scripted click on the dashboard or choose a quarter yourself. Switch tabs to check that the page keeps its state.";
+                color: #b1bfd3; wrap: word-wrap;
+            }
+            Action { label: "Run test click"; active: true; clicked => { root.compare(); } }
+            Action { label: root.marked ? "Clear annotation" : "Mark revenue"; clicked => { root.marked = !root.marked; } }
+            Rectangle { vertical-stretch: 1; }
+            Text { text: root.status; color: #a1dbca; wrap: word-wrap; }
+            Text { text: "Local example · No agent connected"; color: #91a3bc; wrap: word-wrap; }
+        }
+        VerticalLayout {
+            width: 720px; spacing: 8px; alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                Action { label: "Quarterly sales"; width: 154px; active: root.active == 0; clicked => { root.choose(0); } }
+                Action { label: "Notes"; width: 108px; active: root.active == 1; clicked => { root.choose(1); } }
+                Rectangle { horizontal-stretch: 1; }
+                Action { label: "Back"; width: 76px; clicked => { root.history(false); } }
+                Action { label: "Forward"; width: 90px; clicked => { root.history(true); } }
+            }
+            Rectangle {
+                height: 720px; background: #1a2332;
+                Image { width: 720px; height: 720px; source: root.frame; }
+                if root.marked && root.active == 0: Rectangle {
+                    x: 23px; y: 165px; width: 338px; height: 140px;
+                    border-width: 3px; border-radius: 16px; border-color: #ed6135;
+                }
+                TouchArea { clicked => { root.click(self.mouse-x / 1px, self.mouse-y / 1px); } }
+            }
+        }
+    }
+}

@@ -1,0 +1,32 @@
+[workspace]
+
+[package]
+name = "harlo-cdp-lab"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+anyhow = "=1.0.105"
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
+base64 = "=0.22.1"
+chromiumoxide = { version = "=0.9.1", default-features = false }
+futures-util = "=0.3.34"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "time", "sync", "net", "macros"] }
+tempfile = "=3.27.0"
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit-x11", "backend-winit-wayland", "renderer-skia", "unstable-wgpu-30"] }
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = "warn"
+
+[profile.dev]
+debug = 0
+opt-level = 1

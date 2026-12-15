@@ -1,0 +1,125 @@
+//! The browser's process: starting it, hearing it and ending it.
+
+// Rust guideline compliant 2026-10-09
+
+use std::cell::{OnceCell, RefCell};
+use std::error::Error;
+use std::os::fd::{AsFd as _, OwnedFd};
+use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use browser_wire::{Ask, Tell, end, pair, receive, send};
+
+use super::Lab;
+
+/// How long a browser that was asked to close may take before it's killed.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+thread_local! {
+    /// The lab, for what comes in from other threads.
+    static HOME: OnceCell<Rc<RefCell<Lab>>> = const { OnceCell::new() };
+}
+
+/// The helpers that are on their way out.
+static LEAVING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Makes `lab` the one that messages go to.
+pub(super) fn home(lab: &Rc<RefCell<Lab>>) {
+    HOME.with(|home| {
+        let _ = home.set(Rc::clone(lab));
+    });
+}
+
+pub(super) fn with_home(act: impl FnOnce(&Rc<RefCell<Lab>>)) {
+    HOME.with(|home| home.get().map(act));
+}
+
+/// Waits until every closed helper has ended.
+pub(super) fn wait_all() {
+    let leaving = std::mem::take(&mut *LEAVING.lock().unwrap_or_else(PoisonError::into_inner));
+    for thread in leaving {
+        let _ = thread.join();
+    }
+}
+
+/// A running browser.
+pub(super) struct Helper {
+    child: Child,
+    socket: Arc<OwnedFd>,
+}
+
+impl Helper {
+    pub(super) fn start(turn: u64, _lab: &Rc<RefCell<Lab>>) -> Result<Self, Box<dyn Error>> {
+        let program = std::env::var_os("BROWSER_LAB_HELPER").ok_or("BROWSER_LAB_HELPER isn't set")?;
+        let (here, there) = pair()?;
+        let child = Command::new(program)
+            .args([
+                "--ozone-platform=headless",
+                "--disable-background-networking",
+                "--no-first-run",
+                "--mute-audio",
+            ])
+            .stdin(Stdio::from(there))
+            .stdout(Stdio::null())
+            .spawn()?;
+        let socket = Arc::new(here);
+        let from = Arc::clone(&socket);
+        std::thread::spawn(move || {
+            loop {
+                let (tell, buffer) = match receive::<Tell>(from.as_fd()) {
+                    Ok(Some((tell, buffer))) => (Some(tell), buffer),
+                    Ok(None) | Err(_) => (None, None),
+                };
+                let over = tell.is_none();
+                let passed = slint::invoke_from_event_loop(move || {
+                    with_home(|lab| lab.borrow_mut().tell(turn, tell, buffer));
+                });
+                if over || passed.is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Self { child, socket })
+    }
+
+    pub(super) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Sends what the browser should do. One that's gone is noticed by the
+    /// thread that listens to it.
+    pub(super) fn ask(&self, ask: &Ask) {
+        let _ = send(self.socket.as_fd(), ask, None);
+    }
+
+    /// Asks the browser to close, and sees to it that it ends.
+    pub(super) fn close(self) {
+        let Self { mut child, socket } = self;
+        let _ = send(socket.as_fd(), &Ask::Quit, None);
+        let asked = Instant::now();
+        let thread = std::thread::spawn(move || {
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status.to_string(),
+                    Ok(None) if asked.elapsed() < PATIENCE => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break "killed".to_owned();
+                    }
+                }
+            };
+            end(socket.as_fd());
+            super::say(&serde_json::json!({"event": "ended", "status": status,
+                "ms": asked.elapsed().as_millis()}));
+        });
+        let mut leaving = LEAVING.lock().unwrap_or_else(PoisonError::into_inner);
+        leaving.retain(|thread| !thread.is_finished());
+        leaving.push(thread);
+    }
+}

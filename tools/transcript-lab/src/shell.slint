@@ -1,0 +1,131 @@
+// The stage and dialog are independent Slint surfaces in one GTK window.
+component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    height: 32px;
+    border-radius: 7px;
+    background: primary ? (touch.has-hover ? #bcdbff : #9ac5ff)
+        : (touch.has-hover ? #323c4d : #242c38);
+    Text {
+        text: root.label;
+        color: root.primary ? #111821 : #d9e3ee;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Shell inherits Window {
+    background: #171c24;
+    default-font-size: 14px;
+    out property <int> left-inset: rail.width / 1px;
+    out property <int> top-inset: bar.height / 1px;
+    out property <int> bottom-inset: footer.height / 1px;
+    out property <string> draft: input.text;
+    in property <string> backend;
+    in property <string> status: "Local example · Nothing is sent";
+    private property <bool> collapsed;
+    private property <bool> expanded;
+    callback resize-pane;
+    callback copy-markdown;
+    callback show-dialog;
+    public function compose() { input.focus(); }
+
+    rail := Rectangle {
+        x: 0px; y: 0px; height: parent.height;
+        width: root.collapsed ? 0px : 204px;
+        background: #11161e;
+        clip: true;
+        Text { x: 22px; y: 20px; text: "Harlo"; color: #f1f5fa; font-size: 19px; font-weight: 700; }
+        Text { x: 22px; y: 88px; text: "TRANSCRIPT LAB"; color: #91a3ba; font-size: 11px; letter-spacing: 1px; }
+        Rectangle {
+            x: 12px; y: 116px; width: 180px; height: 38px;
+            background: #243349; border-radius: 7px;
+            Text { x: 12px; text: "Cache strategy"; color: #cfe5ff; vertical-alignment: center; }
+        }
+        Text { x: 22px; y: parent.height - 40px; text: root.backend; color: #96b4da; font-size: 12px; }
+    }
+    bar := Rectangle {
+        y: 0px;
+        x: rail.width; width: parent.width - self.x; height: 60px;
+        Action {
+            x: 16px; y: 14px; width: 84px;
+            label: root.collapsed ? "Show rail" : "Hide rail";
+            clicked => { root.collapsed = !root.collapsed; root.resize-pane(); }
+        }
+        Text { x: 116px; text: "Cache strategy"; color: #eff5ff; font-weight: 600; vertical-alignment: center; }
+        Action {
+            x: parent.width - 252px; y: 14px; width: 136px; label: "Copy Markdown";
+            clicked => { root.copy-markdown(); }
+        }
+        Action {
+            x: parent.width - 108px; y: 14px; width: 92px; label: "Details";
+            clicked => { root.show-dialog(); }
+        }
+    }
+    footer := Rectangle {
+        x: rail.width; width: parent.width - self.x;
+        y: parent.height - self.height; height: root.expanded ? 192px : 112px;
+        Rectangle {
+            x: 18px; y: 12px; width: parent.width - 36px; height: parent.height - 56px;
+            background: #10151c; border-radius: 10px; border-width: 1px;
+            border-color: input.has-focus ? #90bfff : #364153;
+            if input.text == "": Text { x: 14px; y: 14px; text: "Paste a selection here…"; color: #93a2b5; }
+            draft-view := Flickable {
+                x: 14px; y: 10px; width: parent.width - 28px; height: parent.height - 20px;
+                content-width: self.width;
+                content-height: max(self.height, input.preferred-height);
+                input := TextInput {
+                    width: draft-view.width; height: draft-view.content-height;
+                    single-line: false; vertical-alignment: top; wrap: word-wrap;
+                    color: #edf2fa; selection-background-color: #305a90;
+                    font-size: 14px;
+                    accessible-label: "Draft";
+                    cursor-position-changed(at) => {
+                        let top = at.y + draft-view.content-y;
+                        let line = self.font-size * 1.6;
+                        if top < 0 {
+                            draft-view.content-y = -at.y;
+                        } else if top + line > draft-view.height {
+                            draft-view.content-y = draft-view.height - at.y - line;
+                        }
+                    }
+                }
+            }
+        }
+        Text { x: 20px; y: parent.height - 31px; text: root.status; color: #a5b4c8; font-size: 12px; }
+        Action {
+            x: parent.width - 114px; y: parent.height - 39px; width: 96px;
+            label: root.expanded ? "Collapse" : "Expand";
+            clicked => { root.expanded = !root.expanded; root.resize-pane(); }
+        }
+    }
+}
+
+export component Details inherits Window {
+    background: #394961;
+    callback dismiss;
+    Rectangle {
+        x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+        background: #202a38;
+        Text { x: 24px; y: 22px; text: "Transcript details"; color: #f0f5ff; font-size: 18px; font-weight: 600; }
+        Text {
+            x: 24px; y: 62px; width: parent.width - 48px;
+            text: "This Slint dialog sits above the live WebKit document. Your selection and draft stay in place.";
+            color: #c4d2e6; wrap: word-wrap; font-size: 14px;
+        }
+        Action {
+            x: parent.width - 112px; y: parent.height - 52px; width: 88px;
+            primary: true; label: "Close";
+            clicked => { root.dismiss(); }
+        }
+    }
+}
