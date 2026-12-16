@@ -496,7 +496,8 @@ fn list_items(source: &str) -> Vec<ListItem> {
                     marker,
                     text: String::new(),
                 });
-                open.push((items.len() - 1, range.start));
+                let words = after_marker(&source[range.clone()]);
+                open.push((items.len() - 1, range.end - words.len()));
             }
             // A task's box stands where its bullet would.
             Event::TaskListMarker(done) => {
@@ -519,18 +520,22 @@ fn list_items(source: &str) -> Vec<ListItem> {
     items
 }
 
-/// An item's words, from its source: its marker gone and its lines joined.
-fn item_text(source: &str) -> String {
+/// An item's source after its marker, such as `-` or `3.`.
+fn after_marker(source: &str) -> &str {
     let source = source.trim_start();
-    let words = source.strip_prefix(['-', '*', '+']).unwrap_or_else(|| {
+    source.strip_prefix(['-', '*', '+']).unwrap_or_else(|| {
         let after = source.trim_start_matches(|c: char| c.is_ascii_digit());
         if after.len() < source.len() {
             after.strip_prefix(['.', ')']).unwrap_or(source)
         } else {
             source
         }
-    });
-    words
+    })
+}
+
+/// An item's words, from its source without the marker: its lines joined.
+fn item_text(source: &str) -> String {
+    source
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
@@ -1203,6 +1208,16 @@ mod tests {
              ledger/__main__.py  Add --csv, or --tsv | both\n\
              new a | b           |"
         );
+    }
+
+    #[test]
+    fn a_tasks_words_keep_what_looks_like_a_marker() {
+        let blocks = blocks("- [ ] **Limits** — a\n- [x] *One*\n- [ ] 2. Two\n- **Bold**\n");
+        let Block::List(items) = &blocks[0] else {
+            panic!("a list");
+        };
+        let words: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(words, ["**Limits** — a", "*One*", "2. Two", "**Bold**"]);
     }
 
     #[test]
