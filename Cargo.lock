@@ -2730,7 +2730,7 @@ dependencies = [
 
 [[package]]
 name = "harlo"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "alacritty_terminal",
  "arboard",
@@ -2787,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-apns"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "base64 0.23.1",
  "reqwest",
@@ -2798,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-browser"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "ash",
  "harlo-browser-wire",
@@ -2812,7 +2812,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-browser-read"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "serde_json",
  "url",
@@ -2820,7 +2820,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-browser-wire"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-client"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-core"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2895,7 +2895,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-engine"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -2936,7 +2936,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-manifest-signer"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2949,7 +2949,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-relay"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2963,7 +2963,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-server"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "async-trait",
  "axum",
@@ -3006,7 +3006,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-update-signing"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -3014,7 +3014,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-video"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "gstreamer",
  "gstreamer-app",

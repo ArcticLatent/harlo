@@ -4,6 +4,39 @@ What's new in each Harlo release, newest first. `packaging/release.sh`
 releases the version at the top: each section starts with `## <version>`,
 and its text becomes the release's notes.
 
+## 2.3.6
+
+- The chat is calmer to read. What an agent did shows as one box under its
+  answer, with the files it changed or what it ran, and opens to the steps,
+  thoughts and commands. Pictures and videos it made stay in the chat, and
+  a failed run says why once.
+- Text can be selected across paragraphs, tables, code and several answers,
+  with a highlight that stands out in every theme. The marks beside the
+  chat turn through your earlier questions while the pointer rests on them.
+- New on Linux: a browser beside the chat, off until you turn it on in
+  Settings → Browser, which downloads Chromium. It has tabs, sign-ins,
+  downloads, zoom and find. Point at something on a page and say what
+  should change, and the agent gets it with a picture. A second switch lets
+  agents use the browser, on the sites you allow.
+- Notifications, the lock screen and the widget of the iPhone app work with
+  phone access alone. They used to need "Reach Harlo from anywhere" as
+  well, and nothing said so.
+- Memory is kept in Markdown files you can read and edit: long-term notes,
+  a profile and a daily journal for each agent, with a panel beside the
+  chat and a switch for each project. Notes you already have move over the
+  first time the new server starts.
+- Files open at their first line, and stay where you were reading when they
+  change on disk. Unsaved edits are asked about before you leave a file.
+- Large files colour faster while you edit them, a long answer no longer
+  freezes the window, and a turn goes on when its sign-in is renewed.
+- Phones no longer pick an avatar; they take the desktop's new look with
+  the next version of the iPhone app.
+- The package for Arch is the .pkg.tar.zst in each release; the AUR recipes
+  are gone.
+
+After updating, press Settings → General → Restart server once no agent is
+working: phone notifications and memory come with the new server.
+
 ## 2.3.5
 
 - Videos decoded on the processor keep their colours on NVIDIA cards. With
