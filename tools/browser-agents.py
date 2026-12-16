@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Drives an agent in the browser's panel, in the real window.
 
-    tools/browser-agents.py [--out DIR] [--scale 1.5]
+    tools/browser-agents.py [--out DIR] [--scale 1.5] [--claude]
 
 A scripted model calls the browser's tools through the sandbox's server, the
 window asks about each site, and Chromium does what's asked on pages of this
 script's own. It runs like tools/browser-panel.py, which says what it needs,
 and touches nothing of the user's.
+
+With --claude the chats are Claude Code's: a stand-in speaks its protocol, so
+no sign-in is needed, and calls the same tools through Harlo's tool server. It
+also checks that what the person points at on a page reaches Claude Code.
 """
 
 import argparse
@@ -25,7 +29,7 @@ sys.dont_write_bytecode = True
 found = importlib.util.spec_from_file_location("panel", os.path.join(HERE, "browser-panel.py"))
 panel = importlib.util.module_from_spec(found)
 found.loader.exec_module(panel)
-from _common import close_sheet, open_project_session, settings  # noqa: E402
+from _common import close_sheet, composer, open_project_session, settings  # noqa: E402
 
 ok = panel.ok
 ALLOW, REFUSE = "Allow for this chat", "Don't allow"
@@ -90,11 +94,110 @@ def site(other=""):
     return f"http://127.0.0.1:{server.server_port}"
 
 
+# A stand-in Claude Code. It lists one model. For a message as `Agent.start`
+# writes it, it calls Harlo's tool as Claude Code does: over the channel it
+# talks to Harlo on. What it's sent and told goes to claude.log beside it.
+CLAUDE = r'''#!/usr/bin/env python3
+import json, os, sys
+LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude.log")
+if sys.argv[1:3] == ["auth", "status"]:
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
+    sys.exit(0)
+if "--input-format" not in sys.argv:
+    # Asked for a name of a session, or its version.
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "A chat"}))
+    sys.exit(0)
+
+def log(kind, what):
+    with open(LOG, "a") as out:
+        out.write(json.dumps({"kind": kind, "what": what}) + "\n")
+
+def say(value):
+    print(json.dumps(value), flush=True)
+
+asked = 0
+def harlo(method, params):
+    """Asks Harlo's tool server, and waits for its answer."""
+    global asked
+    asked += 1
+    say({"type": "control_request", "request_id": f"q{asked}", "request": {
+        "subtype": "mcp_message", "server_name": "harlo",
+        "message": {"jsonrpc": "2.0", "id": asked, "method": method, "params": params}}})
+    for line in sys.stdin:
+        response = json.loads(line).get("response") or {}
+        if response.get("request_id") == f"q{asked}":
+            return response["response"]["mcp_response"]["result"]
+    sys.exit(0)
+
+def step(number, part):
+    say({"type": "assistant", "message": {"id": f"m{number}", "content": [part],
+         "usage": {"input_tokens": 5, "output_tokens": 2}}})
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("type") == "control_request":
+        say({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],
+             "response": {"models": [{"value": "opus", "displayName": "Opus", "supportedEffortLevels": ["low"]}]}}})
+        continue
+    if message.get("type") != "user":
+        continue
+    content = message["message"]["content"]
+    log("sent", content)
+    say({"type": "system", "subtype": "init", "session_id": "stand-in"})
+    said = harlo("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+    log("told", said["instructions"])
+    words = next(part["text"] for part in content if part["type"] == "text")
+    if words.startswith("tool "):
+        _, tool, rest = words.split(" ", 2)
+        arguments, _ = json.JSONDecoder().raw_decode(rest)
+        offered = [each["name"] for each in harlo("tools/list", {})["tools"]]
+        assert tool in offered, offered
+        step(1, {"type": "tool_use", "id": "call-1", "name": f"mcp__harlo__{tool}", "input": arguments})
+        result = harlo("tools/call", {"name": tool, "arguments": arguments,
+                                      "_meta": {"claudecode/toolUseId": "call-1"}})
+        log("result", result)
+        say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "call-1",
+             "content": result["content"], "is_error": bool(result.get("isError"))}]}})
+    step(2, {"type": "text", "text": "done"})
+    say({"type": "result", "subtype": "success", "is_error": False, "session_id": "stand-in", "result": "done"})
+    break
+'''
+
+
+class Claude:
+    """The sandbox's Claude Code, when the chats are its."""
+
+    def __init__(self, h):
+        self.h = h
+        folder = os.path.join(h.info["sandbox"], "bin")
+        os.makedirs(folder, exist_ok=True)
+        self.log = os.path.join(folder, "claude.log")
+        with open(os.path.join(folder, "claude"), "w") as out:
+            out.write(CLAUDE)
+        os.chmod(out.name, 0o700)
+        h.api("POST", "/api/integration/claude-agent/connect/external", {"methodID": "claude-login"})
+        h.until("Claude Code's models", lambda: any(
+            (model.get("providerID") or model.get("provider")) == "claude-agent"
+            for model in h.api("GET", "/api/model")["data"]), 30)
+
+    def choose(self, session):
+        self.h.api("POST", f"/api/session/{session}/model",
+                   {"model": {"providerID": "claude-agent", "id": "opus"}})
+
+    def heard(self, kind):
+        with open(self.log) as lines:
+            return [line["what"] for line in map(json.loads, lines) if line["kind"] == kind]
+
+
 class Agent:
     """The scripted agent of a session."""
 
+    claude = None
+
     def __init__(self, h, session):
         self.h, self.session = h, session
+        if self.claude:
+            self.claude.choose(session)
 
     def results(self):
         """The calls of the session's agent that are over, oldest first."""
@@ -150,7 +253,44 @@ def mustnt(said, *words):
             raise SystemExit(f"FAIL: {word!r} in: {said[:3000]}")
 
 
-def run(h, shop, pay):
+def pointed(h, agent, shop):
+    """What the person points at reaches Claude Code, words and picture."""
+    h.click("Close Browser")
+    h.click("Fruit shop", role=None, where=lambda e: e.x < 270)
+    h.wait(None, role="TextInput", where=composer)
+    h.click("Browser")
+    h.click("New browser tab")
+    h.settle(0.5)
+    h.fill("Address", shop.removeprefix("http://") + "/about")
+    h.key("Return")
+    h.tab("About", 20)
+    h.settle(1)
+    h.click("Point at something on the page")
+    h.at(60, 90)
+    h.wait("Note about this", "TextInput")
+    h.type("make it red")
+    h.key("Return")
+    h.wait_says("1 · make it red")
+    h.click("Done")
+    h.fill(None, "Please do this.", where=composer)
+    h.key("Return")
+    h.until("the message to arrive", lambda: any(
+        "Please do this." in json.dumps(sent) for sent in agent.claude.heard("sent")))
+    sent = next(s for s in agent.claude.heard("sent") if "Please do this." in json.dumps(s))
+    words = "\n".join(part["text"] for part in sent if part["type"] == "text")
+    must(words, "Please do this.", "make it red", "/about")
+    pictures = [part["source"] for part in sent if part["type"] == "image"]
+    assert len(pictures) == 1 and pictures[0]["media_type"] == "image/png", [p["media_type"] for p in pictures]
+    with open(os.path.join(h.shots_dir, "claude-pointed.png"), "wb") as out:
+        out.write(base64.b64decode(pictures[0]["data"]))
+    h.settle(1)
+    h.shot("claude-pointed")
+    ok("what's pointed at reaches Claude Code, with its picture")
+
+
+def run(h, shop, pay, claude=False):
+    if claude:
+        Agent.claude = Claude(h)
     root = h.info["gui_root"]
     h.point(900, 300)
     h.compositor.button(True)
@@ -334,6 +474,14 @@ def run(h, shop, pay):
     second.over()
     ok("Stop agent ends what it does, and it has to ask again")
 
+    if claude:
+        must(json.dumps(agent.claude.heard("told")[-1]), "harlo_browser")
+        pictures = [part for result in agent.claude.heard("result") for part in result["content"]
+                    if part["type"] == "image"]
+        assert pictures, "no picture of a page reached Claude Code"
+        ok("Claude Code is told of the browser, and gets the pictures it takes")
+        pointed(h, agent, shop)
+
     settings(h, "Browser")
     h.click("Agents use the browser", role="Checkbox")
     h.settle(1)
@@ -346,10 +494,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", default=f"{panel.REPO}/target/browser/shots")
     parser.add_argument("--scale", type=float, default=1)
+    parser.add_argument("--claude", action="store_true")
     args = parser.parse_args()
     pay = site()
     shop = site(pay)
-    panel.drive(args, lambda window: run(window, shop, pay))
+    panel.drive(args, lambda window: run(window, shop, pay, args.claude))
 
 
 if __name__ == "__main__":
