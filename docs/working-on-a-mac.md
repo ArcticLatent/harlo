@@ -126,8 +126,8 @@ signed on this MacBook, and no signing key needs to be here.
 If the tag itself is broken on the Mac, don't patch around it: fix it on
 `main`, and the fix goes out with the next version from the Linux machine.
 
-No Mac release has been made this way yet, so treat the first as a trial
-and tell the user what happened at each step.
+2.3.5 was the first Mac release made this way. Tell the user what happened
+at each step.
 
 ## Releasing the iPhone app
 
