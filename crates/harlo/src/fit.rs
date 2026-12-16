@@ -5,7 +5,8 @@
 //! the right panel makes way, then the sidebar. Hiding a panel for space
 //! doesn't change the user's choice: once there's room it's back, and a
 //! panel the user closed stays closed. A panel the user opens while there's
-//! no room for it is kept, and the other one makes way instead.
+//! no room for it is kept, and the other one makes way instead. The browser's
+//! panel, which can be very wide, narrows before any of that.
 
 // Rust guideline compliant 2026-10-09
 
@@ -26,6 +27,15 @@ pub const PANEL: f32 = 350.0;
 /// 260 px keeps a file path and its counts on one line in Changes; past
 /// 720 px a wide diff is better maximized.
 pub const PANEL_RANGE: (f32, f32) = (260.0, 720.0);
+
+/// The browser's panel until the user drags its edge: a page's usual width.
+pub const BROWSER: f32 = 720.0;
+
+/// The narrowest and widest the browser's panel can be dragged.
+///
+/// A page can use any width, so only the main area's room ends it. When
+/// that gets short the panel narrows by itself, down to [`PANEL`].
+pub const BROWSER_RANGE: (f32, f32) = (PANEL_RANGE.0, f32::MAX);
 
 /// The terminals' height until the user drags their top edge.
 pub const TERMINAL: f32 = 260.0;
@@ -68,6 +78,9 @@ pub struct Wanted {
     pub sidebar: Option<f32>,
     /// The right panel's width, if one is open.
     pub panel: Option<f32>,
+    /// How narrow the right panel may be made when room is short; its own
+    /// width, for one that makes way instead.
+    pub panel_least: f32,
     /// A panel the user opened while it didn't fit; it stays, and the other
     /// one makes way.
     pub keep: Option<Side>,
@@ -104,7 +117,7 @@ impl Shown {
 pub fn shown(width: f32, wanted: Wanted) -> Shown {
     let mut shown = Shown {
         sidebar: wanted.sidebar,
-        panel: wanted.panel,
+        panel: wanted.panel.map(|panel| panel.min(wanted.panel_least)),
     };
     let order = if wanted.keep == Some(Side::Panel) {
         [Side::Sidebar, Side::Panel]
@@ -123,29 +136,24 @@ pub fn shown(width: f32, wanted: Wanted) -> Shown {
             Side::Panel => shown.panel = None,
         }
     }
+    // What room there is after that goes to the panel, up to its width.
+    if let (Some(least), Some(panel)) = (shown.panel, wanted.panel) {
+        let room = width - shown.sidebar.unwrap_or(0.0) - MAIN_MIN;
+        shown.panel = Some(panel.min(room.max(least)));
+    }
     shown
 }
 
 /// The widest `side` can be dragged in a window `width` wide while the main
 /// area keeps [`MAIN_MIN`] beside what else is shown, within its range.
 #[must_use]
-pub fn widest(side: Side, width: f32, shown: Shown) -> f32 {
-    let (least, most) = range(side);
+pub fn widest(side: Side, (least, most): (f32, f32), width: f32, shown: Shown) -> f32 {
     let other = match side {
         Side::Sidebar => shown.panel,
         Side::Panel => shown.sidebar,
     };
     let room = width - other.unwrap_or(0.0) - MAIN_MIN;
     room.clamp(least, most)
-}
-
-/// The narrowest and widest `side` can be.
-#[must_use]
-pub fn range(side: Side) -> (f32, f32) {
-    match side {
-        Side::Sidebar => SIDEBAR_RANGE,
-        Side::Panel => PANEL_RANGE,
-    }
 }
 
 /// How tall the terminals are in a window `height` tall, when the user

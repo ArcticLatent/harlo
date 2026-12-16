@@ -16,6 +16,8 @@ path = "src/main.rs"
 # Videos in views and the editor tab: decoded by GStreamer, on the GPU
 # when it can.
 harlo-video = { workspace = true }
+# The browser beside the chat: its files, its process and its frames.
+harlo-browser = { workspace = true }
 # Harlo's state and runtime folders, for the single-instance socket.
 dirs = { workspace = true }
 shell-words = { workspace = true }
@@ -78,6 +80,9 @@ objc2-user-notifications = { workspace = true, features = [
 block2 = { workspace = true, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The browser's frames are copied on the GPU the window is drawn with, which
+# Slint hands out with this feature; Slint is pinned exactly, see above.
+slint = { workspace = true, features = ["unstable-wgpu-30"] }
 # The tray icon, as a StatusNotifierItem on the session bus.
 ksni = { workspace = true, features = ["async-io", "blocking"] }
 # Desktop notifications, over D-Bus. The calls Harlo uses (async showing,
@@ -105,7 +110,6 @@ llmfit-core = { workspace = true }
 harlo-client = { workspace = true }
 # The stress example times frames with Slint's rendering notifier, which the
 # default Skia surface (wgpu) serves only with its graphics API exposed.
-# Dev-only, so the app itself doesn't take the unstable API.
 slint = { workspace = true, features = ["unstable-wgpu-30"] }
 ttf-parser = { workspace = true }
 i-slint-backend-testing = { workspace = true, features = ["renderer-software"] }

@@ -76,6 +76,8 @@ pub struct Preferences {
     pub code_size: TextSize,
     /// Whether menus and dialogs are translucent, blurring what's under them.
     pub glass: bool,
+    /// Whether the browser beside the chat is on, an experiment.
+    pub browser: bool,
     /// The interface's font family; empty for Harlo's own.
     pub interface_font: String,
     /// The family for code, diffs and the terminal; empty for Harlo's own
@@ -177,6 +179,7 @@ impl Default for Preferences {
             text_size: TextSize::Normal,
             code_size: TextSize::Normal,
             glass: false,
+            browser: false,
             interface_font: String::new(),
             code_font: String::new(),
             project_models: BTreeMap::new(),
@@ -362,6 +365,8 @@ pub struct Layout {
     pub sidebar_width: Option<u32>,
     /// How wide the user made the right panel, in logical pixels.
     pub panel_width: Option<u32>,
+    /// How wide the user made the browser's panel, in logical pixels.
+    pub browser_width: Option<u32>,
     /// How tall the user made the terminals, in logical pixels.
     pub terminal_height: Option<u32>,
     /// The open tabs for each server, keyed by its location label.
@@ -378,6 +383,7 @@ impl Default for Layout {
             panel: None,
             sidebar_width: None,
             panel_width: None,
+            browser_width: None,
             terminal_height: None,
             tabs: BTreeMap::new(),
         }

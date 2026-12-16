@@ -185,6 +185,9 @@ fn actions(app: &App) -> Vec<Entry> {
         Go::Sidebar,
     ));
     for panel in Panel::ALL {
+        if panel == Panel::Browser && !app.browser_on() {
+            continue;
+        }
         found.push(Entry::does(
             format!("{} panel", panel.title()),
             "",

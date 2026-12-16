@@ -20,6 +20,7 @@ fn sample() -> Layout {
         panel: Some("Notes".into()),
         sidebar_width: Some(320),
         panel_width: Some(410),
+        browser_width: Some(1240),
         terminal_height: Some(240),
         tabs: BTreeMap::from([(
             "Local".to_owned(),
@@ -137,6 +138,7 @@ fn preferences_load_back_beside_the_layout() {
         text_size: TextSize::Larger,
         code_size: TextSize::Small,
         glass: true,
+        browser: true,
         interface_font: "Noto Sans".to_owned(),
         code_font: "Fira Code".to_owned(),
         models: std::collections::BTreeMap::from([("openai/gpt-5".to_owned(), false)]),

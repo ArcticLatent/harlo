@@ -29,6 +29,7 @@ mod agents;
 mod appearance;
 mod arrange;
 mod asides;
+pub mod browser;
 mod changes;
 mod claude;
 mod commit_message;
@@ -185,6 +186,8 @@ pub enum Panel {
     Memory,
     /// Side questions asked with `/btw`, and their answers.
     Asides,
+    /// Web pages, when the browser is turned on ([`App::browser_on`]).
+    Browser,
     /// A panel a plugin draws: its place among the plugin panels the rail
     /// lists, [`App::plugin_panels`].
     Plugin(u8),
@@ -192,7 +195,7 @@ pub enum Panel {
 
 impl Panel {
     /// Every panel, in rail order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Context,
         Self::Todos,
         Self::Subagents,
@@ -201,6 +204,7 @@ impl Panel {
         Self::Notes,
         Self::Memory,
         Self::Asides,
+        Self::Browser,
     ];
 
     /// The widget ID of the panel's rail button.
@@ -215,6 +219,7 @@ impl Panel {
             Self::Notes => "panel-notes",
             Self::Memory => "panel-memory",
             Self::Asides => "panel-asides",
+            Self::Browser => "panel-browser",
             Self::Plugin(_) => "panel-plugin",
         }
     }
@@ -231,6 +236,7 @@ impl Panel {
             Self::Notes => "Notes",
             Self::Memory => "Memory",
             Self::Asides => "Side questions",
+            Self::Browser => "Browser",
             // Its own title is the plugin's: [`App::panel_title`].
             Self::Plugin(_) => "Plugin",
         }
@@ -577,6 +583,8 @@ pub enum Message {
     FileWrite(u64, String, FilesEvent),
     /// A note was read, edited or saved.
     Notes(NotesEvent),
+    /// The browser said something, or was asked for something.
+    Browser(browser::BrowserEvent),
     /// The Context panel asked to reload, or its load finished.
     Context(ContextEvent),
     /// A staged undo was kept or cancelled, or couldn't be.
@@ -663,6 +671,7 @@ pub struct App {
     /// terminals' height.
     sidebar_width: f32,
     panel_width: f32,
+    browser_width: f32,
     terminal_height: f32,
     /// Whether an edge is being dragged; the layout is saved once it's let go.
     resizing: bool,
@@ -827,6 +836,8 @@ pub struct App {
     pub updates: updates::Updates,
     /// Pictures' thumbnails, the viewer and the grid.
     pub pictures: PicturesState,
+    /// The browser beside the chat.
+    pub browser: browser::Browser,
     /// What plugins draw: the plugin panel shown, and its fields.
     pub views: Views,
 }
@@ -872,6 +883,7 @@ impl App {
             keep: None,
             sidebar_width: size(layout.sidebar_width, fit::SIDEBAR, fit::SIDEBAR_RANGE),
             panel_width: size(layout.panel_width, fit::PANEL, fit::PANEL_RANGE),
+            browser_width: size(layout.browser_width, fit::BROWSER, fit::BROWSER_RANGE),
             terminal_height: size(layout.terminal_height, fit::TERMINAL, TERMINAL_RANGE),
             resizing: false,
             tabs: Vec::new(),
@@ -949,6 +961,7 @@ impl App {
             phone: PhoneState::default(),
             updates: updates::Updates::default(),
             pictures: PicturesState::default(),
+            browser: browser::Browser::default(),
             views: Views::default(),
             saved: layout,
         };
@@ -1016,6 +1029,7 @@ impl App {
                 .map(|p| p.title().to_owned()),
             sidebar_width: Some(pixels(self.sidebar_width)),
             panel_width: Some(pixels(self.panel_width)),
+            browser_width: Some(pixels(self.browser_width)),
             terminal_height: Some(pixels(self.terminal_height)),
             tabs,
         }
@@ -1052,6 +1066,7 @@ impl App {
             self.picker = None;
         }
         let task = self.apply(message);
+        self.follow_browser();
         self.track_composition();
         self.see_shown();
         let shown = self.follow_document();
@@ -1245,6 +1260,7 @@ impl App {
             }
             Message::Files(event) => return self.files_action(event),
             Message::Notes(event) => return self.notes_action(event),
+            Message::Browser(event) => return self.browser_event(event),
             Message::Context(event) => self.context_action(event),
             message @ (Message::UndoStaged(..)
             | Message::UndoChecked(..)

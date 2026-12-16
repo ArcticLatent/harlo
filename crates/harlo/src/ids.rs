@@ -83,6 +83,12 @@ pub const UNDO: &str = "undo";
 /// The undo card's "Undo" button, which keeps it.
 pub const UNDO_KEEP: &str = "undo-keep";
 
+/// The browser panel's address field.
+pub const BROWSER_ADDRESS: &str = "browser-address";
+
+/// The page in the browser panel.
+pub const BROWSER_PAGE: &str = "browser-page";
+
 /// The Changes panel's commit message.
 pub const COMMIT_MESSAGE: &str = "commit-message";
 

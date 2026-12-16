@@ -566,7 +566,10 @@ export component ToolsBar inherits Rectangle {
     clip: true;
 
     function go(to: int) -> bool {
-        root.at = clamp(to, 0, root.last);
+        // The browser's button, the last of the built-in ones, shows only
+        // when it's turned on.
+        root.at = clamp(State.browser-on || to != root.builtins - 1 ? to
+            : root.at < to && root.last >= root.builtins ? to + 1 : to - 1, 0, root.last);
         root.grab += 1;
         true
     }
@@ -589,9 +592,10 @@ export component ToolsBar inherits Rectangle {
                 { glyph: Icons.notes, label: "Notes" },
                 { glyph: Icons.brain, label: "Memory" },
                 { glyph: Icons.aside, label: "Side questions" },
+                { glyph: Icons.globe, label: "Browser" },
             ]: VerticalLayout {
                 alignment: center;
-                ToolButton {
+                if index != 8 || State.browser-on: ToolButton {
                     compact: root.compact;
                     glyph: panel.glyph;
                     label: panel.label;

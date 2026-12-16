@@ -1,0 +1,358 @@
+//! What the browser calls: its pages' frames, names, questions and ends.
+
+// Rust guideline compliant 2026-10-09
+
+#![expect(
+    clippy::transmute_ptr_to_ptr,
+    reason = "cef-rs 156 generates reference transmutes in wrap_* macros"
+)]
+
+use std::os::fd::BorrowedFd;
+use std::os::raw::c_int;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use cef::{rc::Rc as _, *};
+use harlo_browser_wire::{Ask, Download, Frame, Pointer, Question, Tab, Tell};
+
+use crate::tabs::{Browsing, behaviour, short, windowless};
+
+/// Chromium's number for a load that another one, or the person, stopped.
+const ABORTED: i32 = -3;
+
+/// The callbacks of `tab`.
+pub(crate) fn client(browsing: &Arc<Browsing>, tab: Tab) -> Client {
+    let to = || Arc::clone(browsing);
+    Page::new(Handlers {
+        paint: Paint::new(to(), tab),
+        life: Life::new(to(), tab),
+        show: Show::new(to(), tab),
+        load: Load::new(to(), tab),
+        request: Request::new(to(), tab),
+        dialogs: Dialogs::new(to(), tab),
+        downloads: Downloads::new(to()),
+        menus: Menus::new(),
+    })
+}
+
+/// What the pointer looks like for Chromium's `kind`.
+fn pointer(kind: CursorType) -> Pointer {
+    match kind {
+        CursorType::HAND => Pointer::Hand,
+        CursorType::IBEAM | CursorType::VERTICALTEXT => Pointer::Text,
+        CursorType::WAIT | CursorType::PROGRESS => Pointer::Wait,
+        CursorType::NOTALLOWED | CursorType::NODROP => Pointer::Forbidden,
+        CursorType::GRAB => Pointer::Grab,
+        CursorType::GRABBING | CursorType::MOVE => Pointer::Grabbing,
+        CursorType::CROSS => Pointer::Cross,
+        CursorType::COLUMNRESIZE
+        | CursorType::EASTWESTRESIZE
+        | CursorType::EASTRESIZE
+        | CursorType::WESTRESIZE => Pointer::Columns,
+        CursorType::ROWRESIZE
+        | CursorType::NORTHSOUTHRESIZE
+        | CursorType::NORTHRESIZE
+        | CursorType::SOUTHRESIZE => Pointer::Rows,
+        CursorType::NONE => Pointer::Hidden,
+        _ => Pointer::Arrow,
+    }
+}
+
+/// Where in `folder` a download called `name` goes: the name's last part
+/// only, with a number when there is one already.
+fn free(folder: &Path, name: &str) -> PathBuf {
+    let name = Path::new(name)
+        .file_name()
+        .map_or_else(|| "download".into(), std::ffi::OsStr::to_os_string);
+    let name = Path::new(&name);
+    let stem = name.file_stem().unwrap_or_default().to_string_lossy();
+    let end = name
+        .extension()
+        .map(|end| format!(".{}", end.to_string_lossy()))
+        .unwrap_or_default();
+    std::iter::once(folder.join(name))
+        .chain((1..1000).map(|n| folder.join(format!("{stem} ({n}){end}"))))
+        .find(|path| !path.exists())
+        .unwrap_or_else(|| folder.join(name))
+}
+
+wrap_render_handler! {
+    struct Paint { browsing: Arc<Browsing>, tab: Tab }
+    impl RenderHandler {
+        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
+            if let Some(rect) = rect {
+                let (width, height) = self.browsing.pixels();
+                *rect = Rect { x: 0, y: 0, width, height };
+            }
+        }
+        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: c_int) {
+            self.browsing.tell(&Tell::Listing(show != 0));
+        }
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            if let Some(rect) = rect {
+                self.browsing.put_list(self.tab, (rect.x, rect.y));
+            }
+        }
+        fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType,
+            _dirty: Option<&[Rect]>, info: Option<&AcceleratedPaintInfo>) {
+            let Some(info) = info else { return; };
+            let size = |n: i32| u32::try_from(n).unwrap_or(0);
+            let plane = &info.planes[0];
+            if info.plane_count != 1 || plane.fd < 0 {
+                self.browsing.tell(&Tell::NoGpu);
+                return;
+            }
+            let frame = Frame {
+                number: 0,
+                tab: self.tab,
+                list: (kind == PaintElementType::POPUP).then(|| self.browsing.list(self.tab)),
+                width: size(info.extra.coded_size.width),
+                height: size(info.extra.coded_size.height),
+                visible: (size(info.extra.visible_rect.width), size(info.extra.visible_rect.height)),
+                stride: plane.stride,
+                offset: plane.offset,
+                modifier: info.modifier,
+                bgra: info.format == ColorType::BGRA_8888,
+            };
+            // SAFETY: The browser keeps the descriptor open until this
+            // callback returns, and `lend` doesn't keep it.
+            #[expect(unsafe_code, reason = "the browser hands the descriptor over as a number")]
+            let buffer = unsafe { BorrowedFd::borrow_raw(plane.fd) };
+            self.browsing.lend(frame, buffer);
+        }
+        fn on_paint(&self, _browser: Option<&mut Browser>, _kind: PaintElementType,
+            _dirty: Option<&[Rect]>, _buffer: *const u8, _width: c_int, _height: c_int) {
+            self.browsing.tell(&Tell::NoGpu);
+        }
+        fn on_text_selection_changed(&self, _browser: Option<&mut Browser>,
+            text: Option<&CefString>, _range: Option<&Range>) {
+            let text = text.map(ToString::to_string).unwrap_or_default();
+            self.browsing.selected(self.tab, &text);
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct Life { browsing: Arc<Browsing>, tab: Tab }
+    impl LifeSpanHandler {
+        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut cef::Frame>,
+            _id: c_int, _address: Option<&CefString>, _name: Option<&CefString>,
+            _place: WindowOpenDisposition, gesture: c_int, _features: Option<&PopupFeatures>,
+            window: Option<&mut WindowInfo>, client: Option<&mut Option<Client>>,
+            settings: Option<&mut BrowserSettings>, _extra: Option<&mut Option<DictionaryValue>>,
+            _script: Option<&mut c_int>) -> c_int {
+            let (Some(window), Some(client), Some(settings)) = (window, client, settings) else {
+                return 1;
+            };
+            // Only a click opens another tab; a page can't by itself.
+            if gesture == 0 { return 1; }
+            *window = windowless();
+            *settings = behaviour();
+            *client = Some(self::client(&self.browsing, self.browsing.reserve()));
+            0
+        }
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser { self.browsing.created(self.tab, browser); }
+        }
+        fn on_before_close(&self, _browser: Option<&mut Browser>) { self.browsing.closed(self.tab); }
+    }
+}
+
+wrap_display_handler! {
+    struct Show { browsing: Arc<Browsing>, tab: Tab }
+    impl DisplayHandler {
+        fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut cef::Frame>,
+            address: Option<&CefString>) {
+            if let (Some(frame), Some(address)) = (frame, address) && frame.is_main() != 0 {
+                self.browsing.page(self.tab, |page| page.address = short(&address.to_string()));
+            }
+        }
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            if let Some(title) = title {
+                self.browsing.page(self.tab, |page| page.title = short(&title.to_string()));
+            }
+        }
+        fn on_cursor_change(&self, _browser: Option<&mut Browser>, _cursor: std::os::raw::c_ulong,
+            kind: CursorType, _custom: Option<&CursorInfo>) -> c_int {
+            if self.browsing.is_shown(self.tab) { self.browsing.tell(&Tell::Pointer(pointer(kind))); }
+            1
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct Load { browsing: Arc<Browsing>, tab: Tab }
+    impl LoadHandler {
+        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, loading: c_int,
+            back: c_int, forward: c_int) {
+            self.browsing.page(self.tab, |page| {
+                page.loading = loading != 0;
+                page.back = back != 0;
+                page.forward = forward != 0;
+            });
+        }
+        fn on_load_start(&self, browser: Option<&mut Browser>, frame: Option<&mut cef::Frame>,
+            _how: TransitionType) {
+            if let (Some(browser), Some(frame)) = (browser, frame) && frame.is_main() != 0 {
+                self.browsing.zoom(browser);
+                self.browsing.page(self.tab, |page| page.failed = None);
+            }
+        }
+        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut cef::Frame>,
+            _status: c_int) {
+            // Cookies wait half a minute in memory, and a browser that is
+            // killed would lose the sign-in that was just made.
+            if frame.is_some_and(|frame| frame.is_main() != 0)
+                && let Some(cookies) = cookie_manager_get_global_manager(None) {
+                cookies.flush_store(None);
+            }
+        }
+        fn on_load_error(&self, _browser: Option<&mut Browser>, frame: Option<&mut cef::Frame>,
+            error: Errorcode, text: Option<&CefString>, address: Option<&CefString>) {
+            let error = error.get_raw();
+            if error == ABORTED || frame.is_none_or(|frame| frame.is_main() == 0) { return; }
+            let text = text.map(ToString::to_string).filter(|text| !text.is_empty())
+                .unwrap_or_else(|| format!("error {error}"));
+            let address = address.map(ToString::to_string);
+            self.browsing.page(self.tab, |page| {
+                if let Some(address) = address { page.address = short(&address); }
+                page.failed = Some(text);
+            });
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct Request { browsing: Arc<Browsing>, tab: Tab }
+    impl RequestHandler {
+        fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut cef::Frame>,
+            address: Option<&CefString>, place: WindowOpenDisposition, gesture: c_int) -> c_int {
+            // A link opened with the wheel's button, or with Control.
+            if ![
+                WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                WindowOpenDisposition::NEW_BACKGROUND_TAB,
+                WindowOpenDisposition::NEW_WINDOW,
+            ].contains(&place) {
+                return 0;
+            }
+            if let Some(address) = address && gesture != 0 {
+                let ask = Ask::Open(self.browsing.reserve(), short(&address.to_string()));
+                let mut task = Asked::new(Arc::clone(&self.browsing), ask, String::new());
+                post_task(ThreadId::UI, Some(&mut task));
+            }
+            1
+        }
+        fn on_render_process_terminated(&self, _browser: Option<&mut Browser>,
+            _status: TerminationStatus, _code: c_int, _text: Option<&CefString>) {
+            self.browsing.page(self.tab, |page| {
+                page.loading = false;
+                page.failed = Some("The page crashed".to_owned());
+            });
+        }
+    }
+}
+
+wrap_jsdialog_handler! {
+    struct Dialogs { browsing: Arc<Browsing>, tab: Tab }
+    impl JsdialogHandler {
+        fn on_jsdialog(&self, _browser: Option<&mut Browser>, _origin: Option<&CefString>,
+            kind: JsdialogType, text: Option<&CefString>, default: Option<&CefString>,
+            callback: Option<&mut JsdialogCallback>, _suppress: Option<&mut c_int>) -> c_int {
+            let kind = match kind {
+                JsdialogType::CONFIRM => Question::Confirm,
+                JsdialogType::PROMPT => Question::Prompt,
+                _ => Question::Alert,
+            };
+            self.browsing.asking(self.tab, callback.map(|callback| callback.clone()));
+            let said = |text: Option<&CefString>| short(&text.map(ToString::to_string).unwrap_or_default());
+            self.browsing.tell(&Tell::Question { tab: self.tab, kind, text: said(text), default: said(default) });
+            1
+        }
+        fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _text: Option<&CefString>,
+            _reload: c_int, callback: Option<&mut JsdialogCallback>) -> c_int {
+            self.browsing.asking(self.tab, callback.map(|callback| callback.clone()));
+            self.browsing.tell(&Tell::Question {
+                tab: self.tab, kind: Question::Leave, text: String::new(), default: String::new(),
+            });
+            1
+        }
+        fn on_reset_dialog_state(&self, _browser: Option<&mut Browser>) {
+            self.browsing.asking(self.tab, None);
+        }
+    }
+}
+
+wrap_download_handler! {
+    struct Downloads { browsing: Arc<Browsing> }
+    impl DownloadHandler {
+        fn can_download(&self, _browser: Option<&mut Browser>, _address: Option<&CefString>,
+            _method: Option<&CefString>) -> c_int { 1 }
+        fn on_before_download(&self, _browser: Option<&mut Browser>, _item: Option<&mut DownloadItem>,
+            name: Option<&CefString>, callback: Option<&mut BeforeDownloadCallback>) -> c_int {
+            let folder = self.browsing.downloads();
+            let name = name.map(ToString::to_string).unwrap_or_default();
+            if let Some(callback) = callback && std::fs::create_dir_all(folder).is_ok()
+                && let Some(path) = free(folder, &name).to_str() {
+                callback.cont(Some(&CefString::from(path)), 0);
+            }
+            1
+        }
+        fn on_download_updated(&self, _browser: Option<&mut Browser>, item: Option<&mut DownloadItem>,
+            _callback: Option<&mut DownloadItemCallback>) {
+            let Some(item) = item else { return; };
+            let path = CefString::from(&item.full_path()).to_string();
+            if path.is_empty() { return; }
+            let done = if item.is_complete() != 0 { Some(true) }
+                else if item.is_canceled() != 0 || item.is_interrupted() != 0 { Some(false) }
+                else { None };
+            self.browsing.tell(&Tell::Download(Download {
+                id: item.id(), path: short(&path), percent: u8::try_from(item.percent_complete()).ok(), done,
+            }));
+        }
+    }
+}
+
+wrap_context_menu_handler! {
+    struct Menus {}
+    impl ContextMenuHandler {
+        fn on_before_context_menu(&self, _browser: Option<&mut Browser>, _frame: Option<&mut cef::Frame>,
+            _params: Option<&mut ContextMenuParams>, model: Option<&mut MenuModel>) {
+            // Chromium's own menu would open in a window of its own.
+            if let Some(model) = model { model.clear(); }
+        }
+    }
+}
+
+/// What answers for a tab.
+#[derive(Clone)]
+struct Handlers {
+    paint: RenderHandler,
+    life: LifeSpanHandler,
+    show: DisplayHandler,
+    load: LoadHandler,
+    request: RequestHandler,
+    dialogs: JsdialogHandler,
+    downloads: DownloadHandler,
+    menus: ContextMenuHandler,
+}
+
+wrap_client! {
+    struct Page { to: Handlers }
+    impl Client {
+        fn render_handler(&self) -> Option<RenderHandler> { Some(self.to.paint.clone()) }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(self.to.life.clone()) }
+        fn display_handler(&self) -> Option<DisplayHandler> { Some(self.to.show.clone()) }
+        fn load_handler(&self) -> Option<LoadHandler> { Some(self.to.load.clone()) }
+        fn request_handler(&self) -> Option<RequestHandler> { Some(self.to.request.clone()) }
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(self.to.dialogs.clone()) }
+        fn download_handler(&self) -> Option<DownloadHandler> { Some(self.to.downloads.clone()) }
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.to.menus.clone()) }
+    }
+}
+
+wrap_task! {
+    pub(crate) struct Asked { browsing: Arc<Browsing>, ask: Ask, text: String }
+    impl Task {
+        fn execute(&self) { self.browsing.act(&self.ask, &self.text); }
+    }
+}

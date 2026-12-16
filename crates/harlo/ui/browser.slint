@@ -1,0 +1,515 @@
+// The browser's panel: its tabs, its address bar, and the page, which
+// Chromium draws in a process of its own.
+
+import { Theme, Size, Space } from "theme.slint";
+import { Icons } from "icons.slint";
+import { State, Logic, Requests, Keyboard, PageHeld } from "data.slint";
+import { Field, Icon, IconButton, Pulse, Regions, Spinner } from "widgets.slint";
+import { CardButton, GhostButton } from "waiting.slint";
+import { TabStrip } from "frame.slint";
+
+/// What's said where a page would be, with a button.
+component Said inherits Rectangle {
+    in property <string> glyph: Icons.globe;
+    in property <string> title;
+    in property <string> text;
+    in property <string> action;
+    in property <bool> busy;
+    callback clicked();
+
+    background: Theme.background-base;
+
+    VerticalLayout {
+        alignment: center;
+        padding: Space.xxl;
+        spacing: Space.m;
+        HorizontalLayout {
+            alignment: center;
+            if !root.busy: Icon {
+                text: root.glyph;
+                font-size: Size.settings-title;
+                color: Theme.icon-quiet;
+            }
+            if root.busy: Spinner { size: Size.icon-large; }
+        }
+        if root.title != "": Text {
+            text: root.title;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            font-size: Size.text;
+            font-weight: 600;
+            color: Theme.text-strong;
+        }
+        if root.text != "": Text {
+            text: root.text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            font-size: Size.label;
+            color: Theme.text-base;
+        }
+        if root.action != "": HorizontalLayout {
+            alignment: center;
+            padding-top: Space.xs;
+            CardButton {
+                text: root.action;
+                clicked => { root.clicked(); }
+            }
+        }
+    }
+}
+
+/// What a page asks, over it: the page waits for the answer.
+component Asked inherits Rectangle {
+    property <int> kind: State.browser.asks;
+    property <bool> typed: root.kind == 3;
+    background: Theme.background-base.transparentize(0.35);
+
+    // Nothing under it is pressed.
+    TouchArea { }
+
+    function say(yes: bool) {
+        Logic.browser-answer(yes, yes ? answer.text : "");
+    }
+
+    // It answers the window that it has the keyboard.
+    if keys.has-focus: Pulse { lasting: true; }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.say(root.kind == 1);
+                return accept;
+            }
+            if event.text == Key.Return {
+                root.say(true);
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: Space.xxl;
+            // Short lines read better than a wide panel's.
+            width: min(parent.width - 2 * Space.xl, 380px); // token-lint: allow
+            height: card.preferred-height;
+            background: Theme.card;
+            border-radius: Size.radius-bar;
+            border-width: 1px; // token-lint: allow (a hairline)
+            border-color: Theme.menu-edge;
+            card := VerticalLayout {
+                padding: Space.xl;
+                spacing: Space.l;
+                Text {
+                    text: root.kind == 4 ? State.browser.ask-text : "The page says:";
+                    wrap: word-wrap;
+                    font-size: Size.label;
+                    color: root.kind == 4 ? Theme.text-strong : Theme.text-weak;
+                }
+                if root.kind != 4 && State.browser.ask-text != "": Text {
+                    text: State.browser.ask-text;
+                    wrap: word-wrap;
+                    font-size: Size.text;
+                    color: Theme.text-strong;
+                }
+                answer := Field {
+                    visible: root.typed;
+                    height: root.typed ? Size.control : 0px;
+                    label: "Answer";
+                    accepted => { root.say(true); }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Space.m;
+                    if root.kind != 1: CardButton {
+                        text: root.kind == 4 ? "Stay" : "Cancel";
+                        clicked => { root.say(false); }
+                    }
+                    CardButton {
+                        text: root.kind == 4 ? "Leave" : "OK";
+                        main: true;
+                        clicked => { root.say(true); }
+                    }
+                }
+            }
+        }
+    }
+    init => {
+        answer.text = State.browser.ask-default;
+        if root.typed {
+            answer.focus();
+            answer.select-all();
+        } else {
+            keys.focus();
+        }
+    }
+}
+
+/// The page: its picture, with the keyboard and the pointer passed on.
+component Page inherits Rectangle {
+    callback address();
+    property <float> scale: 1px / 1phx; // token-lint: allow (a ratio)
+    property <length> view-width: root.width;
+    property <length> view-height: root.height;
+
+    clip: true;
+    background: white;
+
+    public function take-focus() {
+        keys.focus();
+    }
+
+    function tell-size() {
+        Logic.browser-resized(root.view-width, root.view-height, root.scale);
+    }
+    init => { root.tell-size(); }
+    changed view-width => { root.tell-size(); }
+    changed view-height => { root.tell-size(); }
+    changed scale => { root.tell-size(); }
+
+    // Copies and pastes through a field's clipboard, the only one the
+    // window has.
+    board := TextInput {
+        visible: false;
+        single-line: false;
+        width: 0;
+        height: 0;
+    }
+    function copy() {
+        board.text = Logic.browser-selection();
+        if board.text != "" {
+            board.select-all();
+            board.copy();
+        }
+    }
+    function paste() {
+        board.text = "";
+        board.paste();
+        if board.text != "" {
+            Logic.browser-paste(board.text);
+        }
+    }
+
+    // It answers the window that it has the keyboard.
+    if keys.has-focus: Pulse { lasting: true; }
+
+    keys := FocusScope {
+        accessible-role: AccessibleRole.text-input;
+        accessible-label: "Web page";
+        // The panel is where the keyboard was, should it be lost.
+        focus-gained => { Keyboard.last = Regions.panel; }
+        focus-lost(reason) => {
+            if reason != FocusReason.window-activation {
+                Keyboard.lost += 1;
+            }
+        }
+        changed has-focus => {
+            Keyboard.in-page = self.has-focus;
+            Logic.browser-focus(self.has-focus);
+        }
+        key-pressed(event) => {
+            if event.modifiers.control && !event.modifiers.alt {
+                if event.text.to-lowercase() == "l" {
+                    root.address();
+                    return accept;
+                }
+                if event.text.to-lowercase() == "t" {
+                    Logic.browser-do(0);
+                    return accept;
+                }
+                if event.text.to-lowercase() == "w" {
+                    Logic.browser-do(8);
+                    return accept;
+                }
+                if event.text.to-lowercase() == "r" {
+                    Logic.browser-do(3);
+                    return accept;
+                }
+                if event.text.to-lowercase() == "c" {
+                    root.copy();
+                }
+                if event.text.to-lowercase() == "x" {
+                    root.copy();
+                }
+                if event.text.to-lowercase() == "v" {
+                    root.paste();
+                    return accept;
+                }
+            }
+            if event.text == Key.F5 {
+                Logic.browser-do(3);
+                return accept;
+            }
+            if event.modifiers.alt && event.text == Key.LeftArrow {
+                Logic.browser-do(1);
+                return accept;
+            }
+            if event.modifiers.alt && event.text == Key.RightArrow {
+                Logic.browser-do(2);
+                return accept;
+            }
+            Logic.browser-key(event.text, true, {
+                shift: event.modifiers.shift,
+                control: event.modifiers.control,
+                alt: event.modifiers.alt,
+                pressed: touch.pressed,
+            }) ? accept : reject
+        }
+        key-released(event) => {
+            Logic.browser-key(event.text, false, {
+                shift: event.modifiers.shift,
+                control: event.modifiers.control,
+                alt: event.modifiers.alt,
+                pressed: touch.pressed,
+            }) ? accept : reject
+        }
+    }
+
+    // The picture is in the display's pixels, and shows at its own size
+    // while the browser catches up with a new one.
+    if State.browser-frame-tab == State.browser.tab: Image {
+        x: 0;
+        y: 0;
+        width: self.source.width * 1phx;
+        height: self.source.height * 1phx;
+        image-fit: fill;
+        source: State.browser-frame;
+        accessible-role: none;
+    }
+    if State.browser.listing: Image {
+        x: State.browser-list-x * 1phx;
+        y: State.browser-list-y * 1phx;
+        width: self.source.width * 1phx;
+        height: self.source.height * 1phx;
+        image-fit: fill;
+        source: State.browser-list;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        property <PageHeld> held;
+        property <int> at: State.browser.pointer;
+        mouse-cursor: self.at == 1 ? MouseCursor.pointer
+            : self.at == 2 ? MouseCursor.text
+            : self.at == 3 ? MouseCursor.progress
+            : self.at == 4 ? MouseCursor.not-allowed
+            : self.at == 5 ? MouseCursor.grab
+            : self.at == 6 ? MouseCursor.grabbing
+            : self.at == 7 ? MouseCursor.crosshair
+            : self.at == 8 ? MouseCursor.col-resize
+            : self.at == 9 ? MouseCursor.row-resize
+            : self.at == 10 ? MouseCursor.none : MouseCursor.default;
+        pointer-event(event) => {
+            self.held = {
+                shift: event.modifiers.shift,
+                control: event.modifiers.control,
+                alt: event.modifiers.alt,
+                pressed: self.pressed,
+            };
+            if event.kind == PointerEventKind.move {
+                Logic.browser-moved(self.mouse-x, self.mouse-y, self.held, false);
+            } else if event.kind == PointerEventKind.down || event.kind == PointerEventKind.up {
+                if event.kind == PointerEventKind.down {
+                    keys.focus();
+                }
+                if event.button == PointerEventButton.back {
+                    if event.kind == PointerEventKind.down { Logic.browser-do(1); }
+                } else if event.button == PointerEventButton.forward {
+                    if event.kind == PointerEventKind.down { Logic.browser-do(2); }
+                } else {
+                    Logic.browser-pressed(self.mouse-x, self.mouse-y,
+                        event.button == PointerEventButton.left ? 0
+                            : event.button == PointerEventButton.middle ? 1 : 2,
+                        event.kind == PointerEventKind.down, self.held);
+                }
+            }
+        }
+        changed has-hover => {
+            if !self.has-hover {
+                Logic.browser-moved(0, 0, self.held, true);
+            }
+        }
+        scroll-event(event) => {
+            // Slint makes a wheel notch 60px; browsers make it 120.
+            Logic.browser-wheeled(self.mouse-x, self.mouse-y,
+                event.delta-x * 2, event.delta-y * 2, {
+                    shift: event.modifiers.shift,
+                    control: event.modifiers.control,
+                    alt: event.modifiers.alt,
+                    pressed: false,
+                });
+            accept
+        }
+    }
+}
+
+export component BrowserPanel inherits Rectangle {
+    background: Theme.background-base;
+
+    property <string> at: State.browser.address;
+    property <int> tab: State.browser.tab;
+    changed at => {
+        if !field.has-focus {
+            field.text = root.at;
+        }
+    }
+    changed tab => { field.text = root.at; }
+    init => { field.text = root.at; }
+
+    property <int> focus-serial: Requests.focus-serial;
+    changed focus-serial => {
+        if Requests.focus == "browser-address" {
+            field.focus();
+            field.select-all();
+        } else if Requests.focus == "browser-page" {
+            page.take-focus();
+        }
+    }
+
+    VerticalLayout {
+        if State.browser-tabs.length > 0: TabStrip {
+            tabs: State.browser-tabs;
+            selected(tab) => { Logic.browser-selected(tab); }
+            closed(tab) => { Logic.browser-closed(tab); }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    label: "New browser tab";
+                    glyph: Icons.plus;
+                    glyph-size: Size.icon-small;
+                    clicked => { Logic.browser-do(0); }
+                }
+            }
+        }
+        HorizontalLayout {
+            padding: Space.m;
+            spacing: Space.xs;
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    label: "Back";
+                    keys: "Alt+Left";
+                    glyph: Icons.arrow-left;
+                    enabled: State.browser.back;
+                    glyph-color: self.enabled ? Theme.icon-base : Theme.icon-quiet.transparentize(0.5);
+                    clicked => { Logic.browser-do(1); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    label: "Forward";
+                    keys: "Alt+Right";
+                    glyph: Icons.arrow-right;
+                    enabled: State.browser.forward;
+                    glyph-color: self.enabled ? Theme.icon-base : Theme.icon-quiet.transparentize(0.5);
+                    clicked => { Logic.browser-do(2); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    label: State.browser.loading ? "Stop loading" : "Load again";
+                    keys: "Ctrl+R";
+                    glyph: State.browser.loading ? Icons.close : Icons.refresh;
+                    enabled: State.browser.shows == 2;
+                    glyph-color: self.enabled ? Theme.icon-base : Theme.icon-quiet.transparentize(0.5);
+                    clicked => { Logic.browser-do(3); }
+                }
+            }
+            field := Field {
+                horizontal-stretch: 1;
+                height: Size.control;
+                label: "Address";
+                placeholder: "Search or enter an address";
+                text-size: Size.label;
+                accepted => { Logic.browser-go(self.text); }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    label: "Open in your browser";
+                    glyph: Icons.external;
+                    enabled: State.browser.address != "";
+                    glyph-color: self.enabled ? Theme.icon-base : Theme.icon-quiet.transparentize(0.5);
+                    clicked => { Logic.browser-do(4); }
+                }
+            }
+        }
+        if State.browser.temporary: HorizontalLayout {
+            padding-left: Space.l;
+            padding-right: Space.l;
+            padding-bottom: Space.m;
+            Text {
+                text: "Sign-ins last only until the browser closes: no keyring was found to protect them.";
+                wrap: word-wrap;
+                font-size: Size.small;
+                color: Theme.text-weak;
+            }
+        }
+        if State.browser.notice != "": HorizontalLayout {
+            padding-left: Space.l;
+            padding-right: Space.m;
+            padding-bottom: Space.s;
+            spacing: Space.xs;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: State.browser.notice;
+                overflow: elide;
+                vertical-alignment: center;
+                font-size: Size.small;
+                color: Theme.text-base;
+            }
+            if State.browser.saved: GhostButton {
+                text: "Show in folder";
+                clicked => { Logic.browser-do(7); }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    label: "Hide the download";
+                    glyph: Icons.close;
+                    glyph-size: Size.icon-small;
+                    clicked => { Logic.browser-do(6); }
+                }
+            }
+        }
+        Rectangle {
+            height: 1px; // token-lint: allow (a hairline)
+            background: Theme.border-weak-base;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            // Always there, so the browser knows the size before its first
+            // page.
+            page := Page {
+                visible: State.browser.shows == 2;
+                address => {
+                    field.focus();
+                    field.select-all();
+                }
+            }
+            if State.browser.shows == 0: Said {
+                title: State.browser.title;
+                text: State.browser.text;
+                action: State.browser.action;
+                busy: State.browser.getting;
+                clicked => { Logic.browser-do(5); }
+            }
+            if State.browser.shows == 1: Said {
+                text: "Enter an address above to open a page.";
+            }
+            if State.browser.shows == 3 || (State.browser.shows == 2 && State.browser.failed): Said {
+                title: State.browser.title;
+                text: State.browser.text;
+                action: State.browser.action;
+                clicked => { Logic.browser-do(5); }
+            }
+            if State.browser.shows == 4: Said {
+                text: "Starting the browser…";
+                busy: true;
+            }
+            if State.browser.shows == 2 && State.browser.asks > 0: Asked { }
+        }
+    }
+}

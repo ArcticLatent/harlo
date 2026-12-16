@@ -234,7 +234,7 @@ component HeaderButton inherits VerticalLayout {
 }
 
 /// A row of tabs with a line under it; buttons go in as children, at its end.
-component TabStrip inherits Rectangle {
+export component TabStrip inherits Rectangle {
     in property <[Tab]> tabs;
     /// The tab the keyboard is on, -1 while it is elsewhere, and a count
     /// that goes up when it moves to another.

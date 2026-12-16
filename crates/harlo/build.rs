@@ -59,6 +59,7 @@ const ICONS: &[(&str, Icon)] = &[
     ("text-search", Icon::TextSearch),
     ("list-todo", Icon::ListTodo),
     ("globe", Icon::Globe),
+    ("external", Icon::ExternalLink),
     ("prompt", Icon::Terminal),
     ("wrench", Icon::Wrench),
     ("book-open", Icon::BookOpen),

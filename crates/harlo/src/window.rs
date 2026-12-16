@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
 
+use harlo_browser::wire::{Ask, Button, Held};
 use harlo_core::hosting::Service;
 use harlo_core::layout::Store;
 use harlo_core::server::{Location, NoteScope, PermissionReply};
@@ -20,6 +21,7 @@ use slint::ComponentHandle as _;
 use slint::winit_030::{EventResult, WinitWindowAccessor as _, winit::event::WindowEvent};
 
 use crate::app::Load;
+use crate::app::browser::{Browser, BrowserEvent, Places};
 use crate::app::{
     self, App, ChangesEvent, ContextEvent, DialogEvent, DragEvent, Edge, FilesEvent, MemoryEvent,
     Message, NotesEvent, Panel, ProjectEvent, ProviderEvent, ProviderPage, RowAt, RowEvent,
@@ -28,13 +30,14 @@ use crate::app::{
 use crate::keys::KeyPress;
 use crate::model::{self, Picker};
 use crate::options::Options;
+use crate::page_keys::page_key;
 use crate::present::{self, Presenter};
 use crate::runtime::Runtime;
 use crate::task::{Action, Effect};
 use crate::term::{self, Key, Mods};
 use crate::text::Edit;
 use crate::timeline::Event as TimelineEvent;
-use crate::ui::{AppWindow, Logic, Requests, RowKind};
+use crate::ui::{AppWindow, Logic, PageHeld, Requests, RowKind};
 
 /// Why the window couldn't run.
 #[derive(Debug)]
@@ -279,6 +282,11 @@ fn boot(options: &Options) -> App {
     app.git_config = harlo_core::git::Global::new();
     app.hosting = Some(harlo_core::hosting::Hosting::new());
     app.opens_pages = true;
+    app.browser = Browser::at(Places::user());
+    if app.panel == Some(Panel::Browser) && !app.browser_on() {
+        // Open when Harlo last closed, and turned off or gone since.
+        app.panel = None;
+    }
     app.updates.kind = harlo_core::updates::InstallKind::current();
     // An AppImage's own file, not the program inside it, which is mounted
     // somewhere new each time.
@@ -373,6 +381,8 @@ pub fn run(options: &Options) -> Result<(), RunError> {
     });
     connect(&window, &controller);
     watch_focus(&window, &controller);
+    #[cfg(target_os = "linux")]
+    connect_browser_frames(&window, &controller);
     let receiver = Rc::clone(&controller);
     slint::spawn_local(async move {
         while let Some(action) = actions.recv().await {
@@ -419,6 +429,7 @@ pub fn run(options: &Options) -> Result<(), RunError> {
     if let Some(handle) = shell.runtime.as_ref().map(Runtime::handle) {
         handle.block_on(shell.app.terminals.shutdown());
     }
+    shell.app.browser.shutdown();
     result?;
     Ok(())
 }
@@ -576,6 +587,18 @@ fn claude_action_of(number: i32) -> Option<app::ClaudeAction> {
 /// The Settings action that opens the menu of models for new sessions;
 /// the Claude actions number from 0.
 pub const CHOOSE_DEFAULT_MODEL: i32 = 10;
+
+/// The Settings button that downloads the browser.
+pub const BROWSER_DOWNLOAD: i32 = 125;
+
+/// The Settings button that stops downloading it.
+pub const BROWSER_STOP: i32 = 126;
+
+/// The Settings button that deletes the browser's files.
+pub const BROWSER_DELETE: i32 = 127;
+
+/// The Settings button that removes what sites keep in the browser.
+pub const BROWSER_CLEAR: i32 = 128;
 
 /// The Settings button that opens the setup guide.
 pub const OPEN_SETUP: i32 = 11;
@@ -1214,6 +1237,10 @@ fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
             app::ApprovalEvent::Remove(usize::try_from(item).ok()?),
         ))),
         OPEN_MCP..=SIGN_IN_MCP | MCP_SCRIPTS => mcp_action(app, number, item),
+        BROWSER_DOWNLOAD => Some(Message::Browser(BrowserEvent::Download)),
+        BROWSER_STOP => Some(Message::Browser(BrowserEvent::StopDownload)),
+        BROWSER_DELETE => Some(Message::Browser(BrowserEvent::Delete)),
+        BROWSER_CLEAR => Some(Message::Browser(BrowserEvent::Clear)),
         DOWNLOAD_VOICE => Some(Message::Voice(app::VoiceEvent::Download)),
         STOP_VOICE_DOWNLOAD => Some(Message::Voice(app::VoiceEvent::StopDownload)),
         CHOOSE_VOICE_LANGUAGE => Some(Message::TogglePicker(Picker::VoiceLanguage)),
@@ -1398,6 +1425,183 @@ fn connect_terminal(logic: &Logic<'_>, controller: &Rc<Controller>) {
             usize::try_from(line).unwrap_or(0),
             column,
         )));
+    });
+}
+
+/// The browser's tab the UI numbers `number`.
+fn tab_of(number: i32) -> Option<u32> {
+    u32::try_from(number).ok()
+}
+
+/// What the browser panel's button numbered `number` does.
+fn browser_action(app: &App, number: i32) -> Option<BrowserEvent> {
+    Some(match number {
+        0 => BrowserEvent::New,
+        1 => BrowserEvent::Back,
+        2 => BrowserEvent::Forward,
+        3 => BrowserEvent::Reload,
+        4 => BrowserEvent::Outside,
+        // The button of what shows in place of a page.
+        5 if !app.browser.ready && app.browser.getting.is_some() => BrowserEvent::StopDownload,
+        5 if !app.browser.ready => BrowserEvent::Download,
+        5 if app.browser.life == app::browser::Life::On => BrowserEvent::Reload,
+        5 => BrowserEvent::Restart,
+        6 => BrowserEvent::HideNotice,
+        7 => BrowserEvent::ShowDownload,
+        8 => BrowserEvent::CloseShown,
+        _ => return None,
+    })
+}
+
+/// Draws the browser's frames in the window.
+#[cfg(target_os = "linux")]
+fn connect_browser_frames(window: &AppWindow, controller: &Rc<Controller>) {
+    let c = Rc::downgrade(controller);
+    let screen = present::browser::connect_frames(window, move || {
+        if let Some(controller) = c.upgrade() {
+            controller.dispatch(Message::Browser(BrowserEvent::NoGpu));
+        }
+    });
+    controller.shell.borrow_mut().app.browser.screen = Some(screen);
+}
+
+/// How long after a click another one at the same place belongs to it.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// The last press of a button on a page, to count clicks in a row.
+#[derive(Debug, Clone, Copy)]
+struct Click {
+    at: std::time::Instant,
+    place: (i32, i32),
+    button: Button,
+    count: i32,
+}
+
+impl Click {
+    /// The click that a press at `place` is, after `before`.
+    fn after(before: Option<Self>, place: (i32, i32), button: Button) -> Self {
+        let at = std::time::Instant::now();
+        let count = before
+            .filter(|b| {
+                b.button == button
+                    && at.duration_since(b.at) < DOUBLE_CLICK
+                    && (b.place.0 - place.0).abs() <= 4
+                    && (b.place.1 - place.1).abs() <= 4
+            })
+            // After a third click, a line selected, it starts over.
+            .map_or(1, |b| b.count % 3 + 1);
+        Self {
+            at,
+            place,
+            button,
+            count,
+        }
+    }
+}
+
+/// `length` in whole logical pixels, as the browser counts them.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a place in the window, far within the range"
+)]
+fn whole(length: f32) -> i32 {
+    length.round() as i32
+}
+
+/// Connects the page in the browser's panel: its size, pointer and keys.
+///
+/// They go to the browser without going through the app, which they don't
+/// change.
+fn connect_browser(logic: &Logic<'_>, controller: &Rc<Controller>) {
+    let c = Rc::clone(controller);
+    logic.on_browser_resized(move |width, height, scale| {
+        if let Ok(mut shell) = c.shell.try_borrow_mut() {
+            let (width, height) = (whole(width.floor()), whole(height.floor()));
+            shell.app.browser.resize(width, height, scale);
+        }
+    });
+    let c = Rc::clone(controller);
+    logic.on_browser_focus(move |focused| {
+        if let Ok(mut shell) = c.shell.try_borrow_mut() {
+            shell.app.browser.focus(focused);
+        }
+    });
+    let held = |held: PageHeld| Held {
+        shift: held.shift,
+        control: held.control,
+        alt: held.alt,
+        pressed: held.pressed,
+    };
+    let c = Rc::clone(controller);
+    let ask = move |ask: Ask| {
+        if let Ok(shell) = c.shell.try_borrow() {
+            shell.app.browser.ask(&ask);
+        }
+    };
+    let moved = ask.clone();
+    logic.on_browser_moved(move |x, y, keys, left| {
+        moved(Ask::Move {
+            x: whole(x),
+            y: whole(y),
+            held: held(keys),
+            left,
+        });
+    });
+    let pressed = ask.clone();
+    let last = std::cell::Cell::new(None);
+    logic.on_browser_pressed(move |x, y, button, down, keys| {
+        let (x, y) = (whole(x), whole(y));
+        let button = match button {
+            0 => Button::Left,
+            1 => Button::Middle,
+            _ => Button::Right,
+        };
+        if down {
+            last.set(Some(Click::after(last.get(), (x, y), button)));
+        }
+        pressed(Ask::Press {
+            x,
+            y,
+            button,
+            down,
+            clicks: last.get().map_or(1, |click| click.count),
+            held: held(keys),
+        });
+    });
+    let wheeled = ask.clone();
+    logic.on_browser_wheeled(move |x, y, across, by, keys| {
+        wheeled(Ask::Wheel {
+            x: whole(x),
+            y: whole(y),
+            across: whole(across),
+            by: whole(by),
+            held: held(keys),
+        });
+    });
+    logic.on_browser_key(move |text, down, keys| {
+        let Some(key) = page_key(&text) else {
+            return false;
+        };
+        ask(Ask::Key {
+            code: key.code,
+            writes: key.writes,
+            down,
+            held: held(keys),
+        });
+        true
+    });
+    let c = Rc::clone(controller);
+    logic.on_browser_paste(move |text| {
+        if let Ok(shell) = c.shell.try_borrow() {
+            shell.app.browser.paste(&text);
+        }
+    });
+    let c = Rc::clone(controller);
+    logic.on_browser_selection(move || {
+        c.shell
+            .try_borrow()
+            .map(|shell| shell.app.browser.selected.as_str().into())
+            .unwrap_or_default()
     });
 }
 
@@ -1710,6 +1914,19 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         .map(|id| Message::Terminal(TerminalEvent::Close(id))));
     connect_terminal(&logic, controller);
     connect_videos(&logic, controller);
+    connect_browser(&logic, controller);
+    send_with!(on_browser_selected, |_app, tab| tab_of(tab)
+        .map(|tab| Message::Browser(BrowserEvent::Select(tab))));
+    send_with!(on_browser_closed, |_app, tab| tab_of(tab)
+        .map(|tab| Message::Browser(BrowserEvent::Close(tab))));
+    send_with!(on_browser_go, |_app, address| Some(Message::Browser(
+        BrowserEvent::Go(address.to_string())
+    )));
+    send_with!(on_browser_do, |app, action| browser_action(app, action)
+        .map(Message::Browser));
+    send_with!(on_browser_answer, |_app, yes, text| Some(Message::Browser(
+        BrowserEvent::Answer(yes, text.to_string())
+    )));
     send_with!(on_resize, |_app, edge, by| edge_of(edge)
         .map(|edge| Message::Resize { edge, by }));
     send!(on_resize_done, || Message::ResizeEnd);
@@ -2091,6 +2308,11 @@ fn refresh(panel: Panel) -> Option<Message> {
         Panel::Changes => Some(Message::Changes(ChangesEvent::Refresh)),
         Panel::Files => Some(Message::Files(FilesEvent::Refresh)),
         Panel::Plugin(_) => Some(Message::Views(crate::app::ViewEvent::Refresh)),
-        Panel::Todos | Panel::Subagents | Panel::Notes | Panel::Memory | Panel::Asides => None,
+        Panel::Todos
+        | Panel::Subagents
+        | Panel::Notes
+        | Panel::Memory
+        | Panel::Asides
+        | Panel::Browser => None,
     }
 }

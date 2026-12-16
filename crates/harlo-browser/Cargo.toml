@@ -1,0 +1,29 @@
+[package]
+name = "harlo-browser"
+description = "The browser beside Harlo's chat, from the window's side: its files, its process and its frames"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+harlo-browser-wire = { workspace = true }
+# Chromium's files, as its builders publish them.
+bzip2 = { workspace = true, features = ["default"] }
+tar = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Taking the browser's frames over on the window's GPU.
+ash = { workspace = true, features = ["std"] }
+wgpu = { workspace = true, features = ["std", "vulkan", "wgsl"] }
+tempfile = { workspace = true }
+# Whether the desktop keeps keys, to seal sign-ins with.
+zbus = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

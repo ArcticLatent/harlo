@@ -259,11 +259,13 @@ pub enum Setting {
     /// Whether an experimental feature of the server is on: its config, not
     /// a preference.
     Experiment(Experiment),
+    /// [`Preferences::browser`].
+    Browser,
 }
 
 impl Setting {
     /// Every setting, in the order the UI numbers them.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::ReopenTabs,
         Self::Glass,
         Self::StartAtLogin,
@@ -294,6 +296,7 @@ impl Setting {
         Self::Experiment(Experiment::ProgressUpdates),
         Self::ProjectNotes,
         Self::ShownProjectNotes,
+        Self::Browser,
     ];
 }
 
@@ -1105,6 +1108,9 @@ impl App {
                 self.preferences.reopen_tabs = !self.preferences.reopen_tabs;
             }
             Setting::Glass => self.preferences.glass = !self.preferences.glass,
+            Setting::Browser => {
+                return Task::batch([self.toggle_browser(), self.save_preferences()]);
+            }
             // Phone access and the relay start or stop after this update.
             Setting::Phone => {
                 self.preferences.phone = !self.preferences.phone;
@@ -1212,6 +1218,7 @@ impl App {
             | Setting::ShownProjectNotes
             | Setting::Sandbox
             | Setting::Experiment(_)
+            | Setting::Browser
             | Setting::CheckUpdates => {
                 return;
             }

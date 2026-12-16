@@ -1087,11 +1087,68 @@ export struct MemoryRow {
     selected: bool,
 }
 
+/// The keys held while the pointer or a key does something to a page, and
+/// whether the pointer's main button is.
+export struct PageHeld {
+    shift: bool,
+    control: bool,
+    alt: bool,
+    pressed: bool,
+}
+
+/// How the browser's panel is doing.
+export struct BrowserView {
+    /// What it shows: 0 that Chromium isn't there yet, 1 no page, 2 the
+    /// page, 3 why there's no page, 4 that the browser is starting.
+    shows: int,
+    /// The tab shown, or -1.
+    tab: int,
+    address: string,
+    loading: bool,
+    back: bool,
+    forward: bool,
+    /// Whether the page didn't open; `title`, `text` and `action` say so.
+    failed: bool,
+    /// What's said in place of a page, and the button under it, if any.
+    title: string,
+    text: string,
+    action: string,
+    /// Whether Chromium is on its way.
+    getting: bool,
+    /// Whether sign-ins go when the browser closes.
+    temporary: bool,
+    /// What the page asks: 0 nothing, 1 says something, 2 yes or no, 3 some
+    /// text, 4 whether to leave.
+    asks: int,
+    ask-text: string,
+    ask-default: string,
+    /// How a download is doing, or empty, and whether its file is there.
+    notice: string,
+    saved: bool,
+    /// The pointer over the page: 0 plain, 1 a hand, 2 text, 3 busy, 4 not
+    /// allowed, 5 grab, 6 grabbing, 7 a cross, 8 columns, 9 rows, 10 none.
+    pointer: int,
+    /// Whether a list hangs open over the page.
+    listing: bool,
+}
+
 export global State {
+    // The browser's panel, if it's turned on: its tabs, how it's doing, and
+    // the page's picture and the open list's, in the display's pixels, with
+    // the tab the picture is of.
+    in property <bool> browser-on;
+    in property <[Tab]> browser-tabs;
+    in-out property <BrowserView> browser: { tab: -1 };
+    in-out property <image> browser-frame;
+    in-out property <int> browser-frame-tab: -1;
+    in-out property <image> browser-list;
+    in property <int> browser-list-x;
+    in property <int> browser-list-y;
+
     // The shell.
     in property <bool> sidebar-shown: true;
     in property <length> sidebar-width: 272px;
-    in property <[bool]> panels-shown: [false, false, false, false, false, false, false, false];
+    in property <[bool]> panels-shown: [false, false, false, false, false, false, false, false, false];
     /// The tool panel on screen, by number, or -1; with `maximized` it
     /// covers the space between the rails.
     in property <int> panel: -1;
@@ -1496,6 +1553,25 @@ export global Logic {
     /// A key pressed in the shown terminal, with Control, Alt and Shift;
     /// true when the terminal took it.
     callback terminal-key(string, bool, bool, bool) -> bool;
+    /// The browser's tabs, what was typed as an address, its buttons by
+    /// number (0 a new tab, 1 back, 2 forward, 3 load again or stop, 4 open
+    /// outside, 5 what's offered in place of a page, 6 hide the notice, 7
+    /// show the download, 8 close the tab), and the answer to a page.
+    callback browser-selected(int);
+    callback browser-closed(int);
+    callback browser-go(string);
+    callback browser-do(int);
+    callback browser-answer(bool, string);
+    /// The page's view: its size and the display's scale, whether it has
+    /// the keyboard, and the pointer, in logical pixels.
+    callback browser-resized(length, length, float);
+    callback browser-focus(bool);
+    callback browser-moved(length, length, PageHeld, bool);
+    callback browser-pressed(length, length, int, bool, PageHeld);
+    callback browser-wheeled(length, length, length, length, PageHeld);
+    callback browser-key(string, bool, PageHeld) -> bool;
+    callback browser-paste(string);
+    pure callback browser-selection() -> string;
     /// Text pasted into the shown terminal.
     callback terminal-paste(string);
     /// The shown terminal's selected text, to copy.
@@ -1709,6 +1785,8 @@ export global Keyboard {
     in property <bool> menu-bar;
     /// Whether the shown terminal has the keyboard.
     in-out property <bool> in-terminal;
+    /// Whether the page in the browser's panel has the keyboard.
+    in-out property <bool> in-page;
     /// The label of the button, row or switch that has the keyboard; empty
     /// while a text field, the terminal or nothing has it.
     in-out property <string> on;

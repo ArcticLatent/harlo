@@ -920,6 +920,11 @@ export component Field inherits Rectangle {
 
     forward-focus: input;
 
+    /// Selects the text, so what's typed replaces it.
+    public function select-all() {
+        input.select-all();
+    }
+
     // A field can go away with the keyboard in it, as one shown only for a
     // setting's value does when the value changes. The window then asks,
     // and with nothing answering gives the keyboard back. Another text

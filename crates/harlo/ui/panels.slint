@@ -12,6 +12,7 @@ import { FilesPanel } from "files.slint";
 import { MemoryPanel } from "memory.slint";
 import { NotesPanel } from "notes.slint";
 import { ViewLines } from "views.slint";
+import { BrowserPanel } from "browser.slint";
 
 /// The height of the panels' bars.
 global Bar {
@@ -548,6 +549,7 @@ export component PanelBody inherits Rectangle {
     if root.panel == 5: NotesPanel { }
     if root.panel == 6 && !State.memory-page: Body { MemoryPanel { } }
     if root.panel == 7: AsidesPanel { }
+    if root.panel == 8: BrowserPanel { }
     // Plugins follow the built-in panels.
     if root.panel >= State.panels-shown.length: PluginPanel { }
 }

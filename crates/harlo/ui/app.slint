@@ -304,6 +304,14 @@ export component AppWindow inherits Window {
         }
         // Window-wide keys go to Rust first; it takes only its shortcuts.
         capture-key-pressed(event) => {
+            // A page in the browser's panel gets every key, but for those
+            // that switch tabs or leave it.
+            if Keyboard.in-page && State.picker < 0
+                    && event.text != Key.F6
+                    && !((event.modifiers.control || (Keyboard.mac && event.modifiers.meta))
+                        && (event.text == Key.Tab || event.text == Key.Backtab)) {
+                return reject;
+            }
             // A terminal with the keyboard gets Ctrl keys for its shell,
             // except the ones that switch tabs or leave the terminal.
             // (On a Mac the shell's keys come with Control, which arrives as

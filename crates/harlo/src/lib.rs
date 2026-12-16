@@ -18,6 +18,7 @@ pub mod known_providers;
 pub mod markdown;
 pub mod model;
 pub mod options;
+pub mod page_keys;
 pub mod present;
 pub mod runtime;
 pub mod sounds;

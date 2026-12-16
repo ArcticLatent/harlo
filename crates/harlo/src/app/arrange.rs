@@ -87,9 +87,16 @@ impl App {
 
     /// The side panels the user wants open, at their widths.
     fn wanted(&self) -> Wanted {
+        let browser = self.panel == Some(Panel::Browser);
+        let width = if browser {
+            self.browser_width
+        } else {
+            self.panel_width
+        };
         Wanted {
             sidebar: self.sidebar.then_some(self.sidebar_width),
-            panel: self.panel.map(|_| self.panel_width),
+            panel: self.panel.map(|_| width),
+            panel_least: if browser { fit::PANEL } else { width },
             keep: self.keep,
         }
     }
@@ -217,12 +224,18 @@ impl App {
         let shown = self.shown();
         match edge {
             Edge::Sidebar => {
-                let most = fit::widest(Side::Sidebar, self.width, shown);
+                let most = fit::widest(Side::Sidebar, fit::SIDEBAR_RANGE, self.width, shown);
                 self.sidebar_width = (self.sidebar_width + by).clamp(fit::SIDEBAR_RANGE.0, most);
             }
             Edge::Panel => {
-                let most = fit::widest(Side::Panel, self.width, shown);
-                self.panel_width = (self.panel_width - by).clamp(fit::PANEL_RANGE.0, most);
+                let (range, width) = if self.panel == Some(Panel::Browser) {
+                    (fit::BROWSER_RANGE, &mut self.browser_width)
+                } else {
+                    (fit::PANEL_RANGE, &mut self.panel_width)
+                };
+                let most = fit::widest(Side::Panel, range, self.width, shown);
+                // From the width on screen, which a narrow window may have cut.
+                *width = (shown.panel.unwrap_or(*width) - by).clamp(range.0, most);
             }
             Edge::Terminal => {
                 // From the height on screen, which a short window may have cut.

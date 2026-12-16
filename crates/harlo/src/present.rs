@@ -8,6 +8,7 @@
 
 // Rust guideline compliant 2026-10-09
 
+pub mod browser;
 mod changes;
 mod code;
 mod files;
@@ -89,6 +90,7 @@ pub struct Presenter {
     views: views::Views,
     /// The videos views and the editor tab play.
     videos: Videos,
+    browser: browser::BrowserPanel,
     /// Project icons, decoded once.
     marks: Rc<marks::Marks>,
     /// The theme's tokens the window was last coloured with.
@@ -139,6 +141,7 @@ impl Presenter {
             sheets: sheets::Sheets::new(&state, Rc::clone(&marks)),
             views: views::Views::new(&state),
             videos: Videos::new(&state),
+            browser: browser::BrowserPanel::new(&state),
             marks,
             applied: None,
             looked: None,
@@ -196,6 +199,7 @@ impl Presenter {
         ));
         // So does Side questions, for those still being answered.
         state.set_asides_waiting(offset(app.asides_waiting()));
+        self.browser.show(app, &state);
         Self::sides(app, &state);
         self.sidebar(app, &state);
         self.center(app, &state);
@@ -1117,7 +1121,12 @@ fn can_refresh(app: &App, panel: Panel) -> bool {
     match panel {
         Panel::Context => app.active.is_some(),
         Panel::Changes | Panel::Files | Panel::Plugin(_) => true,
-        Panel::Todos | Panel::Subagents | Panel::Notes | Panel::Memory | Panel::Asides => false,
+        Panel::Todos
+        | Panel::Subagents
+        | Panel::Notes
+        | Panel::Memory
+        | Panel::Asides
+        | Panel::Browser => false,
     }
 }
 

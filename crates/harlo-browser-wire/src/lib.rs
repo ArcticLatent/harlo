@@ -1,0 +1,290 @@
+//! What Harlo's window and its browser say to each other.
+//!
+//! The browser runs in a process of its own, `harlo-browser-helper`. The two
+//! share one `SOCK_SEQPACKET` pair: each packet is one JSON message, and one
+//! can carry a descriptor along, for a frame's GPU buffer or a long text.
+
+// Rust guideline compliant 2026-10-09
+
+use serde::{Deserialize, Serialize};
+
+#[cfg(target_os = "linux")]
+mod socket;
+
+#[cfg(target_os = "linux")]
+pub use socket::{attach, attached, end, inherited, lock, pair, receive, send};
+
+/// A tab of the browser, by its number.
+pub type Tab = u32;
+
+/// The first number of the tabs that pages open themselves; the window
+/// numbers its own below it.
+pub const FIRST_POPUP: Tab = 1 << 20;
+
+/// The keys held, and the pointer's buttons.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent keys, each held or not"
+)]
+pub struct Held {
+    /// Shift.
+    pub shift: bool,
+    /// Control.
+    pub control: bool,
+    /// Alt.
+    pub alt: bool,
+    /// Whether the main button is down, as in a drag.
+    pub pressed: bool,
+}
+
+/// A button of the pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Button {
+    /// The main one.
+    Left,
+    /// The wheel's.
+    Middle,
+    /// The other one.
+    Right,
+}
+
+/// What the window asks of the browser.
+///
+/// Places are in logical pixels of the view. Those of the pointer and the
+/// keyboard go to the tab shown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Ask {
+    /// The browser may reuse the buffer of the frame with this number.
+    Done(u64),
+    /// The view's size, and the display's scale.
+    Size {
+        /// Its width.
+        width: i32,
+        /// Its height.
+        height: i32,
+        /// Pixels of the display for each of the view's.
+        scale: f32,
+    },
+    /// Whether the view is out of sight and needn't draw.
+    Hidden(bool),
+    /// Whether the view has the keyboard.
+    Focus(bool),
+    /// Opens a tab at an address.
+    Open(Tab, String),
+    /// Shows a tab; the others stop drawing.
+    Show(Tab),
+    /// Closes a tab.
+    Close(Tab),
+    /// Takes a tab to an address.
+    Go(Tab, String),
+    /// Takes a tab a page back.
+    Back(Tab),
+    /// Takes a tab a page forward.
+    Forward(Tab),
+    /// Loads a tab's page again.
+    Reload(Tab),
+    /// Stops loading a tab's page.
+    Stop(Tab),
+    /// The pointer moved, or left the view.
+    Move {
+        /// Where it is.
+        x: i32,
+        /// Where it is, from the top.
+        y: i32,
+        /// What's held.
+        held: Held,
+        /// Whether it left.
+        left: bool,
+    },
+    /// A button went down or up.
+    Press {
+        /// Where the pointer is.
+        x: i32,
+        /// Where it is, from the top.
+        y: i32,
+        /// Which button.
+        button: Button,
+        /// Whether it went down.
+        down: bool,
+        /// Which click in a row this is, from 1.
+        clicks: i32,
+        /// What's held.
+        held: Held,
+    },
+    /// The wheel turned.
+    Wheel {
+        /// Where the pointer is.
+        x: i32,
+        /// Where it is, from the top.
+        y: i32,
+        /// How far to the side.
+        across: i32,
+        /// How far up.
+        by: i32,
+        /// What's held.
+        held: Held,
+    },
+    /// A key went down or up.
+    Key {
+        /// The key, as Windows numbers them.
+        code: i32,
+        /// What it writes, if anything.
+        writes: Option<char>,
+        /// Whether it went down.
+        down: bool,
+        /// What's held.
+        held: Held,
+    },
+    /// Puts the text sent along in the field with the keyboard.
+    Paste,
+    /// Answers the question a tab's page waits on.
+    Answer {
+        /// The tab.
+        tab: Tab,
+        /// Whether the answer is yes.
+        yes: bool,
+        /// What was typed.
+        text: String,
+    },
+    /// Closes the browser and ends the helper.
+    Quit,
+}
+
+/// What the browser tells the window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Tell {
+    /// The browser is there, and tabs can be opened.
+    Ready,
+    /// A frame was drawn. Its buffer comes along, lent until [`Ask::Done`].
+    Frame(Frame),
+    /// The browser drew on the processor: its frames can't be shared.
+    NoGpu,
+    /// How a tab is doing.
+    Page(Page),
+    /// A page opened this tab itself.
+    Opened(Tab),
+    /// A tab closed, asked to or by its page.
+    Closed(Tab),
+    /// What the pointer should look like.
+    Pointer(Pointer),
+    /// The selected text, sent along.
+    Selected,
+    /// Whether a list hangs open over the page; its frames say so.
+    Listing(bool),
+    /// A page asks something, and waits for [`Ask::Answer`].
+    Question {
+        /// The tab.
+        tab: Tab,
+        /// Whether it only says something, or wants a yes or no, or text.
+        kind: Question,
+        /// What it says.
+        text: String,
+        /// The text to start from.
+        default: String,
+    },
+    /// How a download is doing.
+    Download(Download),
+    /// Another browser uses the profile. The helper is about to end.
+    Busy,
+    /// The browser closed in good order; the helper is about to end.
+    Over,
+}
+
+/// What a page asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Question {
+    /// Nothing: it says something.
+    Alert,
+    /// Yes or no.
+    Confirm,
+    /// Some text.
+    Prompt,
+    /// Whether to leave the page, whose changes may be lost.
+    Leave,
+}
+
+/// What the pointer looks like over the page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pointer {
+    /// The plain arrow.
+    #[default]
+    Arrow,
+    /// Over a link.
+    Hand,
+    /// Over text.
+    Text,
+    /// The page is busy.
+    Wait,
+    /// Nothing can be dropped or done here.
+    Forbidden,
+    /// Something can be held and moved.
+    Grab,
+    /// Something is being moved.
+    Grabbing,
+    /// A crosshair.
+    Cross,
+    /// A column's edge.
+    Columns,
+    /// A row's edge.
+    Rows,
+    /// None at all.
+    Hidden,
+}
+
+/// A tab's page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    /// The tab.
+    pub tab: Tab,
+    /// Where it is.
+    pub address: String,
+    /// What it's called.
+    pub title: String,
+    /// Whether it's loading.
+    pub loading: bool,
+    /// Whether there's a page to go back to.
+    pub back: bool,
+    /// Whether there's one to go forward to.
+    pub forward: bool,
+    /// Why it isn't shown, when it isn't.
+    pub failed: Option<String>,
+}
+
+/// A download, saved in the person's downloads folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Download {
+    /// Its number.
+    pub id: u32,
+    /// Where it's saved.
+    pub path: String,
+    /// How much has arrived, in hundredths; `None` when nobody knows.
+    pub percent: Option<u8>,
+    /// Whether it's all there, or `false` once it failed.
+    pub done: Option<bool>,
+}
+
+/// A drawn frame: where it lies in the buffer sent along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Frame {
+    /// Counts up from 1.
+    pub number: u64,
+    /// The tab it's of.
+    pub tab: Tab,
+    /// Where a list over the page hangs, in pixels; `None` for the page.
+    pub list: Option<(i32, i32)>,
+    /// The buffer's width in pixels.
+    pub width: u32,
+    /// The buffer's height.
+    pub height: u32,
+    /// The part that was drawn, from the top left corner.
+    pub visible: (u32, u32),
+    /// Bytes from one line to the next.
+    pub stride: u32,
+    /// Where the picture starts in the buffer.
+    pub offset: u64,
+    /// How the GPU laid the pixels out.
+    pub modifier: u64,
+    /// Whether blue comes first.
+    pub bgra: bool,
+}
