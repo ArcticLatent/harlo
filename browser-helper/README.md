@@ -22,24 +22,28 @@ says), in Settings → Browser.
 
 ## Updating Chromium
 
-Chromium fixes security problems every week or two. `tools/browser-version.py`
-says whether a newer build is out that the `cef` crate supports, and
-`.github/workflows/browser-version.yml` runs it every Monday: a run that fails
-means it's time to update.
+Harlo follows the line that Chrome's extended stable channel is on: a line stays
+there for months, and gets security fixes every week or two.
+`tools/browser-version.py` says whether there is a newer build of it, or a newer
+line to move to, and `.github/workflows/browser-version.yml` runs it every
+Monday: a run that fails means it's time to update.
 
-1. Raise `cef` in `browser-helper/Cargo.toml` and its `Cargo.lock`.
-2. Give `crates/harlo-browser/src/runtime.rs` the new `VERSION`, the `URL` of its
+1. Give `crates/harlo-browser/src/runtime.rs` the new `VERSION`, the `URL` of its
    `linux64_minimal` archive, and that archive's `SIZE` and `SHA256`.
-3. Build the helper with an empty `CEF_PATH`, then run the four checks below.
-4. Build the Linux packages: `packaging/linux/bundle.sh` stops when the new
-   Chromium needs other system libraries than `packaging/linux/browser-libraries`.
+2. When the first number changes, raise `cef` in `browser-helper/Cargo.toml` and
+   its `Cargo.lock` to a release for the same line, and build the helper.
+   Within a line the helper stays as it is: CEF keeps its interface.
+3. Run the four checks below, the first with `--download`.
+4. Compare what `readelf -d` says the new `libcef.so` needs with
+   `packaging/linux/browser-libraries`. `packaging/linux/bundle.sh` does that too,
+   but with the build the `cef` crate brings, which may be an older one of the line.
 
 ## Running it
 
 Harlo downloads the files Chromium needs when the panel is turned on, checks
 their hash, and keeps them in `~/.local/share/harlo/browser`. The version is in
-`crates/harlo-browser/src/runtime.rs`, and has to match the `cef` crate's here;
-a test there compares them.
+`crates/harlo-browser/src/runtime.rs`, and has to be of the same line as the
+`cef` crate's here; a test there compares them.
 
 The program runs from where it was installed and finds Chromium through
 `LD_LIBRARY_PATH`. Ubuntu lets only programs it knows by their place make the

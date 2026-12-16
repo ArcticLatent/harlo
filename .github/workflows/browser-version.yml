@@ -1,5 +1,5 @@
-# Whether a newer Chromium is out than the one Harlo's browser runs on, every
-# Monday. A run that fails means it's time to update (browser-helper/README.md);
+# Whether Harlo's browser lacks fixes that Chrome's extended stable channel has,
+# every Monday. A run that fails means it's time to update (browser-helper/README.md);
 # GitHub emails whoever last changed the schedule below. It changes nothing.
 #
 # GitHub turns schedules off after 60 days without a commit, and emails first.

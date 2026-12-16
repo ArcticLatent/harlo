@@ -8,8 +8,8 @@
 
 use std::rc::Rc;
 
-use harlo_browser::Why;
 use harlo_browser::wire::{Pointer, Question};
+use harlo_browser::{Runtime, Why};
 use lucide_icons::Icon;
 use slint::{Image, Model as _, ModelRc, VecModel};
 
@@ -276,7 +276,11 @@ fn view(app: &App) -> BrowserView {
             (Some(getting), _) => (getting_text(getting).into(), "".into()),
             (None, Some(why)) => (why.into(), "Download again".into()),
             (None, None) => (
-                "It's Chromium, 333 MB to download.".into(),
+                format!(
+                    "It's Chromium, {} MB to download.",
+                    Runtime::DOWNLOAD / 1_000_000
+                )
+                .into(),
                 "Download".into(),
             ),
         };

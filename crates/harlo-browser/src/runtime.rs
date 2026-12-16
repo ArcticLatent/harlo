@@ -6,16 +6,19 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
 
-use bzip2::read::BzDecoder;
+use lzma_rust2::XzReader;
 
-/// The build of CEF, Chromium as a library, that `harlo-browser-helper` is
-/// made for. The two change together.
-const VERSION: &str = "156.0.31";
+/// The build of CEF, Chromium as a library, that the browser runs on.
+///
+/// It follows Chromium's extended stable channel, whose versions get security
+/// fixes the longest. `harlo-browser-helper` is made for the same first
+/// number: within one, CEF keeps its interface as it is.
+const VERSION: &str = "156.0.35";
 
 /// The official build's archive.
-const URL: &str = "https://cef-builds.spotifycdn.com/cef_binary_156.0.31+ge603d97+chromium-156.0.8078.100_linux64_minimal.tar.bz2";
-const SIZE: u64 = 333_321_290;
-const SHA256: &str = "a6c3452c47f344f9f125c71dfc9d8965149bac7c8df1e23ffd80442a28ce1b62";
+const URL: &str = "https://cef-builds.spotifycdn.com/cef_binary_156.0.35+gee5e2fa+chromium-156.0.8078.149_linux64_minimal.tar.xz";
+const SIZE: u64 = 262_448_892;
+const SHA256: &str = "97cfc0203daef493db706a177155d45ff086f6f34c6cf7dda9869c11f8cae663";
 
 /// Chromium itself.
 const LIBRARY: &str = "libcef.so";
@@ -40,6 +43,12 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    /// How much there is to download, in bytes.
+    pub const DOWNLOAD: u64 = SIZE;
+
+    /// The room the files take once unpacked, in bytes, about.
+    pub const ON_DISK: u64 = 391_000_000;
+
     /// The files kept under `root`, a folder of their own.
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
@@ -64,7 +73,7 @@ impl Runtime {
     pub fn archive(&self) -> Archive {
         Archive {
             url: URL,
-            path: self.root.join(format!("{VERSION}.tar.bz2")),
+            path: self.root.join(format!("{VERSION}.tar.xz")),
             size: SIZE,
             sha256: SHA256,
         }
@@ -90,7 +99,7 @@ impl Runtime {
             got: 0,
             progress,
         };
-        unpack(BzDecoder::new(BufReader::new(packed)), &part)?;
+        unpack(XzReader::new(BufReader::new(packed), true), &part)?;
         if !part.join(LIBRARY).is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -285,11 +294,10 @@ mod tests {
             tar.append_data(&mut header, path, *bytes).expect("append");
         }
         let tar = tar.into_inner().expect("tar");
-        let mut packed = Vec::new();
-        bzip2::read::BzEncoder::new(&*tar, bzip2::Compression::fast())
-            .read_to_end(&mut packed)
-            .expect("pack");
-        packed
+        let options = lzma_rust2::XzOptions::with_preset(0);
+        let mut packer = lzma_rust2::XzWriter::new(Vec::new(), options).expect("packer");
+        packer.write_all(&tar).expect("pack");
+        packer.finish().expect("packed")
     }
 
     #[test]
@@ -300,7 +308,9 @@ mod tests {
             .split_once("\"cef-dll-sys\"\nversion = \"")
             .expect("cef");
         let version = after.split('"').next().expect("version");
-        assert_eq!(version.split_once('+').map(|(_, cef)| cef), Some(VERSION));
+        let (_, cef) = version.split_once('+').expect("its CEF");
+        let line = |version: &str| version.split('.').next().map(str::to_owned);
+        assert_eq!(line(cef), line(VERSION));
         assert!(URL.contains(&format!("cef_binary_{VERSION}+")));
     }
 

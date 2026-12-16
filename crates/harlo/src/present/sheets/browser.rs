@@ -3,12 +3,19 @@
 
 // Rust guideline compliant 2026-10-09
 
+use harlo_browser::Runtime;
+
 use super::{heading, note, pair, switch};
 use crate::app::browser::Getting;
 use crate::app::{App, Setting};
 use crate::present::browser::getting_text;
 use crate::ui::SheetRow;
 use crate::window;
+
+/// The room Chromium's files take.
+fn on_disk() -> String {
+    format!("{} MB on disk", Runtime::ON_DISK / 1_000_000)
+}
 
 /// The panel's switch, then the agents' while it's on, then what's stored.
 pub(super) fn browser_rows(app: &App) -> Vec<SheetRow> {
@@ -17,17 +24,17 @@ pub(super) fn browser_rows(app: &App) -> Vec<SheetRow> {
         return vec![note("This copy of Harlo has no browser.")];
     }
     let on = app.preferences.browser;
-    let mut rows = vec![switch(
-        Setting::Browser,
-        "Browser panel",
-        if browser.ready {
-            "Web pages beside the chat, with their own tabs and sign-ins."
-        } else {
+    let about = if browser.ready {
+        "Web pages beside the chat, with their own tabs and sign-ins.".to_owned()
+    } else {
+        format!(
             "Web pages beside the chat, with their own tabs and sign-ins. \
-             Downloads Chromium: 333 MB, and 373 MB on disk."
-        },
-        on,
-    )];
+             Downloads Chromium: {} MB, and {}.",
+            Runtime::DOWNLOAD / 1_000_000,
+            on_disk()
+        )
+    };
+    let mut rows = vec![switch(Setting::Browser, "Browser panel", &about, on)];
     if on {
         rows.push(heading("Agents"));
         rows.push(switch(
@@ -80,7 +87,7 @@ fn stored_rows(app: &App) -> Vec<SheetRow> {
         ));
     } else if !on && browser.ready {
         rows.push(button(
-            pair("Browser files", "373 MB on disk", 3),
+            pair("Browser files", &on_disk(), 3),
             "Delete",
             window::BROWSER_DELETE,
         ));

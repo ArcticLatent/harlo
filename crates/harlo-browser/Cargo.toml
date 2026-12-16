@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 harlo-browser-wire = { workspace = true }
 # Chromium's files, as its builders publish them.
-bzip2 = { workspace = true, features = ["default"] }
+lzma-rust2 = { workspace = true, features = ["optimization"] }
 tar = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -24,6 +24,7 @@ tempfile = { workspace = true }
 zbus = { workspace = true }
 
 [dev-dependencies]
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 tempfile = { workspace = true }
 
 [lints]

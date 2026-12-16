@@ -17,7 +17,7 @@ It needs:
   target/browser/runtime (see browser-helper/README.md).
 
 --scale runs it as on a display of that scale. --download gets Chromium's files
-as a first use does, 333 MB from their own site: the one thing that goes on
+as a first use does, 262 MB from their own site: the one thing that goes on
 the network.
 
 Each check prints as it passes; one that fails ends the run.
@@ -510,8 +510,8 @@ def get(h):
     h.click("Browser panel", role="Checkbox")
     began = time.time()
     h.wait("Stop", "Button")
-    h.settle(2)
     h.shot("downloading")
+    # At once: on a fast network it arrives within seconds.
     h.click("Stop")
     h.wait_gone("Stop", "Button")
     h.click("Download")
