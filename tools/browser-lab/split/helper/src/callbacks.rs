@@ -58,6 +58,15 @@ wrap_render_handler! {
 wrap_life_span_handler! {
     pub(super) struct Life { link: Arc<Link> }
     impl LifeSpanHandler {
+        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut cef::Frame>,
+            _id: std::os::raw::c_int, address: Option<&CefString>, _name: Option<&CefString>,
+            _place: WindowOpenDisposition, _gesture: std::os::raw::c_int, _features: Option<&PopupFeatures>,
+            _window: Option<&mut WindowInfo>, _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>, _extra: Option<&mut Option<DictionaryValue>>,
+            _script: Option<&mut std::os::raw::c_int>) -> std::os::raw::c_int {
+            self.link.tell(&Tell::Popup(address.map_or_else(String::new, ToString::to_string)));
+            1
+        }
         fn on_before_close(&self, _browser: Option<&mut Browser>) { quit_message_loop(); }
     }
 }
@@ -81,14 +90,37 @@ wrap_request_handler! {
     }
 }
 
+wrap_load_handler! {
+    pub(super) struct Loaded { link: Arc<Link> }
+    impl LoadHandler {
+        fn on_load_start(&self, browser: Option<&mut Browser>, frame: Option<&mut cef::Frame>,
+            _how: TransitionType) {
+            if let (Some(browser), Some(frame)) = (browser, frame) && frame.is_main() != 0 {
+                self.link.zoom(browser);
+            }
+        }
+        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut cef::Frame>,
+            _status: std::os::raw::c_int) {
+            // Cookies wait half a minute in memory, and a browser that is
+            // killed would lose the sign-in that was just made.
+            if frame.is_some_and(|frame| frame.is_main() != 0)
+                && let Some(cookies) = cookie_manager_get_global_manager(None) {
+                cookies.flush_store(None);
+            }
+        }
+    }
+}
+
 wrap_client! {
     pub(super) struct Page {
         paint: RenderHandler, life: LifeSpanHandler, title: DisplayHandler, load: RequestHandler,
+        loaded: LoadHandler,
     }
     impl Client {
         fn render_handler(&self) -> Option<RenderHandler> { Some(self.paint.clone()) }
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(self.life.clone()) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(self.title.clone()) }
+        fn load_handler(&self) -> Option<LoadHandler> { Some(self.loaded.clone()) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(self.load.clone()) }
     }
 }

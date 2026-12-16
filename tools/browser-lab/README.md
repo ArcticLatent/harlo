@@ -46,6 +46,28 @@ Learned on the way:
 - CEF 156 ignores `GetScreenInfo`'s scale when it shares its buffers, and `--force-device-scale-factor` too. The helper gives the view its size in pixels and zooms the page by the scale. Zoom is kept per site, so it has to be set again when the page goes to another.
 - The host owns a scratch folder for everything the browser writes, and removes it however the browser ended.
 
+### Sign-ins and profiles
+
+`split/profile.py` signs in to a site of its own on the loopback address, with a made-up account, and takes the browser's profile through its life. `BROWSER_LAB_PROFILE` names a profile that stays; without it, the profile goes with the browser. All of it passed on 2026-12-15:
+
+- A sign-in, local storage and IndexedDB are there after closing the browser or the window. Cookies that end with the session are kept too, since closing the view isn't signing out.
+- One browser at a time has a profile, through a system lock beside it that goes when its holder ends, killed or not. A second window is told so. A temporary profile runs beside it and shares nothing.
+- A browser killed half a second after a sign-in still has it: the helper writes cookies out after each page, where Chromium would wait half a minute.
+- Signing out on the site lasts; `Ask::Forget` takes one site's cookies and storage; clearing removes the profile's folder, and is refused while another window uses it.
+- Typed passwords aren't saved anywhere, and only the folder's owner can open it.
+
+What the product has to decide:
+
+- **Cookies are only protected by a key store.** With one on the session bus they are encrypted with a key of its own (`v11`). Without one Chromium uses a key that's the same everywhere (`v10`), so whoever reads the file has the sign-ins.
+- **Opening a profile without the key store it was made with deletes its sign-ins.** Harlo should look for the key store first, and offer a temporary profile when it's missing or locked.
+- Pages that open a window get none yet (`Tell::Popup`). Some sites sign in through one.
+
+### Passkeys
+
+`split/passkey.py` is for trying them by hand, on the desktop, with a site of its own whose signatures it checks with openssl; the person answers every prompt. `--check` runs on the private screen and makes no passkey. It passed: without any provider the browser says so to the page and waits for the person; the page can give up; closing or killing the browser while it asks ends everything.
+
+While it asks, Chromium lets no click through to the page. Its prompt is a window of its own, not part of the page's picture. On Linux there is no built-in provider: a person needs a USB security key, or a phone and Bluetooth. No real key or phone has been tried.
+
 Not tried: several tabs, real websites (which need more memory than this page), other GPUs and machines with two, X11, and the Mac, whose shared surfaces work differently.
 
 ## Linux WebAuthn follow-up

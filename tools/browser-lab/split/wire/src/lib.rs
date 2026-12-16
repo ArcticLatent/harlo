@@ -5,9 +5,11 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::fs::{File, TryLockError};
 use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::path::Path;
 
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
@@ -37,6 +39,11 @@ pub enum Ask {
     Wheel { x: i32, y: i32, by: i32 },
     /// A character was typed.
     Char(char),
+    /// Goes to an address.
+    Go(String),
+    /// Forgets all that the site at this origin has stored, its sign-in
+    /// included.
+    Forget(String),
     /// Ends the page's own process, to see what that looks like.
     CrashPage,
     /// Closes the browser and ends the helper.
@@ -56,6 +63,10 @@ pub enum Tell {
     Title(String),
     /// The page's own process ended.
     PageGone(String),
+    /// The page wanted a window of its own for this address, and got none.
+    Popup(String),
+    /// Another browser uses the profile. The helper is about to end.
+    Busy,
     /// The browser closed in good order; the helper is about to end.
     Closed,
 }
@@ -76,6 +87,28 @@ pub struct Frame {
     pub modifier: u64,
     /// Whether blue comes first.
     pub bgra: bool,
+}
+
+/// Takes the profile at `profile` for as long as the file it gives is open;
+/// `None` while another process has it.
+///
+/// The system lets go of it however its holder ends. The file lies beside
+/// the profile, so it's still there when the profile is cleared.
+///
+/// # Errors
+///
+/// Returns an error when the file can't be made.
+pub fn lock(profile: &Path) -> io::Result<Option<File>> {
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(profile.with_added_extension("lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
 }
 
 /// The two ends of a new connection.

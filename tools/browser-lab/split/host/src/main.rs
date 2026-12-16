@@ -179,6 +179,12 @@ impl Lab {
                 say(&json!({"event": "page gone", "why": why}));
                 self.show("The page crashed");
             }
+            Some(Tell::Popup(address)) => say(&json!({"event": "popup", "address": address})),
+            Some(Tell::Busy) => {
+                say(&json!({"event": "busy"}));
+                self.close();
+                self.show("Another window uses this browser profile");
+            }
             Some(Tell::Closed) => say(&json!({"event": "closed"})),
             // It went away without being asked to.
             None => {
@@ -226,6 +232,12 @@ impl Lab {
                 .join(" ")
                 .chars()
                 .for_each(|letter| self.ask(&Ask::Char(letter))),
+            "go" => self.ask(&Ask::Go(rest.join(" "))),
+            "forget" => self.ask(&Ask::Forget(rest.join(" "))),
+            "clear" => {
+                self.close();
+                helper::clear();
+            }
             "crash-page" => self.ask(&Ask::CrashPage),
             "pixel" => {
                 let (x, y) = (u32::try_from(number(0)?)?, u32::try_from(number(1)?)?);

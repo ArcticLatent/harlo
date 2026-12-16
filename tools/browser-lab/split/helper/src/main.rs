@@ -11,17 +11,19 @@ mod callbacks;
 
 use std::error::Error;
 use std::os::fd::{AsFd as _, OwnedFd};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use browser_wire::{Ask, Frame, Tell, receive, send};
-use callbacks::{Asked, Life, Load, Page, Paint, Title};
+use callbacks::{Asked, Life, Load, Loaded, Page, Paint, Title};
 use cef::{
-    Browser, BrowserSettings, CefString, ImplBrowser as _, ImplBrowserHost as _, ImplFrame as _,
-    KeyEvent, KeyEventType, MouseButtonType, MouseEvent, Settings, ThreadId, WindowInfo, api_hash,
-    args::Args, browser_host_create_browser_sync, execute_process, initialize, post_task,
-    run_message_loop, shutdown, sys,
+    Browser, BrowserSettings, CefString, ImplBrowser as _, ImplBrowserHost as _,
+    ImplDictionaryValue as _, ImplFrame as _, KeyEvent, KeyEventType, MouseButtonType, MouseEvent,
+    Settings, ThreadId, WindowInfo, api_hash, args::Args, browser_host_create_browser_sync,
+    dictionary_value_create, execute_process, initialize, post_task, run_message_loop, shutdown,
+    sys,
 };
 
 /// How long the host may keep a frame. Past it the browser draws on, and the
@@ -129,6 +131,15 @@ impl Link {
         post_task(ThreadId::UI, Some(&mut task));
     }
 
+    /// Zooms the page by the display's scale. The browser keeps zoom by site,
+    /// so each new one needs it again.
+    fn zoom(&self, browser: &Browser) {
+        if let Some(host) = browser.host() {
+            // A step of the browser's zoom is a fifth larger.
+            host.set_zoom_level(f64::from(self.view().scale).log(1.2));
+        }
+    }
+
     /// Does what the host asked, on the browser's thread.
     fn act(&self, browser: &Browser, ask: &Ask) {
         let Some(host) = browser.host() else { return };
@@ -150,8 +161,7 @@ impl Link {
                     height,
                     scale,
                 };
-                // A step of the browser's zoom is a fifth larger.
-                host.set_zoom_level(f64::from(scale).log(1.2));
+                self.zoom(browser);
                 host.was_resized();
             }
             Ask::Hidden(hidden) => host.was_hidden(hidden.into()),
@@ -180,6 +190,20 @@ impl Link {
                     }));
                 }
             }
+            Ask::Go(ref address) => {
+                if let Some(frame) = browser.main_frame() {
+                    frame.load_url(Some(&CefString::from(address.as_str())));
+                }
+            }
+            Ask::Forget(ref origin) => {
+                let mut what = dictionary_value_create();
+                if let Some(what) = &what {
+                    what.set_string(Some(&"origin".into()), Some(&origin.as_str().into()));
+                    what.set_string(Some(&"storageTypes".into()), Some(&"all".into()));
+                }
+                let method = "Storage.clearDataForOrigin".into();
+                host.execute_dev_tools_method(0, Some(&method), what.as_mut());
+            }
             Ask::CrashPage => {
                 if let Some(frame) = browser.main_frame() {
                     frame.load_url(Some(&CefString::from("chrome://crash")));
@@ -203,12 +227,27 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The host's folder for all this browser writes. Both remove it at the
     // end, so it goes whichever of them is killed.
     let scratch = std::env::temp_dir().canonicalize()?;
-    let profile = scratch.join("profile");
+    // One that stays, or else one that goes with the rest.
+    let kept = std::env::var_os("BROWSER_LAB_PROFILE").map(PathBuf::from);
+    let profile = kept.unwrap_or_else(|| scratch.join("profile"));
+    let Some(_held) = browser_wire::lock(&profile)? else {
+        send(&socket, &Tell::Busy, None)?;
+        // Ending with messages unread would take that one back.
+        while let Ok(Some((ask, _))) = receive::<Ask>(&socket) {
+            if ask == Ask::Quit {
+                break;
+            }
+        }
+        return Ok(());
+    };
     let path = CefString::from(profile.to_str().ok_or("The profile's path isn't UTF-8")?);
     let settings = Settings {
         windowless_rendering_enabled: 1,
         root_cache_path: path.clone(),
         cache_path: path,
+        // The browser ends whenever its view is closed, which isn't when the
+        // person means to sign out. A temporary profile goes all the same.
+        persist_session_cookies: 1,
         ..Settings::default()
     };
     if initialize(
@@ -239,6 +278,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Life::new(Arc::clone(&link)),
         Title::new(Arc::clone(&link)),
         Load::new(Arc::clone(&link)),
+        Loaded::new(Arc::clone(&link)),
     );
     let browser = browser_host_create_browser_sync(
         Some(&WindowInfo {

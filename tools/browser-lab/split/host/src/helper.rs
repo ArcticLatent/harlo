@@ -5,6 +5,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::error::Error;
 use std::os::fd::{AsFd as _, OwnedFd};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -45,6 +46,31 @@ pub(super) fn wait_all() {
     for thread in leaving {
         let _ = thread.join();
     }
+}
+
+/// The profile that stays, if there is one.
+fn profile() -> Option<PathBuf> {
+    std::env::var_os("BROWSER_LAB_PROFILE").map(PathBuf::from)
+}
+
+/// Removes all that the kept profile holds, once its browser has ended and
+/// if no other uses it.
+pub(super) fn clear() {
+    std::thread::spawn(|| {
+        wait_all();
+        let Some(profile) = profile() else { return };
+        let cleared = browser_wire::lock(&profile).and_then(|held| {
+            let Some(_held) = held else { return Ok(false) };
+            match std::fs::remove_dir_all(&profile) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(true),
+            }
+        });
+        super::say(&match cleared {
+            Ok(done) => serde_json::json!({"event": "cleared", "done": done}),
+            Err(error) => serde_json::json!({"event": "error", "why": error.to_string()}),
+        });
+    });
 }
 
 /// A running browser.

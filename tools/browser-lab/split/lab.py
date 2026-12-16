@@ -113,27 +113,34 @@ def gpu(pids):
 
 
 class Host:
-    def __init__(self, screen, page):
+    def __init__(self, screen, page, **more):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "CLAUDE", "DISPLAY"))}
         home = os.path.join(screen.root, "host")
         os.makedirs(os.path.join(home, "tmp"), exist_ok=True)
         self.scratch = os.path.join(home, "tmp")
         env.update(HOME=home, TMPDIR=self.scratch, XDG_RUNTIME_DIR=os.environ["XDG_RUNTIME_DIR"],
                    WAYLAND_DISPLAY=screen.name, DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent",
-                   BROWSER_LAB_HELPER=HELPER, BROWSER_LAB_PAGE="file://" + page, BROWSER_LAB_OPTIONS=OPTIONS, LD_LIBRARY_PATH=RUNTIME)
+                   BROWSER_LAB_HELPER=HELPER, BROWSER_LAB_PAGE=page if "://" in page else "file://" + page, BROWSER_LAB_OPTIONS=OPTIONS, LD_LIBRARY_PATH=RUNTIME)
+        env.update(more)
         self.log = open(os.path.join(screen.root, "host.log"), "ab")
         self.process = subprocess.Popen([HOST], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=self.log, text=True, bufsize=1)
         self.pid, self.events = self.process.pid, queue.Queue()
+        # The page's titles since the last command.
+        self.titles = []
         threading.Thread(target=self.read, daemon=True).start()
         self.gpu = self.wait("window")["gpu"]
 
     def read(self):
         for line in self.process.stdout:
-            self.events.put(json.loads(line))
+            event = json.loads(line)
+            if event["event"] == "title":
+                self.titles.append(event["title"])
+            self.events.put(event)
         self.events.put(None)
 
     def do(self, line):
+        self.titles = []
         self.process.stdin.write(line + "\n")
 
     def wait(self, event, timeout=20, **fields):
