@@ -9,7 +9,10 @@ license.workspace = true
 ash = { version = "0.38", default-features = false, features = ["std"] }
 browser-wire = { path = "../wire" }
 serde_json.workspace = true
+tempfile = "=3.27.0"
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit-wayland", "renderer-skia", "unstable-wgpu-30"] }
+# The version Slint draws with, and its blitter.
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "vulkan", "wgsl"] }
 
 [lints]
 workspace = true

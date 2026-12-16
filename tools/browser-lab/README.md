@@ -18,6 +18,36 @@ The experiment deliberately targets one NVIDIA DRM render device with the NVIDIA
 
 CEF's windowless Alloy mode delivers a borrowed DMA-BUF. The importer copies synchronously while the callback owns the frame. A GPU blit converts BGRA to an RGBA render attachment that Slint accepts. This is not zero-copy. The unsafe boundary requires the same GPU and driver; the probe checks the single render node, driver, Vulkan adapter and NVIDIA modifier. Multi-GPU use would need explicit device matching. The 10 ms message pump is for the experiment, not an idle power optimization.
 
+## A browser in a process of its own
+
+`split/` keeps the browser out of the window's process. `split/lab.py` builds it, runs it on a private headless compositor with a scratch home and the local `split/page.html`, and checks and measures its whole life; nothing goes on the network.
+
+- **`host`** is a Slint window that isn't linked to CEF. It starts the helper when asked, imports each frame's DMA-BUF, copies it on the GPU (with the hand-over between the two processes' queues) and says when it's done with it.
+- **`helper`** is the browser. It runs Chromium's own message loop, lends frames over a `SOCK_SEQPACKET` socket, and ends when asked or when the host goes away.
+- **`wire`** is what they say to each other.
+
+Results on 2026-12-15, RTX 5090, native Wayland, one 720 × 720 page, release builds. Memory is PSS of the window and every browser process:
+
+| | Memory (MiB) | GPU memory (MiB) | CPU, window + browser (% of a core) |
+| --- | ---: | ---: | ---: |
+| No browser | 173 | 54 | 0 |
+| Page open, still | 628 | 94 | 0 + 1.0 |
+| Page moving, 60 frames a second | 657 | | 4.1 + 9.5 |
+| Page hidden | | | 0 + 0.2 |
+| Browser closed again | 182 | 54 | |
+
+The first frame comes 350 ms after a cold start and about 290 ms after later ones. Taking a frame over takes 0.5 ms (p95 0.8 ms). Closing ends all ten processes in 25 ms. The three memory options below save 8 MiB here too, so they aren't worth their cost.
+
+It passed: clicks and Unicode text; no frames while hidden; 60 quick resizes and scales from 1× to 2×, to the page's last corner; a crashed page; a killed browser; a killed window in the middle of a frame; 20 more openings with no descriptor, process, file or memory left behind; and the browser's sandbox around its page processes.
+
+Learned on the way:
+
+- `--ozone-platform=headless` has no buffers to share, and then no frame comes at all and no error either. The helper uses the desktop's Wayland connection, without opening a window. A host must give up on a first frame that doesn't come.
+- CEF 156 ignores `GetScreenInfo`'s scale when it shares its buffers, and `--force-device-scale-factor` too. The helper gives the view its size in pixels and zooms the page by the scale. Zoom is kept per site, so it has to be set again when the page goes to another.
+- The host owns a scratch folder for everything the browser writes, and removes it however the browser ended.
+
+Not tried: several tabs, real websites (which need more memory than this page), other GPUs and machines with two, X11, and the Mac, whose shared surfaces work differently.
+
 ## Linux WebAuthn follow-up
 
 The checks below used the same windowless binary (CEF 156.0.31, Chromium 156.0.8078.100) in a disposable directory with a private Wayland compositor, fresh profile, disconnected session bus and Chromium sandbox enabled. A temporary loopback-only DevTools connection drove **virtual** authenticators against a secure `http://localhost` origin. No screencast, real account, physical authenticator, external identity provider or production profile was involved. `run.sh` does not open this connection or run these tests.

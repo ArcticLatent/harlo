@@ -8,7 +8,6 @@ license.workspace = true
 [dependencies]
 browser-wire = { path = "../wire" }
 cef = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
-tempfile = "=3.27.0"
 
 [lints]
 workspace = true

@@ -21,7 +21,7 @@ use cef::{
     Browser, BrowserSettings, CefString, ImplBrowser as _, ImplBrowserHost as _, ImplFrame as _,
     KeyEvent, KeyEventType, MouseButtonType, MouseEvent, Settings, ThreadId, WindowInfo, api_hash,
     args::Args, browser_host_create_browser_sync, execute_process, initialize, post_task,
-    quit_message_loop, run_message_loop, shutdown, sys,
+    run_message_loop, shutdown, sys,
 };
 
 /// How long the host may keep a frame. Past it the browser draws on, and the
@@ -37,6 +37,25 @@ struct View {
     width: i32,
     height: i32,
     scale: f32,
+}
+
+impl View {
+    /// `at` of the view in pixels.
+    ///
+    /// The browser is told of pixels only, and zooms its page by the scale:
+    /// in the windowless mode that shares its buffers, CEF 156 draws at 1×
+    /// whatever scale the screen is said to have.
+    #[expect(clippy::cast_possible_truncation, reason = "a view is far smaller")]
+    fn scaled(&self, at: i32) -> i32 {
+        (f64::from(at) * f64::from(self.scale)).round() as i32
+    }
+
+    fn pixels(&self) -> (i32, i32) {
+        (
+            self.scaled(self.width).max(1),
+            self.scaled(self.height).max(1),
+        )
+    }
 }
 
 /// What the browser's thread and the one that listens to the host share.
@@ -82,7 +101,10 @@ impl Link {
             .unwrap_or_else(PoisonError::into_inner);
         if wait.timed_out() {
             let late = self.late.fetch_add(1, Ordering::Relaxed) + 1;
-            eprintln!("helper: frame {} kept too long ({late} so far)", frame.number);
+            eprintln!(
+                "helper: frame {} kept too long ({late} so far)",
+                frame.number
+            );
         }
     }
 
@@ -110,9 +132,10 @@ impl Link {
     /// Does what the host asked, on the browser's thread.
     fn act(&self, browser: &Browser, ask: &Ask) {
         let Some(host) = browser.host() else { return };
+        let view = self.view();
         let at = |x, y| MouseEvent {
-            x,
-            y,
+            x: view.scaled(x),
+            y: view.scaled(y),
             ..MouseEvent::default()
         };
         match *ask {
@@ -122,19 +145,13 @@ impl Link {
                 height,
                 scale,
             } => {
-                let rescaled = {
-                    let mut view = self.view.lock().unwrap_or_else(PoisonError::into_inner);
-                    let rescaled = (view.scale - scale).abs() > f32::EPSILON;
-                    *view = View {
-                        width,
-                        height,
-                        scale,
-                    };
-                    rescaled
+                *self.view.lock().unwrap_or_else(PoisonError::into_inner) = View {
+                    width,
+                    height,
+                    scale,
                 };
-                if rescaled {
-                    host.notify_screen_info_changed();
-                }
+                // A step of the browser's zoom is a fifth larger.
+                host.set_zoom_level(f64::from(scale).log(1.2));
                 host.was_resized();
             }
             Ask::Hidden(hidden) => host.was_hidden(hidden.into()),
@@ -148,7 +165,9 @@ impl Link {
                     1,
                 );
             }
-            Ask::Wheel { x, y, by } => host.send_mouse_wheel_event(Some(&at(x, y)), 0, by),
+            Ask::Wheel { x, y, by } => {
+                host.send_mouse_wheel_event(Some(&at(x, y)), 0, view.scaled(by));
+            }
             Ask::Char(letter) => {
                 let mut units = [0; 2];
                 for unit in letter.encode_utf16(&mut units) {
@@ -181,8 +200,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let page = std::env::var("BROWSER_LAB_PAGE")?;
     let socket = browser_wire::inherited()?;
 
-    let scratch = tempfile::tempdir()?;
-    let profile = scratch.path().canonicalize()?.join("profile");
+    // The host's folder for all this browser writes. Both remove it at the
+    // end, so it goes whichever of them is killed.
+    let scratch = std::env::temp_dir().canonicalize()?;
+    let profile = scratch.join("profile");
     let path = CefString::from(profile.to_str().ok_or("The profile's path isn't UTF-8")?);
     let settings = Settings {
         windowless_rendering_enabled: 1,
@@ -244,5 +265,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     browser_wire::end(&link.socket);
     let _ = ears.join();
     shutdown();
+    let _ = std::fs::remove_dir_all(scratch);
     Ok(())
 }

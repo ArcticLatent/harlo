@@ -7,12 +7,11 @@ use std::os::fd::OwnedFd;
 
 use ash::vk;
 use browser_wire::Frame;
-use slint::wgpu_30::wgpu::{self, hal::api::Vulkan};
+use wgpu::hal::api::Vulkan;
 
 /// How an imported buffer is used; the two together keep it in the layout
 /// that buffers shared between processes are in.
-const SHARED: wgpu::TextureUses =
-    wgpu::TextureUses::COPY_SRC.union(wgpu::TextureUses::RESOURCE);
+const SHARED: wgpu::TextureUses = wgpu::TextureUses::COPY_SRC.union(wgpu::TextureUses::RESOURCE);
 
 /// The window's GPU.
 pub(super) struct Gpu {
@@ -83,7 +82,9 @@ impl Gpu {
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC,
         );
-        let mut copy = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut copy = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         copy.copy_texture_to_texture(
             shared.as_image_copy(),
             drawn.as_image_copy(),
@@ -175,10 +176,15 @@ impl Gpu {
         shared: &wgpu::Texture,
         take: bool,
     ) -> Result<wgpu::CommandBuffer, Box<dyn Error>> {
-        let mut commands = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut commands = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         // SAFETY: The image, the device and the encoder live through the
         // recording, and the barrier keeps the layout wgpu expects.
-        #[expect(unsafe_code, reason = "wgpu has no barrier for another process's images")]
+        #[expect(
+            unsafe_code,
+            reason = "wgpu has no barrier for another process's images"
+        )]
         unsafe {
             let hal = self
                 .device
@@ -199,7 +205,11 @@ impl Gpu {
             let ours = hal.queue_family_index();
             let read = vk::AccessFlags::MEMORY_READ;
             let nothing = vk::AccessFlags::empty();
-            let (from, to) = if take { (outside, ours) } else { (ours, outside) };
+            let (from, to) = if take {
+                (outside, ours)
+            } else {
+                (ours, outside)
+            };
             let barrier = vk::ImageMemoryBarrier::default()
                 .image(image)
                 .subresource_range(
@@ -258,7 +268,9 @@ impl Taken {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut copy = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut copy = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         copy.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 origin: wgpu::Origin3d { x, y, z: 0 },
@@ -277,7 +289,7 @@ impl Taken {
         self.queue.submit([copy.finish()]);
         out.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         self.device.poll(wgpu::PollType::wait_indefinitely())?;
-        let bytes = out.slice(..4).get_mapped_range();
+        let bytes = out.slice(..4).get_mapped_range()?;
         Ok([bytes[0], bytes[1], bytes[2], bytes[3]])
     }
 }

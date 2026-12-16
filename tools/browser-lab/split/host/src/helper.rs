@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use tempfile::TempDir;
+
 use browser_wire::{Ask, Tell, end, pair, receive, send};
 
 use super::Lab;
@@ -49,19 +51,33 @@ pub(super) fn wait_all() {
 pub(super) struct Helper {
     child: Child,
     socket: Arc<OwnedFd>,
+    /// All that the browser writes.
+    scratch: TempDir,
 }
 
 impl Helper {
     pub(super) fn start(turn: u64, _lab: &Rc<RefCell<Lab>>) -> Result<Self, Box<dyn Error>> {
-        let program = std::env::var_os("BROWSER_LAB_HELPER").ok_or("BROWSER_LAB_HELPER isn't set")?;
+        let program =
+            std::env::var_os("BROWSER_LAB_HELPER").ok_or("BROWSER_LAB_HELPER isn't set")?;
         let (here, there) = pair()?;
+        let scratch = TempDir::with_prefix("harlo-browser-")?;
         let child = Command::new(program)
+            // It opens no window, but only a real platform gives it buffers
+            // to share: the headless one has none.
             .args([
-                "--ozone-platform=headless",
+                "--ozone-platform=wayland",
                 "--disable-background-networking",
+                "--disable-component-update",
                 "--no-first-run",
                 "--mute-audio",
             ])
+            // Measured options of the browser's own.
+            .args(
+                std::env::var("BROWSER_LAB_OPTIONS")
+                    .unwrap_or_default()
+                    .split_whitespace(),
+            )
+            .env("TMPDIR", scratch.path())
             .stdin(Stdio::from(there))
             .stdout(Stdio::null())
             .spawn()?;
@@ -82,7 +98,11 @@ impl Helper {
                 }
             }
         });
-        Ok(Self { child, socket })
+        Ok(Self {
+            child,
+            socket,
+            scratch,
+        })
     }
 
     pub(super) fn pid(&self) -> u32 {
@@ -97,7 +117,11 @@ impl Helper {
 
     /// Asks the browser to close, and sees to it that it ends.
     pub(super) fn close(self) {
-        let Self { mut child, socket } = self;
+        let Self {
+            mut child,
+            socket,
+            scratch,
+        } = self;
         let _ = send(socket.as_fd(), &Ask::Quit, None);
         let asked = Instant::now();
         let thread = std::thread::spawn(move || {
@@ -115,6 +139,16 @@ impl Helper {
                 }
             };
             end(socket.as_fd());
+            // A killed browser's other processes may write for a moment yet.
+            let folder = scratch.keep();
+            for _ in 0..100 {
+                match std::fs::remove_dir_all(&folder) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    _ => break,
+                }
+            }
             super::say(&serde_json::json!({"event": "ended", "status": status,
                 "ms": asked.elapsed().as_millis()}));
         });

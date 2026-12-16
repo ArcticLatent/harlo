@@ -162,8 +162,10 @@ impl Lab {
                 self.frames += 1;
                 if self.frames == 1 {
                     self.show("Live");
-                    say(&json!({"event": "first frame", "ms": since, "visible": frame.visible,
-                        "coded": [frame.width, frame.height], "modifier": format!("{:#x}", frame.modifier)}));
+                    say(
+                        &json!({"event": "first frame", "ms": since, "visible": frame.visible,
+                        "coded": [frame.width, frame.height], "modifier": format!("{:#x}", frame.modifier)}),
+                    );
                 }
             }
             Some(Tell::Ready) => say(&json!({"event": "ready", "ms": since})),
@@ -203,12 +205,8 @@ impl Lab {
                 self.size = (number(0)?, number(1)?, scale);
                 let (width, height, scale) = self.size;
                 if let Some(ui) = self.window.upgrade() {
-                    ui.set_view_width(f32::from(
-                        i16::try_from(width)?,
-                    ));
-                    ui.set_view_height(f32::from(
-                        i16::try_from(height)?,
-                    ));
+                    ui.set_view_width(f32::from(i16::try_from(width)?));
+                    ui.set_view_height(f32::from(i16::try_from(height)?));
                 }
                 self.ask(&Ask::Size {
                     width,
@@ -238,8 +236,10 @@ impl Lab {
                 self.took.sort_unstable();
                 let at = |part: usize| self.took.get(self.took.len() * part / 100).copied();
                 let size = self.last.as_ref().map(frame::Taken::size);
-                say(&json!({"event": "stats", "frames": self.frames, "size": size,
-                    "take_us": {"p50": at(50), "p95": at(95), "p99": at(99), "max": self.took.last()}}));
+                say(
+                    &json!({"event": "stats", "frames": self.frames, "size": size,
+                    "take_us": {"p50": at(50), "p95": at(95), "p99": at(99), "max": self.took.last()}}),
+                );
                 self.frames = 1;
                 self.took.clear();
             }

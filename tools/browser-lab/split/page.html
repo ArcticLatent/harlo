@@ -3,6 +3,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>start</title>
 <style>
+html {overflow:hidden}
 body {margin:0; background:#204060; color:white; font:16px/1.5 system-ui}
 #press {position:absolute; left:20px; top:20px; width:100px; height:60px; background:#c02020}
 #press.on {background:#20c020}
@@ -19,7 +20,6 @@ const press = document.getElementById('press'), text = document.getElementById('
 let moving = false, drawn = 0;
 press.onclick = () => { press.classList.toggle('on'); document.title = 'pressed ' + press.classList.contains('on'); };
 text.oninput = () => { document.title = 'typed ' + text.value; };
-text.onkeydown = event => { event.stopPropagation(); };
 const pen = document.getElementById('chart').getContext('2d');
 function step(now) {
     if (!moving) return;
@@ -30,12 +30,10 @@ function step(now) {
     pen.stroke();
     requestAnimationFrame(step);
 }
-// The corner starts and stops the animation.
+// Pressed, the square starts and stops the animation.
 document.getElementById('mover').onclick = () => {
     moving = !moving; document.title = moving ? 'moving' : 'still ' + drawn; drawn = 0;
     if (moving) requestAnimationFrame(step);
     else document.getElementById('mover').style.transform = '';
 };
-addEventListener('keydown', event => { if (event.key === 'm') document.getElementById('mover').click(); });
-addEventListener('keypress', event => { if (event.target !== text && event.key === 'm') document.getElementById('mover').click(); });
 </script>

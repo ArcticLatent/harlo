@@ -156,7 +156,10 @@ pub fn receive<T: DeserializeOwned>(from: impl AsFd) -> io::Result<Option<(T, Op
     if got.bytes == 0 {
         return Ok(None);
     }
-    if got.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
+    if got
+        .flags
+        .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
+    {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "cut short"));
     }
     let buffer = control.drain().find_map(|message| match message {
@@ -195,14 +198,18 @@ mod tests {
         send(&here, &frame, Some(file.as_fd())).expect("send");
         send(&here, &Tell::Closed, None).expect("send");
         drop(here);
-        let (got, buffer) = receive::<Tell>(&there).expect("receive").expect("a message");
+        let (got, buffer) = receive::<Tell>(&there)
+            .expect("receive")
+            .expect("a message");
         assert_eq!(got, frame);
         let mut same = std::fs::File::from(buffer.expect("a buffer"));
         same.rewind().expect("rewind");
         let mut text = String::new();
         same.read_to_string(&mut text).expect("read");
         assert_eq!(text, "pixels");
-        let (got, buffer) = receive::<Tell>(&there).expect("receive").expect("a message");
+        let (got, buffer) = receive::<Tell>(&there)
+            .expect("receive")
+            .expect("a message");
         assert_eq!((got, buffer.is_none()), (Tell::Closed, true));
         assert!(receive::<Tell>(&there).expect("the end").is_none());
         assert!(send(&there, &Ask::Quit, None).is_err());

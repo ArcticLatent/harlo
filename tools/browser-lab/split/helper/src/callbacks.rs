@@ -18,18 +18,9 @@ wrap_render_handler! {
     impl RenderHandler {
         fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
             if let Some(rect) = rect {
-                let view = self.link.view();
-                *rect = Rect { x: 0, y: 0, width: view.width.max(1), height: view.height.max(1) };
+                let (width, height) = self.link.view().pixels();
+                *rect = Rect { x: 0, y: 0, width, height };
             }
-        }
-        fn screen_info(&self, _browser: Option<&mut Browser>, info: Option<&mut ScreenInfo>)
-            -> std::os::raw::c_int {
-            let Some(info) = info else { return 0; };
-            let view = self.link.view();
-            info.device_scale_factor = view.scale;
-            info.rect = Rect { x: 0, y: 0, width: view.width, height: view.height };
-            info.available_rect = info.rect.clone();
-            1
         }
         fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType,
             _dirty: Option<&[Rect]>, info: Option<&AcceleratedPaintInfo>) {

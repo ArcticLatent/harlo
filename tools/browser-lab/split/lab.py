@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the browser helper through its life and measures it.
 
-    tools/browser-lab/split/lab.py [--no-build] [--json FILE]
+    tools/browser-lab/split/lab.py [--no-build] [--json FILE] [--options "--…"]
 
 The host window runs on a headless mutter of its own (tools/parley-lab's), so
 nothing shows on the desktop, with a scratch home and the local page.html; it
@@ -29,8 +29,10 @@ import compare  # noqa: E402
 TARGET = os.path.join(REPO, "target", "browser-split")
 CEF = os.environ.get("CEF_PATH") or os.path.join(REPO, "target", "browser-lab", "cef")
 RUNTIME = os.path.join(CEF, "156.0.31", "cef_linux_x86_64")
-HELPER = os.path.join(RUNTIME, "harlo-browser-helper")
+# (Real, as /proc names it: `target` may be a link.)
+HELPER = os.path.realpath(os.path.join(RUNTIME, "harlo-browser-helper"))
 HOST = os.path.join(TARGET, "release", "browser-host")
+OPTIONS = ""
 TICK = os.sysconf("SC_CLK_TCK")
 
 
@@ -51,6 +53,29 @@ def browsers():
         except OSError:
             pass
     return found
+
+
+def confined():
+    """How many page processes the browser's sandbox holds: system calls
+    filtered, in user, process and network namespaces apart from ours.
+
+    Page processes are forked, so they keep their parent's name: they are
+    told by where they run. One with a page's name outside, or a browser
+    started without its sandbox, counts as none.
+    """
+    def spaces(pid):
+        return [os.readlink(f"/proc/{pid}/ns/{kind}") for kind in ("user", "pid", "net")]
+    ours, held = spaces("self"), 0
+    for pid in browsers():
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            words = f.read().split(b"\0")
+        with open(f"/proc/{pid}/status") as f:
+            filtered = "Seccomp:\t2" in f.read()
+        apart = all(a != b for a, b in zip(spaces(pid), ours))
+        if b"--no-sandbox" in words or (b"--type=renderer" in words and not (filtered and apart)):
+            return 0
+        held += filtered and apart
+    return held
 
 
 def pss(pids):
@@ -95,7 +120,7 @@ class Host:
         self.scratch = os.path.join(home, "tmp")
         env.update(HOME=home, TMPDIR=self.scratch, XDG_RUNTIME_DIR=os.environ["XDG_RUNTIME_DIR"],
                    WAYLAND_DISPLAY=screen.name, DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent",
-                   BROWSER_LAB_HELPER=HELPER, BROWSER_LAB_PAGE="file://" + page, LD_LIBRARY_PATH=RUNTIME)
+                   BROWSER_LAB_HELPER=HELPER, BROWSER_LAB_PAGE="file://" + page, BROWSER_LAB_OPTIONS=OPTIONS, LD_LIBRARY_PATH=RUNTIME)
         self.log = open(os.path.join(screen.root, "host.log"), "ab")
         self.process = subprocess.Popen([HOST], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=self.log, text=True, bufsize=1)
@@ -171,6 +196,14 @@ def gone(timeout=5):
     return round(time.time() - start, 2)
 
 
+def emptied(h, timeout=3):
+    """What is left in the folder for scratch files, once it's had a moment."""
+    deadline = time.time() + timeout
+    while (left := os.listdir(h.scratch)) and time.time() < deadline:
+        time.sleep(0.05)
+    return left
+
+
 def check(condition, what):
     if not condition:
         raise SystemExit(f"FAIL: {what}")
@@ -193,6 +226,9 @@ def run(screen, out):
                    "gpu": gpu(h.tree())}
     check(True, "a frame drawn in the browser's process shows in the host")
 
+    out["sandboxed"] = confined()
+    check(out["sandboxed"] > 0, f"the browser's sandbox holds its {out['sandboxed']} page processes")
+
     h.do("click 50 50")
     h.wait("title", title="pressed true")
     h.pixel(50, 50, green)
@@ -203,8 +239,7 @@ def run(screen, out):
 
     h.stats()
     out["still"] = {"cpu": h.busy(5), "frames": h.stats()["frames"] - 1}
-    h.do("click 400 60")
-    h.do("type m")
+    h.do("click 40 240")
     h.wait("title", title="moving")
     time.sleep(1)
     h.stats()
@@ -234,12 +269,15 @@ def run(screen, out):
         while (size := h.stats()["size"]) != want:
             check(time.time() < deadline, f"{size} becomes {want}") if time.time() > deadline else time.sleep(0.05)
         h.pixel(want[0] - 5, want[1] - 5, yellow)
+        # The same place of the page, at every scale.
+        h.pixel(round(119 * scale) - 1, round(79 * scale) - 1, green)
+        h.pixel(round(121 * scale) + 1, round(50 * scale), blue)
     check(True, "the page follows sizes and scales, to its last corner")
 
     h.do("crash-page")
     out["page_crash"] = h.wait("page gone")["why"]
     check(h.process.poll() is None, "a crashed page leaves the host running")
-    out["close"] = {"ms": h.close()["ms"], "rest": gone(), "left": os.listdir(h.scratch)}
+    out["close"] = {"ms": h.close()["ms"], "rest": gone(), "left": emptied(h)}
     check(out["close"]["left"] == [], "closing ends every process and removes the profile")
     time.sleep(2)
     out["after_close"] = {"pss": pss([h.pid]), "gpu": gpu([h.pid])}
@@ -251,6 +289,7 @@ def run(screen, out):
         gone()
         after.append(pss([h.pid]))
         fds.append(len(os.listdir(f"/proc/{h.pid}/fd")))
+    check(emptied(h) == [], "nor files")
     out["reopened"] = {"first_frame_ms": first, "host_pss": after, "host_fds": fds}
     check(max(fds[5:]) <= fds[4] + 2, f"20 more times leave no descriptors behind ({fds[0]} to {fds[-1]})")
 
@@ -258,18 +297,17 @@ def run(screen, out):
     helper = min(browsers())
     os.kill(helper, signal.SIGKILL)
     h.wait("helper gone")
-    out["killed"] = {"rest": gone(15)}
+    out["killed"] = {"rest": gone(15), "left": emptied(h)}
     h.open()
     h.pixel(400, 100, blue)
-    check(True, "a killed browser is noticed, leaves nothing running, and opens again")
+    check(out["killed"]["left"] == [], "a killed browser is noticed, leaves nothing behind, and opens again")
 
-    h.do("click 400 60")
-    h.do("type m")
+    h.do("click 40 240")
     h.wait("title", title="moving")
     h.process.kill()
     h.process.wait()
-    out["host_killed"] = {"rest": gone(15), "left": len(os.listdir(h.scratch))}
-    check(True, "a killed host takes the browser with it, in the middle of a frame too")
+    out["host_killed"] = {"rest": gone(15), "left": emptied(h)}
+    check(out["host_killed"]["left"] == [], "a killed host takes the browser and its profile with it, in the middle of a frame too")
 
     h = Host(screen, page)
     h.open()
@@ -283,7 +321,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--json")
+    parser.add_argument("--options", default="", help="more of the browser's own options")
     options = parser.parse_args()
+    global OPTIONS
+    OPTIONS = options.options
     if not options.no_build:
         build()
     if browsers():
