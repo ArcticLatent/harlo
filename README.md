@@ -159,7 +159,7 @@ target/release/harlo
 cargo test --workspace
 ```
 
-On Arch, `cd packaging/aur/harlo-git && makepkg -si` builds the latest commit. A Harlo built from source doesn't update itself, and its server runs only on systems as new as the one it was built on: `tools/portable-server.sh` builds one for older systems beside it (in the release's Ubuntu 22.04 environment, with Podman), which **Install Harlo's server there** then sends to your other computers. The release packages are built by `packaging/linux/bundle.sh`; see [docs/releasing.md](docs/releasing.md).
+A Harlo built from source doesn't update itself, and its server runs only on systems as new as the one it was built on: `tools/portable-server.sh` builds one for older systems beside it (in the release's Ubuntu 22.04 environment, with Podman), which **Install Harlo's server there** then sends to your other computers. The release packages are built by `packaging/linux/bundle.sh`; see [docs/releasing.md](docs/releasing.md).
 
 <details>
 <summary><b>Using Harlo: a quick tour</b></summary>
@@ -214,7 +214,7 @@ It speaks plain HTTP: put it behind something that adds HTTPS (Caddy, a Cloudfla
 | `crates/harlo-browser`, `crates/harlo-browser-wire`, `crates/harlo-browser-read`, `browser-helper/` | The browser panel: Chromium in a process of its own, what the window and it say to each other, and how a page reads to an agent |
 | `crates/harlo-relay`, `crates/harlo-apns` | The relay, and Apple's push service for it |
 | `crates/harlo-update-signing`, `crates/harlo-manifest-signer` | The signature on Harlo's update manifest, and the release tool that signs it |
-| `packaging/` | The Linux packages, the release scripts and the AUR recipes |
+| `packaging/` | The Linux packages and the release scripts |
 | `ios/` | The iPhone app (SwiftUI), its widgets and HarloKit, its client library |
 | `site/` | [harlo.run](https://harlo.run) |
 

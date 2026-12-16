@@ -32,7 +32,7 @@ BROWSER=$(realpath "$TARGET/browser")
 export CEF_PATH=${CEF_PATH:-$BROWSER/cef}
 CARGO_TARGET_DIR=$BROWSER cargo build --release --locked --manifest-path browser-helper/Cargo.toml
 # What Chromium needs of the system is what the packages depend on
-# (nfpm.yaml, the AUR recipes) and what check-start.sh looks for.
+# (nfpm.yaml) and what check-start.sh looks for.
 LIBCEF=$(find "$CEF_PATH" -name libcef.so -print -quit)
 readelf -d "$LIBCEF" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' \
     | grep -vE '^(libc|libdl|libm|libpthread|libgcc_s|ld-linux-x86-64)\.so' | LC_ALL=C sort \

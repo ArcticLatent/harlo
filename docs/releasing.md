@@ -70,7 +70,7 @@ on.
 
 - The packages depend on the libraries Chromium needs, listed in
   `packaging/linux/browser-libraries`. `bundle.sh` stops when a new Chromium
-  needs others: change the list, `nfpm.yaml` and both AUR recipes together.
+  needs others: change the list and `nfpm.yaml` together.
 - Ubuntu 23.10 and later refuse Chromium's sandbox to programs they don't
   know. The .deb installs an AppArmor profile for the program
   (`apparmor-profile`, `deb/postinst`, `deb/postrm`). An AppImage can't, so
@@ -155,7 +155,6 @@ packaging/linux/test-install.sh dist    # each installed and started on clean sy
 | `packaging/harlo.desktop`, `packaging/harlo.svg` | The menu entry and its icon |
 | `packaging/linux/` | The bundle, nfpm's package definition, local builds and tests |
 | `packaging/macos/` | The Mac app and its disk image (`bundle.sh`), the video libraries inside it (`gstreamer.py`), what it may do under the hardened runtime (`harlo.entitlements`), its update manifest (`release-manifest.sh`) |
-| `packaging/aur/` | The AUR recipes: `harlo-bin` (the release's Arch package) and `harlo-git` (the latest commit, from source) |
 | `crates/harlo-update-signing/` | What's signed, and the check Harlo makes |
 | `crates/harlo-manifest-signer/` | The signing tool (not part of Harlo) |
 | `crates/harlo-core/src/updates.rs` | Harlo's update: the manifest, the package for how it was installed, installing it, starting again |
