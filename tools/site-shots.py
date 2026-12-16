@@ -22,6 +22,7 @@ Build first: `cargo build -p harlo-server` and
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -40,6 +41,10 @@ OUT = os.environ.get("HARLO_SHOTS_OUT") or os.path.join(ROOT, "target", "site-sh
 # shown on a phone.
 SIZES = {"wide": (1440, 900), "narrow": (760, 940)}
 SCALE = 2
+
+# Where the sample projects are while the pictures are taken. Settings' pages
+# show the folder, so it has a plain name.
+CODE = "/tmp/code"
 
 # The colour theme each mode's pictures are taken in.
 THEMES = {"dark": "harlo-dark", "light": "harlo-light"}
@@ -125,9 +130,9 @@ def write(folder, path, text):
         f.write(text)
 
 
-def project(sandbox, name, files):
-    """A git project in the sandbox with `files` committed."""
-    folder = os.path.join(sandbox, name)
+def project(parent, name, files):
+    """A git project in `parent` with `files` committed."""
+    folder = os.path.join(parent, name)
     os.makedirs(folder, exist_ok=True)
     for path, text in files.items():
         write(folder, path, text)
@@ -244,12 +249,19 @@ class Sitting:
         return final
 
 
+def bring(h, label, y, role=None):
+    """Scrolls a Settings page until `label` is at `y`, or the page ends."""
+    e = h.element(label, role, 0, reveal=True)
+    h.scroll(label, y - e.y, role=role)
+    h.settle(0.6)
+
+
 def scene_sessions(s):
     """The two projects and their sessions: one fixed, one at work, one
     waiting for a yes."""
     h = s.h
     name_model(s.sandbox)
-    webapp = project(s.sandbox, "webapp", {
+    webapp = project(CODE, "webapp", {
         "package.json": '{\n  "name": "webapp",\n  "scripts": { "test": "node scripts/test.mjs" }\n}\n',
         "scripts/test.mjs": 'console.log("✓ test/return-to.test.ts (2 tests)\\n\\nTest Files  1 passed (1)\\n     Tests  2 passed (2)");\n',
         "src/auth/guard.ts": GUARD,
@@ -257,7 +269,7 @@ def scene_sessions(s):
                                "  return request.headers.get(\"cookie\")?.includes(\"session=\") ?? false;\n}\n",
         "README.md": "# webapp\n\nThe shop's front end.\n",
     })
-    api = project(s.sandbox, "api", {
+    api = project(CODE, "api", {
         "README.md": "# api\n\nThe shop's API.\n",
         "CHANGELOG.md": "# Changelog\n\n## 2.3\n\n- Orders can be exported.\n",
         ".github/workflows/ci.yml": "name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
@@ -357,8 +369,7 @@ def scene_settings(s):
             h.settle(0.6)
         if section == "Local models":
             # The list of models that fit, further down the page.
-            h.scroll("gemma-4-12B-it", -1, role=None)
-            h.settle(1.0)
+            bring(h, "Qwen3.6-35B-A3B", 150)
             s.cap("settings-local-models-list")
     leave_settings(h)
 
@@ -390,6 +401,7 @@ def scene_memory(s):
     settings(h, "Memory")
     h.wait_says(NOTES[0][0], timeout=15)
     h.settle(1.2)
+    bring(h, "Add note", 150, role="Button")
     s.cap("settings-memory")
     leave_settings(h)
 
@@ -429,6 +441,7 @@ def sitting(mode, size, only, keep):
     h = Harlo(f"site-{mode}-{size}", shots, size=physical, shared=True,
               env={"SLINT_SCALE_FACTOR": str(SCALE)}, preferences=preferences)
     failed = []
+    os.mkdir(CODE)
     try:
         h.start()
         # Elements are measured in the window's own points.
@@ -457,6 +470,7 @@ def sitting(mode, size, only, keep):
     finally:
         if not keep:
             h.stop()
+            shutil.rmtree(CODE)
     return failed
 
 
@@ -477,15 +491,15 @@ CUTS = [
     # The front page's feature cards: each opens on the feature itself, without Settings' list
     # of pages. The Models card pairs `crop-providers` with `card-models`, cut to the same size.
     ("card-diff", "wide", "diff-wide", (272, 81, 1440, 445), None),
-    ("card-models", "wide", "settings-local-models-list", (PANE[0], 135, PANE[1], 513), None),
+    ("card-models", "wide", "settings-local-models-list", (PANE[0], 143, PANE[1], 521), None),
     # The sidebar's top with its menu open on the servers Harlo follows.
     ("card-servers", "wide", "servers", (0, 56, 271, 450), None),
     # The whole approval card from the narrow window, for the text's column in its feature card.
     ("card-approval-col", "narrow", "approval", (48, 540, 712, 748), None),
     # On a phone, the approval alone: the question, the command and the answers.
     ("card-approval-narrow", "narrow", "approval", (56, 549, 578, 689), None),
-    ("card-memory", "wide", "settings-memory", (PANE[0], 328, PANE[1], 648), None),
-    ("card-memory-narrow", "narrow", "settings-memory", (PANE_NARROW[0], 346, PANE_NARROW[1], 704), None),
+    ("card-memory", "wide", "settings-memory", (PANE[0], 432, PANE[1], 752), None),
+    ("card-memory-narrow", "narrow", "settings-memory", (PANE_NARROW[0], 340, PANE_NARROW[1], 698), None),
     ("crop-hero-narrow", "narrow", "chat", (CHAT_NARROW[0], 42, CHAT_NARROW[1], 940), None),
     ("crop-approval-narrow", "narrow", "approval", (CHAT_NARROW[0], 512, CHAT_NARROW[1], 748), None),
     ("crop-diff-narrow", "narrow", "diff", (410, 81, 760, 770), None),

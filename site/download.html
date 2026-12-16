@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Download Harlo</title>
-<meta name="description" content="Download Harlo for Ubuntu, Debian, Fedora, openSUSE, Arch or any Linux (AppImage), and the iPhone app.">
+<meta name="description" content="Download Harlo for Ubuntu, Debian, Fedora, openSUSE, Arch or any Linux (AppImage), for macOS, and the iPhone app.">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#faf5ef" media="(prefers-color-scheme: light)">
 <link rel="canonical" href="https://harlo.run/download">
@@ -37,7 +37,7 @@
 <main class="page" id="main">
 <div class="wrap">
   <h1>Download Harlo</h1>
-  <p class="muted"><span id="version">The latest version</span> for Linux (x86-64), free and open source. It needs a processor with AVX2 and glibc 2.35 or newer: <a href="#needs">what it needs</a>. <a href="https://github.com/ArcticLatent/harlo/releases">All releases</a></p>
+  <p class="muted"><span id="version">The latest version</span> for Linux (x86-64) and macOS (Apple silicon), free and open source. <a href="#needs">What it needs</a>. <a href="https://github.com/ArcticLatent/harlo/releases">All releases</a></p>
 
   <div class="pick" id="pick" hidden>
     <h2 id="pick-title"></h2>
@@ -83,19 +83,26 @@ sudo pacman -U ./harlo-*.pkg.tar.zst</code></pre></div>
 chmod +x harlo-*.AppImage
 ./harlo-*.AppImage</code></pre></div>
     </div>
+    <div class="system" data-kind="mac">
+      <h3>macOS</h3>
+      <p class="who">Macs with Apple silicon, macOS 15 or later</p>
+      <a class="btn primary" data-file="mac" href="https://github.com/ArcticLatent/harlo/releases">Download disk image</a>
+      <p class="file" data-name="mac">Harlo-<i>version</i>-arm64.dmg</p>
+      <p class="or">Open it and drag Harlo to Applications. It’s signed and notarized by Apple. A new version comes to the Mac a little after Linux.</p>
+    </div>
   </div>
 
   <h2>After installing</h2>
   <ul>
     <li>On its first start, Harlo's setup guide takes you through the server, your models, Git and the theme. <code>harlo --setup</code> opens it again.</li>
-    <li>Harlo checks for new versions and updates itself with your system's package manager (Settings → General).</li>
+    <li>Harlo checks for new versions and updates itself with your system's package manager, or replaces the app on a Mac (Settings → General).</li>
     <li>Dictation's speech model (148 MB) downloads the first time you use the microphone.</li>
     <li>For your iPhone, get <a href="https://apps.apple.com/app/harlo-coding-agents/id6822811546">Harlo from the App Store</a>, then in Harlo on your computer: Settings → Phone → Show a code, and scan the code.</li>
   </ul>
 
   <h2 id="needs">What it needs</h2>
   <table>
-    <tr><th>System</th><td>Linux, x86-64 with AVX2 (most PCs since 2013), glibc 2.35 or newer</td></tr>
+    <tr><th>System</th><td>Linux, x86-64 with AVX2 (most PCs since 2013), glibc 2.35 or newer; or a Mac with Apple silicon, macOS 15 or later</td></tr>
     <tr><th>Included</th><td>The window and the server that runs your agents; nothing else to install</td></tr>
     <tr><th>Uses</th><td><code>git</code>; optionally <code>ssh</code> (other machines), <code>gh</code> or <code>glab</code> (signing git in)</td></tr>
     <tr><th>Checksums</th><td>Each release lists its files' SHA-256 sums in <code>SHA256SUMS</code></td></tr>

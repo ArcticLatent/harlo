@@ -14,7 +14,6 @@ body:
         - Desktop app
         - iPhone app
         - Both
-        - A new platform (macOS, Windows, Android…)
         - Something else
     validations:
       required: true

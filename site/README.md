@@ -39,6 +39,8 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
   from one real conversation with GPT-6.2 Sol and a scratch ComfyUI, shown in a dark and a light
   window at once: `tools/real/comfyui-docs.py` (`up`, `talk`, `shoot`, `cut`). Its "You write"
   boxes are the prompts that conversation typed.
+- The documentation's picture of the browser (`assets/browser-point*.webp`) is taken and cut by
+  `tools/browser-docs.py`.
 - Pictures keep their names when they are taken again, and browsers keep them for a week
   (`_headers`). The pages name them with a version, such as `?v=2`: raise a picture's version in
   every page when it changes, or returning visitors see the earlier one.
@@ -77,11 +79,10 @@ as it is (`wrangler.jsonc` at the repository's root: Workers static assets;
   code font's ligatures (served from here, no font service).
 - The site's pictures were taken at the app's design text size. The app now starts a size
   larger, so take new ones with `HARLO_SHOTS_TEXT=small` or they won't match the rest.
-- The download page asks GitHub's API for the latest release's files, marks the system a
+- The download page asks GitHub's API for the newest file of each kind (a Mac's comes later than
+  Linux's), marks the system a
   download was last taken for (remembered in the browser), and gives each command a Copy button.
 - The documentation's list of parts is in five groups. `docs.js` puts each part's topics (its
   `h3` headings) under it while it is read, and the box above the list finds parts and topics
   by name. On a phone the tables become lists (a three-column table names its middle cell with
   `data-label`), and a Contents button stays in the corner.
-- Until the iPhone app is in the App Store, the front page, `docs.html#iphone`, `support.html`
-  and `download.js` each say it is coming soon. Take those lines out together on release.

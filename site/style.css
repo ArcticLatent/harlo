@@ -352,6 +352,8 @@ main > #features { scroll-margin-top: 80px; }
 .pick h2 { margin-top: 0; font-size: 22px; }
 .pick .cta { justify-content: flex-start; margin-top: 16px; }
 .systems { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-top: 18px; }
+/* The fifth card, alone in its row. */
+.system[data-kind="mac"] { grid-column: 1 / -1; }
 .system { min-width: 0; background: var(--card); border: 1px solid var(--rule); border-radius: 18px; padding: 20px; display: flex; flex-direction: column; }
 .system[data-picked] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .systems:has([data-picked]) .system:not([data-picked]) .btn.primary { background: var(--bg); color: var(--fg); border-color: color-mix(in srgb, var(--faint) 55%, var(--rule)); }

@@ -7,7 +7,7 @@
   </a>
 </p>
 
-<p align="center"><b>Your coding agents, at home on Linux.</b><br>
+<p align="center"><b>Your coding agents, at home on Linux and macOS.</b><br>
 A truly native workspace. Choose your models, review every change,<br>
 and keep agents working across your machines, with an iPhone app to follow and answer them.<br>
 No Electron. No account required. Free and open source.</p>
@@ -25,6 +25,7 @@ No Electron. No account required. Free and open source.</p>
   <a href="https://github.com/ArcticLatent/harlo/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ArcticLatent/harlo?style=flat-square&color=c6a0f6&label=release"></a>
   <img alt="Rust and Slint" src="https://img.shields.io/badge/Rust%20%2B%20Slint-native-8aadf4?style=flat-square">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-x86--64-8aadf4?style=flat-square&logo=linux&logoColor=white">
+  <img alt="macOS" src="https://img.shields.io/badge/macOS-Apple%20silicon-8aadf4?style=flat-square&logo=apple&logoColor=white">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-c6a0f6?style=flat-square"></a>
 </p>
 
@@ -45,6 +46,7 @@ Many agent apps are a web page in an Electron window. Harlo is a desktop app:
 - **Drawn by your GPU.** The interface is drawn by [Slint](https://slint.dev) with Skia, with a software renderer to fall back on. There's no HTML, no JavaScript framework and no bundled Chromium.
 - **Agents in the background.** Harlo's own server runs your sessions, so they, their schedules and the phone keep going while the window is closed.
 - **At home on Linux:** Wayland and X11, your desktop's notifications, a tray icon in colour or in one colour to match your panel, start at login, and packages for your distribution.
+- **At home on a Mac:** the menu bar, the Dock, ⌘ shortcuts, the system's notifications, start at login, and an app signed and notarized by Apple. The browser panel is on Linux only so far.
 
 ## Everything in one window
 
@@ -76,7 +78,7 @@ The parts of the work you would otherwise leave the app for.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/readme/approval.webp">
-    <img src="docs/readme/approval-light.webp" width="860" alt="A session where the agent changed two files, each shown with its diff, and now asks to run a command: Allow once, Always allow or Deny.">
+    <img src="docs/readme/approval-light.webp" width="860" alt="A session where the agent found a bug and now asks to run a command: Allow once, Always allow or Deny.">
   </picture>
 </p>
 
@@ -144,14 +146,17 @@ Download the file for your system from [harlo.run/download](https://harlo.run/do
 | Fedora, openSUSE | `harlo-<version>-1.x86_64.rpm` | `sudo dnf install ./harlo-*.rpm` · `sudo zypper install ./harlo-*.rpm` |
 | Arch, Manjaro, EndeavourOS, CachyOS | `harlo-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./harlo-*.pkg.tar.zst` |
 | Any other distribution | `harlo-<version>-x86_64.AppImage` | `chmod +x harlo-*.AppImage`, then run it |
+| macOS 15 or later, Apple silicon | `Harlo-<version>-arm64.dmg` | Open it and drag Harlo to Applications |
 
-Harlo needs glibc 2.35 or newer, an x86-64 CPU with AVX2, and git. It updates itself: a card in the window's corner offers a new version, and Settings → General → Updates has the rest. Each release lists its files' SHA-256 sums in `SHA256SUMS`.
+The Mac's disk image joins a release a little after the Linux packages; until then, the [release before it](https://github.com/ArcticLatent/harlo/releases) has one.
+
+On Linux, Harlo needs glibc 2.35 or newer and an x86-64 CPU with AVX2. Everywhere it needs git. It updates itself: a card in the window's corner offers a new version, and Settings → General → Updates has the rest. Each release lists its files' SHA-256 sums in `SHA256SUMS`.
 
 On first start, Harlo's setup guide walks through its server, your models, Git and the theme (`harlo --setup` opens it again).
 
 ## Build from source
 
-Needs Rust 1.92 or newer, cmake and clang (for the bundled whisper.cpp), and the headers for ALSA, fontconfig and FreeType (`libasound2-dev libfontconfig1-dev libfreetype6-dev` on Debian and Ubuntu).
+Needs Rust 1.92 or newer, cmake and clang (for the bundled whisper.cpp), and the headers for ALSA, fontconfig and FreeType (`libasound2-dev libfontconfig1-dev libfreetype6-dev` on Debian and Ubuntu). On a Mac, [docs/working-on-a-mac.md](docs/working-on-a-mac.md) lists what it needs.
 
 ```sh
 cargo build --release -p harlo -p harlo-server   # harlo starts the harlo-server beside it
@@ -159,7 +164,7 @@ target/release/harlo
 cargo test --workspace
 ```
 
-A Harlo built from source doesn't update itself, and its server runs only on systems as new as the one it was built on: `tools/portable-server.sh` builds one for older systems beside it (in the release's Ubuntu 22.04 environment, with Podman), which **Install Harlo's server there** then sends to your other computers. The release packages are built by `packaging/linux/bundle.sh`; see [docs/releasing.md](docs/releasing.md).
+A Harlo built from source doesn't update itself, and its server runs only on systems as new as the one it was built on: `tools/portable-server.sh` builds one for older systems beside it (in the release's Ubuntu 22.04 environment, with Podman), which **Install Harlo's server there** then sends to your other computers. The release packages are built by `packaging/linux/bundle.sh`, and the Mac app by `packaging/macos/bundle.sh`; see [docs/releasing.md](docs/releasing.md).
 
 <details>
 <summary><b>Using Harlo: a quick tour</b></summary>
@@ -214,7 +219,7 @@ It speaks plain HTTP: put it behind something that adds HTTPS (Caddy, a Cloudfla
 | `crates/harlo-browser`, `crates/harlo-browser-wire`, `crates/harlo-browser-read`, `browser-helper/` | The browser panel: Chromium in a process of its own, what the window and it say to each other, and how a page reads to an agent |
 | `crates/harlo-relay`, `crates/harlo-apns` | The relay, and Apple's push service for it |
 | `crates/harlo-update-signing`, `crates/harlo-manifest-signer` | The signature on Harlo's update manifest, and the release tool that signs it |
-| `packaging/` | The Linux packages and the release scripts |
+| `packaging/` | The Linux packages, the Mac app and the release scripts |
 | `ios/` | The iPhone app (SwiftUI), its widgets and HarloKit, its client library |
 | `site/` | [harlo.run](https://harlo.run) |
 
@@ -224,7 +229,6 @@ Harlo is open source and made by one person, so contributions are very welcome: 
 
 - **Found a bug or have an idea?** [Open an issue](https://github.com/ArcticLatent/harlo/issues/new/choose).
 - **Want to build something?** Read [CONTRIBUTING.md](CONTRIBUTING.md), then comment on an issue or open one to say what you plan.
-- **macOS, Windows and Android: maintainers wanted.** Harlo runs on Linux today, but Rust and Slint are cross-platform. [CONTRIBUTING.md](CONTRIBUTING.md#wanted-macos-windows-and-android) lists where to start.
 - **Security problems:** please report privately, see [SECURITY.md](SECURITY.md).
 
 ## License

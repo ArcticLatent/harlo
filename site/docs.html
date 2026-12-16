@@ -65,6 +65,7 @@
     <li><a href="#approvals">Approvals and permissions</a></li>
     <li><a href="#changes">Changes, Git and undo</a></li>
     <li><a href="#panels">Panels</a></li>
+    <li><a href="#browser">The browser</a></li>
   </ol>
   <p>Agents and models</p>
   <ol>
@@ -95,7 +96,7 @@
 <h2>Getting started</h2>
 
 <h3 id="install">Install</h3>
-<p><a href="/download">Download</a> the package for your Linux and install it. Harlo needs an x86-64 processor with AVX2, glibc 2.35 or newer, and git.</p>
+<p><a href="/download">Download</a> the package for your Linux, or the disk image for a Mac, and install it. On Linux, Harlo needs an x86-64 processor with AVX2 and glibc 2.35 or newer; on a Mac, Apple silicon and macOS 15 or later. Both need git.</p>
 
 <h3 id="setup">The setup guide</h3>
 <p>The first time Harlo starts, a guide takes you through four steps. You can skip any of them and come back later: <span class="ui">Settings → General → Setup guide</span>, or start Harlo with <code>harlo --setup</code>.</p>
@@ -247,13 +248,13 @@
   <a class="only-dark zoom" href="/assets/crop-approval.webp?v=6" aria-label="Open this picture at full size">
     <picture class="only-dark">
       <source media="(max-width: 620px)" srcset="/assets/crop-approval-narrow.webp?v=7" width="1376" height="472">
-      <img src="/assets/crop-approval.webp?v=6" width="1600" height="1072" loading="lazy" alt="A session where the agent wrote a test file, shown with its lines, and now asks to run npm test: Allow once, Always allow, Deny, or Deny with a reason.">
+      <img src="/assets/crop-approval.webp?v=6" width="1600" height="1072" loading="lazy" alt="A session where the agent found a bug and now asks to run npm test: Allow once, Always allow, Deny, or Deny with a reason.">
     </picture>
   </a>
   <a class="only-light zoom" href="/assets/crop-approval-light.webp?v=6" aria-label="Open this picture at full size">
     <picture class="only-light">
       <source media="(max-width: 620px)" srcset="/assets/crop-approval-narrow-light.webp?v=7" width="1376" height="472">
-      <img src="/assets/crop-approval-light.webp?v=6" width="1600" height="1072" loading="lazy" alt="A session where the agent wrote a test file, shown with its lines, and now asks to run npm test: Allow once, Always allow, Deny, or Deny with a reason.">
+      <img src="/assets/crop-approval-light.webp?v=6" width="1600" height="1072" loading="lazy" alt="A session where the agent found a bug and now asks to run npm test: Allow once, Always allow, Deny, or Deny with a reason.">
     </picture>
   </a>
 </figure>
@@ -348,10 +349,66 @@
   <dd>The answers to your <code>/btw</code> questions.</dd>
   <dt>Subagents</dt>
   <dd>The helpers the session started, what each is doing, and a way into each one’s own conversation.</dd>
+  <dt>Browser</dt>
+  <dd>Web pages beside the chat, once <a href="#browser">the browser</a> is turned on.</dd>
   <dt>Stats</dt>
   <dd>Your use across sessions for the last 7 days, the last 30 days or all time: the models you used, their tokens and cost, and the model steps of each day.</dd>
 </dl>
 <p>Commands an agent started in the background are listed above the message box while they run, each with <span class="ui">Stop</span>. A long command that is still running can be sent to the background from its row, so the agent can carry on; its result comes back to the session when it ends.</p>
+</section>
+
+<section id="browser">
+<h2>The browser</h2>
+<p>A browser beside the chat: look at the page you’re building while the agent changes it, point at what should be different, and let agents use it too, if you want. It’s on Linux so far.</p>
+<p>Turn on <span class="ui">Settings → Browser → Browser panel</span>. The browser is Chromium, which Harlo downloads the first time: 333&nbsp;MB, and 373&nbsp;MB on disk. Then <span class="ui">Browser</span> is in the tabs over the chat. It needs a graphics card with Vulkan. It starts with the first page you open and ends with the last tab you close.</p>
+
+<h3 id="browsing">Pages, tabs and sign-ins</h3>
+<ul>
+  <li>The address field takes an address, such as <code>localhost:3000</code>, or words to search for.</li>
+  <li>Right-click a page for its menu. <span class="ui">Find in page</span> is there, and zoom is remembered for each site until the browser closes.</li>
+  <li>Downloads go to your Downloads folder.</li>
+  <li>Tabs, sign-ins and history are the panel’s own, apart from your other browsers. Sign-ins stay when your desktop has a keyring to protect them with; without one they last until the browser closes, and the panel says so.</li>
+  <li><span class="ui">Settings → Browser → Browsing data</span> clears the sign-ins, cookies and history.</li>
+  <li>Passkeys haven’t been tested with a real security key or phone yet. If a site asks for one and it doesn’t work, sign in another way, such as with a password.</li>
+</ul>
+<p>Each site runs in Chromium’s own sandbox, and Harlo doesn’t start the browser where the system won’t allow one. Ubuntu 24.04 and later allow it only for programs they know: Harlo’s .deb package sets that up, and the AppImage can’t.</p>
+
+<h3 id="pointing">Pointing at things on a page</h3>
+<ol>
+  <li>Press the button with the pointer, beside the address.</li>
+  <li>Click something on the page, or drag around an area. The click doesn’t press anything there.</li>
+  <li>Write what should change and press <kbd>Enter</kbd>. Then point at the next thing; <span class="ui">Done</span> or <kbd>Esc</kbd> ends it.</li>
+  <li>Send your message, with or without more words.</li>
+</ol>
+
+<figure class="frame">
+  <figcaption>Two things pointed at on a page</figcaption>
+  <a class="only-dark zoom" href="/assets/browser-point-2x.webp?v=1" aria-label="Open this picture at full size">
+    <picture class="only-dark">
+      <source media="(max-width: 620px)" srcset="/assets/browser-point-narrow.webp?v=1" width="1214" height="1338">
+      <img src="/assets/browser-point.webp?v=1" width="1102" height="675" loading="lazy" alt="A shop’s page in the browser panel beside the chat. A button and a heading are outlined with the numbers 1 and 2, and the message box has a chip for each: “say Add to basket” and “make this larger”.">
+    </picture>
+  </a>
+  <a class="only-light zoom" href="/assets/browser-point-light-2x.webp?v=1" aria-label="Open this picture at full size">
+    <picture class="only-light">
+      <source media="(max-width: 620px)" srcset="/assets/browser-point-narrow-light.webp?v=1" width="1214" height="1338">
+      <img src="/assets/browser-point-light.webp?v=1" width="1102" height="675" loading="lazy" alt="A shop’s page in the browser panel beside the chat. A button and a heading are outlined with the numbers 1 and 2, and the message box has a chip for each: “say Add to basket” and “make this larger”.">
+    </picture>
+  </a>
+</figure>
+
+<p>Each note has a number on the page and a chip in the message box, up to 20 in one message. Click a number to change or remove its note. The numbers go when you leave or reload the page; the notes stay in your message.</p>
+<p>The agent gets your words, what the thing is, the page’s address and a picture with the thing outlined. What’s typed in fields isn’t written down for it, but the picture shows the page as you see it. A page that shows a password or a one-time code isn’t pictured.</p>
+
+<h3 id="browser-agents">Agents in the browser</h3>
+<p><span class="ui">Settings → Browser → Agents use the browser</span> is off until you turn it on. Agents then open pages, read them, click, fill in forms and take pictures, such as to check a page they changed. It costs more tokens, and works for agents of this computer’s server.</p>
+<ul>
+  <li>The chat asks you about each site, once per chat: <span class="ui">Allow for this chat</span> or <span class="ui">Don’t allow</span>. On a site you allow, the agent has the sign-ins you have there.</li>
+  <li>The panel says whose agent uses a tab, and <span class="ui">Stop agent</span> ends that.</li>
+  <li>Agents don’t get passwords, one-time codes or card numbers, and can’t fill them in: type those yourself.</li>
+  <li>They can’t run scripts of their own in a page, open files of your computer or choose files to upload.</li>
+</ul>
+<p>A page can carry text meant to mislead an agent. Allow the sites a task needs, and stay near when it works where you’re signed in.</p>
 </section>
 
 <section id="models">
@@ -497,7 +554,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <li>Your own skills, commands, agents and MCP servers win over a plugin’s of the same name.</li>
   <li>Nobody reviews the published list. Read a plugin before you add it.</li>
 </ul>
-<p>A plugin can set itself up and show what it does. Its page lists the programs it needs on the server’s computer, with buttons that install them, and its settings. It can add panels to the tabs over the chat, and show pictures and videos under the calls of its tools, drawn in Harlo’s own controls, on the iPhone too. Videos play on the graphics card where it has a decoder for them.</p>
+<p>A plugin can set itself up and show what it does. Its page lists the programs it needs on the server’s computer, with buttons that install them, and its settings. It can add panels to the tabs over the chat, and show the pictures and videos its tools make, drawn in Harlo’s own controls, on the iPhone too. Videos play on the graphics card where it has a decoder for them.</p>
 <p>The <a href="https://github.com/ArcticLatent/harlo-comfyui">ComfyUI plugin</a> lets agents make pictures, videos and sound with ComfyUI on your computer or on Comfy Cloud, and installs ComfyUI for you. It’s listed under <span class="ui">Harlo Official Plugins</span> at the top of Settings → Plugins, off until you turn its switch on. That fetches it, and its page shows what it asks for, waiting for your yes. The <a href="/plugins/comfyui">ComfyUI plugin's page</a> shows how to set it up and what to ask for.</p>
 <p>To write one, see the <a href="https://github.com/ArcticLatent/harlo/blob/main/docs/plugins.md">plugin guide</a>, which has a starter to copy.</p>
 </section>
@@ -534,7 +591,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <li>Press <span class="ui">Show a code</span>. The QR code works once, for ten minutes.</li>
   <li>Scan it with the Harlo app. A pairing link to paste is there too.</li>
 </ol>
-<p>On the same Wi-Fi the phone connects directly. Turn on <span class="ui">Reach Harlo from anywhere</span> to use it away from home: messages then pass through Harlo’s relay, end-to-end encrypted, so the relay can’t read them.</p>
+<p>That’s all it takes on the same Wi-Fi: the phone connects directly, and notifications, the Lock Screen and the widget work, through Harlo’s relay to Apple, encrypted for your phone. Turn on <span class="ui">Reach Harlo from anywhere</span> to use the app away from home too: messages then also pass through Harlo’s relay, end-to-end encrypted, so the relay can’t read them.</p>
 
 <h3 id="phone-does">What you can do from the phone</h3>
 <ul>
@@ -561,6 +618,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td>Notifications</td><td>Which events notify you (a run finished or failed, an approval, a question), a sound for each, quiet hours that can still let questions through, your own wording for each notification, and a test.</td></tr>
   <tr><td>Shortcuts</td><td>Every key, by where it works.</td></tr>
   <tr><td>Voice</td><td>The speech model, language and microphone for dictation.</td></tr>
+  <tr><td>Browser</td><td><a href="#browser">The browser panel</a>, whether agents use it, and the browsing data it keeps.</td></tr>
   <tr><td>About</td><td>The version, the source, release notes, and licences.</td></tr>
   <tr><td>Projects</td><td>Each project’s name, colour, icon and model; its worktrees; removing a project.</td></tr>
   <tr><td>Git</td><td>Your name and email, snapshots for undo, the model for commit messages, and sign-in to GitHub, GitLab and Forgejo.</td></tr>
@@ -599,7 +657,7 @@ what it is for, how it is used, and what to read next.</code></pre>
 <p>When Harlo follows a server on another computer, these are set in that computer’s <a href="#config">config file</a>.</p>
 
 <h3 id="updates">Updates</h3>
-<p>Harlo looks for a new version when it opens and every six hours, and offers it in a notice and in a card at the window’s bottom right, whose <span class="ui">Update</span> downloads and installs it there. It updates with your system’s package manager, which may ask for your password, or replaces the AppImage, then offers to restart. <span class="ui">Settings → General → Updates</span> has <span class="ui">Check now</span> and turns the checking off. A Harlo you built from source doesn’t update itself.</p>
+<p>Harlo looks for a new version when it opens and every six hours, and offers it in a notice and in a card at the window’s bottom right, whose <span class="ui">Update</span> downloads and installs it there. It updates with your system’s package manager, which may ask for your password, or replaces the AppImage or the Mac app, then offers to restart. <span class="ui">Settings → General → Updates</span> has <span class="ui">Check now</span> and turns the checking off. A Harlo you built from source doesn’t update itself.</p>
 
 <h3 id="notifications">Notifications in your own words</h3>
 <p>Each notification’s title and message can be rewritten in <span class="ui">Settings → Notifications → Templates</span>. Names in braces are filled in when it is sent; the page lists the ones you can use. Leave a field empty for the default.</p>
@@ -764,6 +822,14 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><th>Notes and the editor</th><th></th></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>Tick the todo on the cursor’s line</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save the file</td></tr>
+  <tr><th>Browser</th><th></th></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Type an address or a search</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Open a tab, or close the one that’s open</td></tr>
+  <tr><td><kbd>Alt</kbd>+<kbd>Left</kbd>, <kbd>Alt</kbd>+<kbd>Right</kbd></td><td>Back or forward</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>R</kbd>, <kbd>F5</kbd></td><td>Load the page again</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find in the page</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>+</kbd>, <kbd>Ctrl</kbd>+<kbd>-</kbd>, <kbd>Ctrl</kbd>+<kbd>0</kbd></td><td>Larger, smaller, or its own size</td></tr>
+  <tr><td><kbd>Esc</kbd></td><td>Stop pointing at things</td></tr>
   <tr><th>Terminal</th><th></th></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd></td><td>Copy the selection</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>, <kbd>Shift</kbd>+<kbd>Insert</kbd></td><td>Paste</td></tr>
