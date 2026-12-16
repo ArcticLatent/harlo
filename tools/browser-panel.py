@@ -489,12 +489,13 @@ def pointing(h, site):
 
 
 def browsers(folder):
-    """The processes that run from `folder`."""
-    found = []
+    """The processes that run Chromium from `folder`."""
+    found, files = [], os.path.realpath(folder) + "/"
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
-            if os.readlink(f"/proc/{pid}/exe").startswith(os.path.realpath(folder)):
-                found.append(int(pid))
+            with open(f"/proc/{pid}/maps") as maps:
+                if any(files in line and "libcef.so" in line for line in maps):
+                    found.append(int(pid))
         except OSError:
             pass
     return found

@@ -65,6 +65,16 @@ pub enum Heard {
     Acted(u64, Outcome),
     /// What the person pointed at, by the number it was asked with.
     Picked(u64, Box<harlo_browser_wire::Picked>),
-    /// Its process is gone, asked to or not.
-    Gone,
+    /// Its process is gone, asked to or not; and why, when this system
+    /// didn't let it start.
+    Gone(Option<Why>),
+}
+
+/// What a browser that can't start here lacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// A library of the system's, by its file's name.
+    Library(String),
+    /// Leave to shut its pages in, which it doesn't run without.
+    Sandbox,
 }

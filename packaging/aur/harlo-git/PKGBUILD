@@ -12,10 +12,14 @@ url="https://harlo.run"
 license=('MIT' 'OFL-1.1')
 depends=('glibc' 'gcc-libs' 'fontconfig' 'freetype2' 'alsa-lib' 'libxkbcommon' 'libxkbcommon-x11'
          'libx11' 'libxcursor' 'libxrandr' 'libxi' 'wayland' 'libglvnd' 'git'
-         'gstreamer' 'gst-plugins-base-libs' 'gst-plugins-base' 'gst-plugins-good')
+         'gstreamer' 'gst-plugins-base-libs' 'gst-plugins-base' 'gst-plugins-good'
+         # Chromium's, for the browser panel.
+         'at-spi2-core' 'cairo' 'dbus' 'expat' 'glib2' 'libcups' 'libxcb' 'libxcomposite' 'libxdamage'
+         'libxext' 'libxfixes' 'mesa' 'nspr' 'nss' 'pango' 'systemd-libs')
 # cmake and clang build the bundled whisper.cpp (dictation); python the
 # window's renderer (Skia) where no prebuilt copy fits.
-makedepends=('cargo' 'cmake' 'clang' 'python' 'curl')
+# ninja builds the part of CEF that the browser's program is linked with.
+makedepends=('cargo' 'cmake' 'clang' 'ninja' 'python' 'curl')
 optdepends=('openssh: Harlo servers on other computers'
             'gst-libav: H.264 and other videos without a GPU decoder'
             'gst-plugin-va: AMD and Intel GPUs decode videos'
@@ -34,19 +38,31 @@ prepare() {
     cd harlo
     export RUSTUP_TOOLCHAIN=stable
     cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+    if [ "$CARCH" = x86_64 ]; then
+        cargo fetch --locked --manifest-path browser-helper/Cargo.toml --target "$(rustc -vV | sed -n 's/host: //p')"
+    fi
 }
 
 build() {
     cd harlo
     export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
     cargo build --frozen --release -p harlo -p harlo-server
+    # The browser panel's program. (Its build downloads Chromium's library,
+    # about 330 MB, to link with.)
+    if [ "$CARCH" = x86_64 ]; then
+        CARGO_TARGET_DIR="$PWD/target/browser" CEF_PATH="$PWD/target/browser/cef" \
+            cargo build --locked --release --manifest-path browser-helper/Cargo.toml
+    fi
 }
 
 package() {
     cd harlo
-    # harlo starts the harlo-server beside it.
+    # harlo starts the harlo-server and the browser's program beside it.
     install -Dm755 target/release/harlo "$pkgdir/usr/bin/harlo"
     install -Dm755 target/release/harlo-server "$pkgdir/usr/bin/harlo-server"
+    if [ "$CARCH" = x86_64 ]; then
+        install -Dm755 target/browser/release/harlo-browser-helper "$pkgdir/usr/bin/harlo-browser-helper"
+    fi
     install -Dm644 packaging/harlo.desktop "$pkgdir/usr/share/applications/harlo.desktop"
     install -Dm644 packaging/harlo.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/harlo.svg"
     local lic="$pkgdir/usr/share/licenses/$pkgname"

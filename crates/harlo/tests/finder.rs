@@ -74,6 +74,8 @@ fn f1_opens_the_documentation_at_the_part_about_what_is_in_view() {
     assert_eq!(help(&ui), "https://harlo.run/docs#changes-panel");
     ui.send(Message::TogglePanel(harlo::app::Panel::Notes));
     assert_eq!(help(&ui), "https://harlo.run/docs#panels");
+    ui.send(Message::TogglePanel(harlo::app::Panel::Browser));
+    assert_eq!(help(&ui), "https://harlo.run/docs#browser");
 
     // A page of Settings has its own part, and General says where help is.
     ui.send(Message::Sheet(harlo::app::SheetEvent::Open(

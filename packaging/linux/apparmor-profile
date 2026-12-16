@@ -1,0 +1,11 @@
+# Lets the browser panel's program make the namespaces Chromium shuts web
+# pages in with. Ubuntu 23.10 and later refuse them to programs without a
+# profile. It confines nothing else.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile harlo-browser /opt/harlo/bin/harlo-browser-helper flags=(unconfined) {
+  userns,
+
+  include if exists <local/harlo-browser>
+}

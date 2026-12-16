@@ -17,7 +17,7 @@ use futures_util::Stream;
 use harlo_browser::wire::{
     Ask, Download as Saved, FIRST_POPUP, Menu, Page, Pointer, Question, Tab, Tell,
 };
-use harlo_browser::{Heard, Lent, Options, PROGRAM, Runtime, SUPPORTED};
+use harlo_browser::{Heard, Lent, Options, PROGRAM, Runtime, SUPPORTED, Why};
 use harlo_core::download::{Download, Fetch};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -132,6 +132,8 @@ pub enum Failure {
     Stopped,
     /// It didn't get ready in time.
     Late,
+    /// This system lacks something it needs.
+    Lacks(Why),
     /// It couldn't be started.
     Start(String),
 }
@@ -505,9 +507,9 @@ impl Browser {
     fn heard(&mut self, heard: Heard) {
         match heard {
             Heard::Selected(text) => self.selected = text,
-            Heard::Gone => {
+            Heard::Gone(why) => {
                 self.stop();
-                self.life = Life::Failed(Failure::Stopped);
+                self.life = Life::Failed(why.map_or(Failure::Stopped, Failure::Lacks));
             }
             Heard::Told(tell) => self.told(tell),
             // The app takes these before this.

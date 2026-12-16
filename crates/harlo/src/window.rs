@@ -989,7 +989,7 @@ pub fn docs_page(app: &App) -> String {
             Section::Notifications => "notifications",
             Section::Shortcuts => "shortcuts",
             Section::Voice => "dictation",
-            Section::Browser => "panels",
+            Section::Browser => "browser",
             Section::Projects => "projects",
             Section::Git => "commit",
             Section::Providers => "providers",
@@ -1011,6 +1011,7 @@ pub fn docs_page(app: &App) -> String {
         Some(Sheet::Stats) => "",
         None => match app.panel {
             Some(Panel::Changes) => "changes-panel",
+            Some(Panel::Browser) => "browser",
             Some(_) => "panels",
             None if app.active.is_some() => "sessions",
             None => "first-session",

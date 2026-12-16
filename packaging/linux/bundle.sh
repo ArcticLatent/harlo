@@ -3,14 +3,16 @@
 #
 #   packaging/linux/bundle.sh
 #
-# makes dist/AppDir (harlo and harlo-server, the menu entry, the icons and
-# the licences), dist/harlo-<version>-x86_64.AppImage, and dist/opt/harlo,
+# makes dist/AppDir (harlo, harlo-server and the browser's program, the menu
+# entry, the icons and the licences), dist/harlo-<version>-x86_64.AppImage, and dist/opt/harlo,
 # the tree the .deb, .rpm and Arch packages install
 # (packaging/linux/nfpm.yaml). Nothing else is bundled: the window takes
-# only libraries every desktop has.
+# only libraries every desktop has, and Harlo downloads Chromium when the
+# browser panel is turned on.
 #
-# Needs: cargo, cmake, clang, rsvg-convert, curl, and FUSE or
-# APPIMAGE_EXTRACT_AND_RUN=1 for appimagetool.
+# Needs: cargo, cmake, ninja, clang, readelf, rsvg-convert, curl, and FUSE or
+# APPIMAGE_EXTRACT_AND_RUN=1 for appimagetool. Chromium's library, which the browser's
+# program is linked with, is downloaded once into CEF_PATH.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
@@ -24,6 +26,21 @@ mkdir -p "$TOOLS"
 export GGML_NATIVE=OFF GGML_AVX=ON GGML_AVX2=ON GGML_FMA=ON GGML_F16C=ON
 cargo build --release --locked -p harlo -p harlo-server
 
+# The browser's program, a workspace of its own (browser-helper/README.md).
+mkdir -p "$TARGET/browser"
+BROWSER=$(realpath "$TARGET/browser")
+export CEF_PATH=${CEF_PATH:-$BROWSER/cef}
+CARGO_TARGET_DIR=$BROWSER cargo build --release --locked --manifest-path browser-helper/Cargo.toml
+# What Chromium needs of the system is what the packages depend on
+# (nfpm.yaml, the AUR recipes) and what check-start.sh looks for.
+LIBCEF=$(find "$CEF_PATH" -name libcef.so -print -quit)
+readelf -d "$LIBCEF" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' \
+    | grep -vE '^(libc|libdl|libm|libpthread|libgcc_s|ld-linux-x86-64)\.so' | LC_ALL=C sort \
+    | diff packaging/linux/browser-libraries - || {
+    echo "Chromium needs other libraries now: change packaging/linux/browser-libraries and the packages' dependencies" >&2
+    exit 1
+}
+
 fetch() {
     [ -x "$TOOLS/$1" ] || { curl -fsSL -o "$TOOLS/$1" "$2"; chmod +x "$TOOLS/$1"; }
 }
@@ -31,9 +48,10 @@ fetch appimagetool https://github.com/AppImage/appimagetool/releases/download/co
 
 APPDIR=$OUT/AppDir
 rm -rf "$APPDIR"
-# harlo starts the harlo-server beside it.
+# harlo starts the harlo-server and the browser's program beside it.
 install -Dm755 "$TARGET/release/harlo" "$APPDIR/usr/bin/harlo"
 install -Dm755 "$TARGET/release/harlo-server" "$APPDIR/usr/bin/harlo-server"
+install -Dm755 "$BROWSER/release/harlo-browser-helper" "$APPDIR/usr/bin/harlo-browser-helper"
 install -Dm644 packaging/harlo.desktop "$APPDIR/usr/share/applications/harlo.desktop"
 install -Dm644 packaging/harlo.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/harlo.svg"
 for size in 64 128 256 512; do

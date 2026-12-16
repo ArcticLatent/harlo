@@ -60,7 +60,7 @@ jobs:
           sudo apt-get remove -y libunwind-14-dev || true
           # Building (whisper.cpp: cmake, clang; the window: fonts, sound,
           # the keyboard, GStreamer) and the bundle's tools.
-          sudo apt-get install -y --no-install-recommends build-essential cmake clang libclang-dev pkg-config \
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build clang libclang-dev pkg-config \
             librsvg2-bin file desktop-file-utils libfuse2 \
             libasound2-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
@@ -74,6 +74,8 @@ jobs:
       - name: Bundle (the AppImage, the packages' tree)
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          # (Chromium's library is 1.5 GB unpacked: not in the cached target.)
+          CEF_PATH: ${{ runner.temp }}/cef
         run: packaging/linux/bundle.sh
 
       - name: Packages (.deb, .rpm, Arch)

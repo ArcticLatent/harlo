@@ -5,7 +5,8 @@
 #   (and -p rpm, -p archlinux)
 #
 # Installs to /opt/harlo, with /usr/bin/harlo, the menu entry and icons.
-# Depends only on what every desktop has, and git. GStreamer, which plays
+# Depends only on what every desktop has, and git, and on what Chromium
+# needs for the browser panel (packaging/linux/browser-libraries). GStreamer, which plays
 # videos in the window, is a desktop's too; the decoders for a GPU and for
 # more formats are recommended.
 name: harlo
@@ -48,6 +49,10 @@ contents:
   - src: packaging/linux/kind/deb
     dst: /opt/harlo/install-kind
     packager: deb
+  # Ubuntu lets only programs it knows shut web pages in (deb/postinst).
+  - src: packaging/linux/apparmor-profile
+    dst: /opt/harlo/share/apparmor/harlo-browser
+    packager: deb
   - src: packaging/linux/kind/rpm
     dst: /opt/harlo/install-kind
     packager: rpm
@@ -60,6 +65,9 @@ overrides:
   # or Wayland, OpenGL, the keyboard): checked by
   # packaging/linux/test-install.sh on clean images.
   deb:
+    scripts:
+      postinstall: packaging/linux/deb/postinst
+      postremove: packaging/linux/deb/postrm
     depends:
       - libc6 (>= 2.35)
       - libstdc++6
@@ -86,6 +94,25 @@ overrides:
       - gstreamer1.0-plugins-base
       - gstreamer1.0-plugins-good
       - git
+      # Chromium's.
+      - libatk-bridge2.0-0t64 | libatk-bridge2.0-0
+      - libatk1.0-0t64 | libatk1.0-0
+      - libatspi2.0-0t64 | libatspi2.0-0
+      - libcairo2
+      - libcups2t64 | libcups2
+      - libdbus-1-3
+      - libexpat1
+      - libgbm1
+      - libglib2.0-0t64 | libglib2.0-0
+      - libnspr4
+      - libnss3
+      - libpango-1.0-0
+      - libudev1
+      - libxcb1
+      - libxcomposite1
+      - libxdamage1
+      - libxext6
+      - libxfixes3
     recommends:
       - openssh-client
       - gstreamer1.0-gl
@@ -116,6 +143,29 @@ overrides:
       - libgstapp-1.0.so.0()(64bit)
       - libgstvideo-1.0.so.0()(64bit)
       - git
+      # Chromium's.
+      - libXcomposite.so.1()(64bit)
+      - libXdamage.so.1()(64bit)
+      - libXext.so.6()(64bit)
+      - libXfixes.so.3()(64bit)
+      - libatk-1.0.so.0()(64bit)
+      - libatk-bridge-2.0.so.0()(64bit)
+      - libatspi.so.0()(64bit)
+      - libcairo.so.2()(64bit)
+      - libcups.so.2()(64bit)
+      - libdbus-1.so.3()(64bit)
+      - libexpat.so.1()(64bit)
+      - libgbm.so.1()(64bit)
+      - libgio-2.0.so.0()(64bit)
+      - libglib-2.0.so.0()(64bit)
+      - libgobject-2.0.so.0()(64bit)
+      - libnspr4.so()(64bit)
+      - libnss3.so()(64bit)
+      - libnssutil3.so()(64bit)
+      - libpango-1.0.so.0()(64bit)
+      - libsmime3.so()(64bit)
+      - libudev.so.1()(64bit)
+      - libxcb.so.1()(64bit)
     recommends:
       - /usr/bin/ssh
       # playbin and the GL elements, by file: Fedora's and openSUSE's
@@ -142,6 +192,23 @@ overrides:
       - gst-plugins-base
       - gst-plugins-good
       - git
+      # Chromium's.
+      - at-spi2-core
+      - cairo
+      - dbus
+      - expat
+      - glib2
+      - libcups
+      - libxcb
+      - libxcomposite
+      - libxdamage
+      - libxext
+      - libxfixes
+      - mesa
+      - nspr
+      - nss
+      - pango
+      - systemd-libs
 
 rpm:
   summary: Desktop app for coding agents

@@ -8,6 +8,7 @@
 
 use std::rc::Rc;
 
+use harlo_browser::Why;
 use harlo_browser::wire::{Pointer, Question};
 use lucide_icons::Icon;
 use slint::{Image, Model as _, ModelRc, VecModel};
@@ -146,6 +147,18 @@ fn problem(failure: &Failure) -> (&'static str, String, &'static str) {
         Failure::Late => (
             "The browser didn't start",
             "It took too long to get ready.".to_owned(),
+            "Try again",
+        ),
+        Failure::Lacks(Why::Library(name)) => (
+            "The browser needs a library that isn't installed",
+            format!("Install {name} with your system's package manager, then try again."),
+            "Try again",
+        ),
+        Failure::Lacks(Why::Sandbox) => (
+            "This system doesn't let the browser protect you",
+            "Its sandbox, which keeps web pages away from your files, isn't allowed here. \
+             On Ubuntu, Harlo's .deb package sets that up; the AppImage can't."
+                .to_owned(),
             "Try again",
         ),
         Failure::Start(why) => ("The browser didn't start", why.clone(), "Try again"),

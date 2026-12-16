@@ -11,7 +11,7 @@ own, so building Harlo never downloads or links Chromium.
 ## Building it
 
 ```sh
-CARGO_TARGET_DIR=target/browser CEF_PATH=target/browser/cef \
+CARGO_TARGET_DIR=$PWD/target/browser CEF_PATH=$PWD/target/browser/cef \
     cargo build --release --manifest-path browser-helper/Cargo.toml
 install -m 755 target/browser/release/harlo-browser-helper target/debug/
 ```
@@ -24,7 +24,13 @@ says), in Settings → Browser.
 
 Harlo downloads the files Chromium needs when the panel is turned on, checks
 their hash, and keeps them in `~/.local/share/harlo/browser`. The version is in
-`crates/harlo-browser/src/runtime.rs`, and has to match the `cef` crate's here.
+`crates/harlo-browser/src/runtime.rs`, and has to match the `cef` crate's here;
+a test there compares them.
+
+The program runs from where it was installed and finds Chromium through
+`LD_LIBRARY_PATH`. Ubuntu lets only programs it knows by their place make the
+namespaces Chromium's sandbox needs: the .deb installs an AppArmor profile
+(`packaging/linux/apparmor-profile`).
 
 With `HARLO_BROWSER_LOG=1`, what Chromium writes about itself reaches the
 terminal; otherwise it's left out.

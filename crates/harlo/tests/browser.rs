@@ -18,7 +18,7 @@ use harlo::fit;
 use harlo_browser::wire::{
     Act, Ask, Edit, FIRST_POPUP, Menu, Outcome, Page, Picked, Place, Question, Tab, Tell,
 };
-use harlo_browser::{Heard, Runtime};
+use harlo_browser::{Heard, Runtime, Why};
 use support::{Ui, demo, ui};
 
 /// Folders that aren't there: nothing here reads or writes them.
@@ -208,7 +208,7 @@ fn a_browser_that_stopped_starts_again_with_tabs_of_its_own_numbers() {
         page(FIRST_POPUP + 1, "https://accounts.test/", "Sign in"),
     );
     let turn = ui.app().browser.turn();
-    event(&ui, BrowserEvent::Heard(turn, Heard::Gone));
+    event(&ui, BrowserEvent::Heard(turn, Heard::Gone(None)));
     assert!(ui.shows("The browser stopped"));
 
     ui.press("Start again");
@@ -461,6 +461,24 @@ fn the_person_stops_an_agent_from_the_panel() {
 }
 
 #[test]
+fn a_browser_this_system_cannot_run_says_what_it_lacks() {
+    let ui = browsing();
+    let turn = ui.app().browser.turn();
+    let library = Why::Library("libnss3.so".to_owned());
+    event(&ui, BrowserEvent::Heard(turn, Heard::Gone(Some(library))));
+    assert!(ui.shows("The browser needs a library that isn't installed"));
+    assert!(ui.shows("Install libnss3.so with your system's package manager, then try again."));
+
+    ui.press("Try again");
+    let turn = ui.app().browser.turn();
+    event(
+        &ui,
+        BrowserEvent::Heard(turn, Heard::Gone(Some(Why::Sandbox))),
+    );
+    assert!(ui.shows("This system doesn't let the browser protect you"));
+}
+
+#[test]
 fn an_agents_call_ends_with_its_page_or_the_browser() {
     let ui = agent_at_work();
     let mut said = wants(&ui, Want::Act(Act::Read), None);
@@ -470,7 +488,7 @@ fn an_agents_call_ends_with_its_page_or_the_browser() {
     let ui = agent_at_work();
     let mut said = wants(&ui, Want::Act(Act::Read), None);
     let turn = ui.app().browser.turn();
-    event(&ui, BrowserEvent::Heard(turn, Heard::Gone));
+    event(&ui, BrowserEvent::Heard(turn, Heard::Gone(None)));
     assert!(refused(&mut said).contains("isn't running"));
 }
 

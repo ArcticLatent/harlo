@@ -293,6 +293,18 @@ mod tests {
     }
 
     #[test]
+    fn the_browsers_program_is_built_for_the_same_chromium() {
+        // As in "name = \"cef-dll-sys\"\nversion = \"156.7.0+156.0.31\"".
+        let locked = include_str!("../../../browser-helper/Cargo.lock");
+        let (_, after) = locked
+            .split_once("\"cef-dll-sys\"\nversion = \"")
+            .expect("cef");
+        let version = after.split('"').next().expect("version");
+        assert_eq!(version.split_once('+').map(|(_, cef)| cef), Some(VERSION));
+        assert!(URL.contains(&format!("cef_binary_{VERSION}+")));
+    }
+
+    #[test]
     fn only_what_the_browser_runs_with_is_unpacked() {
         let folder = tempfile::tempdir().expect("folder");
         let runtime = Runtime::new(folder.path().join("browser"));

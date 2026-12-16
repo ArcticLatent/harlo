@@ -31,8 +31,9 @@ names=("${!INSTALL[@]}")
 for name in "${names[@]}"; do
     IFS='|' read -r image install check <<< "${INSTALL[$name]}"
     check=${check:-packaging/linux/check-start.sh}
-    # (A copy of the packages, so the image can't change them.)
-    podman run --rm -v "$DIR:/pkgs:ro,Z" -v "$PWD/packaging:/src/packaging:ro,Z" "$image" bash -c \
+    # (A copy of the packages, so the image can't change them. The folders are
+    # labelled for all the containers, which run at once.)
+    podman run --rm -v "$DIR:/pkgs:ro,z" -v "$PWD/packaging:/src/packaging:ro,z" "$image" bash -c \
         "cp -r /pkgs /work && cd /work && $install && cd /work && /src/$check" \
         > "$LOGS/${name//[:\/]/_}.log" 2>&1 &
     echo "$! $name" >> "$LOGS/jobs"

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Installs the AppArmor profile of the browser panel's program, where
+# AppArmor knows the permission it gives (Ubuntu 23.10 and later). Elsewhere
+# the browser needs none, and an older AppArmor couldn't read it.
+set -e
+FROM=/opt/harlo/share/apparmor/harlo-browser
+TO=/etc/apparmor.d/harlo-browser
+if [ "$1" = configure ] && command -v apparmor_parser > /dev/null \
+    && apparmor_parser --skip-kernel-load --skip-cache "$FROM" > /dev/null 2>&1; then
+    install -m 644 "$FROM" "$TO"
+    # Not loaded where AppArmor isn't running, as in a container: it's read
+    # when the system starts.
+    apparmor_parser --replace "$TO" > /dev/null 2>&1 || true
+fi
+exit 0

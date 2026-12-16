@@ -5,7 +5,7 @@ FROM docker.io/library/ubuntu:22.04
 ARG NFPM_VERSION=2.43.0
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git python3 \
-      build-essential cmake clang libclang-dev pkg-config librsvg2-bin file desktop-file-utils \
+      build-essential cmake ninja-build clang libclang-dev pkg-config librsvg2-bin file desktop-file-utils \
       libasound2-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev \
       libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
  && rm -rf /var/lib/apt/lists/*

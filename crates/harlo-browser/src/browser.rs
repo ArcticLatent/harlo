@@ -2,11 +2,12 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::io;
+use std::ffi::OsString;
+use std::io::{self, BufRead as _, BufReader, Read, Write as _};
 use std::os::fd::{AsFd as _, OwnedFd};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ use harlo_browser_wire::{
 };
 use tempfile::TempDir;
 
-use crate::{Heard, Options, PROGRAM};
+use crate::{Heard, Options, Why};
 
 /// Lets what Chromium writes reach the terminal, when it's set.
 const LOG: &str = "HARLO_BROWSER_LOG";
@@ -24,6 +25,10 @@ const LOG: &str = "HARLO_BROWSER_LOG";
 /// has none, and looking for one starts processes.
 const NO_MODELS: &str = "--disable-features=AIPromptAPI,AISummarizationAPI,AIWriterAPI,\
     AIRewriterAPI,AIProofreadingAPI,TranslationAPI,LanguageDetectionAPI";
+
+/// How long to wait for what a browser that never got ready wrote last: its
+/// process can end a moment before that's read.
+const LAST_WORDS: Duration = Duration::from_millis(500);
 
 /// How long a browser that was asked to close may take before it's killed.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -60,24 +65,44 @@ impl Drop for Lent {
     }
 }
 
-/// Puts the browser's program beside Chromium's files, where it finds them:
-/// it's installed with Harlo, and those are downloaded later.
-fn settle(program: &Path, runtime: &Path) -> io::Result<PathBuf> {
-    let here = runtime.join(PROGRAM);
-    let described = |path: &Path| {
-        let about = std::fs::metadata(path)?;
-        io::Result::Ok((about.len(), about.modified()?))
-    };
-    let (size, changed) = described(program)?;
-    let same = described(&here).is_ok_and(|(s, when)| s == size && when >= changed);
-    if !same {
-        // Under another name first: a browser that another window has open
-        // goes on running the old one.
-        let new = runtime.join(format!("{PROGRAM}.{}", std::process::id()));
-        std::fs::copy(program, &new)?;
-        std::fs::rename(&new, &here)?;
+/// The variable that names folders with libraries.
+const LIBRARIES: &str = "LD_LIBRARY_PATH";
+
+/// Where the browser's program looks for libraries: `runtime`, with
+/// Chromium, and then wherever this one does.
+fn libraries(runtime: &Path) -> io::Result<OsString> {
+    let others = std::env::var_os(LIBRARIES).unwrap_or_default();
+    let others = std::env::split_paths(&others).filter(|path| !path.as_os_str().is_empty());
+    std::env::join_paths(std::iter::once(runtime.to_owned()).chain(others))
+        .map_err(|why| io::Error::new(io::ErrorKind::InvalidInput, why))
+}
+
+/// Why a browser can't start here, if `line`, which it wrote, says so.
+fn why(line: &str) -> Option<Why> {
+    // The system's loader: "…: error while loading shared libraries:
+    // libnss3.so: cannot open shared object file: No such file or directory".
+    if let Some((_, rest)) = line.split_once("error while loading shared libraries: ") {
+        let (library, _) = rest.split_once(':')?;
+        return Some(Why::Library(library.to_owned()));
     }
-    Ok(here)
+    // Chromium, where programs may not make namespaces of their own.
+    line.contains("No usable sandbox!").then_some(Why::Sandbox)
+}
+
+/// Reads what a browser writes about itself until it ends, and tells `said`
+/// why it can't start. With `aloud`, all of it reaches the terminal.
+fn overhear(from: impl Read, aloud: bool, said: &mpsc::Sender<Why>) {
+    let mut lines = BufReader::new(from);
+    let mut line = Vec::new();
+    while lines.read_until(b'\n', &mut line).is_ok_and(|got| got > 0) {
+        if aloud {
+            let _ = io::stderr().write_all(&line);
+        }
+        if let Some(why) = why(&String::from_utf8_lossy(&line)) {
+            let _ = said.send(why);
+        }
+        line.clear();
+    }
 }
 
 impl Browser {
@@ -95,12 +120,14 @@ impl Browser {
         mut hear: impl FnMut(Heard) + Send + 'static,
         mut see: impl FnMut(Lent) + Send + 'static,
     ) -> io::Result<Self> {
-        let program = settle(&options.program, &options.runtime)?;
         let (here, there) = pair()?;
         let scratch = TempDir::with_prefix("harlo-browser-")?;
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty());
-        let mut command = Command::new(program);
+        // Run from where it was installed: systems that let only known
+        // programs shut their pages in know it by that place.
+        let mut command = Command::new(&options.program);
         command
+            .env(LIBRARIES, libraries(&options.runtime)?)
             // It opens no window, but only a real platform gives it buffers
             // to share: the headless one has none.
             .arg(if wayland {
@@ -117,11 +144,8 @@ impl Browser {
             .arg(format!("--downloads={}", options.downloads.display()))
             .env("TMPDIR", scratch.path())
             .stdin(Stdio::from(there))
-            .stdout(Stdio::null());
-        if std::env::var_os(LOG).is_none() {
-            // Chromium writes about itself even when all is well.
-            command.stderr(Stdio::null());
-        }
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
         if let Some(profile) = &options.profile {
             std::fs::create_dir_all(profile)?;
             command
@@ -132,15 +156,25 @@ impl Browser {
         } else {
             command.arg("--password-store=basic");
         }
-        let child = command.spawn()?;
+        let mut child = command.spawn()?;
         // The command holds the browser's end until it's dropped.
         drop(command);
+        let (said, last) = mpsc::channel();
+        if let Some(written) = child.stderr.take() {
+            // Chromium writes about itself even when all is well.
+            let aloud = std::env::var_os(LOG).is_some();
+            std::thread::Builder::new()
+                .name("harlo-browser-log".to_owned())
+                .spawn(move || overhear(written, aloud, &said))?;
+        }
         let socket = Arc::new(here);
         let from = Arc::clone(&socket);
         std::thread::Builder::new()
             .name("harlo-browser".to_owned())
             .spawn(move || {
+                let mut ready = false;
                 while let Ok(Some((tell, along))) = receive::<Tell>(from.as_fd()) {
+                    ready |= matches!(tell, Tell::Ready);
                     match (tell, along) {
                         (Tell::Frame(frame), Some(buffer)) => see(Lent {
                             frame,
@@ -171,7 +205,10 @@ impl Browser {
                         (tell, _) => hear(Heard::Told(tell)),
                     }
                 }
-                hear(Heard::Gone);
+                let why = (!ready)
+                    .then(|| last.recv_timeout(LAST_WORDS).ok())
+                    .flatten();
+                hear(Heard::Gone(why));
             })?;
         Ok(Self {
             running: Some(Running {
@@ -336,18 +373,44 @@ mod tests {
         assert!(!profile.exists());
     }
 
-    #[test]
-    fn a_newer_program_takes_the_place_of_the_old() {
+    /// What's heard of a program that only writes `line` and ends.
+    fn heard(line: &str) -> Heard {
+        use std::os::unix::fs::PermissionsExt as _;
+
         let folder = TempDir::new().expect("folder");
-        let runtime = folder.path().join("runtime");
-        std::fs::create_dir(&runtime).expect("runtime");
-        let program = folder.path().join("installed");
-        std::fs::write(&program, "one").expect("write");
-        let placed = settle(&program, &runtime).expect("settle");
-        assert_eq!(std::fs::read(&placed).expect("read"), b"one");
-        std::fs::write(&program, "another").expect("write");
-        settle(&program, &runtime).expect("settle");
-        assert_eq!(std::fs::read(&placed).expect("read"), b"another");
-        assert_eq!(std::fs::read_dir(&runtime).expect("list").count(), 1);
+        let program = folder.path().join("browser");
+        let script =
+            format!("#!/bin/sh\necho 'Chromium started.' >&2\necho '{line}' >&2\nexit 1\n");
+        std::fs::write(&program, script).expect("write");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let options = Options {
+            runtime: folder.path().to_owned(),
+            program,
+            profile: None,
+            downloads: folder.path().to_owned(),
+        };
+        let (hear, said) = mpsc::channel();
+        let browser = Browser::start(
+            &options,
+            move |heard| {
+                let _ = hear.send(heard);
+            },
+            |_| {},
+        );
+        let browser = browser.expect("started");
+        let heard = said.recv_timeout(Duration::from_secs(10)).expect("heard");
+        browser.close().join().expect("closed");
+        heard
+    }
+
+    #[test]
+    fn a_browser_that_cannot_start_says_why() {
+        let missing = "harlo-browser-helper: error while loading shared libraries: \
+                       libnss3.so: cannot open shared object file: No such file or directory";
+        let library = Why::Library("libnss3.so".to_owned());
+        assert_eq!(heard(missing), Heard::Gone(Some(library)));
+        let closed = "[1:1:FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox! If you are";
+        assert_eq!(heard(closed), Heard::Gone(Some(Why::Sandbox)));
+        assert_eq!(heard("Trace/breakpoint trap"), Heard::Gone(None));
     }
 }

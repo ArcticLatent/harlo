@@ -14,7 +14,10 @@ url="https://harlo.run"
 license=('MIT' 'OFL-1.1')
 depends=('glibc' 'gcc-libs' 'fontconfig' 'freetype2' 'alsa-lib' 'libxkbcommon' 'libxkbcommon-x11'
          'libx11' 'libxcursor' 'libxrandr' 'libxi' 'wayland' 'libglvnd' 'git'
-         'gstreamer' 'gst-plugins-base-libs' 'gst-plugins-base' 'gst-plugins-good')
+         'gstreamer' 'gst-plugins-base-libs' 'gst-plugins-base' 'gst-plugins-good'
+         # Chromium's, for the browser panel.
+         'at-spi2-core' 'cairo' 'dbus' 'expat' 'glib2' 'libcups' 'libxcb' 'libxcomposite' 'libxdamage'
+         'libxext' 'libxfixes' 'mesa' 'nspr' 'nss' 'pango' 'systemd-libs')
 optdepends=('openssh: Harlo servers on other computers'
             'gst-libav: H.264 and other videos without a GPU decoder'
             'gst-plugin-va: AMD and Intel GPUs decode videos'

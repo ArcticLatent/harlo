@@ -37,6 +37,12 @@ else
         libwayland-cursor.so.0 libwayland-egl.so.1 libEGL.so.1 libGL.so.1; do
         ldconfig -p | grep -q "$lib " || fail "$lib isn't installed"
     done
+    # The browser panel's program, and what Chromium needs: Harlo downloads
+    # Chromium itself when the panel is turned on.
+    [ -x /opt/harlo/bin/harlo-browser-helper ] || fail "the browser's program isn't installed"
+    while read -r lib; do
+        ldconfig -p | grep -q "$lib " || fail "$lib isn't installed"
+    done < "$(dirname "$0")/browser-libraries"
     harlo-server service start
     harlo-server service status
 fi
