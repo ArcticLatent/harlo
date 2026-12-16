@@ -26,6 +26,7 @@ Each check prints as it passes; one that fails ends the run.
 import argparse
 import base64
 import http.server
+import io
 import json
 import os
 import subprocess
@@ -39,7 +40,7 @@ sys.path[:0] = [os.path.join(REPO, "tools", "parley-lab"), os.path.join(REPO, "t
                 os.path.join(REPO, "tools", "verify", "scenarios")]
 import compare  # noqa: E402
 import driver  # noqa: E402
-from _common import bars, close_sheet, settings  # noqa: E402
+from _common import bars, close_sheet, composer, settings  # noqa: E402
 
 BINARY = f"{REPO}/target/mcp/debug/harlo"
 RUNTIME = f"{REPO}/target/browser/runtime"
@@ -94,8 +95,24 @@ MORE = b"""<!doctype html><meta charset=utf-8><title>More</title>
  on('press', 'click', () => say('pressed at ' + Math.round(devicePixelRatio * 100) / 100 + ' ' + innerWidth));
  addEventListener('scroll', () => say('scrolled'));
 </script>"""
+# A page to point at: plain things, an area, and a code that shows as typed.
+SHOP = b"""<!doctype html><meta charset=utf-8><title>Shop</title>
+<style>
+ * { box-sizing: border-box } body { margin: 0; font: 16px sans-serif; height: 2400px }
+ body > * { position: absolute; left: 20px; width: 300px; height: 40px; margin: 0 }
+ #buy { top: 20px } #name { top: 80px } #words { top: 140px } #more { top: 200px }
+</style>
+<button id=buy class="main wide">Buy now</button><input id=name placeholder="Your name" value="Ada typed this">
+<p id=words>Free delivery</p><a id=more href="/second?token=sesame123456">More</a>
+<script>
+ document.getElementById('buy').addEventListener('click', () => document.title = 'bought');
+ if (location.search) document.body.insertAdjacentHTML('beforeend',
+   '<input style="top:260px" autocomplete=one-time-code value=424242>');
+</script>"""
 OTHERS = {
     "/more": MORE,
+    "/shop": SHOP,
+    "/shop?code": SHOP,
     "/dot.png": PICTURE,
     "/second": b"<!doctype html><title>Second</title><h1>The second page</h1>",
     "/guard": b"<!doctype html><title>Guarded</title><style>input,a{position:absolute;left:20px;width:300px;height:40px;"
@@ -357,6 +374,120 @@ def everyday(h, site):
     h.settle(0.5)
 
 
+def pointing(h, site):
+    """Pointing at things on a page, for the message."""
+    note = "Note about this"
+    h.key("Control+l")
+    h.type(site.removeprefix("http://") + "/shop")
+    h.key("Return")
+    h.tab("Shop")
+    h.settle(1)
+    h.click("Point at something on the page")
+    page = h.find("Page view")[0]
+    h.point(page.x + 100, page.y + 40)
+    h.wait_says("button “Buy now”")
+    h.settle(0.3)
+    h.shot("point-under")
+    h.at(100, 40)
+    h.wait(note, "TextInput")
+    h.settle(0.5)
+    h.shot("point-box")
+    h.type("make it green")
+    h.key("Return")
+    h.wait_says("1 · make it green")
+    h.tab("Shop")
+    ok("a click points at a button and doesn't press it")
+
+    h.point(page.x + 10, page.y + 130)
+    h.compositor.button(True)
+    for x, y in ((60, 150), (200, 200), (340, 250)):
+        h.point(page.x + x, page.y + y)
+    h.shot("point-area")
+    h.compositor.button(False)
+    h.wait(note, "TextInput")
+    h.type("these two closer")
+    h.at(100, 100)
+    h.wait_says("2 · these two closer")
+    h.wait_says("field “Your name”")
+    h.key("Escape")
+    h.wait_gone(note, "TextInput")
+    ok("an area is drawn, going on keeps its words, and Escape closes an empty box")
+
+    mark = h.wait("Page note 1: make it green", "Button")
+    h.point(page.x + 200, page.y + 300)
+    h.compositor.wheel(1)
+    h.until("the mark to go along", lambda: not h.find("Page note 1: make it green", "Button")
+            or h.find("Page note 1: make it green", "Button")[0].y < mark.y - 5)
+    h.compositor.wheel(-3)
+    h.until("the mark to come back", lambda: h.find("Page note 1: make it green", "Button")
+            and abs(h.find("Page note 1: make it green", "Button")[0].y - mark.y) < 2)
+    h.settle(1)
+    h.shot("point-marks")
+    h.click("Page note 1: make it green", "Button")
+    h.wait(note, "TextInput")
+    h.key("Control+a")
+    h.type("make it blue")
+    h.shot("point-edit")
+    h.key("Return")
+    h.wait_says("1 · make it blue")
+    h.key("Escape")
+    h.wait_gone("Done", "Button")
+    h.at(100, 40)
+    h.tab("bought")
+    ok("marks follow the page and open again, and Escape gives the page back")
+    h.shot("point-chips")
+
+    h.key("Control+l")
+    h.type(site.removeprefix("http://") + "/shop?code")
+    h.key("Return")
+    h.wait_gone("Page note 1: make it blue", "Button")
+    h.wait_says("1 · make it blue")
+    h.click("Point at something on the page")
+    h.at(100, 280)
+    h.wait(note, "TextInput")
+    h.type("what is this")
+    h.key("Return")
+    h.wait_says("3 · what is this")
+    h.at(40, 220)
+    h.wait(note, "TextInput")
+    h.key("Return")
+    h.wait_says("4 · link “More”")
+    h.settle(1)
+    h.shot("point-elsewhere")
+    h.click("Done")
+    h.fill(None, "Please do these.", where=composer)
+    h.key("Return")
+    h.wait_says("Please do these.")
+    h.until("the message to leave", lambda: not h.says("1 · make it blue"))
+    h.settle(1)
+    h.shot("point-sent")
+    sent = []
+    for session in h.api("GET", "/api/session?limit=5")["data"]:
+        for message in h.api("GET", f"/api/session/{session['id']}/message")["data"]:
+            if message.get("type") == "user" and message.get("files"):
+                sent.append(message)
+    assert len(sent) == 1 and sent[0]["text"] == "Please do these.", "the message is the person's words alone"
+    files = {f["name"]: base64.b64decode(f["data"]) for f in sent[0]["files"]}
+    notes = files.pop("page-notes.md").decode()
+    print("".join(f"      | {line}\n" for line in notes.splitlines()), end="")
+    for name, picture in files.items():
+        with open(os.path.join(h.shots_dir, f"sent-{name}"), "wb") as f:
+            f.write(picture)
+    # The page has no background of its own, which is white.
+    from PIL import Image
+    corner = Image.open(io.BytesIO(files["page-note-1.png"])).convert("RGB").getpixel((5, 5))
+    assert corner == (255, 255, 255), f"the page's background is {corner}"
+    for words in ("> make it blue", "> these two closer", "> what is this", "(The user added no words.)",
+                  "button “Buy now”", 'class="main wide"', "button#buy", "link “More”"):
+        assert words in notes, f"{words} is missing"
+    for secret in ("Ada typed", "424242", "sesame"):
+        assert secret not in notes, f"{secret} got out"
+    assert sorted(files) == ["page-note-1.png", "page-note-2.png"], f"pictures: {sorted(files)}"
+    ok("the message brings the notes and their pictures, without what is typed in fields, codes and keys")
+    # (The keyboard goes back to the page.)
+    h.at(500, 400)
+
+
 def browsers(folder):
     """The processes that run from `folder`."""
     found = []
@@ -548,6 +679,7 @@ def run(h, site, download):
     h.key("Control+t")
     h.wait("New tab", "Tab")
     everyday(h, site)
+    pointing(h, site)
 
     h.key("Control+t")
     h.wait("New tab", "Tab")

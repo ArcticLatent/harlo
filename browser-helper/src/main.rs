@@ -13,6 +13,7 @@
 
 mod agent;
 mod callbacks;
+mod point;
 mod tabs;
 
 use std::error::Error;

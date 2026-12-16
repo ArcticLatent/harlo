@@ -87,9 +87,11 @@ component AttachedView inherits Rectangle {
         }
         if root.chip.thumb.slot < 0 && root.chip.icon.width == 0: Icon {
             text: root.chip.glyph;
+            horizontal-stretch: 0;
             font-size: 12px;
         }
         Text {
+            horizontal-stretch: 1;
             text: root.chip.label;
             overflow: elide;
             vertical-alignment: center;

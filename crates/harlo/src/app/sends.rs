@@ -89,12 +89,7 @@ impl Sending {
     }
 
     fn names(&self) -> String {
-        self.draft
-            .attached
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
+        self.draft.names()
     }
 }
 
@@ -104,7 +99,7 @@ impl App {
     /// A working session gets the prompt queued, or steered with `delivery`.
     pub(super) fn send(&mut self, delivery: Option<Delivery>) -> Task<Message> {
         let text = self.composer.text();
-        if (text.trim().is_empty() && self.draft.attached.is_empty())
+        if (text.trim().is_empty() && !self.draft.brings())
             || self.sending.is_some()
             || self.pasting.is_some()
         {
@@ -216,15 +211,9 @@ impl App {
             .as_ref()
             .map(|(_, _, ids)| ids.iter().map(|id| self.skill_name(id)).collect())
             .unwrap_or_default();
-        let attachments: Vec<String> = sending
-            .draft
-            .attached
-            .iter()
-            .map(|a| a.name.clone())
-            .collect();
-        let pictures: Vec<_> = (sending.draft.attached.iter())
-            .filter_map(|a| a.picture.clone())
-            .collect();
+        let brought = sending.draft.brought();
+        let attachments: Vec<String> = brought.iter().map(|a| a.name.clone()).collect();
+        let pictures: Vec<_> = brought.into_iter().filter_map(|a| a.picture).collect();
         let mut queued = None;
         let mut scroll = Task::none();
         if let (Some(session), Some((key, said, _))) = (target, &prompt) {
@@ -390,7 +379,7 @@ impl App {
         let failed = here.next()?;
         let send = &failed.send;
         let mut preview: String = send.text.trim().chars().take(120).collect();
-        if !send.draft.attached.is_empty() {
+        if send.draft.brings() {
             if !preview.is_empty() {
                 preview.push_str(" · ");
             }

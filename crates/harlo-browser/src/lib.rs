@@ -63,6 +63,8 @@ pub enum Heard {
     Selected(String),
     /// How what an agent did went, by the number it was asked with.
     Acted(u64, Outcome),
+    /// What the person pointed at, by the number it was asked with.
+    Picked(u64, Box<harlo_browser_wire::Picked>),
     /// Its process is gone, asked to or not.
     Gone,
 }

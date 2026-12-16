@@ -1096,6 +1096,20 @@ export struct PageHeld {
     pressed: bool,
 }
 
+/// Something on the page that the message points at: its number there, what
+/// was said of it, and where it is in the display's pixels.
+export struct PointMark {
+    id: int,
+    number: int,
+    words: string,
+    /// Whether its box is open.
+    open: bool,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+}
+
 /// How the browser's panel is doing.
 export struct BrowserView {
     /// What it shows: 0 that Chromium isn't there yet, 1 no page, 2 the
@@ -1135,6 +1149,26 @@ export struct BrowserView {
     /// Whether the field that finds a text is open, and what it found.
     finding: bool,
     found: string,
+    /// Whether the pointer points at things for the message, why the last
+    /// one couldn't be taken, and what's under the pointer and where, in
+    /// the display's pixels.
+    pointing: bool,
+    point-problem: string,
+    under: string,
+    under-x: int,
+    under-y: int,
+    under-width: int,
+    under-height: int,
+    /// The thing whose box is open, or 0; whether it's not in the message
+    /// yet, what it is, what's said of it, and where it is.
+    note: int,
+    note-new: bool,
+    note-what: string,
+    note-text: string,
+    note-x: int,
+    note-y: int,
+    note-width: int,
+    note-height: int,
     /// Whose agent works in this tab, or empty.
     agent: string,
     /// The pointer over the page: 0 plain, 1 a hand, 2 text, 3 busy, 4 not
@@ -1151,6 +1185,7 @@ export global State {
     in property <bool> browser-on;
     in property <[Tab]> browser-tabs;
     in-out property <BrowserView> browser: { tab: -1 };
+    in property <[PointMark]> browser-marks;
     in-out property <image> browser-frame;
     in-out property <int> browser-frame-tab: -1;
     in-out property <image> browser-list;
@@ -1570,7 +1605,8 @@ export global Logic {
     /// outside, 5 what's offered in place of a page, 6 hide the notice, 7
     /// show the download, 8 close the tab, 9 stop the agent, 10 larger, 11
     /// smaller, 12 its own size, 13 find, 14 the next place, 15 the one
-    /// before, 16 stop finding), what's typed to find, and the answer to a
+    /// before, 16 stop finding, 17 point at the page or stop, 18 keep what's
+    /// said of a thing, 19 don't, 20 take the thing out), what's typed to find, and the answer to a
     /// page.
     callback browser-selected(int);
     callback browser-closed(int);
@@ -1587,6 +1623,13 @@ export global Logic {
     callback browser-wheeled(length, length, length, length, PageHeld);
     callback browser-key(string, bool, PageHeld) -> bool;
     callback browser-paste(string);
+    /// While pointing: where the pointer is, or that it left; what was
+    /// pointed at, with a size for an area; what's said of it; and a mark
+    /// pressed, by the thing's number.
+    callback browser-over(length, length, bool);
+    callback browser-pick(length, length, length, length);
+    callback browser-note(string);
+    callback browser-mark(int);
     /// What's being written with an input method, before it's done.
     callback browser-compose(string);
     pure callback browser-selection() -> string;

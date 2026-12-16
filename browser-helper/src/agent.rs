@@ -139,7 +139,7 @@ const SAYS: &str =
     "function () { return String(this.value ?? this.innerText ?? '').trim().slice(0, 200); }";
 
 /// What one step of an act gave; an error is how the act went.
-type Step<T> = Result<T, Outcome>;
+pub(crate) type Step<T> = Result<T, Outcome>;
 
 fn failed<T>(why: impl Into<String>) -> Step<T> {
     Err(Outcome::Failed(why.into()))
@@ -164,6 +164,8 @@ pub(crate) struct Desk {
     tabs: Mutex<HashMap<Tab, (Known, Registration)>>,
     /// The tabs where one acts right now.
     acting: Mutex<HashSet<Tab>>,
+    /// The tabs the person points at.
+    pub(crate) pointing: Mutex<HashMap<Tab, crate::point::Watch>>,
 }
 
 impl Desk {
@@ -174,6 +176,7 @@ impl Desk {
 
     /// `tab` closed.
     pub(crate) fn forget(&self, tab: Tab) {
+        held(&self.pointing).remove(&tab);
         let before = held(&self.tabs).remove(&tab);
         drop(before);
     }
@@ -220,7 +223,7 @@ pub(crate) fn start(browsing: &Arc<Browsing>, call: u64, tab: Tab, sites: Vec<St
     let hand = Hand {
         browsing: Arc::clone(browsing),
         tab,
-        sites,
+        sites: Some(sites),
     };
     held(&browsing.desk.acting).insert(tab);
     std::thread::spawn(move || {
@@ -245,16 +248,17 @@ pub(crate) fn start(browsing: &Arc<Browsing>, call: u64, tab: Tab, sites: Vec<St
 
 /// One load of a page.
 #[derive(Debug, PartialEq, Eq)]
-struct Load {
+pub(crate) struct Load {
     frame: String,
     loader: String,
 }
 
-/// An agent's hand on a tab.
-struct Hand {
-    browsing: Arc<Browsing>,
-    tab: Tab,
-    sites: Vec<String>,
+/// An agent's hand on a tab, or the person's who points.
+pub(crate) struct Hand {
+    pub(crate) browsing: Arc<Browsing>,
+    pub(crate) tab: Tab,
+    /// The sites an agent may use; none for the person, who may all.
+    pub(crate) sites: Option<Vec<String>>,
 }
 
 impl Hand {
@@ -295,7 +299,7 @@ impl Hand {
         clippy::needless_pass_by_value,
         reason = "the steps write their values in place"
     )]
-    fn step(&self, method: &'static str, params: Value) -> Step<Value> {
+    pub(crate) fn step(&self, method: &'static str, params: Value) -> Step<Value> {
         let desk = &self.browsing.desk;
         let id = desk.calls.fetch_add(1, Ordering::Relaxed) + 1;
         let (say, said) = channel();
@@ -336,8 +340,8 @@ impl Hand {
         })
     }
 
-    /// Makes the tab ready to be acted on, seen or not.
-    fn wake(&self) -> Step<()> {
+    /// Listens for the answers to this tab's steps.
+    pub(crate) fn listen(&self) -> Step<()> {
         let tab = self.tab;
         self.host(move |browsing, host| {
             if !held(&browsing.desk.tabs).contains_key(&tab) {
@@ -346,6 +350,13 @@ impl Hand {
                     held(&browsing.desk.tabs).insert(tab, (Known::default(), listening));
                 }
             }
+        })
+    }
+
+    /// Makes the tab ready to be acted on, seen or not.
+    fn wake(&self) -> Step<()> {
+        self.listen()?;
+        self.host(move |_, host| {
             host.was_hidden(0);
             host.set_focus(1);
         })?;
@@ -381,7 +392,7 @@ impl Hand {
     }
 
     /// The page as it's loaded now, if its site is one of those allowed.
-    fn load(&self) -> Step<Load> {
+    pub(crate) fn load(&self) -> Step<Load> {
         self.no_question()?;
         if let Some(why) = self
             .browsing
@@ -394,10 +405,15 @@ impl Hand {
         let frame = &tree["frameTree"]["frame"];
         let text = |name: &str| frame[name].as_str().unwrap_or_default().to_owned();
         let site = text("securityOrigin");
-        if !site.starts_with("http://") && !site.starts_with("https://") {
+        let web = site.starts_with("http://") || site.starts_with("https://");
+        if self.sites.is_some() && !web {
             return failed("This page is of no site that agents can use.");
         }
-        if !self.sites.contains(&site) {
+        if self
+            .sites
+            .as_ref()
+            .is_some_and(|sites| !sites.contains(&site))
+        {
             return Err(Outcome::Elsewhere(site));
         }
         Ok(Load {
@@ -408,7 +424,7 @@ impl Hand {
 
     /// Runs `function`, one of this file's, on `node` or the page, and
     /// returns what it gives.
-    fn run(
+    pub(crate) fn run(
         &self,
         load: &Load,
         node: Option<i64>,
@@ -446,7 +462,7 @@ impl Hand {
 
     /// The page's tree, with its secrets noted. Also says whether one can be
     /// seen: its page shows it as typed.
-    fn scan(&self, load: &Load) -> Step<(Vec<Value>, bool)> {
+    pub(crate) fn scan(&self, load: &Load) -> Step<(Vec<Value>, bool)> {
         let tree = self.step("Accessibility.getFullAXTree", json!({}))?;
         let nodes = tree["nodes"].as_array().cloned().unwrap_or_default();
         let mut secrets = HashSet::new();

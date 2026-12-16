@@ -12,9 +12,12 @@ use std::path::PathBuf;
 use harlo::app::browser::{Browser, BrowserEvent, Life, Places};
 use harlo::app::browser_agents::{Reply, Request, Said, Want};
 use harlo::app::browser_page::PageEvent;
+use harlo::app::browser_points::PointEvent;
 use harlo::app::{Message, Panel, Setting, SheetEvent};
 use harlo::fit;
-use harlo_browser::wire::{Act, Ask, Edit, FIRST_POPUP, Menu, Outcome, Page, Question, Tab, Tell};
+use harlo_browser::wire::{
+    Act, Ask, Edit, FIRST_POPUP, Menu, Outcome, Page, Picked, Place, Question, Tab, Tell,
+};
 use harlo_browser::{Heard, Runtime};
 use support::{Ui, demo, ui};
 
@@ -689,4 +692,138 @@ fn a_page_waits_for_files_until_its_told_there_are_none() {
     let none = PageEvent::Chosen(1, Vec::new());
     event(&ui, BrowserEvent::Page(none));
     assert_eq!(ui.app().browser.take_asked(), [Ask::Chosen(1)]);
+}
+
+fn place(x: i32, y: i32) -> Place {
+    Place {
+        x,
+        y,
+        width: 80,
+        height: 30,
+    }
+}
+
+/// Points at something, which the browser takes down; returns its number.
+fn point_at(ui: &Ui, what: &str) -> u64 {
+    event(ui, BrowserEvent::Point(PointEvent::Pick(place(40, 60))));
+    let asked = ui.app().browser.take_asked();
+    let id = (asked.iter())
+        .find_map(|ask| match ask {
+            Ask::Pick { tab: 1, id, .. } => Some(*id),
+            _ => None,
+        })
+        .expect("asked for it");
+    let picked = Picked {
+        what: what.into(),
+        title: "Example".into(),
+        address: "https://example.com/".into(),
+        place: place(40, 60),
+        ..Picked::default()
+    };
+    let turn = ui.app().browser.turn();
+    event(
+        ui,
+        BrowserEvent::Heard(turn, Heard::Picked(id, Box::new(picked))),
+    );
+    id
+}
+
+fn pointing(ui: &Ui, marks: Vec<(u64, Place)>) {
+    tell(
+        ui,
+        Tell::Pointing {
+            tab: 1,
+            under: Some(("button “Buy”".into(), place(40, 60))),
+            marks,
+        },
+    );
+}
+
+fn said(ui: &Ui) -> Vec<String> {
+    (ui.app().draft.points.iter())
+        .map(|p| p.says.clone())
+        .collect()
+}
+
+#[test]
+fn a_thing_pointed_at_goes_into_the_message_with_the_persons_words() {
+    let ui = browsing();
+    ui.press("Point at something on the page");
+    let watch = |marks| Ask::Point {
+        tab: 1,
+        over: None,
+        marks,
+    };
+    assert!(ui.app().browser.take_asked().contains(&watch(vec![])));
+    assert!(ui.shows("Click something on the page, or drag around an area."));
+
+    let id = point_at(&ui, "button “Buy”");
+    ui.enter("Note about this", "make it green");
+    assert_eq!(said(&ui), ["make it green"], "Enter puts it in");
+    assert!(!ui.shows("Add to message"), "its box closed");
+    assert!(ui.app().browser.pointing.on, "another can follow");
+    assert_eq!(ui.app().composer.as_str(), "");
+    assert!(ui.shows("1 · make it green"), "a chip in the message box");
+    assert!(ui.app().browser.take_asked().contains(&watch(vec![id])));
+
+    // Its mark opens it again.
+    pointing(&ui, vec![(id, place(10, 20))]);
+    ui.press("Page note 1: make it green");
+    ui.fill("Note about this", "make it red");
+    ui.press("Save");
+    assert_eq!(said(&ui), ["make it red"]);
+    pointing(&ui, vec![(id, place(10, 20))]);
+    ui.press("Page note 1: make it red");
+    ui.press("Remove");
+    assert_eq!(said(&ui), [] as [String; 0]);
+    ui.press("Done");
+    assert!(!ui.app().browser.pointing.on);
+    let asked = ui.app().browser.take_asked();
+    assert!(asked.contains(&Ask::EndPoint(1)), "{asked:?}");
+}
+
+#[test]
+fn going_on_keeps_the_words_typed_and_drops_an_empty_box() {
+    let ui = browsing();
+    event(&ui, BrowserEvent::Point(PointEvent::Toggle));
+    point_at(&ui, "heading “Shop”");
+    point_at(&ui, "button “Buy”");
+    assert!(said(&ui).is_empty(), "nothing was said of the first");
+    ui.fill("Note about this", "too small");
+    point_at(&ui, "picture");
+    assert_eq!(said(&ui), ["too small"]);
+    ui.fill("Note about this", "blurry");
+    event(&ui, BrowserEvent::New);
+    assert_eq!(said(&ui), ["too small", "blurry"], "another tab took over");
+    assert!(!ui.app().browser.pointing.on);
+
+    // The chip takes one out, though its page is out of sight.
+    ui.press("Remove 1 · too small");
+    assert_eq!(said(&ui), ["blurry"]);
+    assert!(ui.shows("1 · blurry"));
+}
+
+#[test]
+fn what_cant_be_taken_says_why_and_a_late_answer_opens_nothing() {
+    let ui = browsing();
+    event(&ui, BrowserEvent::Point(PointEvent::Toggle));
+    event(&ui, BrowserEvent::Point(PointEvent::Pick(Place::default())));
+    let turn = ui.app().browser.turn();
+    let why = Picked {
+        why: "Nothing is there.".into(),
+        ..Picked::default()
+    };
+    event(
+        &ui,
+        BrowserEvent::Heard(turn, Heard::Picked(1, Box::new(why))),
+    );
+    assert!(ui.shows("Nothing is there."));
+    event(&ui, BrowserEvent::Point(PointEvent::Pick(Place::default())));
+    event(&ui, BrowserEvent::Point(PointEvent::Toggle));
+    let late = Picked::default();
+    event(
+        &ui,
+        BrowserEvent::Heard(turn, Heard::Picked(2, Box::new(late))),
+    );
+    assert!(ui.app().browser.pointing.noting.is_none());
 }

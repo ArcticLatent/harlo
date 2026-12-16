@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use harlo_browser_wire::{
-    Ask, Frame, Outcome, Tab, Tell, attach, attached, end, lock, pair, receive, send,
+    Ask, Frame, Outcome, Picked, Tab, Tell, attach, attached, end, lock, pair, receive, send,
 };
 use tempfile::TempDir;
 
@@ -157,6 +157,16 @@ impl Browser {
                                     Outcome::Failed(format!("The answer was lost: {why}"))
                                 });
                             hear(Heard::Acted(call, outcome));
+                        }
+                        (Tell::Picked(id), picked) => {
+                            let picked = picked
+                                .and_then(|text| attached(text).ok())
+                                .and_then(|text| serde_json::from_str(&text).ok())
+                                .unwrap_or_else(|| Picked {
+                                    why: "The answer was lost.".to_owned(),
+                                    ..Picked::default()
+                                });
+                            hear(Heard::Picked(id, Box::new(picked)));
                         }
                         (tell, _) => hear(Heard::Told(tell)),
                     }

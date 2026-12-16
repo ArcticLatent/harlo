@@ -14,6 +14,7 @@ publish = false
 [dependencies]
 harlo-browser-wire = { path = "../crates/harlo-browser-wire" }
 harlo-browser-read = { path = "../crates/harlo-browser-read" }
+serde = { version = "1.0.229", default-features = false }
 serde_json = { version = "1.0.150", default-features = false, features = ["std"] }
 url = { version = "2.5.9", default-features = false, features = ["std"] }
 # Chromium through CEF's C API (Apache-2.0 OR MIT). Pinned with the CEF build

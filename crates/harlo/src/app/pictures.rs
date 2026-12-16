@@ -171,12 +171,7 @@ impl App {
             self.pictures.grid = false;
         }
         let mut shown = HashMap::new();
-        for picture in self
-            .draft
-            .attached
-            .iter()
-            .filter_map(|a| a.picture.as_ref())
-        {
+        for picture in self.draft.pictures() {
             shown.insert((picture.key, Preview::Draft), Arc::clone(&picture.data));
         }
         if let Some(id) = &self.active {
@@ -221,9 +216,8 @@ impl App {
                     pictures.into_iter().find(|s| s.picture.key == key)
                 });
                 let sent = sent.or_else(|| {
-                    (self.draft.attached.iter())
-                        .filter_map(|a| a.picture.clone())
-                        .find(|p| p.key == key)
+                    (self.draft.pictures().find(|p| p.key == key))
+                        .cloned()
                         .map(|picture| Sent {
                             picture,
                             mine: true,

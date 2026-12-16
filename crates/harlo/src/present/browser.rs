@@ -15,7 +15,7 @@ use slint::{Image, Model as _, ModelRc, VecModel};
 use super::{glyph, sync};
 use crate::app::App;
 use crate::app::browser::{Browser, BrowserTab, Failure, Getting, Life};
-use crate::ui::{BrowserView, State, Tab};
+use crate::ui::{BrowserView, PointMark, State, Tab};
 
 /// What the panel shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,13 +35,16 @@ enum Shows {
 /// The panel's tabs.
 pub(super) struct BrowserPanel {
     tabs: Rc<VecModel<Tab>>,
+    marks: Rc<VecModel<PointMark>>,
 }
 
 impl BrowserPanel {
     pub(super) fn new(state: &State<'_>) -> Self {
         let tabs = Rc::new(VecModel::default());
         state.set_browser_tabs(ModelRc::from(Rc::clone(&tabs)));
-        Self { tabs }
+        let marks = Rc::new(VecModel::default());
+        state.set_browser_marks(ModelRc::from(Rc::clone(&marks)));
+        Self { tabs, marks }
     }
 
     /// Shows how the browser is doing.
@@ -56,6 +59,7 @@ impl BrowserPanel {
                 .map(|tab| entry(tab, browser.shown == Some(tab.page.tab)))
                 .collect(),
         );
+        sync(&self.marks, marks(app));
         let view = view(app);
         if view.shows != Shows::Page as i32 && state.get_browser_frame_tab() >= 0 {
             // A picture of a page that's gone, and the memory it takes.
@@ -73,6 +77,7 @@ impl std::fmt::Debug for BrowserPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BrowserPanel")
             .field("tabs", &self.tabs.row_count())
+            .field("marks", &self.marks.row_count())
             .finish()
     }
 }
@@ -180,6 +185,58 @@ fn show_tools(view: &mut BrowserView, browser: &Browser, tab: &BrowserTab) {
     }
 }
 
+/// The marks on the page shown: of what the message points at, by its
+/// numbers there.
+fn marks(app: &App) -> Vec<PointMark> {
+    let pointing = &app.browser.pointing;
+    let open = pointing.noting.as_ref().map(|noting| noting.point.id);
+    (app.draft.points.iter().enumerate())
+        .filter_map(|(at, point)| {
+            let (_, place) = pointing.places.iter().find(|(id, _)| *id == point.id)?;
+            Some(PointMark {
+                id: i32::try_from(point.id).ok()?,
+                number: i32::try_from(at + 1).ok()?,
+                words: point.label().into(),
+                open: open == Some(point.id),
+                x: place.x,
+                y: place.y,
+                width: place.width,
+                height: place.height,
+            })
+        })
+        .collect()
+}
+
+/// Says how pointing at the page goes.
+fn show_pointing(view: &mut BrowserView, app: &App) {
+    let pointing = &app.browser.pointing;
+    view.pointing = pointing.on;
+    if let Some(problem) = &pointing.problem {
+        view.point_problem = problem.as_str().into();
+    }
+    if let Some((what, place)) = &pointing.under {
+        view.under = what.as_str().into();
+        view.under_x = place.x;
+        view.under_y = place.y;
+        view.under_width = place.width;
+        view.under_height = place.height;
+    }
+    if let Some(noting) = &pointing.noting {
+        let id = noting.point.id;
+        // It goes along when the page scrolls.
+        let now = pointing.places.iter().find(|(at, _)| *at == id);
+        let place = now.map_or(noting.place, |(_, place)| *place);
+        view.note = i32::try_from(id).unwrap_or_default();
+        view.note_new = noting.new;
+        view.note_what = noting.point.what.as_str().into();
+        view.note_text = noting.point.says.as_str().into();
+        view.note_x = place.x;
+        view.note_y = place.y;
+        view.note_width = place.width;
+        view.note_height = place.height;
+    }
+}
+
 fn view(app: &App) -> BrowserView {
     let browser = &app.browser;
     let mut view = BrowserView {
@@ -249,6 +306,7 @@ fn view(app: &App) -> BrowserView {
         return view;
     }
     view.shows = Shows::Page as i32;
+    show_pointing(&mut view, app);
     if let Some(why) = &tab.page.failed {
         view.failed = true;
         view.title = "This page didn't open".into();

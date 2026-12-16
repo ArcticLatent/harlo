@@ -16,7 +16,7 @@ use cef::{
     MouseEvent, PaintElementType, WindowInfo, browser_host_create_browser_sync, quit_message_loop,
 };
 use harlo_browser_wire::{
-    Ask, Button, Edit, FIRST_POPUP, Frame, Held, Page, Tab, Tell, attach, send,
+    Ask, Button, Edit, FIRST_POPUP, Frame, Held, Page, Place, Tab, Tell, attach, send,
 };
 
 use crate::agent::Desk;
@@ -186,10 +186,16 @@ pub(crate) fn windowless() -> WindowInfo {
     }
 }
 
+/// White, with its opacity first.
+const WHITE: u32 = 0xFFFF_FFFF;
+
 /// How tabs behave.
 pub(crate) fn behaviour() -> BrowserSettings {
     BrowserSettings {
         windowless_frame_rate: RATE,
+        // A page without a background of its own is see-through otherwise,
+        // and black in the pictures taken of it.
+        background_color: WHITE,
         ..BrowserSettings::default()
     }
 }
@@ -550,6 +556,7 @@ impl Browsing {
                 self.page_tool(ask);
             }
             Ask::Chosen(tab) => self.chosen(*tab, text),
+            Ask::Point { .. } | Ask::EndPoint(_) | Ask::Pick { .. } => self.point(ask),
             Ask::Quit => {
                 let browsers = self.browsers();
                 held(&self.tabs).quitting = true;
@@ -574,6 +581,32 @@ impl Browsing {
                 sites,
                 act,
             } => crate::agent::start(self, *call, *tab, sites.clone(), act.clone()),
+        }
+    }
+
+    /// Follows the person who points at things on a page.
+    fn point(self: &Arc<Self>, ask: &Ask) {
+        let view = *held(&self.view);
+        let scaled = |x, y| (view.scaled(x), view.scaled(y));
+        match ask {
+            Ask::Point { tab, over, marks } => {
+                crate::point::watch(self, *tab, over.map(|(x, y)| scaled(x, y)), marks.clone());
+            }
+            Ask::EndPoint(tab) => {
+                held(&self.desk.pointing).remove(tab);
+            }
+            Ask::Pick { tab, id, place } => {
+                let (x, y) = scaled(place.x, place.y);
+                let (width, height) = scaled(place.width, place.height);
+                let place = Place {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                crate::point::pick(self, *tab, *id, place);
+            }
+            _ => {}
         }
     }
 

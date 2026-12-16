@@ -369,7 +369,17 @@ impl Presenter {
     /// The message's attachments, rebuilt when they change; the ones not
     /// shown before fade in.
     fn attachments(&mut self, app: &App) {
-        let names: Vec<String> = app.draft.attached.iter().map(|a| a.name.clone()).collect();
+        let points = || {
+            let numbered = app.draft.points.iter().enumerate();
+            numbered.map(|(at, point)| (format!("{} · {}", at + 1, point.label()), point))
+        };
+        // A point's picture comes a moment after it.
+        let names: Vec<String> = (app.draft.attached.iter().map(|a| a.name.clone()))
+            .chain(points().map(|(label, point)| {
+                let picture = point.picture.as_ref().map_or(0, |picture| picture.key);
+                format!("{label}\0{picture:x}")
+            }))
+            .collect();
         let mut slots = self.slots.borrow_mut();
         let flavor = Flavor::of(&app.tokens);
         let shown = (names, slots.generation(), flavor);
@@ -377,7 +387,11 @@ impl Presenter {
             return;
         }
         let before = self.attached_names.take().map(|(names, ..)| names);
-        let chips: Vec<AttachedChip> = app
+        let none = crate::ui::Thumb {
+            slot: -1,
+            ..crate::ui::Thumb::default()
+        };
+        let mut chips: Vec<AttachedChip> = app
             .draft
             .attached
             .iter()
@@ -392,15 +406,21 @@ impl Presenter {
                 fresh: before
                     .as_ref()
                     .is_some_and(|shown| !shown.contains(&a.name)),
-                thumb: a.picture.as_ref().map_or(
-                    crate::ui::Thumb {
-                        slot: -1,
-                        ..crate::ui::Thumb::default()
-                    },
+                thumb: a.picture.as_ref().map_or_else(
+                    || none.clone(),
                     |p| slots.thumb(p, true, crate::app::Preview::Draft),
                 ),
             })
             .collect();
+        chips.extend(points().map(|(label, point)| AttachedChip {
+            label: label.into(),
+            glyph: glyph(Icon::MousePointerClick),
+            thumb: point.picture.as_ref().map_or_else(
+                || none.clone(),
+                |p| slots.thumb(p, true, crate::app::Preview::Draft),
+            ),
+            ..AttachedChip::default()
+        }));
         self.attached.set_vec(chips);
         self.attached_names = Some(shown);
     }
@@ -423,9 +443,7 @@ impl Presenter {
         let feedback = app.feedback();
         state.set_sending(feedback.sending);
         state.set_pasting(feedback.pasting);
-        state.set_can_send(
-            !app.composer.as_str().trim().is_empty() || !app.draft.attached.is_empty(),
-        );
+        state.set_can_send(!app.composer.as_str().trim().is_empty() || app.draft.brings());
         state.set_send_error(app.send_error.clone().unwrap_or_default().into());
         if let Some(failure) = app.failure() {
             state.set_failed_id(failure.id.into());

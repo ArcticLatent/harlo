@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
 
-use harlo_browser::wire::{Ask, Button, Held};
+use harlo_browser::wire::{Ask, Button, Held, Place};
 use harlo_core::hosting::Service;
 use harlo_core::layout::Store;
 use harlo_core::server::{Location, NoteScope, PermissionReply};
@@ -23,6 +23,7 @@ use slint::winit_030::{EventResult, WinitWindowAccessor as _, winit::event::Wind
 use crate::app::Load;
 use crate::app::browser::{Browser, BrowserEvent, Places};
 use crate::app::browser_page::PageEvent;
+use crate::app::browser_points::PointEvent;
 use crate::app::{
     self, App, ChangesEvent, ContextEvent, DialogEvent, DragEvent, Edge, FilesEvent, MemoryEvent,
     Message, NotesEvent, Panel, ProjectEvent, ProviderEvent, ProviderPage, RowAt, RowEvent,
@@ -1459,6 +1460,10 @@ fn browser_action(app: &App, number: i32) -> Option<BrowserEvent> {
         14 => BrowserEvent::Page(PageEvent::Next(true)),
         15 => BrowserEvent::Page(PageEvent::Next(false)),
         16 => BrowserEvent::Page(PageEvent::EndFind),
+        17 => BrowserEvent::Point(PointEvent::Toggle),
+        18 => BrowserEvent::Point(PointEvent::Keep),
+        19 => BrowserEvent::Point(PointEvent::Cancel),
+        20 => BrowserEvent::Point(PointEvent::Remove),
         _ => return None,
     })
 }
@@ -1607,6 +1612,13 @@ fn connect_browser(logic: &Logic<'_>, controller: &Rc<Controller>) {
         // Once it's written there's nothing left to give up.
         if composing.replace(!text.is_empty()) || !text.is_empty() {
             compose(Ask::Compose(text.to_string()));
+        }
+    });
+    let c = Rc::clone(controller);
+    logic.on_browser_over(move |x, y, left| {
+        if let Ok(mut shell) = c.shell.try_borrow_mut() {
+            let over = (!left).then(|| (whole(x), whole(y)));
+            shell.app.browser.point_over(over);
         }
     });
     connect_browser_text(logic, controller);
@@ -1956,6 +1968,20 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
     send_with!(on_browser_find, |_app, text| Some(Message::Browser(
         BrowserEvent::Page(PageEvent::Finding(text.to_string()))
     )));
+    send_with!(on_browser_pick, |_app, x, y, width, height| Some(
+        Message::Browser(BrowserEvent::Point(PointEvent::Pick(Place {
+            x: whole(x),
+            y: whole(y),
+            width: whole(width),
+            height: whole(height),
+        })))
+    ));
+    send_with!(on_browser_note, |_app, text| Some(Message::Browser(
+        BrowserEvent::Point(PointEvent::Says(text.to_string()))
+    )));
+    send_with!(on_browser_mark, |_app, id| u64::try_from(id).ok().map(
+        |id| Message::Browser(BrowserEvent::Point(PointEvent::Edit(id)))
+    ));
     send_with!(on_browser_do, |app, action| browser_action(app, action)
         .map(Message::Browser));
     send_with!(on_browser_answer, |_app, yes, text| Some(Message::Browser(

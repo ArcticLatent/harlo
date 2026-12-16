@@ -32,6 +32,7 @@ mod asides;
 pub mod browser;
 pub mod browser_agents;
 pub mod browser_page;
+pub mod browser_points;
 mod changes;
 mod claude;
 mod commit_message;
@@ -1069,6 +1070,7 @@ impl App {
         }
         let task = self.apply(message);
         self.follow_browser();
+        self.follow_points();
         self.track_composition();
         self.see_shown();
         let shown = self.follow_document();
@@ -1364,8 +1366,12 @@ impl App {
                 }
             }
             Message::Detach(index) => {
-                if index < self.draft.attached.len() {
+                // The chips are the files, then what was pointed at.
+                let files = self.draft.attached.len();
+                if index < files {
                     self.draft.attached.remove(index);
+                } else if index - files < self.draft.points.len() {
+                    self.draft.points.remove(index - files);
                 }
             }
             Message::PasteImage(fallback) => {

@@ -45,6 +45,11 @@ the right-click menu, the desktop's file dialog, the field that finds a text,
 and what an input method offers. The helper only says what's asked for and
 passes the answer on. Zoom is kept for each site until the browser closes.
 
+When the person points at things for a message, `src/point.rs` says what's
+under the pointer, takes down what was picked, and follows it as the page
+scrolls. The window draws the outlines and the marks: nothing is added to the
+page.
+
 ## Agents
 
 Settings → Browser → Agents use the browser. The window offers the

@@ -24,6 +24,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::browser_agents::{Agents, Request};
 use super::browser_page::{Finding, PageEvent, choose};
+use super::browser_points::{PointEvent, Pointing};
 use super::{App, Message, Panel};
 use crate::model::Picker;
 use crate::task::{Effect, Handle, Task};
@@ -89,6 +90,8 @@ pub enum BrowserEvent {
     Cleared(Result<(), String>),
     /// Something done to the page shown.
     Page(PageEvent),
+    /// Something done while pointing at the page shown.
+    Point(PointEvent),
     /// An agent wants something of the browser.
     Agent(Request),
     /// Stop the agent that works in the tab shown.
@@ -283,6 +286,8 @@ pub struct Browser {
     pub menu: Option<Menu>,
     /// The text looked for in the page shown, while its field is open.
     pub finding: Option<Finding>,
+    /// How pointing at pages goes.
+    pub pointing: Pointing,
     /// How clearing what sites keep ended last.
     pub cleared: Option<Result<(), String>>,
     /// Where its frames go; tests leave them.
@@ -361,6 +366,14 @@ impl Browser {
         self.tabs.iter().find(|tab| tab.page.tab == shown)
     }
 
+    /// The tab whose page is on screen.
+    pub(super) fn page_seen(&self) -> Option<Tab> {
+        let tab = self
+            .tab()
+            .filter(|_| self.life == Life::On && !self.hidden)?;
+        (!tab.is_empty() && tab.page.failed.is_none()).then_some(tab.page.tab)
+    }
+
     fn tab_mut(&mut self, tab: Tab) -> Option<&mut BrowserTab> {
         self.tabs.iter_mut().find(|t| t.page.tab == tab)
     }
@@ -422,6 +435,7 @@ impl Browser {
     fn stop(&mut self) {
         self.turn += 1;
         self.finding = None;
+        self.pointing.end();
         self.life = Life::Off;
         self.listing = false;
         self.selected.clear();
@@ -496,8 +510,8 @@ impl Browser {
                 self.life = Life::Failed(Failure::Stopped);
             }
             Heard::Told(tell) => self.told(tell),
-            // The app takes it before this.
-            Heard::Acted(..) => {}
+            // The app takes these before this.
+            Heard::Acted(..) | Heard::Picked(..) => {}
         }
     }
 
@@ -570,10 +584,12 @@ impl Browser {
                     }
                 }
             }
+            Tell::Pointing { tab, under, marks } => self.pointing.told(tab, under, marks),
             // Frames and text go another way, and the end is seen by itself.
             Tell::Frame(_)
             | Tell::Selected
             | Tell::Acted(_)
+            | Tell::Picked(_)
             | Tell::Over
             // The app takes these two before this.
             | Tell::Menu(_)
@@ -893,7 +909,9 @@ impl App {
                 Task::none()
             }
             BrowserEvent::Page(event) => self.page_event(event),
+            BrowserEvent::Point(event) => self.point_event(event),
             BrowserEvent::Heard(turn, _) if turn != self.browser.turn => Task::none(),
+            BrowserEvent::Heard(_, Heard::Picked(id, picked)) => self.picked(id, *picked),
             BrowserEvent::Heard(_, Heard::Told(Tell::Menu(menu))) => self.page_menu(menu),
             BrowserEvent::Heard(_, Heard::Told(Tell::Choose { tab, what, endings })) => {
                 choose(tab, what, &endings)
@@ -1052,7 +1070,10 @@ impl App {
             BrowserEvent::Clear => return self.clear_browser(),
             BrowserEvent::Cleared(result) => browser.cleared = Some(result),
             // Handled before this.
-            BrowserEvent::Agent(_) | BrowserEvent::StopAgent | BrowserEvent::Page(_) => {}
+            BrowserEvent::Agent(_)
+            | BrowserEvent::StopAgent
+            | BrowserEvent::Page(_)
+            | BrowserEvent::Point(_) => {}
         }
         Task::none()
     }

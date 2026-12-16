@@ -454,6 +454,7 @@ dependencies = [
  "cef",
  "harlo-browser-read",
  "harlo-browser-wire",
+ "serde",
  "serde_json",
  "url",
 ]

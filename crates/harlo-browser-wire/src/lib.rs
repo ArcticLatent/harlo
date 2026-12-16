@@ -173,6 +173,29 @@ pub enum Ask {
     /// The files for a tab's page, whose paths come along as a JSON list;
     /// none when the person chose none.
     Chosen(Tab),
+    /// Says what's under the pointer of the person pointing at a tab's page,
+    /// and where what they pointed at is, as [`Tell::Pointing`]. Goes on
+    /// until [`Ask::EndPoint`].
+    Point {
+        /// The tab.
+        tab: Tab,
+        /// Where the pointer is, in logical pixels; none when it's elsewhere.
+        over: Option<(i32, i32)>,
+        /// What was pointed at, by the numbers it was picked with.
+        marks: Vec<u64>,
+    },
+    /// Ends what [`Ask::Point`] began.
+    EndPoint(Tab),
+    /// Takes down what's at a place of a tab's page, or in an area of it.
+    /// [`Tell::Picked`] brings what it is.
+    Pick {
+        /// The tab.
+        tab: Tab,
+        /// Its number, the window's to choose.
+        id: u64,
+        /// Where, in logical pixels. One without a size is a point.
+        place: Place,
+    },
     /// Does something to a tab's page for an agent, if the page is of one of
     /// the sites the agent may use. [`Tell::Acted`] says how it went.
     Act {
@@ -187,6 +210,38 @@ pub enum Ask {
     },
     /// Closes the browser and ends the helper.
     Quit,
+}
+
+/// A place in the view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    /// From the left.
+    pub x: i32,
+    /// From the top.
+    pub y: i32,
+    /// How wide it is.
+    pub width: i32,
+    /// How tall it is.
+    pub height: i32,
+}
+
+/// What [`Tell::Picked`] brings along, as JSON.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picked {
+    /// Why it couldn't be taken down, or empty.
+    pub why: String,
+    /// What it is, such as a button and its name.
+    pub what: String,
+    /// What the page has of it: a name and a value each.
+    pub about: Vec<(String, String)>,
+    /// What the page is called.
+    pub title: String,
+    /// Where the page is, without what looks like a secret.
+    pub address: String,
+    /// Where it is, in pixels.
+    pub place: Place,
+    /// The view as a PNG in Base64; none when a secret shows in it.
+    pub view: Option<String>,
 }
 
 /// What's done to a field's text.
@@ -351,6 +406,17 @@ pub enum Tell {
         /// How tall the line is.
         height: i32,
     },
+    /// Where things are that [`Ask::Point`] asked after, in pixels.
+    Pointing {
+        /// The tab.
+        tab: Tab,
+        /// What's under the pointer: what it is and where.
+        under: Option<(String, Place)>,
+        /// What was pointed at and is still on the page, by its number.
+        marks: Vec<(u64, Place)>,
+    },
+    /// What [`Ask::Pick`] asked for, whose [`Picked`] comes along.
+    Picked(u64),
     /// The person asked for a menu where the pointer is.
     Menu(Menu),
     /// What [`Ask::Find`] found so far.

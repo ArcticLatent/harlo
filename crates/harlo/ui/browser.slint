@@ -1,10 +1,10 @@
 // The browser's panel: its tabs, its address bar, and the page, which
 // Chromium draws in a process of its own.
 
-import { Theme, Size, Space } from "theme.slint";
+import { Theme, Size, Space, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Requests, Keyboard, PageHeld } from "data.slint";
-import { Field, Icon, IconButton, Pulse, Regions, Spinner } from "widgets.slint";
+import { Field, Icon, IconButton, Press, Pulse, Regions, Spinner } from "widgets.slint";
 import { CardButton, GhostButton } from "waiting.slint";
 import { TabStrip } from "frame.slint";
 
@@ -220,6 +220,142 @@ component FindBar inherits HorizontalLayout {
     }
 }
 
+/// Something on the page, outlined.
+component Outline inherits Rectangle {
+    in property <bool> strong;
+    border-width: Size.focus-ring;
+    border-color: Theme.page-mark;
+    border-radius: Size.radius-small;
+    background: Theme.page-mark.transparentize(root.strong ? 0.8 : 0.9);
+}
+
+/// What the person says of the thing they pointed at, in a box beside it.
+component PointBox inherits Rectangle {
+    in property <length> view-width;
+    in property <length> view-height;
+    property <int> note: State.browser.note;
+    property <length> thing-top: State.browser.note-y * 1phx;
+    property <length> thing-bottom: root.thing-top + State.browser.note-height * 1phx;
+    property <length> below: root.thing-bottom + Space.m;
+    property <length> above: root.thing-top - root.height - Space.m;
+
+    width: min(root.view-width - 2 * Space.m, Size.update-card);
+    height: card.preferred-height;
+    x: max(Space.m, min(State.browser.note-x * 1phx, root.view-width - root.width - Space.m));
+    // Under the thing, or else over it, or else at the bottom of the view.
+    y: root.below >= Space.m && root.below + root.height + Space.m <= root.view-height ? root.below
+        : root.above >= Space.m && root.thing-top <= root.view-height ? root.above
+        : max(Space.m, root.view-height - root.height - Space.m);
+    background: Theme.menu-fill;
+    border-radius: Size.menu-radius;
+    border-width: Size.hairline;
+    border-color: Theme.menu-edge;
+    drop-shadow-color: Theme.shadow;
+    drop-shadow-offset-y: Elevation.overlay-offset;
+    drop-shadow-blur: Elevation.overlay-blur;
+
+    function begin() {
+        input.text = State.browser.note-text;
+        input.focus();
+        input.set-selection-offsets(0, 0);
+        input.select-all();
+    }
+    init => { root.begin(); }
+    changed note => { root.begin(); }
+
+    // The page under it isn't pointed at through it.
+    TouchArea { }
+
+    if input.has-focus: Pulse { }
+
+    card := VerticalLayout {
+        padding: Space.l;
+        spacing: Space.m;
+        Text {
+            text: State.browser.note-what;
+            overflow: elide;
+            font-size: Size.small;
+            color: Theme.text-weak;
+        }
+        FocusScope {
+            height: 5 * Size.text;
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    Logic.browser-do(19);
+                    return accept;
+                }
+                if event.text == Key.Return && !event.modifiers.shift {
+                    Logic.browser-do(18);
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                background: Theme.field-fill;
+                border-radius: Size.radius;
+                border-width: Size.hairline;
+                border-color: input.has-focus ? Theme.border-interactive-focus : Theme.input-edge;
+                if input.text == "" && input.preedit-text == "": Text {
+                    x: Space.m;
+                    y: Space.m;
+                    text: "What should change here?";
+                    font-size: Size.text;
+                    color: Theme.text-weak;
+                    accessible-role: none;
+                }
+                flick := Flickable {
+                    x: Space.m;
+                    y: Space.m;
+                    width: parent.width - 2 * Space.m;
+                    height: parent.height - 2 * Space.m;
+                    content-width: self.width;
+                    content-height: max(self.height, input.preferred-height);
+                    input := TextInput {
+                        width: flick.width;
+                        height: flick.content-height;
+                        single-line: false;
+                        wrap: word-wrap;
+                        vertical-alignment: top;
+                        font-size: Size.text;
+                        color: Theme.text-strong;
+                        selection-background-color: Theme.selection;
+                        selection-foreground-color: Theme.text-strong;
+                        accessible-label: "Note about this";
+                        edited => { Logic.browser-note(self.text); }
+                        cursor-position-changed(at) => {
+                            let top = at.y + flick.content-y;
+                            if top < 0 {
+                                flick.content-y = -at.y;
+                            } else if top + self.font-size * 1.6 > flick.height {
+                                flick.content-y = min(0px, flick.height - at.y - self.font-size * 1.6);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Space.m;
+            if !State.browser.note-new: GhostButton {
+                text: "Remove";
+                clicked => { Logic.browser-do(20); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            CardButton {
+                text: "Cancel";
+                clicked => { Logic.browser-do(19); }
+            }
+            CardButton {
+                text: State.browser.note-new ? "Add to message" : "Save";
+                main: true;
+                clicked => { Logic.browser-do(18); }
+            }
+        }
+    }
+}
+
 /// The page: its picture, with the keyboard and the pointer passed on.
 component Page inherits Rectangle {
     callback address();
@@ -325,6 +461,10 @@ component Page inherits Rectangle {
             }
         }
         key-pressed(event) => {
+            if event.text == Key.Escape && State.browser.pointing {
+                Logic.browser-do(17);
+                return accept;
+            }
             if event.modifiers.control && !event.modifiers.alt {
                 if event.text.to-lowercase() == "l" {
                     root.address();
@@ -421,7 +561,45 @@ component Page inherits Rectangle {
 
     touch := TouchArea {
         property <PageHeld> held;
-        property <int> at: State.browser.pointer;
+        property <int> at: State.browser.pointing ? 7 : State.browser.pointer;
+        // Pointing: where the button went down, and whether an area is
+        // drawn from there.
+        property <length> from-x;
+        property <length> from-y;
+        property <bool> down;
+        property <bool> area;
+        property <length> area-x: min(self.from-x, self.mouse-x).clamp(0px, self.width);
+        property <length> area-y: min(self.from-y, self.mouse-y).clamp(0px, self.height);
+        property <length> area-width: max(self.from-x, self.mouse-x).clamp(0px, self.width) - self.area-x;
+        property <length> area-height: max(self.from-y, self.mouse-y).clamp(0px, self.height) - self.area-y;
+        function point(kind: PointerEventKind, left: bool) {
+            if kind == PointerEventKind.down && left {
+                self.from-x = self.mouse-x;
+                self.from-y = self.mouse-y;
+                self.down = true;
+                self.area = false;
+            } else if kind == PointerEventKind.move {
+                if self.down && max(abs(self.mouse-x - self.from-x), abs(self.mouse-y - self.from-y)) > Size.drag-start {
+                    self.area = true;
+                }
+                if self.area {
+                    Logic.browser-over(0, 0, true);
+                } else if !self.down {
+                    Logic.browser-over(self.mouse-x, self.mouse-y, false);
+                }
+            } else if kind == PointerEventKind.up && left && self.down {
+                if !self.area {
+                    Logic.browser-pick(self.from-x, self.from-y, 0, 0);
+                } else if min(self.area-width, self.area-height) >= Size.drag-start {
+                    Logic.browser-pick(self.area-x, self.area-y, self.area-width, self.area-height);
+                }
+                self.down = false;
+                self.area = false;
+            } else if kind == PointerEventKind.cancel {
+                self.down = false;
+                self.area = false;
+            }
+        }
         mouse-cursor: self.at == 1 ? MouseCursor.pointer
             : self.at == 2 ? MouseCursor.text
             : self.at == 3 ? MouseCursor.progress
@@ -439,7 +617,9 @@ component Page inherits Rectangle {
                 alt: event.modifiers.alt,
                 pressed: self.pressed,
             };
-            if event.kind == PointerEventKind.move {
+            if State.browser.pointing {
+                self.point(event.kind, event.button == PointerEventButton.left);
+            } else if event.kind == PointerEventKind.move {
                 Logic.browser-moved(self.mouse-x, self.mouse-y, self.held, false);
             } else if event.kind == PointerEventKind.down || event.kind == PointerEventKind.up {
                 if event.kind == PointerEventKind.down {
@@ -468,6 +648,7 @@ component Page inherits Rectangle {
         changed has-hover => {
             if !self.has-hover {
                 Logic.browser-moved(0, 0, self.held, true);
+                Logic.browser-over(0, 0, true);
             }
         }
         // How far the wheel turned with Control held, towards a step.
@@ -494,6 +675,61 @@ component Page inherits Rectangle {
                 });
             accept
         }
+    }
+
+    // What's pointed at, over the page.
+    if State.browser.pointing && State.browser.under != "" && !touch.area: Outline {
+        x: State.browser.under-x * 1phx;
+        y: State.browser.under-y * 1phx;
+        width: State.browser.under-width * 1phx;
+        height: State.browser.under-height * 1phx;
+    }
+    if State.browser.note > 0: Outline {
+        x: State.browser.note-x * 1phx;
+        y: State.browser.note-y * 1phx;
+        width: State.browser.note-width * 1phx;
+        height: State.browser.note-height * 1phx;
+        strong: true;
+    }
+    if touch.area: Outline {
+        x: touch.area-x;
+        y: touch.area-y;
+        width: touch.area-width;
+        height: touch.area-height;
+        strong: true;
+    }
+    for mark in State.browser-marks: Rectangle {
+        x: mark.x * 1phx;
+        y: mark.y * 1phx;
+        width: mark.width * 1phx;
+        height: mark.height * 1phx;
+        border-width: Size.hairline;
+        border-color: Theme.page-mark;
+        border-radius: Size.radius-small;
+        badge := Press {
+            // On the thing's corner, and never past the page's edge.
+            x: max(-parent.x, -self.width / 2);
+            y: max(-parent.y, -self.height / 2);
+            width: max(self.height, number.preferred-width + Space.m);
+            height: Size.small + Space.m;
+            label: "Page note " + mark.number + ": " + mark.words;
+            rest: Theme.page-mark;
+            hover: Theme.page-mark-hover;
+            clicked => { Logic.browser-mark(mark.id); }
+            number := Text {
+                text: mark.number;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                font-size: Size.small;
+                font-weight: 600;
+                color: Theme.text-on-page-mark;
+                accessible-role: none;
+            }
+        }
+    }
+    if State.browser.note > 0: PointBox {
+        view-width: root.width;
+        view-height: root.height;
     }
 }
 
@@ -590,6 +826,17 @@ export component BrowserPanel inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 IconButton {
+                    label: State.browser.pointing ? "Stop pointing" : "Point at something on the page";
+                    glyph: Icons.point;
+                    enabled: State.browser.shows == 2 && !State.browser.failed;
+                    glyph-color: State.browser.pointing ? Theme.accent-ink
+                        : self.enabled ? Theme.icon-base : Theme.icon-quiet.transparentize(0.5);
+                    clicked => { Logic.browser-do(17); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
                     label: "Open in your browser";
                     glyph: Icons.external;
                     enabled: State.browser.address != "";
@@ -599,6 +846,27 @@ export component BrowserPanel inherits Rectangle {
             }
         }
         if State.browser.finding: FindBar { }
+        if State.browser.pointing: HorizontalLayout {
+            padding-left: Space.l;
+            padding-right: Space.m;
+            padding-bottom: Space.s;
+            spacing: Space.m;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: State.browser.point-problem != "" ? State.browser.point-problem
+                    : State.browser.under != "" ? State.browser.under
+                    : "Click something on the page, or drag around an area.";
+                overflow: elide;
+                vertical-alignment: center;
+                font-size: Size.label;
+                color: Theme.text-base;
+            }
+            GhostButton {
+                text: "Done";
+                clicked => { Logic.browser-do(17); }
+            }
+        }
         if State.browser.agent != "": HorizontalLayout {
             padding-left: Space.l;
             padding-right: Space.m;
