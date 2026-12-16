@@ -7,7 +7,8 @@
 # 1. Checks: at GitHub's main (whatever the local branch is called), no
 #    uncommitted changes other than CHANGELOG.md, and no tag for that
 #    version yet.
-# 2. Sets the version in Cargo.toml and Cargo.lock and commits
+# 2. Sets the version in Cargo.toml and the lock files (Harlo's and the
+#    browser program's, a workspace of its own) and commits
 #    "Release <version>" (with CHANGELOG.md).
 # 3. Tags v<version> and pushes the commit to main and the tag to GitHub.
 # 4. The release workflow (.github/workflows/release.yml) builds the
@@ -49,7 +50,7 @@ NOTES="$(packaging/changelog.sh notes "$VERSION")"
 
 step "Checking"
 # CHANGELOG.md, and the version files a failed earlier run may have left.
-dirty="$(git status --porcelain | grep -vE ' (CHANGELOG\.md|Cargo\.toml|Cargo\.lock)$' || true)"
+dirty="$(git status --porcelain | grep -vE ' (CHANGELOG\.md|Cargo\.toml|Cargo\.lock|browser-helper/Cargo\.lock)$' || true)"
 [[ -z "$dirty" ]] || fail "uncommitted changes (only CHANGELOG.md may be):"$'\n'"$dirty"
 ghgit fetch --quiet --tags "$REMOTE" main
 [[ "$(git rev-parse HEAD)" == "$(git rev-parse "$REMOTE/main")" ]] ||
@@ -73,8 +74,11 @@ read -r -p "Release $VERSION? [y/N] " answer
 step "Setting version $VERSION"
 # The workspace's version: the first `version = ` line ([workspace.package]).
 sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" Cargo.toml
-cargo update --workspace --offline --quiet 2>/dev/null || cargo update --workspace --quiet
-git add Cargo.toml Cargo.lock CHANGELOG.md
+for manifest in Cargo.toml browser-helper/Cargo.toml; do
+  cargo update --manifest-path "$manifest" --workspace --offline --quiet 2>/dev/null ||
+    cargo update --manifest-path "$manifest" --workspace --quiet
+done
+git add Cargo.toml Cargo.lock browser-helper/Cargo.lock CHANGELOG.md
 committed=0
 if git diff --cached --quiet; then
   echo "(already at $VERSION)"

@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-browser-read"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "serde_json",
  "url",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-browser-wire"
-version = "2.3.5"
+version = "2.3.6"
 dependencies = [
  "rustix",
  "serde",
