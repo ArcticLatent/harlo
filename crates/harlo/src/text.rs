@@ -80,6 +80,15 @@ impl TextBox {
         }
     }
 
+    /// `text`, with the cursor at its start, as a file is read.
+    #[must_use]
+    pub fn from_start(text: &str) -> Self {
+        Self {
+            cursor: 0,
+            ..Self::with_text(text)
+        }
+    }
+
     /// The text.
     #[must_use]
     pub fn text(&self) -> String {
@@ -147,6 +156,16 @@ impl TextBox {
     pub fn set(&mut self, text: &str) {
         text.clone_into(&mut self.text);
         self.cursor = text.len();
+        self.anchor = None;
+        self.revision += 1;
+    }
+
+    /// Replaces the text with a newer version of it. The cursor keeps its
+    /// line and column, or as near as the new text has.
+    pub fn refresh(&mut self, text: &str) {
+        let at = self.position(self.cursor);
+        text.clone_into(&mut self.text);
+        self.cursor = self.offset_of(at);
         self.anchor = None;
         self.revision += 1;
     }

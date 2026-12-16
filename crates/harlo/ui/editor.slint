@@ -73,10 +73,26 @@ component CodeView inherits Rectangle {
     }
     // Set while Rust's text goes in, so the field doesn't send it back.
     property <bool> loading;
+    // The file whose text it is. A newer version of the same file keeps the
+    // view where the reader has it; another file starts at its cursor.
+    property <string> path;
+    // (The field tells of its cursor again once it's laid out, so this lasts
+    // until the cursor moves.)
+    property <bool> staying;
     function load() {
         root.loading = true;
+        root.staying = root.path != "" && root.path == State.editor-card.path;
+        if !root.staying {
+            flick.content-x = 0;
+            flick.content-y = 0;
+        }
+        root.path = State.editor-card.path;
         input.text = State.editor-text;
         input.set-selection-offsets(State.editor-anchor, State.editor-cursor);
+        if root.staying {
+            // A shorter version may end above.
+            flick.content-y = max(flick.content-y, min(0, flick.height - flick.content-height));
+        }
         root.loading = false;
     }
     function report() {
@@ -94,6 +110,11 @@ component CodeView inherits Rectangle {
     property <Point> caret;
     /// Brings the cursor into view as it moves.
     function follow(at: Point) {
+        if root.staying && (root.loading || (at.x == root.caret.x && at.y == root.caret.y)) {
+            root.caret = at;
+            return;
+        }
+        root.staying = false;
         root.caret = at;
         let top = at.y + flick.content-y;
         if top < 0 {

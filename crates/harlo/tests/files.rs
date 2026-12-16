@@ -338,6 +338,63 @@ fn a_change_on_disk_reloads_or_asks() {
     assert!(ui.shows("This file was deleted on disk. Saving puts it back."));
 }
 
+/// How far below the window's top the open file's text starts.
+fn top_of_text(ui: &Ui, path: &str) -> f32 {
+    ui.find(path)
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .expect("the editor")
+        .absolute_position()
+        .y
+}
+
+#[test]
+fn a_long_file_opens_at_its_start_and_a_reload_keeps_the_place() {
+    let (ui, root) = with_tree();
+    let long = |mark: &str| {
+        (0..400).fold(String::new(), |text, n| {
+            text + &format!("{mark} line {n}\n")
+        })
+    };
+    open(&ui, &root, "src/short.rs", "x\n");
+    let top = top_of_text(&ui, "src/short.rs");
+    let key = open(&ui, &root, "README.md", &long("first"));
+    ui.turn();
+    assert!(
+        (top_of_text(&ui, "README.md") - top).abs() < 1.0,
+        "its start"
+    );
+
+    // Reading further down, the file changes on disk.
+    let position = slint::LogicalPosition::new(700.0, top + 100.0);
+    let window = ui.window.window();
+    window.dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+    window.dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.0,
+        delta_y: -300.0,
+    });
+    ui.wait(400);
+    let place = top_of_text(&ui, "README.md");
+    assert!(place < top - 50.0, "scrolled down");
+    let request = ui.app().shown_file().expect("open file").request;
+    ui.send(files(FilesEvent::Read {
+        request,
+        key: key.clone(),
+        bytes: Ok(Some(FileRead::Whole(long("second").into_bytes()))),
+    }));
+    ui.turn();
+    assert!(
+        ui.app()
+            .file_text(&key)
+            .is_some_and(|t| t.starts_with("second"))
+    );
+    assert!(
+        (top_of_text(&ui, "README.md") - place).abs() < 1.0,
+        "still there"
+    );
+}
+
 #[test]
 fn files_change_reports_are_followed() {
     let (ui, root) = with_tree();

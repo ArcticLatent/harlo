@@ -409,7 +409,7 @@ impl App {
                 if let Some(file) = self.text_mut(&key)
                     && let Some(Outside::Changed(text)) = file.outside.take()
                 {
-                    file.editor.set(&text);
+                    file.editor.refresh(&text);
                     file.saved = Some(text);
                     file.dirty = false;
                     file.error = None;
@@ -525,7 +525,7 @@ impl App {
                     Kind::Text(now) if Some(&now) == text.saved.as_ref() => text.outside = None,
                     Kind::Text(now) if !text.dirty || now == text.editor.as_str() => {
                         if now != text.editor.as_str() {
-                            text.editor.set(&now);
+                            text.editor.refresh(&now);
                         }
                         text.saved = Some(now);
                         text.dirty = false;
@@ -546,7 +546,7 @@ impl App {
             Ok(None) => Body::Failed("The file no longer exists.".into()),
             Ok(Some(bytes)) => match files::classify(&file.path, bytes) {
                 Kind::Text(text) => Body::Text(Box::new(TextFile {
-                    editor: TextBox::with_text(&text),
+                    editor: TextBox::from_start(&text),
                     syntax: files::syntax_of(&file.path),
                     saved: Some(text),
                     dirty: false,
