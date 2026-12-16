@@ -320,18 +320,20 @@ fn remove(folder: &Path) -> io::Result<()> {
 #[must_use]
 pub fn keeps_keys() -> bool {
     const SERVICE: &str = "org.freedesktop.secrets";
-    let ask = || -> zbus::Result<bool> {
-        let bus = zbus::blocking::connection::Builder::session()?
+    let ask = async || -> zbus::Result<bool> {
+        let bus = zbus::connection::Builder::session()
             .method_timeout(Duration::from_secs(2))
-            .build()?;
-        let bus = zbus::blocking::fdo::DBusProxy::new(&bus)?;
-        Ok(bus.name_has_owner(SERVICE.try_into()?)?
+            .build()
+            .await?;
+        let bus = zbus::fdo::DBusProxy::new(&bus).await?;
+        Ok(bus.name_has_owner(SERVICE.try_into()?).await?
             || bus
-                .list_activatable_names()?
+                .list_activatable_names()
+                .await?
                 .iter()
                 .any(|name| name.as_str() == SERVICE))
     };
-    ask().unwrap_or(false)
+    zbus::block_on(ask()).unwrap_or(false)
 }
 
 /// Removes all that the profile at `profile` holds: sign-ins, cookies,

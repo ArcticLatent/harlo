@@ -115,7 +115,8 @@ slint = { workspace = true, features = ["unstable-wgpu-30"] }
 ttf-parser = { workspace = true }
 i-slint-backend-testing = { workspace = true, features = ["renderer-software"] }
 # A desktop's side of the tray, on a private bus.
-zbus = { workspace = true }
+serde = { workspace = true }
+zbus = { workspace = true, features = ["service"] }
 # A stand-in phone for Settings → Phone.
 tokio-tungstenite = { workspace = true, features = ["connect"] }
 futures-util = { workspace = true, features = ["std"] }

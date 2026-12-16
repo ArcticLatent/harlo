@@ -20,6 +20,20 @@ The first build downloads Chromium's library into `CEF_PATH`. Harlo offers the
 panel only when the program is beside its own (or where `HARLO_BROWSER_BIN`
 says), in Settings → Browser.
 
+## Updating Chromium
+
+Chromium fixes security problems every week or two. `tools/browser-version.py`
+says whether a newer build is out that the `cef` crate supports, and
+`.github/workflows/browser-version.yml` runs it every Monday: a run that fails
+means it's time to update.
+
+1. Raise `cef` in `browser-helper/Cargo.toml` and its `Cargo.lock`.
+2. Give `crates/harlo-browser/src/runtime.rs` the new `VERSION`, the `URL` of its
+   `linux64_minimal` archive, and that archive's `SIZE` and `SHA256`.
+3. Build the helper with an empty `CEF_PATH`, then run the four checks below.
+4. Build the Linux packages: `packaging/linux/bundle.sh` stops when the new
+   Chromium needs other system libraries than `packaging/linux/browser-libraries`.
+
 ## Running it
 
 Harlo downloads the files Chromium needs when the panel is turned on, checks

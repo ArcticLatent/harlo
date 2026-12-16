@@ -1,0 +1,25 @@
+# Whether a newer Chromium is out than the one Harlo's browser runs on, every
+# Monday. A run that fails means it's time to update (browser-helper/README.md);
+# GitHub emails whoever last changed the schedule below. It changes nothing.
+#
+# GitHub turns schedules off after 60 days without a commit, and emails first.
+name: browser version
+
+on:
+  schedule:
+    - cron: "17 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Compare with the newest Chromium
+        run: |
+          set -o pipefail
+          python3 tools/browser-version.py 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

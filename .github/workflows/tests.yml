@@ -70,7 +70,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit,cargo-machete
-      # Unmaintained crates (all without a maintained replacement yet) are
+      # Unmaintained crates (all needed by other libraries, most by Slint) are
       # listed but don't fail the job.
       - name: cargo audit
         run: |

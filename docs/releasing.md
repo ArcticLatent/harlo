@@ -76,9 +76,10 @@ on.
   (`apparmor-profile`, `deb/postinst`, `deb/postrm`). An AppImage can't, so
   there the panel says why it doesn't open. Containers don't have that rule:
   try a change to it on a real Ubuntu.
-- The pinned Chromium gets security fixes only through a new Harlo: change
-  `cef` in `browser-helper/Cargo.toml` and the version, size and hash in
-  `crates/harlo-browser/src/runtime.rs` together (a test compares them).
+- The pinned Chromium gets security fixes only through a new Harlo. Run
+  `tools/browser-version.py` before a release: it says whether a newer one is
+  out (GitHub runs it every Monday too). `browser-helper/README.md` has the
+  steps to update.
 
 ### After an update
 

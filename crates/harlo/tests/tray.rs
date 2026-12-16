@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 use harlo::tray::{Choice, Entry, Summary, Tray};
 use harlo_core::layout::TrayIcon;
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{OwnedValue, Value};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Type, Variant, block_on};
 
 /// How long the tray may take to register and update.
 const WAIT: Duration = Duration::from_secs(10);
@@ -96,20 +97,41 @@ impl Drop for Bus {
     }
 }
 
-/// A proxy that reads properties afresh each time, as the item announces
-/// changes with its own signals rather than `PropertiesChanged`.
-fn proxy<'a>(
-    host: &Connection,
-    destination: &'a str,
-    path: &'a str,
-    interface: &'a str,
-) -> zbus::Result<Proxy<'a>> {
-    zbus::blocking::proxy::Builder::new(host)
-        .destination(destination)?
-        .path(path)?
-        .interface(interface)?
-        .cache_properties(zbus::proxy::CacheProperties::No)
-        .build()
+/// Something on the bus, asked one question at a time.
+struct Proxy<'a>(zbus::Proxy<'a>);
+
+impl<'a> Proxy<'a> {
+    /// Reads properties afresh each time, as the item announces changes
+    /// with its own signals rather than `PropertiesChanged`.
+    fn new(
+        host: &Connection,
+        destination: &'a str,
+        path: &'a str,
+        interface: &'a str,
+    ) -> zbus::Result<Self> {
+        let proxy = zbus::proxy::Builder::new(host)
+            .destination(destination)
+            .path(path)
+            .interface(interface)
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build();
+        block_on(proxy).map(Self)
+    }
+
+    fn get_property<T>(&self, name: &str) -> zbus::Result<T>
+    where
+        T: DeserializeOwned + Type,
+    {
+        block_on(self.0.get_property(name))
+    }
+
+    fn call<B, R>(&self, method: &str, body: &B) -> zbus::Result<R>
+    where
+        B: Serialize + Type,
+        R: DeserializeOwned + Type,
+    {
+        block_on(self.0.call(method, body))
+    }
 }
 
 /// Waits for `check` to give something, or panics after [`WAIT`].
@@ -128,7 +150,7 @@ fn until<T>(what: &str, check: impl Fn() -> Option<T>) -> T {
 type Pixmaps = Vec<(i32, i32, Vec<u8>)>;
 
 /// A dbusmenu entry: its ID, properties and children.
-type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+type Layout = (i32, HashMap<String, OwnedVariant>, Vec<OwnedVariant>);
 
 /// The labels of a dbusmenu layout's children, with their IDs and whether
 /// they can be chosen.
@@ -185,17 +207,16 @@ fn the_tray_shows_who_needs_you_and_its_menu_acts() {
     unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address) };
 
     let items = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let host = Connection::session().expect("the private bus");
-    host.object_server()
-        .at(
+    let host = zbus::connection::Builder::session()
+        .serve_at(
             "/StatusNotifierWatcher",
             Watcher {
                 items: std::sync::Arc::clone(&items),
             },
         )
-        .expect("the watcher");
-    host.request_name("org.kde.StatusNotifierWatcher")
-        .expect("the watcher's name");
+        .name("org.kde.StatusNotifierWatcher")
+        .build();
+    let host = block_on(host).expect("the watcher on the private bus");
 
     let (chose, chosen) = mpsc::channel();
     let mut tray = Tray::start(TrayIcon::Color, move |choice| {
@@ -203,7 +224,7 @@ fn the_tray_shows_who_needs_you_and_its_menu_acts() {
     })
     .expect("a tray");
     let service = until("the tray registers", || items.lock().ok()?.first().cloned());
-    let item = proxy(
+    let item = Proxy::new(
         &host,
         service.as_str(),
         "/StatusNotifierItem",
@@ -234,8 +255,8 @@ fn the_tray_shows_who_needs_you_and_its_menu_acts() {
     let tip: (String, Pixmaps, String, String) = item.get_property("ToolTip").expect("a tooltip");
     assert_eq!(tip.3, "1 session needs you · 1 working");
 
-    let menu_path: zbus::zvariant::OwnedObjectPath = item.get_property("Menu").expect("a menu");
-    let menu = proxy(
+    let menu_path: OwnedObjectPath = item.get_property("Menu").expect("a menu");
+    let menu = Proxy::new(
         &host,
         service.as_str(),
         menu_path.as_str(),
@@ -271,7 +292,7 @@ fn the_tray_shows_who_needs_you_and_its_menu_acts() {
             .map(|(id, _, _)| *id)
             .expect("the entry");
         let _: () = menu
-            .call("Event", &(id, "clicked", Value::from(0i32), 0u32))
+            .call("Event", &(id, "clicked", Variant::from(0i32), 0u32))
             .expect("clicked");
     };
     click("fix__the build");
