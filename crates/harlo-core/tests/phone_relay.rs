@@ -193,9 +193,10 @@ impl TestPhone {
 }
 
 /// Starts phone access for the sandbox's server, keeping its files in
-/// `folder`, with no Claude Code to ask for plan limits.
-async fn start_phone(sandbox: &Sandbox, folder: &std::path::Path) -> Phone {
-    start_phone_with(sandbox, folder, None).await
+/// `folder`, with notifications through `relay` and no Claude Code to ask
+/// for plan limits.
+async fn start_phone(sandbox: &Sandbox, folder: &std::path::Path, relay: SocketAddr) -> Phone {
+    start_phone_with(sandbox, folder, relay, None).await
 }
 
 /// Starts phone access as [`start_phone`] does, with `claude` as the
@@ -203,6 +204,7 @@ async fn start_phone(sandbox: &Sandbox, folder: &std::path::Path) -> Phone {
 async fn start_phone_with(
     sandbox: &Sandbox,
     folder: &std::path::Path,
+    relay: SocketAddr,
     claude: Option<std::path::PathBuf>,
 ) -> Phone {
     Phone::start(Settings {
@@ -217,6 +219,7 @@ async fn start_phone_with(
         hidden: Vec::new(),
         listen: "127.0.0.1:0".parse().expect("an address"),
         paused: false,
+        push: Some(format!("http://{relay}")),
     })
     .await
     .expect("phone access starts")
@@ -309,7 +312,7 @@ async fn phones_reach_harlo_through_a_relay_and_get_notifications() {
     let (relay, relay_address) = start_relay().await;
     let sandbox = Sandbox::start().await;
     let folder = tempfile::tempdir().expect("scratch folder");
-    let phone = start_phone(&sandbox, folder.path()).await;
+    let phone = start_phone(&sandbox, folder.path(), relay_address).await;
 
     // Harlo hosts on the relay; the offer names it.
     let hosting = phone
@@ -406,11 +409,16 @@ async fn phones_reach_harlo_through_a_relay_and_get_notifications() {
 
     paused_phones_hear_only_tests(&phone, &relay, &client, &session.id).await;
 
-    // Off the relay: offers stop naming it.
+    // Off the relay: offers stop naming it, and notifications still go.
     drop(hosting);
     phone.leave_relay();
     assert_eq!(phone.offer().relay, "");
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let before = relay.pushes.lock().expect("pushes").len();
+    run_to_end(&client, &session.id, "say goodbye").await;
+    wait_for("a notification off the relay", || async {
+        (relay.pushes.lock().expect("pushes").len() > before).then_some(())
+    })
+    .await;
 }
 
 /// The phone hands its lock-screen activity over a moment after it sends a
@@ -421,7 +429,7 @@ async fn an_activity_handed_over_after_a_quick_answer_ends_as_done() {
     let (relay, relay_address) = start_relay().await;
     let sandbox = Sandbox::start().await;
     let folder = tempfile::tempdir().expect("scratch folder");
-    let phone = start_phone(&sandbox, folder.path()).await;
+    let phone = start_phone(&sandbox, folder.path(), relay_address).await;
     let hosting = phone
         .relay(&format!("http://{relay_address}"))
         .expect("a relay");
@@ -482,7 +490,7 @@ async fn a_closed_app_is_told_when_a_plan_limit_is_used_up() {
     let sandbox = Sandbox::start().await;
     let folder = tempfile::tempdir().expect("scratch folder");
     let claude = claude_stand_in::write(folder.path(), 100);
-    let phone = start_phone_with(&sandbox, folder.path(), Some(claude)).await;
+    let phone = start_phone_with(&sandbox, folder.path(), relay_address, Some(claude)).await;
     let hosting = phone
         .relay(&format!("http://{relay_address}"))
         .expect("a relay");

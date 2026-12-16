@@ -9,7 +9,7 @@
 //! relay see only the phase, the counts and the times.
 //!
 //! The activities followed are kept in `activities.json`, so ones left
-//! running when Harlo stopped are ended when it's next on the relay rather
+//! running when Harlo stopped are ended when phone access next starts rather
 //! than staying on a lock screen for hours.
 
 // Rust guideline compliant 2026-10-09
@@ -95,8 +95,8 @@ fn clip(text: &str, n: usize) -> String {
 ///
 /// # Errors
 ///
-/// When the token or the phone's key is unreadable, or Harlo isn't on the
-/// relay, which updates go through.
+/// When the token or the phone's key is unreadable, or Harlo knows no relay
+/// to send updates through.
 pub(crate) fn register(
     hub: &Arc<Hub>,
     device: &Device,
@@ -114,8 +114,8 @@ pub(crate) fn register(
     if token.len() > 200 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("That isn't a push token.".to_owned());
     }
-    if lock(&hub.push).is_none() {
-        return Err("Live Activities go through the relay: turn it on first.".to_owned());
+    if hub.push.is_none() {
+        return Err("Harlo has no relay to send lock-screen updates through.".to_owned());
     }
     let public = key_bytes(&device.public_key)?;
     let reg = Reg {
@@ -453,11 +453,11 @@ async fn follow(hub: Arc<Hub>, key: String, id: u64, mut inbox: mpsc::UnboundedR
         if !end && t.settling() {
             continue;
         }
-        let Some(base) = lock(&hub.push).clone() else {
+        let Some(base) = hub.push.as_deref() else {
             continue;
         };
         let state = t.state(rows.as_ref().map(Rows::entries).unwrap_or_default());
-        let lost = send(&hub, &base, &regs, &mut sent, &state, ending).await;
+        let lost = send(&hub, base, &regs, &mut sent, &state, ending).await;
         regs.retain(|r| !lost.contains(&r.device));
         if end || regs.is_empty() {
             break;
@@ -553,13 +553,18 @@ fn note_in(path: &Path, key: &str, regs: &[Reg], since: i64) {
 
 /// Ends the activities left on the list, taking them off it: Harlo stopped
 /// while following them. They go from the lock screen at once, saying so.
-pub(crate) async fn end_left(hub: Arc<Hub>, base: String) {
+///
+/// The list is emptied when this is called, before the future runs, so an
+/// activity handed over meanwhile stays on it.
+pub(crate) fn end_left(hub: &Hub, base: String) -> impl Future<Output = ()> + Send + use<> {
     let ends = {
         let _held = lock(&hub.activities.file);
         left_ends(&hub.folder.join(LEFT), &hub.identity)
     };
-    for (token, sandbox, body) in ends {
-        let _ = forward(&base, &token, sandbox, &body, true).await;
+    async move {
+        for (token, sandbox, body) in ends {
+            let _ = forward(&base, &token, sandbox, &body, true).await;
+        }
     }
 }
 

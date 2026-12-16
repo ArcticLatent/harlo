@@ -98,6 +98,8 @@ pub struct PhoneState {
     pub folder: Option<PathBuf>,
     /// The port phones connect to directly; 0 picks a free one.
     pub port: u16,
+    /// The relay notifications go through; tests have none.
+    pub push: Option<String>,
     /// Phone access, while it runs.
     pub running: Option<Arc<Phone>>,
     /// Whether it's starting.
@@ -150,16 +152,6 @@ impl PhoneState {
     pub fn is_running(&self) -> bool {
         self.port().is_some()
     }
-
-    /// Whether Harlo is on the relay, here or through the server.
-    #[must_use]
-    pub fn on_relay(&self) -> bool {
-        self.relay.is_some()
-            || self
-                .server
-                .as_ref()
-                .is_some_and(|s| s.relay != PhoneRelay::Off)
-    }
 }
 
 impl Default for PhoneState {
@@ -167,6 +159,7 @@ impl Default for PhoneState {
         Self {
             folder: phone::folder(),
             port: phone::port(),
+            push: Some(phone::relay_url()),
             running: None,
             starting: false,
             error: None,
@@ -279,6 +272,7 @@ impl App {
                 hidden: self.workspace.hidden().to_vec(),
                 listen: std::net::SocketAddr::from(([0, 0, 0, 0], state.port)),
                 paused: self.preferences.phone_paused,
+                push: state.push.clone(),
                 theme,
                 claude: Some(self.claude_program()),
             };

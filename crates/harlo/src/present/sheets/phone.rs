@@ -29,7 +29,8 @@ pub(super) fn phone_rows(app: &App) -> Vec<SheetRow> {
         switch(
             Setting::Phone,
             "Phone access",
-            "On this computer's networks.",
+            "On this computer's networks. Notifications go through Harlo's relay, which can't read \
+             them.",
             on,
         ),
     ];
@@ -56,7 +57,7 @@ pub(super) fn phone_rows(app: &App) -> Vec<SheetRow> {
     rows.push(switch(
         Setting::PhoneRelay,
         "Reach Harlo from anywhere",
-        "Through Harlo's relay, which can't read the messages.",
+        "Connect away from home too, through Harlo's relay, which can't read the messages.",
         app.preferences.phone_relay,
     ));
     if on && app.preferences.phone_relay {
@@ -133,7 +134,7 @@ fn device_rows(app: &App, rows: &mut Vec<SheetRow>) {
         rows.push(row);
     }
     let pushes = state.devices.iter().filter(|d| d.push).count();
-    if state.on_relay() && pushes > 0 {
+    if state.is_running() && pushes > 0 {
         let mut row = pair(
             "Notifications",
             &format!("{pushes} of them take notifications"),

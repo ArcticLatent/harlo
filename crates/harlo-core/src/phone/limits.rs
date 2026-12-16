@@ -152,7 +152,7 @@ pub(super) async fn watch(hub: Arc<Hub>) {
             .list()
             .iter()
             .any(|d| d.push.as_ref().is_some_and(|p| p.limits));
-        if wanted && lock(&hub.push).is_some() {
+        if wanted && hub.push.is_some() {
             // (A reading a phone just asked for counts.)
             refresh(&hub, READING_EVERY / 2);
         }
@@ -225,9 +225,9 @@ fn capitalized(word: &str) -> String {
 }
 
 /// Sends the phones that want it a notification of `alert`, unless
-/// notifications are held back or Harlo is on no relay.
+/// notifications are held back or there's no relay to send them through.
 async fn tell(hub: &Arc<Hub>, alert: &claude::Alert, now: i64) {
-    let Some(base) = lock(&hub.push).clone() else {
+    let Some(base) = hub.push.as_deref() else {
         return;
     };
     if hub.notifications_paused() {
@@ -250,7 +250,7 @@ async fn tell(hub: &Arc<Hub>, alert: &claude::Alert, now: i64) {
         badge: hub.waiting(),
     };
     // A notification that doesn't arrive is only missed.
-    let _ = push::deliver(hub, &base, &alert, false).await;
+    let _ = push::deliver(hub, base, &alert, false).await;
 }
 
 #[cfg(test)]

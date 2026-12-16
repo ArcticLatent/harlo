@@ -194,6 +194,9 @@ impl PhoneHost {
             hidden: wanted.hidden.clone(),
             listen: SocketAddr::from(([0, 0, 0, 0], wanted.port)),
             paused: wanted.paused,
+            // Phone access is enough for notifications: they go through the
+            // relay whether or not phones reach Harlo through it.
+            push: Some(phone::relay_url()),
             theme: wanted.theme.clone(),
             claude: Some(harlo_core::claude::program()),
         })

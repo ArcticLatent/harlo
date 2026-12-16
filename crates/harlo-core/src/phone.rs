@@ -156,6 +156,10 @@ pub struct Settings {
     pub listen: SocketAddr,
     /// Whether notifications start held back; see [`Phone::set_paused`].
     pub paused: bool,
+    /// The address of the relay that notifications and lock-screen updates
+    /// go through, since only it can hand them to Apple; none are sent
+    /// without one. Phones reach Harlo through it only with [`Phone::relay`].
+    pub push: Option<String>,
     /// The theme phones draw in, as [`theme::theme`] makes it; null for
     /// Harlo's own.
     pub theme: serde_json::Value,
@@ -187,8 +191,9 @@ pub(crate) struct Hub {
     /// The relay phones reach Harlo through, as its WebSocket base and
     /// Harlo's ID there, while Harlo is on one.
     relay: Mutex<Option<(String, String)>>,
-    /// Where notifications are handed in: the relay's web address.
-    push: Mutex<Option<String>>,
+    /// Where notifications are handed in, whether or not phones reach Harlo
+    /// through the relay: the relay's web address.
+    push: Option<String>,
     /// Whether notifications are held back for now; test ones still go.
     paused: AtomicBool,
     hidden: Vec<String>,
@@ -363,7 +368,7 @@ impl Phone {
             name: settings.name,
             endpoints: Mutex::new(Vec::new()),
             relay: Mutex::new(None),
-            push: Mutex::new(None),
+            push: settings.push.as_deref().and_then(http_base),
             paused: AtomicBool::new(settings.paused),
             hidden: settings.hidden,
             theme: Mutex::new(settings.theme),
@@ -378,6 +383,11 @@ impl Phone {
         });
         let listener = tokio::net::TcpListener::bind(settings.listen).await?;
         let address = listener.local_addr()?;
+        // Live Activities Harlo left running when it last stopped end now:
+        // listed before phones can hand over new ones.
+        if let Some(base) = hub.push.clone() {
+            tokio::spawn(activity::end_left(&hub, base));
+        }
         let router = conn::router(Arc::clone(&hub));
         let listener = tokio::spawn(async move {
             // Serving ends only when the listener fails; phones then can't
@@ -444,9 +454,11 @@ impl Phone {
         }
     }
 
-    /// Connects to the relay at `url`, so phones reach Harlo from anywhere
-    /// and get notifications; Harlo stays on it until the [`Relay`] is dropped
-    /// and [`leave_relay`](Self::leave_relay) is called.
+    /// Connects to the relay at `url`, so phones reach Harlo from anywhere.
+    ///
+    /// Harlo stays on it until the [`Relay`] is dropped and
+    /// [`leave_relay`](Self::leave_relay) is called. Notifications don't need
+    /// it; see [`Settings::push`].
     ///
     /// Must be called inside a Tokio runtime.
     ///
@@ -454,22 +466,16 @@ impl Phone {
     ///
     /// When `url` isn't an address, or the relay's secret can't be saved.
     pub fn relay(&self, url: &str) -> Result<Relay, String> {
-        let (Some(ws), Some(http)) = (ws_base(url), http_base(url)) else {
-            return Err(format!("“{url}” isn't a relay's address."));
-        };
+        let ws = ws_base(url).ok_or_else(|| format!("“{url}” isn't a relay's address."))?;
         let secret = relay_secret(&self.hub.folder.join("relay.json"))
             .map_err(|e| format!("Couldn't save the relay's secret: {e}"))?;
         *lock(&self.hub.relay) = Some((ws.clone(), relay_id(&secret)));
-        *lock(&self.hub.push) = Some(http.clone());
-        // Live Activities Harlo left running when it last stopped end now.
-        tokio::spawn(activity::end_left(Arc::clone(&self.hub), http));
         Ok(relay::start(Arc::clone(&self.hub), ws, secret))
     }
 
-    /// Stops naming the relay in offers and sending notifications through it.
+    /// Stops naming the relay in offers. Notifications still go through it.
     pub fn leave_relay(&self) {
         *lock(&self.hub.relay) = None;
-        *lock(&self.hub.push) = None;
     }
 
     /// Holds notifications back, or lets them go again.
@@ -491,11 +497,13 @@ impl Phone {
     ///
     /// # Errors
     ///
-    /// When Harlo isn't on a relay, or no phone got it.
+    /// When Harlo knows no relay to send it through, or no phone got it.
     pub async fn test_notification(&self) -> Result<usize, String> {
-        let base = lock(&self.hub.push)
-            .clone()
-            .ok_or_else(|| "Notifications go through the relay: turn it on first.".to_owned())?;
+        let base = self
+            .hub
+            .push
+            .as_deref()
+            .ok_or_else(|| "Harlo has no relay to send notifications through.".to_owned())?;
         let alert = Alert {
             what: What::Test,
             key: String::new(),
@@ -503,7 +511,7 @@ impl Phone {
             body: "Notifications from Harlo arrive on this phone.".to_owned(),
             badge: 0,
         };
-        push::deliver(&self.hub, &base, &alert, true).await
+        push::deliver(&self.hub, base, &alert, true).await
     }
 
     /// Sets the theme phones draw in (see [`Settings::theme`]); phones
@@ -606,7 +614,7 @@ async fn follow(hub: Arc<Hub>, location: Location) {
                     let fetches = lock(&server.workspace).apply(&event.kind, event.time);
                     let paused = hub.paused.load(Ordering::Relaxed);
                     if let (false, Some(alert), Some(base)) =
-                        (paused, alert(&server, &event.kind), lock(&hub.push).clone())
+                        (paused, alert(&server, &event.kind), hub.push.clone())
                     {
                         let hub = Arc::clone(&hub);
                         // A notification that doesn't arrive is only missed.

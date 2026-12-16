@@ -47,6 +47,7 @@ async fn phone_with(
         hidden: Vec::new(),
         listen: "127.0.0.1:0".parse().expect("an address"),
         paused: false,
+        push: None,
     })
     .await
     .expect("phone access starts")
@@ -157,11 +158,11 @@ async fn a_phone_pairs_once_and_is_turned_away_when_removed() {
     assert_eq!(gone.err().expect("denied")["type"], "denied");
 }
 
-/// Off the relay, which carries a lock-screen activity's updates, Harlo
+/// With no relay to carry a lock-screen activity's updates, Harlo
 /// says it can follow none as the phone connects, and refuses one handed
 /// to it: the app then starts none, or ends the one it started.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lock_screen_activity_is_refused_off_the_relay() {
+async fn a_lock_screen_activity_is_refused_without_a_relay() {
     let sandbox = Sandbox::start().await;
     let folder = tempfile::tempdir().expect("scratch folder");
     let (_phone, mut p) = paired(&sandbox, folder.path()).await;

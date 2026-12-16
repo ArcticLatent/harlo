@@ -3,7 +3,7 @@
 //!
 //! Phone access follows a private `harlo-server` with scratch folders and
 //! keeps its key and paired phones in a scratch folder; it listens on a free
-//! loopback port. The relay stays off: nothing leaves this computer.
+//! loopback port. It knows no relay: nothing leaves this computer.
 
 // Rust guideline compliant 2026-10-09
 
@@ -14,7 +14,8 @@ mod support;
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use harlo::app::{Message, Section, SheetEvent};
+use harlo::app::{Message, PhoneEvent, PhoneHost, Section, SheetEvent};
+use harlo_client::{PhoneDevice, PhoneRelay, PhoneState as ServerPhone};
 use harlo_core::phone::{Identity, Offer};
 use harlo_core::server::Location;
 use server::Sandbox;
@@ -50,6 +51,7 @@ fn a_phone_pairs_with_the_code_shown_and_is_removed() {
     app.locations = vec![here];
     app.phone.folder = Some(scratch.path().join("phone"));
     app.phone.port = 0;
+    app.phone.push = None;
     let ui = ui(app);
     ui.send(Message::Sheet(SheetEvent::Open(Section::Phone)));
     assert!(ui.shows("Turn on phone access to pair a phone."));
@@ -145,4 +147,37 @@ fn a_phone_pairs_with_the_code_shown_and_is_removed() {
     access.invoke_accessible_default_action();
     assert!(ui.app().phone.running.is_none(), "turned off, it stops");
     assert!(ui.shows("Turn on phone access to pair a phone."));
+}
+
+/// Notifications come with phone access: a test of them is offered while
+/// phones can't reach Harlo from anywhere.
+#[test]
+fn a_test_notification_needs_only_phone_access() {
+    let mut app = demo::new_app();
+    app.phone.folder = None;
+    app.phone.push = None;
+    app.phone.host = PhoneHost::Server;
+    app.preferences.phone = true;
+    app.preferences.phone_relay = false;
+    let ui = ui(app);
+    let server = ServerPhone {
+        version: 1,
+        wanted: None,
+        port: Some(7676),
+        error: None,
+        relay: PhoneRelay::Off,
+        devices: vec![PhoneDevice {
+            id: "phone".to_owned(),
+            name: "Test phone".to_owned(),
+            last_seen: 0,
+            push: true,
+        }],
+        connected: Vec::new(),
+    };
+    ui.send(Message::Phone(PhoneEvent::Server(Ok(Box::new(server)))));
+    ui.send(Message::Sheet(SheetEvent::Open(Section::Phone)));
+    assert!(ui.shows("Test phone"));
+    let (_, anywhere) = switch(&ui, "Reach Harlo from anywhere");
+    assert!(!anywhere);
+    assert!(!ui.find("Send a test").is_empty());
 }

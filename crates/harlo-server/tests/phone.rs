@@ -10,7 +10,7 @@ mod test_phone;
 
 use std::sync::{Arc, Mutex};
 
-use harlo_client::{Effect, PhoneWanted, Rule};
+use harlo_client::{Delivery, Effect, PhoneRelay, PhoneWanted, Prompt, Rule};
 use harlo_core::phone::{Identity, Offer};
 use serde_json::{Value, json};
 use support::Sandbox;
@@ -348,8 +348,28 @@ async fn stand_in_relay(pushed: Arc<Mutex<Vec<Value>>>) -> String {
     at
 }
 
+/// The first thing the stand-in relay was handed that `is` the one awaited.
+async fn handed(pushed: &Mutex<Vec<Value>>, is: impl Fn(&Value) -> bool) -> Value {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let found = pushed
+                .lock()
+                .ok()
+                .and_then(|list| list.iter().find(|p| is(p)).cloned());
+            if let Some(found) = found {
+                return found;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the relay is handed it in time")
+}
+
+/// Phone access alone, without reaching Harlo from anywhere, is enough for
+/// the lock screen and for notifications.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_live_activity_follows_the_run_through_the_relay() {
+async fn a_phone_on_the_network_gets_its_activity_and_notifications() {
     let pushed = Arc::new(Mutex::new(Vec::new()));
     let relay = stand_in_relay(Arc::clone(&pushed)).await;
     let sandbox = Sandbox::start_with_env(&[("HARLO_RELAY", &relay)]).await;
@@ -358,14 +378,10 @@ async fn a_live_activity_follows_the_run_through_the_relay() {
         .create_session(sandbox.project().to_str().expect("utf-8"))
         .await
         .expect("session");
-    let state = client
-        .want_phone(&PhoneWanted {
-            relay: true,
-            ..wanted()
-        })
-        .await
-        .expect("phone on");
+    let state = client.want_phone(&wanted()).await.expect("phone on");
+    assert_eq!(state.relay, PhoneRelay::Off);
     let offer = Offer::decode(&client.pair_phone().await.expect("a code")).expect("an offer");
+    assert_eq!(offer.relay, "", "phones aren't sent to the relay");
     let address = format!("ws://127.0.0.1:{}/ws", state.port.expect("listening"));
     let me = Identity::generate();
     let mut phone = test_phone::connect_to(&address, &me, &offer.key, &offer.code)
@@ -389,21 +405,7 @@ async fn a_live_activity_follows_the_run_through_the_relay() {
     assert_eq!(sent["ok"], true, "{sent}");
 
     // Updates go through the relay, and the end once the run is over.
-    let end = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            let found = pushed.lock().ok().and_then(|list| {
-                list.iter()
-                    .find(|p| p["payload"]["aps"]["event"] == "end")
-                    .cloned()
-            });
-            if let Some(end) = found {
-                return end;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        }
-    })
-    .await
-    .expect("the activity ended");
+    let end = handed(&pushed, |p| p["payload"]["aps"]["event"] == "end").await;
     assert_eq!(end["activity"], true, "{end}");
     assert_eq!(
         (end["token"].as_str(), end["sandbox"].as_bool()),
@@ -419,4 +421,34 @@ async fn a_live_activity_follows_the_run_through_the_relay() {
         .expect("opens");
     let said: Value = serde_json::from_slice(&opened).expect("JSON");
     assert_eq!(said["now"], "All done here.", "{said}");
+
+    // The app allows notifications and closes: the next run's end is told.
+    let allowed = phone
+        .call(json!({ "op": "push", "token": "ef56ab78", "asks": true, "done": true }))
+        .await;
+    assert_eq!(allowed["ok"], true, "{allowed}");
+    drop(phone);
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !client
+            .phone_state(None)
+            .await
+            .expect("state")
+            .connected
+            .is_empty()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the phone is gone");
+    client
+        .prompt(key, &Prompt::new("say And again.", Delivery::Steer))
+        .await
+        .expect("prompt");
+    let told = handed(&pushed, |p| p["token"] == "ef56ab78").await;
+    assert_eq!(
+        told["payload"]["aps"]["alert"]["body"], "A session finished",
+        "{told}"
+    );
+    assert_eq!(client.test_phone().await.expect("a test"), 1);
 }
