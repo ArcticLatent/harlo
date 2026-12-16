@@ -1125,6 +1125,16 @@ export struct BrowserView {
     /// How a download is doing, or empty, and whether its file is there.
     notice: string,
     saved: bool,
+    /// How large the page is shown, or empty at its own size.
+    zoom: string,
+    /// Where what's being written with an input method starts, in the
+    /// display's pixels, and how tall the line is.
+    caret-x: int,
+    caret-y: int,
+    caret-height: int,
+    /// Whether the field that finds a text is open, and what it found.
+    finding: bool,
+    found: string,
     /// Whose agent works in this tab, or empty.
     agent: string,
     /// The pointer over the page: 0 plain, 1 a hand, 2 text, 3 busy, 4 not
@@ -1558,11 +1568,15 @@ export global Logic {
     /// The browser's tabs, what was typed as an address, its buttons by
     /// number (0 a new tab, 1 back, 2 forward, 3 load again or stop, 4 open
     /// outside, 5 what's offered in place of a page, 6 hide the notice, 7
-    /// show the download, 8 close the tab), and the answer to a page.
+    /// show the download, 8 close the tab, 9 stop the agent, 10 larger, 11
+    /// smaller, 12 its own size, 13 find, 14 the next place, 15 the one
+    /// before, 16 stop finding), what's typed to find, and the answer to a
+    /// page.
     callback browser-selected(int);
     callback browser-closed(int);
     callback browser-go(string);
     callback browser-do(int);
+    callback browser-find(string);
     callback browser-answer(bool, string);
     /// The page's view: its size and the display's scale, whether it has
     /// the keyboard, and the pointer, in logical pixels.
@@ -1573,7 +1587,11 @@ export global Logic {
     callback browser-wheeled(length, length, length, length, PageHeld);
     callback browser-key(string, bool, PageHeld) -> bool;
     callback browser-paste(string);
+    /// What's being written with an input method, before it's done.
+    callback browser-compose(string);
     pure callback browser-selection() -> string;
+    /// What was chosen to copy from the page's menu.
+    pure callback browser-copying() -> string;
     /// Text pasted into the shown terminal.
     callback terminal-paste(string);
     /// The shown terminal's selected text, to copy.

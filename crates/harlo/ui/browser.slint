@@ -144,6 +144,82 @@ component Asked inherits Rectangle {
     }
 }
 
+/// The field that finds a text in the page, with how often it's there.
+component FindBar inherits HorizontalLayout {
+    padding-left: Space.m;
+    padding-right: Space.m;
+    padding-bottom: Space.m;
+    spacing: Space.xs;
+
+    property <int> focus-serial: Requests.focus-serial;
+    changed focus-serial => {
+        if Requests.focus == "browser-find" {
+            field.focus();
+            field.select-all();
+        }
+    }
+    init => { field.focus(); }
+
+    FocusScope {
+        horizontal-stretch: 1;
+        height: Size.control;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                Logic.browser-do(16);
+                return accept;
+            }
+            if event.text == Key.Return {
+                Logic.browser-do(event.modifiers.shift ? 15 : 14);
+                return accept;
+            }
+            reject
+        }
+        field := Field {
+            width: 100%;
+            height: 100%;
+            label: "Find in page";
+            placeholder: "Find in page";
+            text-size: Size.label;
+            edited(text) => { Logic.browser-find(text); }
+        }
+    }
+    Text {
+        text: State.browser.found;
+        vertical-alignment: center;
+        font-size: Size.small;
+        color: Theme.text-weak;
+    }
+    VerticalLayout {
+        alignment: center;
+        IconButton {
+            label: "Previous match";
+            keys: "Shift+Enter";
+            glyph: Icons.arrow-up;
+            clicked => { Logic.browser-do(15); }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        IconButton {
+            label: "Next match";
+            keys: "Enter";
+            glyph: Icons.arrow-down;
+            clicked => { Logic.browser-do(14); }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        IconButton {
+            label: "Stop finding";
+            keys: "Esc";
+            glyph: Icons.close;
+            clicked => { Logic.browser-do(16); }
+        }
+    }
+}
+
 /// The page: its picture, with the keyboard and the pointer passed on.
 component Page inherits Rectangle {
     callback address();
@@ -153,6 +229,18 @@ component Page inherits Rectangle {
 
     clip: true;
     background: white;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Page view";
+
+    public function copy-out() {
+        keys.focus();
+        root.copy(Logic.browser-copying());
+    }
+
+    public function paste-in() {
+        keys.focus();
+        root.paste();
+    }
 
     public function take-focus() {
         keys.focus();
@@ -174,8 +262,8 @@ component Page inherits Rectangle {
         width: 0;
         height: 0;
     }
-    function copy() {
-        board.text = Logic.browser-selection();
+    function copy(text: string) {
+        board.text = text;
         if board.text != "" {
             board.select-all();
             board.copy();
@@ -192,19 +280,49 @@ component Page inherits Rectangle {
     // It answers the window that it has the keyboard.
     if keys.has-focus: Pulse { lasting: true; }
 
-    keys := FocusScope {
+    // Where the page's text goes in, as far as it's known: where it was
+    // pressed, then where the browser says. The input method shows its
+    // choices there.
+    property <length> caret-x;
+    property <length> caret-y;
+    property <length> caret-height: Size.label;
+    property <int> told-x: State.browser.caret-x;
+    property <int> told-y: State.browser.caret-y;
+    function follow-caret() {
+        root.caret-x = root.told-x * 1phx;
+        root.caret-y = root.told-y * 1phx;
+        root.caret-height = State.browser.caret-height * 1phx;
+    }
+    changed told-x => { root.follow-caret(); }
+    changed told-y => { root.follow-caret(); }
+
+    // Takes the page's keys. It's a field, unseen, as only a field gets
+    // what an input method writes; the page shows it.
+    keys := TextInput {
+        x: root.caret-x;
+        y: root.caret-y;
+        width: 1px; // token-lint: allow (a place, not a layout)
+        height: max(1px, root.caret-height); // token-lint: allow (a place, not a layout)
+        font-size: max(1px, root.caret-height / 1.5); // token-lint: allow (as tall as the page's line)
+        color: transparent;
+        text-cursor-width: 0;
         accessible-role: AccessibleRole.text-input;
         accessible-label: "Web page";
-        // The panel is where the keyboard was, should it be lost.
-        focus-gained => { Keyboard.last = Regions.panel; }
-        focus-lost(reason) => {
-            if reason != FocusReason.window-activation {
-                Keyboard.lost += 1;
-            }
+        property <string> composed: self.preedit-text;
+        changed composed => { Logic.browser-compose(self.composed); }
+        edited => {
+            Logic.browser-paste(self.text);
+            self.text = "";
         }
         changed has-focus => {
             Keyboard.in-page = self.has-focus;
             Logic.browser-focus(self.has-focus);
+            if self.has-focus {
+                // The panel is where the keyboard was, should it be lost.
+                Keyboard.last = Regions.panel;
+            } else if !TextInputInterface.text-input-focused {
+                Keyboard.lost += 1;
+            }
         }
         key-pressed(event) => {
             if event.modifiers.control && !event.modifiers.alt {
@@ -224,11 +342,27 @@ component Page inherits Rectangle {
                     Logic.browser-do(3);
                     return accept;
                 }
+                if event.text.to-lowercase() == "f" {
+                    Logic.browser-do(13);
+                    return accept;
+                }
+                if event.text == "+" || event.text == "=" {
+                    Logic.browser-do(10);
+                    return accept;
+                }
+                if event.text == "-" {
+                    Logic.browser-do(11);
+                    return accept;
+                }
+                if event.text == "0" {
+                    Logic.browser-do(12);
+                    return accept;
+                }
                 if event.text.to-lowercase() == "c" {
-                    root.copy();
+                    root.copy(Logic.browser-selection());
                 }
                 if event.text.to-lowercase() == "x" {
-                    root.copy();
+                    root.copy(Logic.browser-selection());
                 }
                 if event.text.to-lowercase() == "v" {
                     root.paste();
@@ -310,6 +444,14 @@ component Page inherits Rectangle {
             } else if event.kind == PointerEventKind.down || event.kind == PointerEventKind.up {
                 if event.kind == PointerEventKind.down {
                     keys.focus();
+                    root.caret-x = self.mouse-x;
+                    root.caret-y = self.mouse-y;
+                    if event.button == PointerEventButton.right {
+                        // Where the page's menu opens, if it has one.
+                        Requests.anchor-x = self.absolute-position.x + self.mouse-x;
+                        Requests.anchor-y = self.absolute-position.y + self.mouse-y;
+                        Requests.anchor-height = 0;
+                    }
                 }
                 if event.button == PointerEventButton.back {
                     if event.kind == PointerEventKind.down { Logic.browser-do(1); }
@@ -328,7 +470,20 @@ component Page inherits Rectangle {
                 Logic.browser-moved(0, 0, self.held, true);
             }
         }
+        // How far the wheel turned with Control held, towards a step.
+        property <length> turned;
         scroll-event(event) => {
+            if event.modifiers.control {
+                self.turned += event.delta-y;
+                if self.turned >= Size.wheel-notch {
+                    self.turned = 0px;
+                    Logic.browser-do(10);
+                } else if self.turned <= -Size.wheel-notch {
+                    self.turned = 0px;
+                    Logic.browser-do(11);
+                }
+                return accept;
+            }
             // Slint makes a wheel notch 60px; browsers make it 120.
             Logic.browser-wheeled(self.mouse-x, self.mouse-y,
                 event.delta-x * 2, event.delta-y * 2, {
@@ -362,6 +517,10 @@ export component BrowserPanel inherits Rectangle {
             field.select-all();
         } else if Requests.focus == "browser-page" {
             page.take-focus();
+        } else if Requests.focus == "browser-copy" {
+            page.copy-out();
+        } else if Requests.focus == "browser-paste" {
+            page.paste-in();
         }
     }
 
@@ -424,6 +583,10 @@ export component BrowserPanel inherits Rectangle {
                 text-size: Size.label;
                 accepted => { Logic.browser-go(self.text); }
             }
+            if State.browser.zoom != "": GhostButton {
+                text: State.browser.zoom;
+                clicked => { Logic.browser-do(12); }
+            }
             VerticalLayout {
                 alignment: center;
                 IconButton {
@@ -435,6 +598,7 @@ export component BrowserPanel inherits Rectangle {
                 }
             }
         }
+        if State.browser.finding: FindBar { }
         if State.browser.agent != "": HorizontalLayout {
             padding-left: Space.l;
             padding-right: Space.m;

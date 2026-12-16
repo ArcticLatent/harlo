@@ -14,7 +14,7 @@ use slint::{Image, Model as _, ModelRc, VecModel};
 
 use super::{glyph, sync};
 use crate::app::App;
-use crate::app::browser::{BrowserTab, Failure, Getting, Life};
+use crate::app::browser::{Browser, BrowserTab, Failure, Getting, Life};
 use crate::ui::{BrowserView, State, Tab};
 
 /// What the panel shows.
@@ -147,15 +147,8 @@ fn problem(failure: &Failure) -> (&'static str, String, &'static str) {
     }
 }
 
-fn view(app: &App) -> BrowserView {
-    let browser = &app.browser;
-    let mut view = BrowserView {
-        tab: -1,
-        temporary: browser.temporary && browser.life == Life::On,
-        pointer: pointer(browser.pointer),
-        listing: browser.listing,
-        ..BrowserView::default()
-    };
+/// Says how the last download is doing.
+fn show_download(view: &mut BrowserView, browser: &Browser) {
     if let Some(saved) = &browser.notice {
         let name = std::path::Path::new(&saved.path)
             .file_name()
@@ -170,6 +163,34 @@ fn view(app: &App) -> BrowserView {
         }
         .into();
     }
+}
+
+/// Says how large the page in `tab` is shown, and what was found in it.
+fn show_tools(view: &mut BrowserView, browser: &Browser, tab: &BrowserTab) {
+    if !matches!(tab.page.zoom, 0 | 100) {
+        view.zoom = format!("{}%", tab.page.zoom).into();
+    }
+    if let Some(finding) = &browser.finding {
+        view.finding = true;
+        view.found = match finding.count {
+            Some(0) => "None".into(),
+            Some(count) => format!("{} of {count}", finding.at).into(),
+            None => slint::SharedString::default(),
+        };
+    }
+}
+
+fn view(app: &App) -> BrowserView {
+    let browser = &app.browser;
+    let mut view = BrowserView {
+        tab: -1,
+        temporary: browser.temporary && browser.life == Life::On,
+        pointer: pointer(browser.pointer),
+        listing: browser.listing,
+        ..BrowserView::default()
+    };
+    (view.caret_x, view.caret_y, view.caret_height) = browser.caret;
+    show_download(&mut view, browser);
     if !browser.ready {
         view.shows = Shows::Getting as i32;
         view.title = if browser.getting.is_some() {
@@ -207,6 +228,7 @@ fn view(app: &App) -> BrowserView {
         }
         .into();
     }
+    show_tools(&mut view, browser, tab);
     view.loading = tab.page.loading;
     view.back = tab.page.back;
     view.forward = tab.page.forward;

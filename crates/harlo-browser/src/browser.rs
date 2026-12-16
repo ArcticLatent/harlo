@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use harlo_browser_wire::{
-    Ask, Frame, Outcome, Tell, attach, attached, end, lock, pair, receive, send,
+    Ask, Frame, Outcome, Tab, Tell, attach, attached, end, lock, pair, receive, send,
 };
 use tempfile::TempDir;
 
@@ -185,6 +185,20 @@ impl Browser {
             && let Ok(text) = attach(text)
         {
             let _ = send(running.socket.as_fd(), &Ask::Paste, Some(text.as_fd()));
+        }
+    }
+
+    /// Gives the page in `tab` the files at `paths`, or none.
+    pub fn choose(&self, tab: Tab, paths: &[String]) {
+        if let Some(running) = &self.running
+            && let Ok(paths) = serde_json::to_string(paths)
+            && let Ok(paths) = attach(&paths)
+        {
+            let _ = send(
+                running.socket.as_fd(),
+                &Ask::Chosen(tab),
+                Some(paths.as_fd()),
+            );
         }
     }
 

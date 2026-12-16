@@ -508,7 +508,7 @@ fn shown_sessions(project: &Project) -> impl Iterator<Item = &str> {
 }
 
 /// A menu row: `label`, with `glyph`, doing `message`.
-fn row(label: &str, glyph: Icon, message: Message) -> Item {
+pub(super) fn row(label: &str, glyph: Icon, message: Message) -> Item {
     Item {
         label: label.to_owned(),
         detail: None,

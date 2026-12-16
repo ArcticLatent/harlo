@@ -89,6 +89,16 @@ pub const BROWSER_ADDRESS: &str = "browser-address";
 /// The page in the browser panel.
 pub const BROWSER_PAGE: &str = "browser-page";
 
+/// The page in the browser panel, which then takes the clipboard's text.
+pub const BROWSER_PASTE: &str = "browser-paste";
+
+/// The page in the browser panel, whose view then copies what
+/// [`crate::app::browser::Browser::copying`] holds.
+pub const BROWSER_COPY: &str = "browser-copy";
+
+/// The field that finds a text in the page.
+pub const BROWSER_FIND: &str = "browser-find";
+
 /// The Changes panel's commit message.
 pub const COMMIT_MESSAGE: &str = "commit-message";
 

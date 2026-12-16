@@ -162,12 +162,14 @@ pub(crate) struct Desk {
     waiting: Mutex<HashMap<c_int, Sender<Result<Value, String>>>>,
     /// The tabs agents act on, with what listens for the steps' answers.
     tabs: Mutex<HashMap<Tab, (Known, Registration)>>,
+    /// The tabs where one acts right now.
+    acting: Mutex<HashSet<Tab>>,
 }
 
 impl Desk {
-    /// Whether an agent acts on `tab`.
-    pub(crate) fn has(&self, tab: Tab) -> bool {
-        held(&self.tabs).contains_key(&tab)
+    /// Whether an agent acts on `tab` right now.
+    pub(crate) fn acts(&self, tab: Tab) -> bool {
+        held(&self.acting).contains(&tab)
     }
 
     /// `tab` closed.
@@ -220,9 +222,11 @@ pub(crate) fn start(browsing: &Arc<Browsing>, call: u64, tab: Tab, sites: Vec<St
         tab,
         sites,
     };
+    held(&browsing.desk.acting).insert(tab);
     std::thread::spawn(move || {
         let outcome = hand.act(&act).unwrap_or_else(|outcome| outcome);
         hand.rest();
+        held(&hand.browsing.desk.acting).remove(&tab);
         let told = serde_json::to_string(&outcome)
             .map_err(std::io::Error::other)
             .and_then(|text| attach(&text))
@@ -336,7 +340,7 @@ impl Hand {
     fn wake(&self) -> Step<()> {
         let tab = self.tab;
         self.host(move |browsing, host| {
-            if !browsing.desk.has(tab) {
+            if !held(&browsing.desk.tabs).contains_key(&tab) {
                 let mut answers = Answers::new(Arc::clone(browsing));
                 if let Some(listening) = host.add_dev_tools_message_observer(Some(&mut answers)) {
                     held(&browsing.desk.tabs).insert(tab, (Known::default(), listening));
@@ -728,21 +732,6 @@ impl Hand {
                 return failed(format!("\"{text}\" didn't show within {seconds} seconds."));
             }
             std::thread::sleep(LOOK);
-        }
-    }
-}
-
-// Files are the person's to choose: an agent's page gets none.
-wrap_dialog_handler! {
-    pub(crate) struct Files { browsing: Arc<Browsing>, tab: Tab }
-    impl DialogHandler {
-        fn on_file_dialog(&self, _browser: Option<&mut Browser>, _mode: FileDialogMode,
-            _title: Option<&CefString>, _path: Option<&CefString>,
-            _filters: Option<&mut CefStringList>, _endings: Option<&mut CefStringList>,
-            _names: Option<&mut CefStringList>, callback: Option<&mut FileDialogCallback>) -> c_int {
-            if !self.browsing.desk.has(self.tab) { return 0; }
-            if let Some(callback) = callback { callback.cancel(); }
-            1
         }
     }
 }

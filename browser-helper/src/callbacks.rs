@@ -13,9 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cef::{rc::Rc as _, *};
-use harlo_browser_wire::{Ask, Download, Frame, Pointer, Question, Tab, Tell};
+use harlo_browser_wire::{Ask, Choice, Download, Frame, Menu, Pointer, Question, Tab, Tell};
 
-use crate::agent::Files;
 use crate::tabs::{Browsing, behaviour, short, windowless};
 
 /// Chromium's number for a load that another one, or the person, stopped.
@@ -32,7 +31,8 @@ pub(crate) fn client(browsing: &Arc<Browsing>, tab: Tab) -> Client {
         request: Request::new(to(), tab),
         dialogs: Dialogs::new(to(), tab),
         downloads: Downloads::new(to()),
-        menus: Menus::new(),
+        menus: Menus::new(to(), tab),
+        finds: Finds::new(to(), tab),
         files: Files::new(to(), tab),
     })
 }
@@ -126,6 +126,13 @@ wrap_render_handler! {
             _dirty: Option<&[Rect]>, _buffer: *const u8, _width: c_int, _height: c_int) {
             self.browsing.tell(&Tell::NoGpu);
         }
+        fn on_ime_composition_range_changed(&self, _browser: Option<&mut Browser>,
+            _selected: Option<&Range>, letters: Option<&[Rect]>) {
+            if let Some(first) = letters.and_then(<[Rect]>::first)
+                && self.browsing.is_shown(self.tab) {
+                self.browsing.tell(&Tell::Caret { x: first.x, y: first.y, height: first.height });
+            }
+        }
         fn on_text_selection_changed(&self, _browser: Option<&mut Browser>,
             text: Option<&CefString>, _range: Option<&Range>) {
             let text = text.map(ToString::to_string).unwrap_or_default();
@@ -196,7 +203,7 @@ wrap_load_handler! {
         fn on_load_start(&self, browser: Option<&mut Browser>, frame: Option<&mut cef::Frame>,
             _how: TransitionType) {
             if let (Some(browser), Some(frame)) = (browser, frame) && frame.is_main() != 0 {
-                self.browsing.zoom(browser);
+                self.browsing.zoom(self.tab, browser);
                 self.browsing.page(self.tab, |page| page.failed = None);
             }
         }
@@ -316,12 +323,86 @@ wrap_download_handler! {
 }
 
 wrap_context_menu_handler! {
-    struct Menus {}
+    struct Menus { browsing: Arc<Browsing>, tab: Tab }
     impl ContextMenuHandler {
         fn on_before_context_menu(&self, _browser: Option<&mut Browser>, _frame: Option<&mut cef::Frame>,
-            _params: Option<&mut ContextMenuParams>, model: Option<&mut MenuModel>) {
-            // Chromium's own menu would open in a window of its own.
+            params: Option<&mut ContextMenuParams>, model: Option<&mut MenuModel>) {
+            // Chromium's own menu would open in a window of its own: the
+            // window shows one instead.
             if let Some(model) = model { model.clear(); }
+            let Some(params) = params else { return; };
+            if !self.browsing.is_shown(self.tab) { return; }
+            let text = |text: &CefStringUserfree| short(&CefString::from(text).to_string());
+            let can = |flag| *params.edit_state_flags().as_ref() & flag == flag;
+            self.browsing.tell(&Tell::Menu(Menu {
+                tab: self.tab,
+                link: text(&params.link_url()),
+                image: if params.media_type() == ContextMenuMediaType::IMAGE {
+                    text(&params.source_url())
+                } else {
+                    String::new()
+                },
+                editable: params.is_editable() != 0,
+                undo: can(sys::cef_context_menu_edit_state_flags_t::CM_EDITFLAG_CAN_UNDO),
+                redo: can(sys::cef_context_menu_edit_state_flags_t::CM_EDITFLAG_CAN_REDO),
+            }));
+        }
+    }
+}
+
+wrap_find_handler! {
+    struct Finds { browsing: Arc<Browsing>, tab: Tab }
+    impl FindHandler {
+        fn on_find_result(&self, _browser: Option<&mut Browser>, _id: c_int, count: c_int,
+            _place: Option<&Rect>, at: c_int, _over: c_int) {
+            self.browsing.tell(&Tell::Found { tab: self.tab, count, at });
+        }
+    }
+}
+
+wrap_dialog_handler! {
+    struct Files { browsing: Arc<Browsing>, tab: Tab }
+    impl DialogHandler {
+        fn on_file_dialog(&self, _browser: Option<&mut Browser>, mode: FileDialogMode,
+            _title: Option<&CefString>, _path: Option<&CefString>,
+            filters: Option<&mut CefStringList>, endings: Option<&mut CefStringList>,
+            _names: Option<&mut CefStringList>, callback: Option<&mut FileDialogCallback>) -> c_int {
+            let Some(callback) = callback else { return 0; };
+            let what = match mode {
+                FileDialogMode::OPEN => Choice::File,
+                FileDialogMode::OPEN_MULTIPLE => Choice::Files,
+                FileDialogMode::OPEN_FOLDER => Choice::Folder,
+                // A page that wants to write files itself doesn't get to.
+                _ => { callback.cancel(); return 1; }
+            };
+            // Files are the person's to choose: an agent's click gets none.
+            if self.browsing.desk.acts(self.tab) {
+                callback.cancel();
+                return 1;
+            }
+            // (Taken, as a clone of a list that's the browser's is empty.)
+            let list = |all: Option<&mut CefStringList>| -> Vec<String> {
+                all.map(|all| std::mem::take(all).into_iter().collect()).unwrap_or_default()
+            };
+            let (filters, known) = (list(filters), list(endings));
+            // Asked first before the endings of kinds such as image/* are
+            // known, then again with a place for each.
+            if known.len() < filters.len() { return 0; }
+            let mut endings = Vec::new();
+            for (filter, known) in filters.iter().zip(&known) {
+                let known = if filter.starts_with('.') { filter } else { known };
+                let before = endings.len();
+                endings.extend(known.split(';').filter(|e| e.len() > 1).map(str::to_owned));
+                if endings.len() == before {
+                    // A kind nobody knows the endings of: any file may do.
+                    endings.clear();
+                    break;
+                }
+            }
+            endings.truncate(100);
+            self.browsing.choosing(self.tab, callback.clone());
+            self.browsing.tell(&Tell::Choose { tab: self.tab, what, endings });
+            1
         }
     }
 }
@@ -338,6 +419,7 @@ struct Handlers {
     downloads: DownloadHandler,
     menus: ContextMenuHandler,
     files: DialogHandler,
+    finds: FindHandler,
 }
 
 wrap_client! {
@@ -351,6 +433,7 @@ wrap_client! {
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(self.to.dialogs.clone()) }
         fn download_handler(&self) -> Option<DownloadHandler> { Some(self.to.downloads.clone()) }
         fn dialog_handler(&self) -> Option<DialogHandler> { Some(self.to.files.clone()) }
+        fn find_handler(&self) -> Option<FindHandler> { Some(self.to.finds.clone()) }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.to.menus.clone()) }
     }
 }

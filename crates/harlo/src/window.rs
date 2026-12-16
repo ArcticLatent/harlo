@@ -22,6 +22,7 @@ use slint::winit_030::{EventResult, WinitWindowAccessor as _, winit::event::Wind
 
 use crate::app::Load;
 use crate::app::browser::{Browser, BrowserEvent, Places};
+use crate::app::browser_page::PageEvent;
 use crate::app::{
     self, App, ChangesEvent, ContextEvent, DialogEvent, DragEvent, Edge, FilesEvent, MemoryEvent,
     Message, NotesEvent, Panel, ProjectEvent, ProviderEvent, ProviderPage, RowAt, RowEvent,
@@ -1451,6 +1452,13 @@ fn browser_action(app: &App, number: i32) -> Option<BrowserEvent> {
         7 => BrowserEvent::ShowDownload,
         8 => BrowserEvent::CloseShown,
         9 => BrowserEvent::StopAgent,
+        10 => BrowserEvent::Page(PageEvent::Larger),
+        11 => BrowserEvent::Page(PageEvent::Smaller),
+        12 => BrowserEvent::Page(PageEvent::OwnSize),
+        13 => BrowserEvent::Page(PageEvent::Find),
+        14 => BrowserEvent::Page(PageEvent::Next(true)),
+        15 => BrowserEvent::Page(PageEvent::Next(false)),
+        16 => BrowserEvent::Page(PageEvent::EndFind),
         _ => return None,
     })
 }
@@ -1571,6 +1579,7 @@ fn connect_browser(logic: &Logic<'_>, controller: &Rc<Controller>) {
         });
     });
     let wheeled = ask.clone();
+    let ask_compose = ask.clone();
     logic.on_browser_wheeled(move |x, y, across, by, keys| {
         wheeled(Ask::Wheel {
             x: whole(x),
@@ -1592,11 +1601,31 @@ fn connect_browser(logic: &Logic<'_>, controller: &Rc<Controller>) {
         });
         true
     });
+    let composing = std::cell::Cell::new(false);
+    let compose = ask_compose;
+    logic.on_browser_compose(move |text| {
+        // Once it's written there's nothing left to give up.
+        if composing.replace(!text.is_empty()) || !text.is_empty() {
+            compose(Ask::Compose(text.to_string()));
+        }
+    });
+    connect_browser_text(logic, controller);
+}
+
+/// Connects what the page in the browser's panel copies and pastes.
+fn connect_browser_text(logic: &Logic<'_>, controller: &Rc<Controller>) {
     let c = Rc::clone(controller);
     logic.on_browser_paste(move |text| {
         if let Ok(shell) = c.shell.try_borrow() {
             shell.app.browser.paste(&text);
         }
+    });
+    let c = Rc::clone(controller);
+    logic.on_browser_copying(move || {
+        c.shell
+            .try_borrow()
+            .map(|shell| shell.app.browser.copying.as_str().into())
+            .unwrap_or_default()
     });
     let c = Rc::clone(controller);
     logic.on_browser_selection(move || {
@@ -1923,6 +1952,9 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         .map(|tab| Message::Browser(BrowserEvent::Close(tab))));
     send_with!(on_browser_go, |_app, address| Some(Message::Browser(
         BrowserEvent::Go(address.to_string())
+    )));
+    send_with!(on_browser_find, |_app, text| Some(Message::Browser(
+        BrowserEvent::Page(PageEvent::Finding(text.to_string()))
     )));
     send_with!(on_browser_do, |app, action| browser_action(app, action)
         .map(Message::Browser));

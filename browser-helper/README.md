@@ -18,7 +18,7 @@ install -m 755 target/browser/release/harlo-browser-helper target/debug/
 
 The first build downloads Chromium's library into `CEF_PATH`. Harlo offers the
 panel only when the program is beside its own (or where `HARLO_BROWSER_BIN`
-says), in Settings → Experimental.
+says), in Settings → Browser.
 
 ## Running it
 
@@ -34,7 +34,16 @@ display and with pages of its own. It reads Chromium's files from
 `target/browser/runtime`; with `--download` it gets them as a first use does.
 
 `tools/browser-agents.py` tests agents in the browser the same way, with a
-scripted model. `tools/real/browser-agent.py` has a real one mend a page.
+scripted model. `tools/browser-typing.py` writes Chinese and Japanese in a page,
+with real input methods in a desktop of its own. `tools/real/browser-agent.py` has a
+real model mend a page.
+
+## What the window does for it
+
+Chromium has no window of its own here, so Harlo's shows what would open one:
+the right-click menu, the desktop's file dialog, the field that finds a text,
+and what an input method offers. The helper only says what's asked for and
+passes the answer on. Zoom is kept for each site until the browser closes.
 
 ## Agents
 
@@ -49,6 +58,7 @@ what they ask, in these bounds:
 - Fields for passwords, one-time codes and cards aren't read or filled in, and
   there's no picture of a page that shows one as typed. Addresses lose what
   looks like a token.
+- A file dialog that an agent's click opens is dismissed.
 - Frames of other sites aren't read, though a picture shows them.
 - A click can lead to another site, which then loads. It's read and used only
   once the person allows it.

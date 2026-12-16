@@ -44,6 +44,8 @@ export global Pickers {
     out property <int> context: 106;
     /// Every open tab, from the tab bar once its tabs no longer fit.
     out property <int> tabs: 107;
+    /// The right-click menu of the page in the browser's panel.
+    out property <int> page: 108;
 }
 
 /// An attached file or image, with a button to remove it. A new one
@@ -1040,8 +1042,8 @@ export component PickerMenu inherits Rectangle {
         : State.picker == Pickers.shield ? "Session permissions"
         : State.picker == Pickers.tabs ? "Open tabs · " + State.documents.length : "";
     /// A sidebar row's right-click menu, which shows all it has.
-    property <bool> row-menu: State.picker >= Pickers.project-menu
-        && State.picker <= Pickers.project-look;
+    property <bool> row-menu: (State.picker >= Pickers.project-menu
+        && State.picker <= Pickers.project-look) || State.picker == Pickers.page;
     /// The rows shown before the list scrolls.
     property <int> shown: min(State.menu-items.length, root.finding ? 10 : root.row-menu ? 12 : 8);
     property <length> step: (State.picker == Pickers.shield

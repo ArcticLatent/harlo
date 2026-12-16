@@ -249,7 +249,7 @@ def run(h, shop, pay):
     ok("numbers of a page that's gone are refused")
 
     read = agent.call("read")
-    before = h.find("Web page")[0]
+    before = h.find("Page view")[0]
     picture = agent.run("await tools.harlo_browser.click({ ref: %d }); "
                         "return await tools.harlo_browser.picture()" % ref(read, "Show password"))
     must(picture, "as typed")

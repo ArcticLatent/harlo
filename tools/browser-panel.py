@@ -24,6 +24,7 @@ Each check prints as it passes; one that fails ends the run.
 """
 
 import argparse
+import base64
 import http.server
 import json
 import os
@@ -70,7 +71,32 @@ PAGE = b"""<!doctype html><meta charset=utf-8><title>Start</title>
  addEventListener('message', e => say('signed in as ' + e.data));
  addEventListener('scroll', () => say('scrolled ' + Math.round(scrollY)));
 </script>"""
+# A blue dot of a picture, and a page with what the menu, zoom, find and the
+# file dialog need.
+PICTURE = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg==")
+MORE = b"""<!doctype html><meta charset=utf-8><title>More</title>
+<style>
+ * { box-sizing: border-box } body { margin: 0; font: 16px sans-serif; height: 2400px; background: #fff }
+ body > * { position: absolute; left: 20px; width: 300px; height: 40px; margin: 0 }
+ #field { top: 20px } #link { top: 80px } #picture { top: 140px } #files { top: 200px } #words { top: 260px }
+ #far { top: 1800px } #press { top: 320px }
+</style>
+<input id=field value="some words"><a id=link href=/second>Second page</a><img id=picture src=/dot.png>
+<input id=files type=file multiple accept=".txt,image/*"><p id=words>a needle and a needle</p>
+<button id=press>Press</button><p id=far>the last needle</p>
+<script>
+ const on = (id, what, act) => document.getElementById(id).addEventListener(what, act);
+ const say = words => document.title = words;
+ on('field', 'input', e => say('typed ' + e.target.value));
+ on('files', 'change', async e => say('got ' + (await Promise.all([...e.target.files].map(
+   async f => f.name + ' ' + (await f.text()).trim()))).join(', ')));
+ on('files', 'cancel', () => say('no files'));
+ on('press', 'click', () => say('pressed at ' + Math.round(devicePixelRatio * 100) / 100 + ' ' + innerWidth));
+ addEventListener('scroll', () => say('scrolled'));
+</script>"""
 OTHERS = {
+    "/more": MORE,
+    "/dot.png": PICTURE,
     "/second": b"<!doctype html><title>Second</title><h1>The second page</h1>",
     "/guard": b"<!doctype html><title>Guarded</title><style>input,a{position:absolute;left:20px;width:300px;height:40px;"
               b"top:20px}a{top:80px}</style><input id=i><a href=/second>Leave</a>"
@@ -92,7 +118,8 @@ class Site(http.server.BaseHTTPRequestHandler):
         if self.path == "/file":
             body, kind = b"a file\n", "application/octet-stream"
         else:
-            body, kind = OTHERS.get(self.path, PAGE), "text/html"
+            body = OTHERS.get(self.path, PAGE)
+            kind = "image/png" if self.path.endswith(".png") else "text/html"
         self.send_response(200 if self.path in ("/", "/file", *OTHERS) else 404)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
@@ -103,7 +130,7 @@ class Site(http.server.BaseHTTPRequestHandler):
 
 
 KEYS = {"Return": 0xFF0D, "Escape": 0xFF1B, "Left": 0xFF51, "Down": 0xFF54, "F6": 0xFFC3, "Tab": 0xFF09,
-        "BackSpace": 0xFF08, "Control": 0xFFE3, "Shift": 0xFFE1, "Alt": 0xFFE9}
+        "BackSpace": 0xFF08, "Control": 0xFFE3, "Shift": 0xFFE1, "Alt": 0xFFE9, "Home": 0xFF50, "plus": ord("+"), "space": 0x20}
 
 
 class Window(compare.Window):
@@ -149,9 +176,19 @@ class Window(compare.Window):
         self.compositor.move(x * self.scale, y * self.scale + self.top)
         time.sleep(0.15)
 
+    def right(self, x, y):
+        """Asks for the menu at x, y of the page."""
+        d = self.compositor.dbus
+        page = self.find("Page view")[0]
+        self.point(page.x + x, page.y + y)
+        for down in (True, False):
+            self.compositor.input.NotifyPointerButton(d.Int32(0x111), d.Boolean(down))
+            time.sleep(0.04)
+        self.settle(0.5)
+
     def at(self, x, y, clicks=1):
         """Clicks the page at x, y of its own."""
-        page = self.find("Web page")[0]
+        page = self.find("Page view")[0]
         self.point(page.x + x, page.y + y)
         for _ in range(clicks):
             self.compositor.button(True)
@@ -160,9 +197,164 @@ class Window(compare.Window):
             time.sleep(0.04)
         self.settle()
 
+    def wait_tab(self, start):
+        """The title of the browser tab that starts so."""
+        found = []
+        self.until(f"a tab {start}", lambda: found.extend(
+            e.label for e in self.find(None, "Tab") if e.label.startswith(start)) or found)
+        return found[-1]
+
     def tab(self, title, timeout=10):
         """Waits for a browser tab called `title`."""
         return self.wait(title, "Tab", timeout)
+
+
+class Portal:
+    """A desktop's file dialog on the window's own bus, which chooses at
+    once what it's told to."""
+
+    def __init__(self, bus):
+        import dbus
+        import dbus.mainloop.glib
+        import dbus.service
+        from gi.repository import GLib
+        self.files, self.asked = [], []
+        connection = dbus.bus.BusConnection(f"unix:path={bus}", mainloop=dbus.mainloop.glib.DBusGMainLoop())
+        portal, chooser = self, "org.freedesktop.portal.FileChooser"
+
+        class Request(dbus.service.Object):
+            @dbus.service.signal("org.freedesktop.portal.Request", signature="ua{sv}")
+            def Response(self, response, results):
+                pass
+
+        class Desktop(dbus.service.Object):
+            @dbus.service.method(chooser, in_signature="ssa{sv}", out_signature="o", sender_keyword="sender")
+            def OpenFile(self, _parent, title, options, sender=None):
+                portal.asked.append((str(title), options))
+                path = (f"/org/freedesktop/portal/desktop/request/{sender[1:].replace('.', '_')}/"
+                        f"{options['handle_token']}")
+                request = Request(connection, path)
+                uris = dbus.Array([f"file://{file}" for file in portal.files], signature="s")
+
+                def answer():
+                    request.Response(0 if portal.files else 1, {"uris": uris} if portal.files else {})
+                    request.remove_from_connection()
+                GLib.timeout_add(300, answer)
+                return dbus.ObjectPath(path)
+
+            @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
+            def Get(self, _interface, _name):
+                return dbus.UInt32(4)
+
+        self.name = dbus.service.BusName("org.freedesktop.portal.Desktop", connection)
+        self.desktop = Desktop(connection, "/org/freedesktop/portal/desktop")
+        threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
+
+
+def everyday(h, site):
+    """The page's menu, zoom, find and files."""
+    root = h.info["gui_root"]
+    portal = Portal(f"{root}/bus")
+    h.key("Control+l")
+    h.type(site.removeprefix("http://") + "/more")
+    h.key("Return")
+    h.tab("More")
+    h.settle(1)
+
+    h.right(100, 100)
+    h.wait("Open link in a new tab")
+    h.shot("menu-link")
+    h.click("Copy link")
+    h.at(100, 40, clicks=3)
+    h.key("Control+v")
+    h.tab(f"typed {site}/second")
+    h.right(100, 100)
+    h.click("Open link in a new tab")
+    h.tab("Second")
+    h.right(40, 160)
+    h.wait("Save picture")
+    h.shot("menu-picture")
+    h.click("Save picture")
+    h.wait_says("Downloaded dot.png")
+    ok("the menu of a link and of a picture")
+
+    h.at(100, 40, clicks=3)
+    h.right(100, 40)
+    h.wait("Paste")
+    h.shot("menu-field")
+    h.click("Cut")
+    h.tab("typed")
+    h.right(100, 40)
+    h.click("Paste")
+    h.tab(f"typed {site}/second")
+    h.right(100, 40)
+    h.click("Undo")
+    h.tab("typed")
+    h.type("after")
+    h.tab("typed after")
+    h.right(400, 300)
+    h.wait("Find in page…")
+    h.shot("menu-page")
+    h.key("Escape")
+    h.wait_gone("Find in page…")
+    ok("the menu of a field cuts, pastes and undoes, and the keyboard goes back to the page")
+
+    h.at(100, 340)
+    plain = h.wait_tab("pressed at ")
+    h.key("Control+plus", "Control+plus")
+    h.wait("125%", "Button")
+    h.settle(0.5)
+    h.shot("zoomed")
+    h.at(100 * 1.25, 340 * 1.25)
+    h.until("the page to be larger", lambda: h.wait_tab("pressed at ") != plain)
+    print("      from", plain, "to", h.wait_tab("pressed at "))
+    h.key("Control+-")
+    h.wait("110%", "Button")
+    h.point(h.find("Page view")[0].x + 200, h.find("Page view")[0].y + 300)
+    h.keysym(KEYS["Control"], True)
+    h.compositor.wheel(-1)
+    h.keysym(KEYS["Control"], False)
+    h.wait("125%", "Button")
+    h.click("125%", "Button")
+    h.wait_gone("125%", "Button")
+    h.at(100, 340)
+    h.until("the page's own size", lambda: h.wait_tab("pressed at ") == plain)
+    ok("zoom with the keys, the wheel and its button")
+
+    h.key("Control+f")
+    h.wait("Find in page", "TextInput")
+    h.type("needle")
+    h.wait_says("1 of 3")
+    h.settle(0.5)
+    h.shot("find")
+    h.key("Return", "Return")
+    h.wait_says("3 of 3")
+    h.tab("scrolled")
+    h.key("Shift+Return")
+    h.wait_says("2 of 3")
+    h.type("x")
+    h.wait_says("None")
+    h.key("Escape")
+    h.wait_gone("Find in page", "TextInput")
+    h.key("Control+f", "Escape")
+    ok("a text is found, on and back")
+
+    for name in ("one", "two"):
+        with open(f"{root}/{name}.txt", "w") as f:
+            f.write(f"words of {name}")
+    # (Finding left the page where the last one was.)
+    h.key("Home")
+    h.settle(0.5)
+    h.at(60, 220)
+    h.tab("no files")
+    portal.files = [f"{root}/one.txt", f"{root}/two.txt"]
+    h.at(60, 220)
+    h.tab("got one.txt words of one, two.txt words of two")
+    title, options = portal.asked[-1]
+    print("      asked for:", title, [f"{f[0]}: " + " ".join(str(g[1]) for g in f[1]) for f in options["filters"]])
+    ok("files are chosen in the desktop's dialog, or not")
+    h.key("Control+w")
+    h.settle(0.5)
 
 
 def browsers(folder):
@@ -306,7 +498,7 @@ def run(h, site, download):
     h.tab("signed in as ada")
     ok("links, back and forward")
 
-    h.point(h.find("Web page")[0].x + 60, h.find("Web page")[0].y + 151)
+    h.point(h.find("Page view")[0].x + 60, h.find("Page view")[0].y + 151)
     h.keysym(KEYS["Control"], True)
     h.compositor.button(True)
     h.compositor.button(False)
@@ -322,7 +514,7 @@ def run(h, site, download):
     h.shot("download")
     ok("a download")
 
-    h.point(h.find("Web page")[0].x + 200, h.find("Web page")[0].y + 300)
+    h.point(h.find("Page view")[0].x + 200, h.find("Page view")[0].y + 300)
     h.compositor.wheel(3)
     h.until("the page to scroll", lambda: any(e.label.startswith("scrolled") for e in h.find(None, "Tab")))
     ok("the wheel")
@@ -352,6 +544,10 @@ def run(h, site, download):
     ok("no language models are offered to pages")
     h.key("Alt+Left")
     h.tab("Second")
+
+    h.key("Control+t")
+    h.wait("New tab", "Tab")
+    everyday(h, site)
 
     h.key("Control+t")
     h.wait("New tab", "Tab")

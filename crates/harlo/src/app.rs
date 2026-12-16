@@ -31,6 +31,7 @@ mod arrange;
 mod asides;
 pub mod browser;
 pub mod browser_agents;
+pub mod browser_page;
 mod changes;
 mod claude;
 mod commit_message;
@@ -2209,7 +2210,12 @@ impl App {
                 }
                 return Task::batch([reveal, fonts]);
             }
-            Message::ClosePicker => self.picker = None,
+            Message::ClosePicker => {
+                // The page had the keyboard when its menu opened.
+                if self.picker.take() == Some(Picker::Page) {
+                    return Task::effect(Effect::Focus(crate::ids::BROWSER_PAGE));
+                }
+            }
             Message::PickerFilter(filter) => {
                 self.picker_filter = filter;
                 self.picker_index = 0;

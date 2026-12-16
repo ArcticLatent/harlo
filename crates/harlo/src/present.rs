@@ -658,6 +658,7 @@ fn menu_note(app: &App, picker: Picker) -> String {
         | Picker::Finder
         | Picker::ProjectMenu
         | Picker::SessionRowMenu
+        | Picker::Page
         | Picker::Shield
         | Picker::Folder
         | Picker::Model

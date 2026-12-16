@@ -455,6 +455,7 @@ dependencies = [
  "harlo-browser-read",
  "harlo-browser-wire",
  "serde_json",
+ "url",
 ]
 
 [[package]]

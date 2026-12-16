@@ -11,9 +11,10 @@ use std::path::PathBuf;
 
 use harlo::app::browser::{Browser, BrowserEvent, Life, Places};
 use harlo::app::browser_agents::{Reply, Request, Said, Want};
+use harlo::app::browser_page::PageEvent;
 use harlo::app::{Message, Panel, Setting, SheetEvent};
 use harlo::fit;
-use harlo_browser::wire::{Act, Ask, FIRST_POPUP, Outcome, Page, Question, Tab, Tell};
+use harlo_browser::wire::{Act, Ask, Edit, FIRST_POPUP, Menu, Outcome, Page, Question, Tab, Tell};
 use harlo_browser::{Heard, Runtime};
 use support::{Ui, demo, ui};
 
@@ -550,4 +551,142 @@ fn the_browser_has_a_page_of_its_own_in_settings() {
     ui.press("Settings");
     ui.section("Browser");
     assert!(ui.shows("This copy of Harlo has no browser."));
+}
+
+/// Has the page in the first tab ask for a menu.
+fn menu(ui: &Ui, menu: Menu) {
+    tell(ui, Tell::Menu(Menu { tab: 1, ..menu }));
+}
+
+#[test]
+fn a_links_menu_opens_it_aside_and_copies_it() {
+    let ui = browsing();
+    let link = || Menu {
+        link: "https://example.com/more".into(),
+        ..Menu::default()
+    };
+    menu(&ui, link());
+    assert!(ui.shows("Copy link"));
+    assert!(!ui.shows("Save picture"), "there's no picture");
+    ui.press("Open link in a new tab");
+    let asked = ui.app().browser.take_asked();
+    assert!(
+        matches!(&*asked, [Ask::Open(_, address)] if address == "https://example.com/more"),
+        "{asked:?}"
+    );
+    assert_eq!(ui.app().browser.shown, Some(1), "the page stays");
+    assert!(!ui.shows("Copy link"), "the menu closed");
+
+    menu(&ui, link());
+    ui.press("Copy link");
+    assert_eq!(ui.app().browser.copying, "https://example.com/more");
+    let script = Menu {
+        link: "javascript:alert(1)".into(),
+        ..Menu::default()
+    };
+    menu(&ui, script);
+    assert!(!ui.shows("Open link in a new tab"), "not a page's address");
+}
+
+#[test]
+fn a_fields_menu_changes_its_text() {
+    let ui = browsing();
+    let field = || Menu {
+        editable: true,
+        undo: true,
+        ..Menu::default()
+    };
+    menu(&ui, field());
+    assert!(!ui.shows("Cut"), "nothing is selected");
+    assert!(!ui.shows("Redo"));
+    ui.press("Undo");
+    assert_eq!(ui.app().browser.take_asked(), [Ask::Edit(1, Edit::Undo)]);
+
+    let turn = ui.app().browser.turn();
+    let words = Heard::Selected("some words".into());
+    event(&ui, BrowserEvent::Heard(turn, words));
+    menu(&ui, field());
+    ui.press("Cut");
+    assert_eq!(ui.app().browser.copying, "some words");
+    assert_eq!(ui.app().browser.take_asked(), [Ask::Edit(1, Edit::Delete)]);
+}
+
+#[test]
+fn selected_words_are_searched_for_whatever_they_look_like() {
+    let ui = browsing();
+    let turn = ui.app().browser.turn();
+    let words = Heard::Selected("harlo.run".into());
+    event(&ui, BrowserEvent::Heard(turn, words));
+    menu(&ui, Menu::default());
+    ui.press("Search for “harlo.run”");
+    let asked = ui.app().browser.take_asked();
+    assert!(
+        matches!(&*asked, [Ask::Open(_, address)] if address.ends_with("harlo%2Erun")),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_menu_for_a_page_out_of_sight_doesnt_open() {
+    let ui = browsing();
+    tell(
+        &ui,
+        Tell::Menu(Menu {
+            tab: 7,
+            ..Menu::default()
+        }),
+    );
+    assert!(!ui.shows("Find in page…"));
+}
+
+#[test]
+fn zoom_goes_up_shows_and_goes_back() {
+    let ui = browsing();
+    event(&ui, BrowserEvent::Page(PageEvent::Larger));
+    assert_eq!(ui.app().browser.take_asked(), [Ask::Zoom(1, 110)]);
+    tell(
+        &ui,
+        Tell::Page(Page {
+            tab: 1,
+            address: "https://example.com/".into(),
+            zoom: 110,
+            ..Page::default()
+        }),
+    );
+    ui.press("110%");
+    assert_eq!(ui.app().browser.take_asked(), [Ask::Zoom(1, 100)]);
+}
+
+#[test]
+fn a_text_is_found_in_the_page_and_only_there() {
+    let ui = browsing();
+    event(&ui, BrowserEvent::Page(PageEvent::Find));
+    ui.enter("Find in page", "needle");
+    let asked = ui.app().browser.take_asked();
+    let find = |forward| Ask::Find {
+        tab: 1,
+        text: "needle".into(),
+        forward,
+    };
+    assert!(asked.contains(&find(true)), "{asked:?}");
+    let found = |count, at| Tell::Found { tab: 1, count, at };
+    tell(&ui, found(3, 1));
+    assert!(ui.shows("1 of 3"));
+    // Counting goes on without saying again where it is.
+    tell(&ui, found(4, 0));
+    assert!(ui.shows("1 of 4"));
+    ui.press("Previous match");
+    assert_eq!(ui.app().browser.take_asked(), [find(false)]);
+
+    event(&ui, BrowserEvent::New);
+    assert!(ui.app().browser.take_asked().contains(&Ask::EndFind(1)));
+    assert!(ui.app().browser.finding.is_none());
+}
+
+#[test]
+fn a_page_waits_for_files_until_its_told_there_are_none() {
+    let ui = browsing();
+    let none = PageEvent::Chosen(1, Vec::new());
+    event(&ui, BrowserEvent::Page(none));
+    assert_eq!(ui.app().browser.take_asked(), [Ask::Chosen(1)]);
 }

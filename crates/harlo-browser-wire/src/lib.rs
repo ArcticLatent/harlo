@@ -147,6 +147,32 @@ pub enum Ask {
         /// What was typed.
         text: String,
     },
+    /// What's being written with an input method, before it's done; empty
+    /// when that was given up.
+    Compose(String),
+    /// Shows the site in a tab larger or smaller, in hundredths, wherever
+    /// it's open.
+    Zoom(Tab, i32),
+    /// Goes to a text in a tab's page: the first one when the text is new,
+    /// else the one after or before. [`Tell::Found`] says what's there.
+    Find {
+        /// The tab.
+        tab: Tab,
+        /// The text.
+        text: String,
+        /// Whether to look down the page, or up.
+        forward: bool,
+    },
+    /// Stops looking in a tab's page, and leaves what was found selected.
+    EndFind(Tab),
+    /// Changes the text of the field with the keyboard in a tab's page.
+    Edit(Tab, Edit),
+    /// Saves what's at an address in the person's downloads folder, with the
+    /// sign-ins of a tab's page.
+    Save(Tab, String),
+    /// The files for a tab's page, whose paths come along as a JSON list;
+    /// none when the person chose none.
+    Chosen(Tab),
     /// Does something to a tab's page for an agent, if the page is of one of
     /// the sites the agent may use. [`Tell::Acted`] says how it went.
     Act {
@@ -161,6 +187,19 @@ pub enum Ask {
     },
     /// Closes the browser and ends the helper.
     Quit,
+}
+
+/// What's done to a field's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Edit {
+    /// Takes the last change back.
+    Undo,
+    /// Makes it again.
+    Redo,
+    /// Removes what's selected.
+    Delete,
+    /// Selects everything, also in a page without a field.
+    SelectAll,
 }
 
 /// What an agent does to a page.
@@ -303,6 +342,35 @@ pub enum Tell {
     },
     /// How a download is doing.
     Download(Download),
+    /// Where what's being written with an input method starts, in pixels.
+    Caret {
+        /// From the view's left.
+        x: i32,
+        /// From its top.
+        y: i32,
+        /// How tall the line is.
+        height: i32,
+    },
+    /// The person asked for a menu where the pointer is.
+    Menu(Menu),
+    /// What [`Ask::Find`] found so far.
+    Found {
+        /// The tab.
+        tab: Tab,
+        /// How many there are.
+        count: i32,
+        /// Which of them is shown, from 1; 0 for none.
+        at: i32,
+    },
+    /// A page wants files, and waits for [`Ask::Chosen`].
+    Choose {
+        /// The tab.
+        tab: Tab,
+        /// What it wants.
+        what: Choice,
+        /// The endings it takes, such as `.png`; none for any.
+        endings: Vec<String>,
+    },
     /// The [`Ask::Act`] with this number is over. The [`Outcome`] comes along
     /// as JSON, as it can be long.
     Acted(u64),
@@ -310,6 +378,34 @@ pub enum Tell {
     Busy,
     /// The browser closed in good order; the helper is about to end.
     Over,
+}
+
+/// What's under the pointer when a menu is asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Menu {
+    /// The tab.
+    pub tab: Tab,
+    /// Where the link leads, or empty.
+    pub link: String,
+    /// Where the picture is from, or empty.
+    pub image: String,
+    /// Whether it's a field that can be written in.
+    pub editable: bool,
+    /// Whether a change can be taken back.
+    pub undo: bool,
+    /// Whether one taken back can be made again.
+    pub redo: bool,
+}
+
+/// What files a page wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Choice {
+    /// One.
+    File,
+    /// One or several.
+    Files,
+    /// A folder, with all that's in it.
+    Folder,
 }
 
 /// What a page asks.
@@ -368,6 +464,8 @@ pub struct Page {
     pub back: bool,
     /// Whether there's one to go forward to.
     pub forward: bool,
+    /// How large it's shown, in hundredths; 0 while nobody knows.
+    pub zoom: i32,
     /// Why it isn't shown, when it isn't.
     pub failed: Option<String>,
 }

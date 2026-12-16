@@ -10,12 +10,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use cef::{
-    Browser, BrowserHost, BrowserSettings, CefString, Client, ImplBrowser as _,
-    ImplBrowserHost as _, ImplFrame as _, ImplJsdialogCallback as _, JsdialogCallback, KeyEvent,
-    KeyEventType, MouseButtonType, MouseEvent, PaintElementType, WindowInfo,
-    browser_host_create_browser_sync, quit_message_loop,
+    Browser, BrowserHost, BrowserSettings, CefString, CefStringList, Client, FileDialogCallback,
+    ImplBrowser as _, ImplBrowserHost as _, ImplFileDialogCallback as _, ImplFrame as _,
+    ImplJsdialogCallback as _, JsdialogCallback, KeyEvent, KeyEventType, MouseButtonType,
+    MouseEvent, PaintElementType, WindowInfo, browser_host_create_browser_sync, quit_message_loop,
 };
-use harlo_browser_wire::{Ask, Button, FIRST_POPUP, Frame, Held, Page, Tab, Tell, attach, send};
+use harlo_browser_wire::{
+    Ask, Button, Edit, FIRST_POPUP, Frame, Held, Page, Tab, Tell, attach, send,
+};
 
 use crate::agent::Desk;
 use crate::callbacks;
@@ -64,6 +66,8 @@ struct Open {
     asking: Option<JsdialogCallback>,
     /// What that question says.
     asks: String,
+    /// What waits for the files its page wants.
+    choosing: Option<FileDialogCallback>,
 }
 
 /// The tabs, and which is shown.
@@ -74,6 +78,8 @@ struct Tabs {
     popups: Tab,
     /// The tabs whose pages opened others that aren't there yet.
     openers: BTreeMap<Tab, Tab>,
+    /// How large each site is shown, in hundredths, by its host's name.
+    zooms: BTreeMap<String, i32>,
     /// Whether the browser ends once every tab has.
     quitting: bool,
 }
@@ -104,6 +110,26 @@ pub(crate) fn short(text: &str) -> String {
     let end = text.floor_char_boundary(LONGEST);
     text[..end].to_owned()
 }
+
+/// What zoom goes by: the name of the host of the page in `browser`, or its
+/// address when there's none.
+fn site(browser: &Browser) -> String {
+    let address = browser
+        .main_frame()
+        .map(|frame| CefString::from(&frame.url()).to_string())
+        .unwrap_or_default();
+    url::Url::parse(&address)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or(address)
+}
+
+/// Has a text go in place of what's selected: no range of its own, which has
+/// to be said, or nothing happens.
+const NO_RANGE: cef::Range = cef::Range {
+    from: u32::MAX,
+    to: u32::MAX,
+};
 
 /// The flags Chromium gives the keys held.
 fn flags(held: Held) -> u32 {
@@ -345,6 +371,7 @@ impl Browsing {
                 list: (0, 0),
                 asking: None,
                 asks: String::new(),
+                choosing: None,
             });
             let own = open.browser.is_none() && tab > FIRST_POPUP;
             open.browser = Some(browser.clone());
@@ -361,7 +388,39 @@ impl Browsing {
         {
             host.was_hidden(1);
         }
-        self.zoom(browser);
+        self.zoom(tab, browser);
+    }
+
+    /// Keeps `callback` until the person chose files for `tab`'s page.
+    pub(crate) fn choosing(&self, tab: Tab, callback: FileDialogCallback) {
+        let before = held(&self.tabs)
+            .open
+            .get_mut(&tab)
+            .and_then(|open| open.choosing.replace(callback));
+        if let Some(before) = before {
+            before.cancel();
+        }
+    }
+
+    /// Gives `tab`'s page the files at `paths`, a JSON list.
+    fn chosen(&self, tab: Tab, paths: &str) {
+        let callback = held(&self.tabs)
+            .open
+            .get_mut(&tab)
+            .and_then(|open| open.choosing.take());
+        let Some(callback) = callback else {
+            return;
+        };
+        let paths: Vec<String> = serde_json::from_str(paths).unwrap_or_default();
+        if paths.is_empty() {
+            callback.cancel();
+            return;
+        }
+        let mut list = CefStringList::new();
+        for path in &paths {
+            list.append(path);
+        }
+        callback.cont(Some(&mut list));
     }
 
     /// `tab`'s browser closed.
@@ -382,13 +441,31 @@ impl Browsing {
         }
     }
 
-    /// Zooms a page by the display's scale. The browser keeps zoom by site,
-    /// so each new one needs it again.
-    pub(crate) fn zoom(&self, browser: &Browser) {
+    /// Zooms a page by the display's scale, and as the person wants its
+    /// site. The browser keeps zoom by site, so each new one needs it again.
+    pub(crate) fn zoom(&self, tab: Tab, browser: &Browser) {
         let scale = held(&self.view).scale;
+        let site = site(browser);
+        let zoom = held(&self.tabs).zooms.get(&site).copied().unwrap_or(100);
         if let Some(host) = browser.host() {
             // A step of the browser's zoom is a fifth larger.
-            host.set_zoom_level(f64::from(scale).log(1.2));
+            host.set_zoom_level((f64::from(scale) * f64::from(zoom) / 100.0).log(1.2));
+        }
+        self.page(tab, |page| page.zoom = zoom);
+    }
+
+    /// Shows the site in `tab` at `zoom` hundredths, in every tab of it.
+    fn zoom_site(&self, tab: Tab, zoom: i32) {
+        let Some(wanted) = self.browser(tab).map(|browser| site(&browser)) else {
+            return;
+        };
+        held(&self.tabs)
+            .zooms
+            .insert(wanted.clone(), zoom.clamp(25, 500));
+        for (tab, browser) in self.browsers() {
+            if site(&browser) == wanted {
+                self.zoom(tab, &browser);
+            }
         }
     }
 
@@ -401,11 +478,11 @@ impl Browsing {
         self.browser(tab)
     }
 
-    fn browsers(&self) -> Vec<Browser> {
+    fn browsers(&self) -> Vec<(Tab, Browser)> {
         let tabs = held(&self.tabs);
         tabs.open
-            .values()
-            .filter_map(|o| o.browser.clone())
+            .iter()
+            .filter_map(|(tab, o)| Some((*tab, o.browser.clone()?)))
             .collect()
     }
 
@@ -425,8 +502,8 @@ impl Browsing {
                     let mut view = held(&self.view);
                     (view.width, view.height, view.scale) = (*width, *height, *scale);
                 }
-                for browser in self.browsers() {
-                    self.zoom(&browser);
+                for (tab, browser) in self.browsers() {
+                    self.zoom(tab, &browser);
                     if let Some(host) = browser.host() {
                         host.was_resized();
                     }
@@ -468,13 +545,18 @@ impl Browsing {
                     asking.cont((*yes).into(), Some(&CefString::from(text.as_str())));
                 }
             }
+            Ask::Zoom(tab, zoom) => self.zoom_site(*tab, *zoom),
+            Ask::Find { .. } | Ask::EndFind(_) | Ask::Edit(..) | Ask::Save(..) => {
+                self.page_tool(ask);
+            }
+            Ask::Chosen(tab) => self.chosen(*tab, text),
             Ask::Quit => {
                 let browsers = self.browsers();
                 held(&self.tabs).quitting = true;
                 if browsers.is_empty() {
                     quit_message_loop();
                 }
-                for host in browsers.iter().filter_map(cef::ImplBrowser::host) {
+                for host in browsers.iter().filter_map(|(_, browser)| browser.host()) {
                     host.close_browser(1);
                 }
             }
@@ -482,6 +564,7 @@ impl Browsing {
             | Ask::Press { .. }
             | Ask::Wheel { .. }
             | Ask::Key { .. }
+            | Ask::Compose(_)
             | Ask::Paste => {
                 self.input(ask, text);
             }
@@ -491,6 +574,41 @@ impl Browsing {
                 sites,
                 act,
             } => crate::agent::start(self, *call, *tab, sites.clone(), act.clone()),
+        }
+    }
+
+    /// Finds a text, changes a field or saves something for the person.
+    fn page_tool(&self, ask: &Ask) {
+        match ask {
+            Ask::Find { tab, text, forward } => {
+                if let Some(host) = self.browser(*tab).and_then(|browser| browser.host()) {
+                    let text = CefString::from(text.as_str());
+                    // "Next" also starts anew with a new text; without it
+                    // Chromium only counts.
+                    host.find(Some(&text), (*forward).into(), 0, 1);
+                }
+            }
+            Ask::EndFind(tab) => {
+                if let Some(host) = self.browser(*tab).and_then(|browser| browser.host()) {
+                    host.stop_finding(0);
+                }
+            }
+            Ask::Edit(tab, edit) => {
+                if let Some(frame) = self.browser(*tab).and_then(|b| b.focused_frame()) {
+                    match edit {
+                        Edit::Undo => frame.undo(),
+                        Edit::Redo => frame.redo(),
+                        Edit::Delete => frame.del(),
+                        Edit::SelectAll => frame.select_all(),
+                    }
+                }
+            }
+            Ask::Save(tab, address) => {
+                if let Some(host) = self.browser(*tab).and_then(|browser| browser.host()) {
+                    host.start_download(Some(&CefString::from(address.as_str())));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -592,14 +710,24 @@ impl Browsing {
             } => {
                 key(&host, code, writes, down, held);
             }
-            Ask::Paste => {
-                // In place of what's selected: no range of its own, which
-                // has to be said, or nothing happens.
-                let none = cef::Range {
-                    from: u32::MAX,
-                    to: u32::MAX,
+            Ask::Compose(ref text) if text.is_empty() => host.ime_cancel_composition(),
+            Ask::Compose(ref text) => {
+                let end = u32::try_from(text.encode_utf16().count()).unwrap_or(0);
+                // All of it has the thin line that says it isn't done.
+                let line = cef::CompositionUnderline {
+                    range: cef::Range { from: 0, to: end },
+                    color: 0xff00_0000,
+                    ..Default::default()
                 };
-                host.ime_commit_text(Some(&CefString::from(text)), Some(&none), 0);
+                host.ime_set_composition(
+                    Some(&CefString::from(text.as_str())),
+                    Some(&[line]),
+                    Some(&NO_RANGE),
+                    Some(&cef::Range { from: end, to: end }),
+                );
+            }
+            Ask::Paste => {
+                host.ime_commit_text(Some(&CefString::from(text)), Some(&NO_RANGE), 0);
             }
             _ => {}
         }

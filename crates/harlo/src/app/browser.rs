@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use futures_util::Stream;
 use harlo_browser::wire::{
-    Ask, Download as Saved, FIRST_POPUP, Page, Pointer, Question, Tab, Tell,
+    Ask, Download as Saved, FIRST_POPUP, Menu, Page, Pointer, Question, Tab, Tell,
 };
 use harlo_browser::{Heard, Lent, Options, PROGRAM, Runtime, SUPPORTED};
 use harlo_core::download::{Download, Fetch};
@@ -23,7 +23,9 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::browser_agents::{Agents, Request};
+use super::browser_page::{Finding, PageEvent, choose};
 use super::{App, Message, Panel};
+use crate::model::Picker;
 use crate::task::{Effect, Handle, Task};
 
 /// How long the browser may take to start before the panel says so.
@@ -85,6 +87,8 @@ pub enum BrowserEvent {
     Clear,
     /// They're gone, or why not.
     Cleared(Result<(), String>),
+    /// Something done to the page shown.
+    Page(PageEvent),
     /// An agent wants something of the browser.
     Agent(Request),
     /// Stop the agent that works in the tab shown.
@@ -155,6 +159,7 @@ impl BrowserTab {
             page: Page {
                 tab,
                 loading: !address.is_empty(),
+                zoom: 100,
                 address,
                 ..Page::default()
             },
@@ -269,6 +274,15 @@ pub struct Browser {
     pub pointer: Pointer,
     /// Whether a list hangs open over the page.
     pub listing: bool,
+    /// Where what's being written with an input method starts, in pixels:
+    /// from the left, from the top, and how tall the line is.
+    pub caret: (i32, i32, i32),
+    /// What the page's view is to put on the clipboard.
+    pub copying: String,
+    /// What's under the pointer, for the page's menu.
+    pub menu: Option<Menu>,
+    /// The text looked for in the page shown, while its field is open.
+    pub finding: Option<Finding>,
     /// How clearing what sites keep ended last.
     pub cleared: Option<Result<(), String>>,
     /// Where its frames go; tests leave them.
@@ -370,6 +384,15 @@ impl Browser {
         }
     }
 
+    /// Gives the page in `tab` the files at `paths`, or none.
+    pub(super) fn choose(&self, tab: Tab, paths: &[String]) {
+        if let Some(running) = &self.running {
+            running.choose(tab, paths);
+        } else {
+            self.ask(&Ask::Chosen(tab));
+        }
+    }
+
     /// Tells the browser the view's size, when it changed.
     pub fn resize(&mut self, width: i32, height: i32, scale: f32) {
         let size = Some((width, height, scale));
@@ -398,6 +421,7 @@ impl Browser {
     /// Ends the browser's process.
     fn stop(&mut self) {
         self.turn += 1;
+        self.finding = None;
         self.life = Life::Off;
         self.listing = false;
         self.selected.clear();
@@ -418,6 +442,9 @@ impl Browser {
 
     /// Shows `tab`.
     pub(super) fn show(&mut self, tab: Tab) {
+        if self.shown != Some(tab) {
+            self.end_find();
+        }
         self.shown = Some(tab);
         self.selected.clear();
         self.listing = false;
@@ -533,8 +560,24 @@ impl Browser {
                 }
             }
             Tell::Download(download) => self.notice = Some(download),
+            Tell::Caret { x, y, height } => self.caret = (x, y, height),
+            Tell::Found { tab, count, at } => {
+                if let Some(finding) = self.finding.as_mut().filter(|_| self.shown == Some(tab)) {
+                    finding.count = Some(count);
+                    // Counting goes on after the place is known.
+                    if at > 0 || count == 0 {
+                        finding.at = at;
+                    }
+                }
+            }
             // Frames and text go another way, and the end is seen by itself.
-            Tell::Frame(_) | Tell::Selected | Tell::Acted(_) | Tell::Over => {}
+            Tell::Frame(_)
+            | Tell::Selected
+            | Tell::Acted(_)
+            | Tell::Over
+            // The app takes these two before this.
+            | Tell::Menu(_)
+            | Tell::Choose { .. } => {}
         }
     }
 }
@@ -557,10 +600,16 @@ pub fn address(typed: &str) -> Option<String> {
     if typed.is_empty() {
         return None;
     }
-    Some(completed(typed).unwrap_or_else(|| {
+    // A question mark first asks for a search, as of what looks like an
+    // address.
+    let (asked, words) = match typed.strip_prefix('?') {
+        Some(words) => (true, words.trim()),
+        None => (false, typed),
+    };
+    Some(completed(typed).filter(|_| !asked).unwrap_or_else(|| {
         format!(
             "https://duckduckgo.com/?q={}",
-            utf8_percent_encode(typed, NON_ALPHANUMERIC)
+            utf8_percent_encode(words, NON_ALPHANUMERIC)
         )
     }))
 }
@@ -815,6 +864,19 @@ impl App {
 
     /// Handles `event` on the browser, after which agents go on with it.
     pub(super) fn browser_event(&mut self, event: BrowserEvent) -> Task<Message> {
+        // Choosing from the page's menu closes it, and the browser going on
+        // doesn't.
+        let chose = self.picker == Some(Picker::Page)
+            && matches!(
+                event,
+                BrowserEvent::Back
+                    | BrowserEvent::Forward
+                    | BrowserEvent::Reload
+                    | BrowserEvent::Outside
+            );
+        if chose {
+            self.picker = None;
+        }
         let task = match event {
             BrowserEvent::Agent(request) => {
                 self.agent_asks(request);
@@ -830,9 +892,20 @@ impl App {
                 }
                 Task::none()
             }
+            BrowserEvent::Page(event) => self.page_event(event),
+            BrowserEvent::Heard(turn, _) if turn != self.browser.turn => Task::none(),
+            BrowserEvent::Heard(_, Heard::Told(Tell::Menu(menu))) => self.page_menu(menu),
+            BrowserEvent::Heard(_, Heard::Told(Tell::Choose { tab, what, endings })) => {
+                choose(tab, what, &endings)
+            }
             event => self.browser_does(event),
         };
-        Task::batch([task, self.agents_go()])
+        let page = if chose {
+            Task::effect(Effect::Focus(crate::ids::BROWSER_PAGE))
+        } else {
+            Task::none()
+        };
+        Task::batch([task, page, self.agents_go()])
     }
 
     /// Handles what isn't an agent's.
@@ -979,7 +1052,7 @@ impl App {
             BrowserEvent::Clear => return self.clear_browser(),
             BrowserEvent::Cleared(result) => browser.cleared = Some(result),
             // Handled before this.
-            BrowserEvent::Agent(_) | BrowserEvent::StopAgent => {}
+            BrowserEvent::Agent(_) | BrowserEvent::StopAgent | BrowserEvent::Page(_) => {}
         }
         Task::none()
     }

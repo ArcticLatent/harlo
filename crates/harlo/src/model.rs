@@ -98,6 +98,8 @@ pub enum Picker {
     SessionRowMenu,
     /// The colours and icon a project can take, from its right-click menu.
     ProjectLook,
+    /// The right-click menu of the page in the browser's panel.
+    Page,
     /// The finder: sessions, Settings' pages and what Harlo does, by name.
     Finder,
     /// The context bar's menu: the auto-compact window of the model the
@@ -132,6 +134,7 @@ impl Picker {
             Self::ProjectMenu => PROJECT_MENU,
             Self::SessionRowMenu => SESSION_ROW_MENU,
             Self::ProjectLook => PROJECT_LOOK,
+            Self::Page => PAGE_MENU,
             Self::Finder => FINDER,
             Self::Context => CONTEXT_MENU,
             Self::Tabs => TABS_MENU,
@@ -154,7 +157,9 @@ impl Picker {
     pub fn rows(self) -> usize {
         match self {
             Self::Finder => FINDER_ROWS,
-            Self::ProjectMenu | Self::SessionRowMenu | Self::ProjectLook => ROW_MENU_ROWS,
+            Self::ProjectMenu | Self::SessionRowMenu | Self::ProjectLook | Self::Page => {
+                ROW_MENU_ROWS
+            }
             _ => MENU_ROWS,
         }
     }
@@ -191,6 +196,7 @@ impl Picker {
             PROJECT_MENU => Self::ProjectMenu,
             SESSION_ROW_MENU => Self::SessionRowMenu,
             PROJECT_LOOK => Self::ProjectLook,
+            PAGE_MENU => Self::Page,
             FINDER => Self::Finder,
             CONTEXT_MENU => Self::Context,
             TABS_MENU => Self::Tabs,
@@ -340,6 +346,8 @@ const PROJECT_LOOK: i32 = SESSION_MENU + 5;
 const CONTEXT_MENU: i32 = SESSION_MENU + 6;
 /// The open tabs' menu's number in the UI.
 const TABS_MENU: i32 = SESSION_MENU + 7;
+/// The number in the UI of the menu of the page in the browser's panel.
+const PAGE_MENU: i32 = SESSION_MENU + 8;
 
 /// Every open tab whose name matches the filter, in the bar's order;
 /// choosing one shows it.
@@ -492,25 +500,29 @@ pub fn matches(text: &str, filter: &str) -> bool {
         .all(|word| text.contains(word))
 }
 
+/// The folders a new session can start in.
+fn folder_items(app: &App) -> Vec<Item> {
+    app.folder_choices()
+        .into_iter()
+        .map(|folder| Item {
+            selected: folder.directory == app.new_folder,
+            label: folder.label,
+            detail: None,
+            below: None,
+            dot: None,
+            glyph: None,
+            message: Message::PickFolder(folder.directory),
+        })
+        .collect()
+}
+
 /// The rows of `picker`'s menu, as it shows them.
 ///
 /// The model menu lists only the models matching the filter.
 #[must_use]
 pub fn items(app: &App, picker: Picker) -> Vec<Item> {
     match picker {
-        Picker::Folder => app
-            .folder_choices()
-            .into_iter()
-            .map(|folder| Item {
-                selected: folder.directory == app.new_folder,
-                label: folder.label,
-                detail: None,
-                below: None,
-                dot: None,
-                glyph: None,
-                message: Message::PickFolder(folder.directory),
-            })
-            .collect(),
+        Picker::Folder => folder_items(app),
         Picker::ScheduleFolder | Picker::ScheduleSession => schedule_items(app, picker),
         Picker::Provider => provider_items(app),
         Picker::SessionMenu => session_menu_items(app),
@@ -521,6 +533,7 @@ pub fn items(app: &App, picker: Picker) -> Vec<Item> {
         Picker::ProjectMenu => crate::app::project_menu_items(app),
         Picker::SessionRowMenu => crate::app::session_row_items(app),
         Picker::ProjectLook => crate::app::project_look_items(app),
+        Picker::Page => crate::app::browser_page::page_menu_items(app),
         Picker::VoiceLanguage => language_items(app),
         Picker::Microphone => microphone_items(app),
         Picker::Sound(kind) => sound_items(app, kind),

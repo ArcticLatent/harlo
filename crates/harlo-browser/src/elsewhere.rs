@@ -38,6 +38,11 @@ impl Browser {
         match self.0 {}
     }
 
+    /// Gives a page files.
+    pub fn choose(&self, _tab: crate::wire::Tab, _paths: &[String]) {
+        match self.0 {}
+    }
+
     /// Puts `text` in the page's field.
     pub fn paste(&self, _text: &str) {
         match self.0 {}
