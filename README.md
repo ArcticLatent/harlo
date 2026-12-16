@@ -211,7 +211,7 @@ It speaks plain HTTP: put it behind something that adds HTTPS (Caddy, a Cloudfla
 | `crates/harlo-engine` | The agent loop: sends a session's history to a model, runs the tools it calls, and goes on until it answers |
 | `crates/harlo-client` | The client for the server's API |
 | `crates/harlo-core` | Themes, projects, sessions, git, local models, dictation, phone pairing and updates, with no UI code |
-| `crates/harlo-browser`, `crates/harlo-browser-wire`, `browser-helper/` | The experimental browser panel: Chromium in a process of its own, and what the window and it say to each other |
+| `crates/harlo-browser`, `crates/harlo-browser-wire`, `crates/harlo-browser-read`, `browser-helper/` | The browser panel: Chromium in a process of its own, what the window and it say to each other, and how a page reads to an agent |
 | `crates/harlo-relay`, `crates/harlo-apns` | The relay, and Apple's push service for it |
 | `crates/harlo-update-signing`, `crates/harlo-manifest-signer` | The signature on Harlo's update manifest, and the release tool that signs it |
 | `packaging/` | The Linux packages, the release scripts and the AUR recipes |

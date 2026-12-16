@@ -203,6 +203,13 @@ impl App {
         }
     }
 
+    /// Opens the panel of `tool`, if it isn't on screen.
+    pub(super) fn reveal_panel(&mut self, tool: Panel) {
+        if !self.panel_shown(tool) && self.maximized != Some(tool) {
+            self.toggle_panel(tool);
+        }
+    }
+
     /// Keeps `side` on screen when it was opened without room for it.
     fn keep_if_hidden(&mut self, side: Side) {
         if !self.shown().has(side) {

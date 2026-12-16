@@ -197,6 +197,22 @@ impl Link {
             .map(|(_, session)| session.clone())
     }
 
+    /// The session that question `request`, sent during a call, is for.
+    ///
+    /// A client that hosts tools knows which session called, and names it:
+    /// calls of several can be in flight at once.
+    fn asking(&self, request: &Value) -> Option<String> {
+        let named = request["_meta"][SESSION_KEY]
+            .as_str()
+            .filter(|_| self.hosted)
+            .filter(|named| {
+                lock(&self.callers)
+                    .iter()
+                    .any(|(_, session)| session == named)
+            });
+        named.map_or_else(|| self.caller(), |named| Some(named.to_owned()))
+    }
+
     fn status(&self) -> Status {
         lock(&self.state).status.clone().unwrap_or(Status::Pending)
     }
@@ -462,15 +478,15 @@ fn progress_said(notice: &ProgressNotificationParam) -> String {
     }
 }
 
-/// The form that asks a person what server `server`'s elicitation
-/// `request` (as JSON) asks, with ID `id`, in session `session`: a field
+/// The form that asks a person what an elicitation of server `server`, if
+/// it's to be named, asks with `request` (as JSON), with ID `id`, in session `session`: a field
 /// per property of its schema, or a link to open for a URL request.
-fn elicitation_form(server: &str, id: &str, session: &str, request: &Value) -> Value {
+fn elicitation_form(server: Option<&str>, id: &str, session: &str, request: &Value) -> Value {
     let message = request["message"].as_str().unwrap_or_default().trim();
-    let title = if message.is_empty() {
-        format!("{server} asks")
-    } else {
-        format!("{server}: {message}")
+    let title = match server {
+        Some(server) if message.is_empty() => format!("{server} asks"),
+        Some(server) => format!("{server}: {message}"),
+        None => message.to_owned(),
     };
     let fields: Vec<Value> = if let Some(url) = request["url"].as_str() {
         vec![json!({ "key": "url", "type": "external", "url": url, "title": "Open" })]
@@ -934,7 +950,8 @@ impl Watch {
         let (Some(link), Some(server)) = (self.link.upgrade(), self.server.upgrade()) else {
             return declined;
         };
-        let Some(session) = link.caller() else {
+        let request = serde_json::to_value(&request).unwrap_or_default();
+        let Some(session) = link.asking(&request) else {
             return declined;
         };
         let Ok(directory) = server
@@ -943,9 +960,10 @@ impl Watch {
         else {
             return declined;
         };
-        let request = serde_json::to_value(&request).unwrap_or_default();
         let id = harlo_engine::ascending_id("frm");
-        let form = elicitation_form(&link.name, &id, &session, &request);
+        // What a window asks for its own tools says all there is to say.
+        let from = (!link.hosted).then_some(link.name.as_str());
+        let form = elicitation_form(from, &id, &session, &request);
         let Some(answered) = server.ask_form(&session, &directory, &id, form) else {
             return declined;
         };
@@ -1833,7 +1851,7 @@ mod tests {
                 "seed": { "type": "integer", "minimum": 0, "default": 7 },
             } },
         });
-        let form = elicitation_form("comfy", "frm_1", "ses_1", &request);
+        let form = elicitation_form(Some("comfy"), "frm_1", "ses_1", &request);
         assert_eq!(form["title"], "comfy: Spend 4 credits?");
         assert_eq!(form["metadata"]["kind"], "elicitation");
         let fields = form["fields"].as_array().expect("fields");
@@ -1849,7 +1867,7 @@ mod tests {
         assert_eq!(field("seed")["default"], 7);
 
         let opened = elicitation_form(
-            "cloud",
+            Some("cloud"),
             "frm_2",
             "ses_1",
             &json!({ "mode": "url", "message": "", "url": "https://example.com/sign-in" }),

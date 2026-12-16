@@ -16,6 +16,7 @@ tar = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Taking the browser's frames over on the window's GPU.
+serde_json = { workspace = true, features = ["std"] }
 ash = { workspace = true, features = ["std"] }
 wgpu = { workspace = true, features = ["std", "vulkan", "wgsl"] }
 tempfile = { workspace = true }

@@ -6,11 +6,8 @@
 use harlo_core::config::Experiment;
 
 use super::{heading, note, pair, switch};
-use crate::app::browser::Getting;
 use crate::app::{App, Load, Setting};
-use crate::present::browser::getting_text;
 use crate::ui::SheetRow;
-use crate::window;
 
 /// What the page is for, then a switch for each feature where Harlo may
 /// change the server's config.
@@ -57,71 +54,7 @@ pub(super) fn experimental_rows(app: &App) -> Vec<SheetRow> {
     if let Some(why) = &page.error {
         rows.push(pair("Not changed", why, 2));
     }
-    browser_rows(app, &mut rows);
     rows
-}
-
-/// The browser beside the chat: this window's, whatever server it follows.
-fn browser_rows(app: &App, rows: &mut Vec<SheetRow>) {
-    let browser = &app.browser;
-    if browser.places.is_none() {
-        return;
-    }
-    rows.push(heading("This window"));
-    let on = app.preferences.browser;
-    rows.push(switch(
-        Setting::Browser,
-        "Browser panel",
-        if browser.ready {
-            "Web pages beside the chat, with their own tabs and sign-ins. Agents can't use it."
-        } else {
-            "Web pages beside the chat, with their own tabs and sign-ins. Agents can't use it. \
-             Downloads Chromium: 333 MB, and 373 MB on disk."
-        },
-        on,
-    ));
-    let button = |mut row: SheetRow, action: &str, step| {
-        row.action = action.into();
-        row.setting = step;
-        row
-    };
-    if let Some(getting) = browser.getting {
-        let row = pair("Browser files", &getting_text(getting), 3);
-        rows.push(match getting {
-            Getting::Downloading(_) => button(row, "Stop", window::BROWSER_STOP),
-            Getting::Unpacking(_) => row,
-        });
-    } else if let Some(why) = &browser.error {
-        rows.push(button(
-            pair("Browser files", why, 2),
-            "Download again",
-            window::BROWSER_DOWNLOAD,
-        ));
-    } else if on && !browser.ready {
-        rows.push(button(
-            pair("Browser files", "Not downloaded", 3),
-            "Download",
-            window::BROWSER_DOWNLOAD,
-        ));
-    } else if !on && browser.ready {
-        rows.push(button(
-            pair("Browser files", "373 MB on disk", 3),
-            "Delete",
-            window::BROWSER_DELETE,
-        ));
-    }
-    if browser.ready {
-        let (said, tone) = match &browser.cleared {
-            None => ("Sign-ins, cookies and history. Closes its tabs.", 3),
-            Some(Ok(())) => ("Cleared", 1),
-            Some(Err(why)) => (why.as_str(), 2),
-        };
-        rows.push(button(
-            pair("Browsing data", said, tone),
-            "Clear",
-            window::BROWSER_CLEAR,
-        ));
-    }
 }
 
 /// A feature's name and what it does.

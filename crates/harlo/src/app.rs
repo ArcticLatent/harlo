@@ -30,6 +30,7 @@ mod appearance;
 mod arrange;
 mod asides;
 pub mod browser;
+pub mod browser_agents;
 mod changes;
 mod claude;
 mod commit_message;
@@ -1590,6 +1591,7 @@ impl App {
                 reloads.push(self.load_plugins());
                 reloads.push(self.read_meter());
                 reloads.push(self.compare_server());
+                reloads.push(self.offer_browser());
                 return Task::batch(reloads);
             }
             Update::Event(event) => {
@@ -1627,6 +1629,7 @@ impl App {
         {
             self.requests
                 .cancel(&Read::Workspace(Fetch::Session(session_id.clone())));
+            self.forget_agent(session_id);
             self.cleared_subagents.remove(session_id);
             self.close(session_id);
         }

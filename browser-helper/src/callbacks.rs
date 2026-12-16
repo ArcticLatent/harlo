@@ -15,6 +15,7 @@ use std::sync::Arc;
 use cef::{rc::Rc as _, *};
 use harlo_browser_wire::{Ask, Download, Frame, Pointer, Question, Tab, Tell};
 
+use crate::agent::Files;
 use crate::tabs::{Browsing, behaviour, short, windowless};
 
 /// Chromium's number for a load that another one, or the person, stopped.
@@ -32,6 +33,7 @@ pub(crate) fn client(browsing: &Arc<Browsing>, tab: Tab) -> Client {
         dialogs: Dialogs::new(to(), tab),
         downloads: Downloads::new(to()),
         menus: Menus::new(),
+        files: Files::new(to(), tab),
     })
 }
 
@@ -148,7 +150,7 @@ wrap_life_span_handler! {
             if gesture == 0 { return 1; }
             *window = windowless();
             *settings = behaviour();
-            *client = Some(self::client(&self.browsing, self.browsing.reserve()));
+            *client = Some(self::client(&self.browsing, self.browsing.reserve(self.tab)));
             0
         }
         fn on_after_created(&self, browser: Option<&mut Browser>) {
@@ -236,7 +238,7 @@ wrap_request_handler! {
                 return 0;
             }
             if let Some(address) = address && gesture != 0 {
-                let ask = Ask::Open(self.browsing.reserve(), short(&address.to_string()));
+                let ask = Ask::Open(self.browsing.reserve(self.tab), short(&address.to_string()));
                 let mut task = Asked::new(Arc::clone(&self.browsing), ask, String::new());
                 post_task(ThreadId::UI, Some(&mut task));
             }
@@ -263,21 +265,22 @@ wrap_jsdialog_handler! {
                 JsdialogType::PROMPT => Question::Prompt,
                 _ => Question::Alert,
             };
-            self.browsing.asking(self.tab, callback.map(|callback| callback.clone()));
             let said = |text: Option<&CefString>| short(&text.map(ToString::to_string).unwrap_or_default());
+            self.browsing.asking(self.tab, callback.map(|callback| callback.clone()), said(text));
             self.browsing.tell(&Tell::Question { tab: self.tab, kind, text: said(text), default: said(default) });
             1
         }
         fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _text: Option<&CefString>,
             _reload: c_int, callback: Option<&mut JsdialogCallback>) -> c_int {
-            self.browsing.asking(self.tab, callback.map(|callback| callback.clone()));
+            self.browsing.asking(self.tab, callback.map(|callback| callback.clone()),
+                "Leave this page? What was changed on it may not be saved.".to_owned());
             self.browsing.tell(&Tell::Question {
                 tab: self.tab, kind: Question::Leave, text: String::new(), default: String::new(),
             });
             1
         }
         fn on_reset_dialog_state(&self, _browser: Option<&mut Browser>) {
-            self.browsing.asking(self.tab, None);
+            self.browsing.asking(self.tab, None, String::new());
         }
     }
 }
@@ -334,6 +337,7 @@ struct Handlers {
     dialogs: JsdialogHandler,
     downloads: DownloadHandler,
     menus: ContextMenuHandler,
+    files: DialogHandler,
 }
 
 wrap_client! {
@@ -346,6 +350,7 @@ wrap_client! {
         fn request_handler(&self) -> Option<RequestHandler> { Some(self.to.request.clone()) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(self.to.dialogs.clone()) }
         fn download_handler(&self) -> Option<DownloadHandler> { Some(self.to.downloads.clone()) }
+        fn dialog_handler(&self) -> Option<DialogHandler> { Some(self.to.files.clone()) }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.to.menus.clone()) }
     }
 }

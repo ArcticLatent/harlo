@@ -59,7 +59,7 @@ def send(h, script, composer_label=None):
 
 # Settings' groups, and the sections each one lists.
 SETTINGS_GROUPS = {
-    "Desktop": ("General", "Appearance", "Notifications", "Shortcuts", "Voice", "About"),
+    "Desktop": ("General", "Appearance", "Notifications", "Shortcuts", "Voice", "Browser", "About"),
     "Projects & Git": ("Projects", "Git", "Schedules"),
     "Models & providers": ("Providers", "Models", "Local models"),
     "Agent behavior": ("Agents", "Tools for agents", "Memory", "Experimental"),

@@ -32,3 +32,23 @@ terminal; otherwise it's left out.
 `tools/browser-panel.py` tests the panel in the real window, on a private
 display and with pages of its own. It reads Chromium's files from
 `target/browser/runtime`; with `--download` it gets them as a first use does.
+
+`tools/browser-agents.py` tests agents in the browser the same way, with a
+scripted model. `tools/real/browser-agent.py` has a real one mend a page.
+
+## Agents
+
+Settings → Browser → Agents use the browser. The window offers the
+server's agents ten tools, `harlo_browser.open` and so on. `src/agent.rs` does
+what they ask, in these bounds:
+
+- The person allows each site in the chat, for that chat. Before it acts and
+  after it reads, the helper compares the page's own origin with those allowed.
+- Only fixed steps: no script of the agent's runs in a page, and no debugging
+  port is open.
+- Fields for passwords, one-time codes and cards aren't read or filled in, and
+  there's no picture of a page that shows one as typed. Addresses lose what
+  looks like a token.
+- Frames of other sites aren't read, though a picture shows them.
+- A click can lead to another site, which then loads. It's read and used only
+  once the person allows it.

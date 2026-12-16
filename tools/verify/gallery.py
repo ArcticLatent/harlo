@@ -46,7 +46,7 @@ MODES = ("dark", "light")
 THEMES = dict(zip(("dark_theme", "light_theme"),
                   filter(None, os.environ.get("HARLO_GALLERY_THEMES", "").split(","))))
 
-SECTIONS = ["General", "Appearance", "Notifications", "Shortcuts", "Voice", "About",
+SECTIONS = ["General", "Appearance", "Notifications", "Shortcuts", "Voice", "Browser", "About",
             "Projects", "Git", "Schedules", "Providers", "Models", "Local models",
             "Agents", "Tools for agents", "Memory", "Experimental", "MCP", "Skills", "Plugins",
             "Server", "Phone"]

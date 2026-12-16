@@ -1,5 +1,5 @@
 //! The browser beside the chat: getting Chromium, its tabs, and how it's
-//! doing. Off unless Settings → Experimental turns it on.
+//! doing. Off unless Settings → Browser turns it on.
 //!
 //! Chromium runs in a process of its own, started when the first page is
 //! opened and ended with the last tab. Its frames don't come here: the
@@ -22,6 +22,7 @@ use harlo_core::download::{Download, Fetch};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use super::browser_agents::{Agents, Request};
 use super::{App, Message, Panel};
 use crate::task::{Effect, Handle, Task};
 
@@ -84,6 +85,10 @@ pub enum BrowserEvent {
     Clear,
     /// They're gone, or why not.
     Cleared(Result<(), String>),
+    /// An agent wants something of the browser.
+    Agent(Request),
+    /// Stop the agent that works in the tab shown.
+    StopAgent,
 }
 
 /// Getting Chromium's files, and how far that is, from 0 to 1.
@@ -145,7 +150,7 @@ pub struct BrowserTab {
 }
 
 impl BrowserTab {
-    fn new(tab: Tab, address: String) -> Self {
+    pub(super) fn new(tab: Tab, address: String) -> Self {
         Self {
             page: Page {
                 tab,
@@ -279,6 +284,8 @@ pub struct Browser {
     size: Option<(i32, i32, f32)>,
     hidden: bool,
     focused: bool,
+    /// The agents that use it.
+    pub(super) agents: Agents,
     /// For tests: what was asked, of a browser that isn't there.
     pretend: Option<RefCell<Vec<Ask>>>,
 }
@@ -309,6 +316,22 @@ impl Browser {
     #[must_use]
     pub fn take_asked(&self) -> Vec<Ask> {
         self.pretend.as_ref().map(RefCell::take).unwrap_or_default()
+    }
+
+    /// Whether it's one that only remembers.
+    pub(super) fn pretends(&self) -> bool {
+        self.pretend.is_some()
+    }
+
+    /// Whether the page shown has the keyboard.
+    pub(super) fn has_keyboard(&self) -> bool {
+        self.focused
+    }
+
+    /// Counts another tab.
+    pub(super) fn next_tab(&mut self) -> Tab {
+        self.opened += 1;
+        self.opened
     }
 
     /// The number of the last start.
@@ -394,7 +417,7 @@ impl Browser {
     }
 
     /// Shows `tab`.
-    fn show(&mut self, tab: Tab) {
+    pub(super) fn show(&mut self, tab: Tab) {
         self.shown = Some(tab);
         self.selected.clear();
         self.listing = false;
@@ -429,6 +452,7 @@ impl Browser {
             if before >= FIRST_POPUP {
                 self.opened += 1;
                 tab.page.tab = self.opened;
+                self.agents.renumber(before, self.opened);
                 if self.shown == Some(before) {
                     self.shown = Some(self.opened);
                 }
@@ -445,6 +469,8 @@ impl Browser {
                 self.life = Life::Failed(Failure::Stopped);
             }
             Heard::Told(tell) => self.told(tell),
+            // The app takes it before this.
+            Heard::Acted(..) => {}
         }
     }
 
@@ -479,13 +505,15 @@ impl Browser {
                     tab.page = page;
                 }
             }
-            Tell::Opened(tab) => {
-                let after = self
-                    .shown
-                    .and_then(|shown| self.tabs.iter().position(|t| t.page.tab == shown))
+            Tell::Opened { tab, by } => {
+                let after = (self.tabs.iter().position(|t| t.page.tab == by))
                     .map_or(self.tabs.len(), |at| at + 1);
                 self.tabs.insert(after, BrowserTab::new(tab, String::new()));
-                self.show(tab);
+                self.agents.follow(by, tab);
+                // One that an agent's page opened out of sight stays there.
+                if self.shown.is_none_or(|shown| shown == by) {
+                    self.show(tab);
+                }
             }
             Tell::Closed(tab) => self.remove(tab),
             Tell::Pointer(pointer) => self.pointer = pointer,
@@ -506,13 +534,13 @@ impl Browser {
             }
             Tell::Download(download) => self.notice = Some(download),
             // Frames and text go another way, and the end is seen by itself.
-            Tell::Frame(_) | Tell::Selected | Tell::Over => {}
+            Tell::Frame(_) | Tell::Selected | Tell::Acted(_) | Tell::Over => {}
         }
     }
 }
 
 /// What comes over a channel, as a stream.
-fn received<T: Send + 'static>(
+pub(super) fn received<T: Send + 'static>(
     from: UnboundedReceiver<T>,
 ) -> impl Stream<Item = T> + Send + 'static {
     futures_util::stream::unfold(
@@ -529,6 +557,17 @@ pub fn address(typed: &str) -> Option<String> {
     if typed.is_empty() {
         return None;
     }
+    Some(completed(typed).unwrap_or_else(|| {
+        format!(
+            "https://duckduckgo.com/?q={}",
+            utf8_percent_encode(typed, NON_ALPHANUMERIC)
+        )
+    }))
+}
+
+/// `typed` as an address, completed if need be; `None` when it isn't one.
+pub(super) fn completed(typed: &str) -> Option<String> {
+    let typed = typed.trim();
     let lower = typed.to_ascii_lowercase();
     if ["http://", "https://", "file:///"]
         .iter()
@@ -557,14 +596,7 @@ pub fn address(typed: &str) -> Option<String> {
         && name
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-'));
-    Some(if named {
-        format!("https://{typed}")
-    } else {
-        format!(
-            "https://duckduckgo.com/?q={}",
-            utf8_percent_encode(typed, NON_ALPHANUMERIC)
-        )
-    })
+    named.then(|| format!("https://{typed}"))
 }
 
 impl App {
@@ -581,8 +613,9 @@ impl App {
         self.preferences.browser = !self.preferences.browser;
         self.browser.cleared = None;
         if self.preferences.browser {
-            return self.download_browser();
+            return Task::batch([self.download_browser(), self.offer_browser()]);
         }
+        self.browser.agents.withdraw();
         self.browser.download = None;
         self.browser.getting = None;
         self.browser.error = None;
@@ -661,7 +694,7 @@ impl App {
     }
 
     /// Starts the browser, with the tabs there are.
-    fn start_browser(&mut self) -> Task<Message> {
+    pub(super) fn start_browser(&mut self) -> Task<Message> {
         let browser = &mut self.browser;
         browser.stop();
         browser.renumber();
@@ -780,12 +813,34 @@ impl App {
         }
     }
 
-    /// Handles `event` on the browser.
+    /// Handles `event` on the browser, after which agents go on with it.
+    pub(super) fn browser_event(&mut self, event: BrowserEvent) -> Task<Message> {
+        let task = match event {
+            BrowserEvent::Agent(request) => {
+                self.agent_asks(request);
+                Task::none()
+            }
+            BrowserEvent::StopAgent => {
+                self.stop_agent();
+                Task::none()
+            }
+            BrowserEvent::Heard(turn, Heard::Acted(call, outcome)) => {
+                if turn == self.browser.turn {
+                    self.agent_did(call, outcome);
+                }
+                Task::none()
+            }
+            event => self.browser_does(event),
+        };
+        Task::batch([task, self.agents_go()])
+    }
+
+    /// Handles what isn't an agent's.
     #[expect(
         clippy::too_many_lines,
         reason = "one short arm per event, most of them a line"
     )]
-    pub(super) fn browser_event(&mut self, event: BrowserEvent) -> Task<Message> {
+    fn browser_does(&mut self, event: BrowserEvent) -> Task<Message> {
         let browser = &mut self.browser;
         match event {
             BrowserEvent::Download => return self.download_browser(),
@@ -923,6 +978,8 @@ impl App {
             }
             BrowserEvent::Clear => return self.clear_browser(),
             BrowserEvent::Cleared(result) => browser.cleared = Some(result),
+            // Handled before this.
+            BrowserEvent::Agent(_) | BrowserEvent::StopAgent => {}
         }
         Task::none()
     }

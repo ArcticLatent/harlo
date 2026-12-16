@@ -147,8 +147,121 @@ pub enum Ask {
         /// What was typed.
         text: String,
     },
+    /// Does something to a tab's page for an agent, if the page is of one of
+    /// the sites the agent may use. [`Tell::Acted`] says how it went.
+    Act {
+        /// The number the answer comes back with.
+        call: u64,
+        /// The tab.
+        tab: Tab,
+        /// The sites, such as `https://example.com`.
+        sites: Vec<String>,
+        /// What to do.
+        act: Act,
+    },
     /// Closes the browser and ends the helper.
     Quit,
+}
+
+/// What an agent does to a page.
+///
+/// There is no way to run a script of the agent's, nor to read what's in a
+/// password's field or write there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Act {
+    /// Waits until the page has loaded.
+    Settle,
+    /// Reads the page as text, with a number for each thing to act on.
+    Read,
+    /// Takes a picture of the part that shows.
+    Picture,
+    /// Clicks.
+    Click(Spot),
+    /// Puts text in a field in place of what's there, or chooses an entry
+    /// of a list by its name.
+    Fill {
+        /// The field, by the number the page was read with.
+        node: i64,
+        /// The text.
+        text: String,
+    },
+    /// Presses a key, one of [`KEYS`] by its name.
+    Press(String),
+    /// Scrolls down by so many screens, or up.
+    Scroll(f64),
+    /// Waits until the page shows a text.
+    Wait {
+        /// The text.
+        text: String,
+        /// How long, in seconds.
+        seconds: u32,
+    },
+}
+
+/// Where an agent clicks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Spot {
+    /// What the page was read with this number for.
+    Node(i64),
+    /// A place on the picture taken last, in its pixels.
+    At {
+        /// From the left.
+        x: i32,
+        /// From the top.
+        y: i32,
+    },
+}
+
+/// The keys an agent may press: the name, the key as Windows numbers them,
+/// and what it writes.
+///
+/// None writes a letter: text goes in with [`Act::Fill`], which leaves
+/// passwords alone.
+pub const KEYS: &[(&str, i32, Option<char>)] = &[
+    ("Enter", 13, Some('\r')),
+    ("Tab", 9, Some('\t')),
+    ("Escape", 27, None),
+    ("Space", 32, Some(' ')),
+    ("Backspace", 8, None),
+    ("Delete", 46, None),
+    ("ArrowLeft", 37, None),
+    ("ArrowUp", 38, None),
+    ("ArrowRight", 39, None),
+    ("ArrowDown", 40, None),
+    ("Home", 36, None),
+    ("End", 35, None),
+    ("PageUp", 33, None),
+    ("PageDown", 34, None),
+];
+
+/// How what an agent did went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    /// It's done, and the page stands like this.
+    Done {
+        /// Where the page is.
+        address: String,
+        /// What it's called.
+        title: String,
+        /// What else there is to say, or empty.
+        note: String,
+    },
+    /// The page as text.
+    Read(String),
+    /// A picture of the page, as base64 of a PNG.
+    Picture {
+        /// The picture.
+        png: String,
+        /// Its width in pixels.
+        width: i32,
+        /// Its height.
+        height: i32,
+    },
+    /// Nothing was done or read: the page is of this site, which the agent
+    /// may not use.
+    Elsewhere(String),
+    /// Why it wasn't done, for the agent.
+    Failed(String),
 }
 
 /// What the browser tells the window.
@@ -162,8 +275,13 @@ pub enum Tell {
     NoGpu,
     /// How a tab is doing.
     Page(Page),
-    /// A page opened this tab itself.
-    Opened(Tab),
+    /// A page opened a tab itself.
+    Opened {
+        /// The new one.
+        tab: Tab,
+        /// The page's own.
+        by: Tab,
+    },
     /// A tab closed, asked to or by its page.
     Closed(Tab),
     /// What the pointer should look like.
@@ -185,6 +303,9 @@ pub enum Tell {
     },
     /// How a download is doing.
     Download(Download),
+    /// The [`Ask::Act`] with this number is over. The [`Outcome`] comes along
+    /// as JSON, as it can be long.
+    Acted(u64),
     /// Another browser uses the profile. The helper is about to end.
     Busy,
     /// The browser closed in good order; the helper is about to end.

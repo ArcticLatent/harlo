@@ -38,7 +38,7 @@ sys.path[:0] = [os.path.join(REPO, "tools", "parley-lab"), os.path.join(REPO, "t
                 os.path.join(REPO, "tools", "verify", "scenarios")]
 import compare  # noqa: E402
 import driver  # noqa: E402
-from _common import close_sheet, settings  # noqa: E402
+from _common import bars, close_sheet, settings  # noqa: E402
 
 BINARY = f"{REPO}/target/mcp/debug/harlo"
 RUNTIME = f"{REPO}/target/browser/runtime"
@@ -213,10 +213,10 @@ def run(h, site, download):
     h.point(900, 300)
     h.compositor.button(True)
     h.compositor.button(False)
-    settings(h, "Experimental")
+    settings(h, "Browser")
     h.wait("Browser panel")
     h.shot("settings-off")
-    if h.find("Browser", "Button"):
+    if h.find("Browser", "Button", where=bars(h)):
         raise SystemExit("FAIL: the panel is offered while it's off")
     files = f"{root}/data/harlo/browser"
     if download:
@@ -386,16 +386,11 @@ def run(h, site, download):
     ok("the last tab closed ends the browser")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--out", default=f"{REPO}/target/browser/shots")
-    parser.add_argument("--scale", type=float, default=1)
-    parser.add_argument("--download", action="store_true")
-    args = parser.parse_args()
+def drive(args, run, attached=None):
+    """Runs `run` with the window, on a display of its own and the server
+    that `attached` describes, or else one of its own."""
     os.makedirs(args.out, exist_ok=True)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    sandbox = dict(line.split("=", 1) for line in subprocess.run(
+    sandbox = attached or dict(line.split("=", 1) for line in subprocess.run(
         [f"{REPO}/tools/sandbox.sh"], capture_output=True, text=True, check=True).stdout.split())
     try:
         compositor = compare.Compositor(tuple(round(side * args.scale) for side in SIZE), 60)
@@ -408,7 +403,7 @@ def main():
                 compositor.move(5, 5)
                 window.key("Shift")
                 window.start()
-                run(window, f"http://127.0.0.1:{server.server_port}", args.download)
+                run(window)
             except BaseException:
                 try:
                     window.shot("last")
@@ -422,7 +417,19 @@ def main():
         finally:
             compositor.stop()
     finally:
-        subprocess.run([f"{REPO}/tools/sandbox.sh", "stop", sandbox["DIR"]], check=False)
+        if not attached:
+            subprocess.run([f"{REPO}/tools/sandbox.sh", "stop", sandbox["DIR"]], check=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", default=f"{REPO}/target/browser/shots")
+    parser.add_argument("--scale", type=float, default=1)
+    parser.add_argument("--download", action="store_true")
+    args = parser.parse_args()
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    drive(args, lambda window: run(window, f"http://127.0.0.1:{server.server_port}", args.download))
 
 
 if __name__ == "__main__":

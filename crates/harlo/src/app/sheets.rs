@@ -103,6 +103,8 @@ pub enum Section {
     Shortcuts,
     /// Dictation: the speech model and language.
     Voice,
+    /// The browser beside the chat.
+    Browser,
     /// Each project's settings and worktrees.
     Projects,
     /// Git: the name on commits, undo's snapshots, commit messages.
@@ -139,12 +141,13 @@ pub enum Section {
 
 impl Section {
     /// Every section, in the order Settings lists them, group by group.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::General,
         Self::Appearance,
         Self::Notifications,
         Self::Shortcuts,
         Self::Voice,
+        Self::Browser,
         Self::About,
         Self::Projects,
         Self::Git,
@@ -172,6 +175,7 @@ impl Section {
             Self::Notifications => "Notifications",
             Self::Shortcuts => "Shortcuts",
             Self::Voice => "Voice",
+            Self::Browser => "Browser",
             Self::Projects => "Projects",
             Self::Git => "Git",
             Self::Providers => "Providers",
@@ -200,6 +204,7 @@ impl Section {
             | Self::Notifications
             | Self::Shortcuts
             | Self::Voice
+            | Self::Browser
             | Self::About => "Desktop",
             Self::Projects | Self::Git | Self::Schedules => "Projects & Git",
             Self::Providers | Self::Models | Self::LocalModels => "Models & providers",
@@ -261,11 +266,13 @@ pub enum Setting {
     Experiment(Experiment),
     /// [`Preferences::browser`].
     Browser,
+    /// [`Preferences::browser_agents`].
+    BrowserAgents,
 }
 
 impl Setting {
     /// Every setting, in the order the UI numbers them.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::ReopenTabs,
         Self::Glass,
         Self::StartAtLogin,
@@ -297,6 +304,7 @@ impl Setting {
         Self::ProjectNotes,
         Self::ShownProjectNotes,
         Self::Browser,
+        Self::BrowserAgents,
     ];
 }
 
@@ -1111,6 +1119,10 @@ impl App {
             Setting::Browser => {
                 return Task::batch([self.toggle_browser(), self.save_preferences()]);
             }
+            Setting::BrowserAgents => {
+                self.preferences.browser_agents = !self.preferences.browser_agents;
+                return Task::batch([self.offer_browser(), self.save_preferences()]);
+            }
             // Phone access and the relay start or stop after this update.
             Setting::Phone => {
                 self.preferences.phone = !self.preferences.phone;
@@ -1219,6 +1231,7 @@ impl App {
             | Setting::Sandbox
             | Setting::Experiment(_)
             | Setting::Browser
+            | Setting::BrowserAgents
             | Setting::CheckUpdates => {
                 return;
             }

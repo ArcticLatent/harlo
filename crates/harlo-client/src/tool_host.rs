@@ -9,16 +9,18 @@
 
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
-    Implementation, JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ElicitRequestParams,
+    ElicitationAction, ErrorData, Implementation, JsonObject, ListToolsResult,
+    PaginatedRequestParams, ProgressNotificationParam, ProgressToken, ServerCapabilities,
     ServerConfig, Tool,
 };
-use rmcp::service::{RequestContext, RoleServer, RxJsonRpcMessage, TxJsonRpcMessage};
+use rmcp::service::{Peer, RequestContext, RoleServer, RxJsonRpcMessage, TxJsonRpcMessage};
 use rmcp::{ServerHandler, ServiceExt};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::Error;
@@ -26,6 +28,10 @@ use crate::client::Client;
 
 /// The `_meta` key the server sends the calling session's ID under.
 const SESSION_KEY: &str = "harlo/sessionID";
+
+/// How often the server hears that a call goes on while a person is asked:
+/// well within the minutes it gives a call that says nothing.
+const STILL_HERE: Duration = Duration::from_mins(1);
 
 /// One tool a client offers.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,8 +44,26 @@ pub struct ToolSpec {
     pub input_schema: Value,
 }
 
-/// What a tool call returns: its text, or why it failed.
-pub type ToolOutcome = Result<String, String>;
+/// What a tool call gives.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolAnswer {
+    /// Its text.
+    pub text: String,
+    /// A picture for the model to look at: a PNG, in base64.
+    pub picture: Option<String>,
+}
+
+impl From<String> for ToolAnswer {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            picture: None,
+        }
+    }
+}
+
+/// What a tool call returns: what it gives, or why it failed.
+pub type ToolOutcome = Result<ToolAnswer, String>;
 
 /// A tool call under way.
 pub type ToolRun = Pin<Box<dyn Future<Output = ToolOutcome> + Send>>;
@@ -51,7 +75,64 @@ pub trait ToolHost: Send + Sync + 'static {
 
     /// Runs the tool named `name` with `input`, for the session with ID
     /// `session` when the server says which one called.
-    fn call(&self, name: String, input: Value, session: Option<String>) -> ToolRun;
+    ///
+    /// `person` can be asked something in that session meanwhile. The run
+    /// is dropped when the call is stopped.
+    fn call(&self, name: String, input: Value, session: Option<String>, person: Person) -> ToolRun;
+}
+
+/// The person whose agent called a tool, to ask them something in the
+/// session the call came from.
+#[derive(Debug, Clone)]
+pub struct Person {
+    peer: Peer<RoleServer>,
+    session: Option<String>,
+    /// What the server knows the call by, to hear that it goes on.
+    token: Option<ProgressToken>,
+}
+
+impl Person {
+    /// Asks `question`, to be answered with one of `choices`, and waits for
+    /// the answer as long as it takes.
+    ///
+    /// Returns `None` when the person dismissed the question, or it can't be
+    /// asked.
+    pub async fn asks(&self, question: &str, choices: &[&str]) -> Option<String> {
+        let schema = json!({
+            "type": "object",
+            "properties": { "answer": { "type": "string", "title": "Answer", "enum": choices } },
+            "required": ["answer"],
+        });
+        let mut request = json!({ "mode": "form", "message": question, "requestedSchema": schema });
+        if let Some(session) = &self.session {
+            request["_meta"] = json!({ SESSION_KEY: session });
+        }
+        let request: ElicitRequestParams = serde_json::from_value(request).ok()?;
+        let answer = self.peer.create_elicitation(request);
+        tokio::pin!(answer);
+        let mut waited = 0.0;
+        loop {
+            tokio::select! {
+                answered = &mut answer => {
+                    let answered = answered.ok()?;
+                    let content = answered.content.filter(|_| {
+                        answered.action == ElicitationAction::Accept
+                    })?;
+                    return content["answer"].as_str().map(ToOwned::to_owned);
+                }
+                () = tokio::time::sleep(STILL_HERE) => {
+                    waited += 1.0;
+                    if let Some(token) = self.token.clone() {
+                        let mut notice = ProgressNotificationParam::new(token, waited);
+                        notice.message = Some("Waiting for your answer".to_owned());
+                        // Fails only once the connection is gone, which the
+                        // answer tells as well.
+                        let _ = self.peer.notify_progress(notice).await;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The MCP side of a [`ToolHost`].
@@ -101,12 +182,28 @@ impl ServerHandler for Handler {
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
         let input = request.arguments.map_or(Value::Null, Value::Object);
-        let result = match self
+        let person = Person {
+            peer: context.peer.clone(),
+            session: session.clone(),
+            token: context.meta.get_progress_token(),
+        };
+        let run = self
             .host
-            .call(request.name.into_owned(), input, session)
-            .await
-        {
-            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            .call(request.name.into_owned(), input, session, person);
+        let outcome = tokio::select! {
+            outcome = run => outcome,
+            () = context.ct.cancelled() => Err("The call was stopped.".to_owned()),
+        };
+        let result = match outcome {
+            Ok(answer) => {
+                let mut blocks = vec![ContentBlock::text(answer.text)];
+                blocks.extend(
+                    answer
+                        .picture
+                        .map(|png| ContentBlock::image(png, "image/png")),
+                );
+                CallToolResult::success(blocks)
+            }
             Err(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
         };
         Ok(result.into())

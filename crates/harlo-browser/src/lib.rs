@@ -32,7 +32,7 @@ pub use harlo_browser_wire as wire;
 #[doc(inline)]
 pub use runtime::{Archive, Runtime};
 
-use harlo_browser_wire::Tell;
+use harlo_browser_wire::{Outcome, Tell};
 
 /// Whether the browser works on this system.
 pub const SUPPORTED: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
@@ -61,6 +61,8 @@ pub enum Heard {
     Told(Tell),
     /// The text that's selected now.
     Selected(String),
+    /// How what an agent did went, by the number it was asked with.
+    Acted(u64, Outcome),
     /// Its process is gone, asked to or not.
     Gone,
 }

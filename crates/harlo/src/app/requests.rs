@@ -198,6 +198,7 @@ impl App {
     pub(super) fn invalidate_connection(&mut self) {
         self.requests.connection += 1;
         self.requests.pending.clear();
+        self.browser.agents.withdraw();
         for timeline in self.timelines.values_mut() {
             timeline.earlier_failed();
         }

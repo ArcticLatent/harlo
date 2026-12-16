@@ -10,13 +10,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use cef::{
-    Browser, BrowserSettings, CefString, Client, ImplBrowser as _, ImplBrowserHost as _,
-    ImplFrame as _, ImplJsdialogCallback as _, JsdialogCallback, KeyEvent, KeyEventType,
-    MouseButtonType, MouseEvent, PaintElementType, WindowInfo, browser_host_create_browser_sync,
-    quit_message_loop,
+    Browser, BrowserHost, BrowserSettings, CefString, Client, ImplBrowser as _,
+    ImplBrowserHost as _, ImplFrame as _, ImplJsdialogCallback as _, JsdialogCallback, KeyEvent,
+    KeyEventType, MouseButtonType, MouseEvent, PaintElementType, WindowInfo,
+    browser_host_create_browser_sync, quit_message_loop,
 };
 use harlo_browser_wire::{Ask, Button, FIRST_POPUP, Frame, Held, Page, Tab, Tell, attach, send};
 
+use crate::agent::Desk;
 use crate::callbacks;
 
 /// How long the window may keep a frame. Past it the browser draws on, and
@@ -61,6 +62,8 @@ struct Open {
     list: (i32, i32),
     /// What waits for the answer to its page's question.
     asking: Option<JsdialogCallback>,
+    /// What that question says.
+    asks: String,
 }
 
 /// The tabs, and which is shown.
@@ -69,12 +72,16 @@ struct Tabs {
     open: BTreeMap<Tab, Open>,
     shown: Option<Tab>,
     popups: Tab,
+    /// The tabs whose pages opened others that aren't there yet.
+    openers: BTreeMap<Tab, Tab>,
     /// Whether the browser ends once every tab has.
     quitting: bool,
 }
 
 /// What the browser's thread and the one that listens to the window share.
 pub(crate) struct Browsing {
+    /// What agents do to the tabs.
+    pub(crate) desk: Desk,
     socket: OwnedFd,
     downloads: PathBuf,
     view: Mutex<View>,
@@ -88,7 +95,7 @@ pub(crate) struct Browsing {
 }
 
 /// What `mutex` guards; a thread that panicked leaves it usable.
-fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -112,6 +119,38 @@ fn flags(held: Held) -> u32 {
     .sum()
 }
 
+/// Gives the page of `host` the key `code`, which writes `writes`.
+pub(crate) fn key(host: &BrowserHost, code: i32, writes: Option<char>, down: bool, held: Held) {
+    let mut units = [0; 2];
+    let units: &[u16] = writes.map_or(&[], |c| c.encode_utf16(&mut units));
+    let letter = units.first().copied().unwrap_or(0);
+    let event = KeyEvent {
+        type_: if down {
+            KeyEventType::RAWKEYDOWN
+        } else {
+            KeyEventType::KEYUP
+        },
+        modifiers: flags(held),
+        windows_key_code: code,
+        character: letter,
+        unmodified_character: letter,
+        ..KeyEvent::default()
+    };
+    host.send_key_event(Some(&event));
+    // A key held with Control is a command, and writes nothing.
+    if down && !held.control {
+        for unit in units {
+            host.send_key_event(Some(&KeyEvent {
+                type_: KeyEventType::CHAR,
+                windows_key_code: i32::from(*unit),
+                character: *unit,
+                unmodified_character: *unit,
+                ..event.clone()
+            }));
+        }
+    }
+}
+
 /// How windows of tabs are made: without one on the screen, in buffers that
 /// can be shared.
 pub(crate) fn windowless() -> WindowInfo {
@@ -132,6 +171,7 @@ pub(crate) fn behaviour() -> BrowserSettings {
 impl Browsing {
     pub(crate) fn new(socket: OwnedFd, downloads: PathBuf) -> Self {
         Self {
+            desk: Desk::default(),
             socket,
             downloads,
             view: Mutex::new(View {
@@ -251,27 +291,51 @@ impl Browsing {
         }
     }
 
-    /// Keeps `callback` for the answer to `tab`'s question; `None` drops
-    /// one whose page is gone.
-    pub(crate) fn asking(&self, tab: Tab, callback: Option<JsdialogCallback>) {
-        let before = held(&self.tabs)
-            .open
-            .get_mut(&tab)
-            .and_then(|open| std::mem::replace(&mut open.asking, callback));
+    /// Keeps `callback` for the answer to `tab`'s question, which says
+    /// `text`; `None` drops one whose page is gone.
+    pub(crate) fn asking(&self, tab: Tab, callback: Option<JsdialogCallback>, text: String) {
+        let before = held(&self.tabs).open.get_mut(&tab).and_then(|open| {
+            open.asks = text;
+            std::mem::replace(&mut open.asking, callback)
+        });
         drop(before);
     }
 
-    /// Takes a number for a tab that a page opens.
-    pub(crate) fn reserve(&self) -> Tab {
+    /// What `tab`'s page asks, while it waits for the answer.
+    pub(crate) fn asks(&self, tab: Tab) -> Option<String> {
+        let tabs = held(&self.tabs);
+        let open = tabs.open.get(&tab)?;
+        open.asking.is_some().then(|| open.asks.clone())
+    }
+
+    /// How `tab`'s page stands.
+    pub(crate) fn standing(&self, tab: Tab) -> Option<Page> {
+        held(&self.tabs).open.get(&tab).map(|o| o.page.clone())
+    }
+
+    /// Takes a number for a tab that the page of `by` opens.
+    pub(crate) fn reserve(&self, by: Tab) -> Tab {
         let mut tabs = held(&self.tabs);
         tabs.popups += 1;
-        FIRST_POPUP + tabs.popups
+        let tab = FIRST_POPUP + tabs.popups;
+        tabs.openers.insert(tab, by);
+        tab
+    }
+
+    /// Has `tab`'s browser draw and take the keyboard as the window last
+    /// said: an agent may have acted on it out of sight.
+    pub(crate) fn rest(&self, tab: Tab, host: &BrowserHost) {
+        let view = *held(&self.view);
+        let shown = self.is_shown(tab);
+        host.set_focus((shown && view.focused).into());
+        host.was_hidden((!shown || view.hidden).into());
     }
 
     /// `tab`'s browser was made.
     pub(crate) fn created(&self, tab: Tab, browser: &Browser) {
-        let (own, shown) = {
+        let (own, by, shown) = {
             let mut tabs = held(&self.tabs);
+            let by = tabs.openers.remove(&tab);
             let open = tabs.open.entry(tab).or_insert_with(|| Open {
                 browser: None,
                 page: Page {
@@ -280,13 +344,17 @@ impl Browsing {
                 },
                 list: (0, 0),
                 asking: None,
+                asks: String::new(),
             });
             let own = open.browser.is_none() && tab > FIRST_POPUP;
             open.browser = Some(browser.clone());
-            (own, tabs.shown == Some(tab))
+            (own, by, tabs.shown == Some(tab))
         };
         if own {
-            self.tell(&Tell::Opened(tab));
+            self.tell(&Tell::Opened {
+                tab,
+                by: by.unwrap_or(0),
+            });
         }
         if let Some(host) = browser.host()
             && !shown
@@ -307,6 +375,7 @@ impl Browsing {
             (open, tabs.quitting && tabs.open.is_empty())
         };
         drop(open);
+        self.desk.forget(tab);
         self.tell(&Tell::Closed(tab));
         if over {
             quit_message_loop();
@@ -323,7 +392,7 @@ impl Browsing {
         }
     }
 
-    fn browser(&self, tab: Tab) -> Option<Browser> {
+    pub(crate) fn browser(&self, tab: Tab) -> Option<Browser> {
         held(&self.tabs).open.get(&tab)?.browser.clone()
     }
 
@@ -416,6 +485,12 @@ impl Browsing {
             | Ask::Paste => {
                 self.input(ask, text);
             }
+            Ask::Act {
+                call,
+                tab,
+                sites,
+                act,
+            } => crate::agent::start(self, *call, *tab, sites.clone(), act.clone()),
         }
     }
 
@@ -515,34 +590,7 @@ impl Browsing {
                 down,
                 held,
             } => {
-                let mut units = [0; 2];
-                let units: &[u16] = writes.map_or(&[], |c| c.encode_utf16(&mut units));
-                let letter = units.first().copied().unwrap_or(0);
-                let event = KeyEvent {
-                    type_: if down {
-                        KeyEventType::RAWKEYDOWN
-                    } else {
-                        KeyEventType::KEYUP
-                    },
-                    modifiers: flags(held),
-                    windows_key_code: code,
-                    character: letter,
-                    unmodified_character: letter,
-                    ..KeyEvent::default()
-                };
-                host.send_key_event(Some(&event));
-                // A key held with Control is a command, and writes nothing.
-                if down && !held.control {
-                    for unit in units {
-                        host.send_key_event(Some(&KeyEvent {
-                            type_: KeyEventType::CHAR,
-                            windows_key_code: i32::from(*unit),
-                            character: *unit,
-                            unmodified_character: *unit,
-                            ..event.clone()
-                        }));
-                    }
-                }
+                key(&host, code, writes, down, held);
             }
             Ask::Paste => {
                 // In place of what's selected: no range of its own, which

@@ -198,6 +198,15 @@ fn view(app: &App) -> BrowserView {
     };
     view.tab = number(tab.page.tab);
     view.address = tab.page.address.as_str().into();
+    if let Some(session) = browser.agent_shown() {
+        let title = app.title(session);
+        view.agent = if title.is_empty() {
+            "Used by an agent".to_owned()
+        } else {
+            format!("Used by the agent of “{title}”")
+        }
+        .into();
+    }
     view.loading = tab.page.loading;
     view.back = tab.page.back;
     view.forward = tab.page.forward;

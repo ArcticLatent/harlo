@@ -1,0 +1,16 @@
+[package]
+name = "harlo-browser-read"
+description = "What an agent reads of a page: its accessibility tree as text, without passwords"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json = { workspace = true, features = ["std"] }
+url = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

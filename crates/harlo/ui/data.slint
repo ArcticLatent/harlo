@@ -1125,6 +1125,8 @@ export struct BrowserView {
     /// How a download is doing, or empty, and whether its file is there.
     notice: string,
     saved: bool,
+    /// Whose agent works in this tab, or empty.
+    agent: string,
     /// The pointer over the page: 0 plain, 1 a hand, 2 text, 3 busy, 4 not
     /// allowed, 5 grab, 6 grabbing, 7 a cross, 8 columns, 9 rows, 10 none.
     pointer: int,

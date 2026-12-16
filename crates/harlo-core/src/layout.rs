@@ -76,8 +76,10 @@ pub struct Preferences {
     pub code_size: TextSize,
     /// Whether menus and dialogs are translucent, blurring what's under them.
     pub glass: bool,
-    /// Whether the browser beside the chat is on, an experiment.
+    /// Whether the browser beside the chat is on.
     pub browser: bool,
+    /// Whether agents can use it, once the person allows a site.
+    pub browser_agents: bool,
     /// The interface's font family; empty for Harlo's own.
     pub interface_font: String,
     /// The family for code, diffs and the terminal; empty for Harlo's own
@@ -180,6 +182,7 @@ impl Default for Preferences {
             code_size: TextSize::Normal,
             glass: false,
             browser: false,
+            browser_agents: false,
             interface_font: String::new(),
             code_font: String::new(),
             project_models: BTreeMap::new(),

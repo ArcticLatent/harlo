@@ -452,7 +452,17 @@ name = "harlo-browser-helper"
 version = "0.1.0"
 dependencies = [
  "cef",
+ "harlo-browser-read",
  "harlo-browser-wire",
+ "serde_json",
+]
+
+[[package]]
+name = "harlo-browser-read"
+version = "2.3.5"
+dependencies = [
+ "serde_json",
+ "url",
 ]
 
 [[package]]

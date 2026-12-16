@@ -435,6 +435,33 @@ export component BrowserPanel inherits Rectangle {
                 }
             }
         }
+        if State.browser.agent != "": HorizontalLayout {
+            padding-left: Space.l;
+            padding-right: Space.m;
+            padding-bottom: Space.s;
+            spacing: Space.m;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    text: Icons.bot;
+                    font-size: Size.icon-small;
+                    color: Theme.icon-base;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: State.browser.agent;
+                overflow: elide;
+                vertical-alignment: center;
+                font-size: Size.label;
+                color: Theme.text-base;
+            }
+            GhostButton {
+                text: "Stop agent";
+                clicked => { Logic.browser-do(9); }
+            }
+        }
         if State.browser.temporary: HorizontalLayout {
             padding-left: Space.l;
             padding-right: Space.l;

@@ -16,7 +16,7 @@ gray_matter = { workspace = true }
 hex = { workspace = true }
 sha2 = { workspace = true }
 percent-encoding = { workspace = true }
-rmcp = { workspace = true }
+rmcp = { workspace = true, features = ["elicitation"] }
 reqwest = { workspace = true, features = ["json", "stream", "query"] }
 sse-stream = { workspace = true }
 tokio = { workspace = true, features = ["time", "sync", "rt", "net"] }

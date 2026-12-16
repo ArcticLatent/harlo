@@ -987,6 +987,7 @@ pub fn docs_page(app: &App) -> String {
             Section::Notifications => "notifications",
             Section::Shortcuts => "shortcuts",
             Section::Voice => "dictation",
+            Section::Browser => "panels",
             Section::Projects => "projects",
             Section::Git => "commit",
             Section::Providers => "providers",
@@ -1449,6 +1450,7 @@ fn browser_action(app: &App, number: i32) -> Option<BrowserEvent> {
         6 => BrowserEvent::HideNotice,
         7 => BrowserEvent::ShowDownload,
         8 => BrowserEvent::CloseShown,
+        9 => BrowserEvent::StopAgent,
         _ => return None,
     })
 }

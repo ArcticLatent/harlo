@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use harlo_browser_wire::{Ask, Frame, Tell, attach, attached, end, lock, pair, receive, send};
+use harlo_browser_wire::{
+    Ask, Frame, Outcome, Tell, attach, attached, end, lock, pair, receive, send,
+};
 use tempfile::TempDir;
 
 use crate::{Heard, Options, PROGRAM};
@@ -147,6 +149,14 @@ impl Browser {
                         }),
                         (Tell::Selected, Some(text)) => {
                             hear(Heard::Selected(attached(text).unwrap_or_default()));
+                        }
+                        (Tell::Acted(call), Some(outcome)) => {
+                            let outcome = attached(outcome)
+                                .and_then(|text| Ok(serde_json::from_str(&text)?))
+                                .unwrap_or_else(|why: io::Error| {
+                                    Outcome::Failed(format!("The answer was lost: {why}"))
+                                });
+                            hear(Heard::Acted(call, outcome));
                         }
                         (tell, _) => hear(Heard::Told(tell)),
                     }

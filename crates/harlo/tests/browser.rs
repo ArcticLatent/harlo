@@ -10,9 +10,10 @@ mod support;
 use std::path::PathBuf;
 
 use harlo::app::browser::{Browser, BrowserEvent, Life, Places};
+use harlo::app::browser_agents::{Reply, Request, Said, Want};
 use harlo::app::{Message, Panel, Setting, SheetEvent};
 use harlo::fit;
-use harlo_browser::wire::{Ask, FIRST_POPUP, Page, Question, Tab, Tell};
+use harlo_browser::wire::{Act, Ask, FIRST_POPUP, Outcome, Page, Question, Tab, Tell};
 use harlo_browser::{Heard, Runtime};
 use support::{Ui, demo, ui};
 
@@ -168,7 +169,13 @@ fn tabs_open_and_close_and_the_last_one_ends_the_browser() {
 
     // One that a page opens shows beside it.
     event(&ui, BrowserEvent::Select(1));
-    tell(&ui, Tell::Opened(FIRST_POPUP + 1));
+    tell(
+        &ui,
+        Tell::Opened {
+            tab: FIRST_POPUP + 1,
+            by: 1,
+        },
+    );
     tell(
         &ui,
         page(FIRST_POPUP + 1, "https://accounts.test/", "Sign in"),
@@ -185,7 +192,13 @@ fn tabs_open_and_close_and_the_last_one_ends_the_browser() {
 #[test]
 fn a_browser_that_stopped_starts_again_with_tabs_of_its_own_numbers() {
     let ui = browsing();
-    tell(&ui, Tell::Opened(FIRST_POPUP + 1));
+    tell(
+        &ui,
+        Tell::Opened {
+            tab: FIRST_POPUP + 1,
+            by: 1,
+        },
+    );
     tell(
         &ui,
         page(FIRST_POPUP + 1, "https://accounts.test/", "Sign in"),
@@ -267,4 +280,274 @@ fn a_page_that_doesnt_open_says_why_in_words() {
     assert!(ui.shows("No site was found at this address."));
     ui.press("Try again");
     assert_eq!(ui.app().browser.take_asked(), [Ask::Reload(1)]);
+}
+
+/// Where an agent's answer arrives.
+type Answer = tokio::sync::oneshot::Receiver<Said>;
+
+/// Has the agent of the session in front want `want`, with `granted` just
+/// allowed.
+fn wants(ui: &Ui, want: Want, granted: Option<&str>) -> Answer {
+    let session = ui.app().active.clone().expect("a session");
+    wants_in(ui, &session, want, granted)
+}
+
+fn wants_in(ui: &Ui, session: &str, want: Want, granted: Option<&str>) -> Answer {
+    let (reply, said) = Reply::new();
+    let request = Request {
+        session: session.to_owned(),
+        want,
+        granted: granted.map(str::to_owned),
+        reply,
+    };
+    event(ui, BrowserEvent::Agent(request));
+    said
+}
+
+/// The browser did what an agent's `call` asked.
+fn acted(ui: &Ui, call: u64, outcome: Outcome) {
+    let turn = ui.app().browser.turn();
+    event(ui, BrowserEvent::Heard(turn, Heard::Acted(call, outcome)));
+}
+
+fn done(title: &str) -> Outcome {
+    Outcome::Done {
+        address: format!("{SITE}/"),
+        title: title.to_owned(),
+        note: String::new(),
+    }
+}
+
+fn open_site() -> Want {
+    Want::Open("localhost:3000".to_owned())
+}
+
+const SITE: &str = "http://localhost:3000";
+
+/// The window with agents allowed in the browser, and no panel open.
+fn for_agents() -> Ui {
+    let mut app = demo::app();
+    app.browser = Browser::pretending(places());
+    app.preferences.browser = true;
+    app.preferences.browser_agents = true;
+    let ui = ui(app);
+    in_front(&ui);
+    ui
+}
+
+/// Opens a session.
+fn in_front(ui: &Ui) {
+    ui.send(Message::OpenSession("ses_demo_00".to_owned()));
+    ui.turn();
+}
+
+/// An agent that opened the site, with nothing left to do.
+fn agent_at_work() -> Ui {
+    let ui = for_agents();
+    let mut said = wants(&ui, open_site(), Some(SITE));
+    tell(&ui, Tell::Ready);
+    tell(&ui, page(1, "http://localhost:3000/", "Shop"));
+    acted(&ui, 1, done("Shop"));
+    assert_eq!(said.try_recv(), Ok(Said::Did(done("Shop"))));
+    ui.wait(support::SLIDE_MS);
+    let _ = ui.app().browser.take_asked();
+    ui
+}
+
+fn refused(said: &mut Answer) -> String {
+    match said.try_recv() {
+        Ok(Said::Refused(why)) => why,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn agents_use_the_browser_only_when_its_turned_on_for_them() {
+    let mut app = demo::app();
+    app.browser = Browser::pretending(places());
+    app.preferences.browser = true;
+    let ui = ui(app);
+    in_front(&ui);
+    let mut said = wants(&ui, open_site(), Some(SITE));
+    assert!(refused(&mut said).contains("settings"));
+    assert_eq!(ui.app().browser.tabs.len(), 0);
+    ui.send(Message::Sheet(SheetEvent::Switch(Setting::BrowserAgents)));
+    ui.turn();
+    assert!(ui.app().agents_browse());
+}
+
+#[test]
+fn an_agent_gets_a_site_once_the_person_allowed_it() {
+    let ui = for_agents();
+    let mut said = wants(&ui, open_site(), None);
+    assert_eq!(said.try_recv(), Ok(Said::Ask(SITE.to_owned())));
+    assert!(ui.app().browser.tabs.is_empty(), "nothing opens before");
+    assert_eq!(ui.app().browser.life, Life::Off);
+
+    let mut said = wants(&ui, open_site(), Some(SITE));
+    assert!(said.try_recv().is_err(), "the browser is still starting");
+    assert_eq!(ui.app().browser.life, Life::Starting);
+    ui.wait(support::SLIDE_MS);
+    assert!(
+        ui.app().panel_shown(Panel::Browser),
+        "the person sees what their agent does"
+    );
+    tell(&ui, Tell::Ready);
+    let asked = ui.app().browser.take_asked();
+    let opened = Ask::Open(1, "http://localhost:3000/".to_owned());
+    let settle = Ask::Act {
+        call: 1,
+        tab: 1,
+        sites: vec![SITE.to_owned()],
+        act: Act::Settle,
+    };
+    let at = |ask: &Ask| asked.iter().position(|a| a == ask).expect("asked");
+    assert!(at(&opened) < at(&settle), "{asked:?}");
+    acted(&ui, 1, done("Shop"));
+    assert_eq!(said.try_recv(), Ok(Said::Did(done("Shop"))));
+
+    // A page that turns out to be of another site is asked about too.
+    let mut said = wants(&ui, Want::Act(Act::Read), None);
+    acted(&ui, 2, Outcome::Elsewhere("https://pay.test".to_owned()));
+    assert_eq!(
+        said.try_recv(),
+        Ok(Said::Ask("https://pay.test".to_owned()))
+    );
+
+    // What one session may do, another may not.
+    let mut other = wants_in(&ui, "another", open_site(), None);
+    assert_eq!(other.try_recv(), Ok(Said::Ask(SITE.to_owned())));
+    assert!(refused(&mut wants_in(&ui, "another", Want::Act(Act::Read), None)).contains("no page"));
+}
+
+#[test]
+fn files_and_the_persons_own_tabs_are_out_of_an_agents_reach() {
+    let ui = for_agents();
+    for address in ["file:///etc/passwd", "about:blank", "javascript:alert(1)"] {
+        let mut said = wants(&ui, Want::Open(address.to_owned()), None);
+        assert!(refused(&mut said).contains("web address"), "{address}");
+    }
+    ui.press("Browser");
+    ui.wait(support::SLIDE_MS);
+    ui.enter("Address", "example.com");
+    tell(&ui, Tell::Ready);
+    tell(&ui, page(1, "https://example.com/", "Mine"));
+    let mut said = wants(&ui, Want::Act(Act::Read), Some("https://example.com"));
+    assert!(refused(&mut said).contains("no page open"));
+    assert_eq!(ui.app().browser.agent_shown(), None);
+}
+
+#[test]
+fn the_person_stops_an_agent_from_the_panel() {
+    let ui = agent_at_work();
+    assert!(ui.shows("Stop agent"));
+    let mut reading = wants(&ui, Want::Act(Act::Read), None);
+    let mut waiting = wants(&ui, Want::Act(Act::Picture), None);
+    let asked = ui.app().browser.take_asked();
+    assert_eq!(asked.len(), 1, "one thing at a time: {asked:?}");
+    ui.press("Stop agent");
+    assert!(refused(&mut reading).contains("stopped you"));
+    assert!(refused(&mut waiting).contains("stopped you"));
+    assert!(!ui.shows("Stop agent"));
+    assert_eq!(ui.app().browser.tabs.len(), 1, "the page stays");
+    // A late answer is nobody's, and the site is asked about again.
+    acted(&ui, 2, Outcome::Read("secret".to_owned()));
+    let mut said = wants(&ui, open_site(), None);
+    assert_eq!(said.try_recv(), Ok(Said::Ask(SITE.to_owned())));
+}
+
+#[test]
+fn an_agents_call_ends_with_its_page_or_the_browser() {
+    let ui = agent_at_work();
+    let mut said = wants(&ui, Want::Act(Act::Read), None);
+    event(&ui, BrowserEvent::Close(1));
+    assert!(refused(&mut said).contains("closed"));
+
+    let ui = agent_at_work();
+    let mut said = wants(&ui, Want::Act(Act::Read), None);
+    let turn = ui.app().browser.turn();
+    event(&ui, BrowserEvent::Heard(turn, Heard::Gone));
+    assert!(refused(&mut said).contains("isn't running"));
+}
+
+#[test]
+fn an_agent_goes_along_to_the_tab_its_page_opens() {
+    let ui = agent_at_work();
+    let mut said = wants(&ui, Want::Act(Act::Press("Enter".to_owned())), None);
+    tell(
+        &ui,
+        Tell::Opened {
+            tab: FIRST_POPUP + 1,
+            by: 1,
+        },
+    );
+    acted(&ui, 2, done("Shop"));
+    let Ok(Said::Did(Outcome::Done { note, .. })) = said.try_recv() else {
+        panic!("not done");
+    };
+    assert!(note.contains("new tab"));
+    let _ = ui.app().browser.take_asked();
+    let _said = wants(&ui, Want::Act(Act::Read), None);
+    let asked = ui.app().browser.take_asked();
+    assert!(
+        matches!(asked[..], [Ask::Act { tab, .. }] if tab == FIRST_POPUP + 1),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn an_agent_answers_what_its_page_asks() {
+    let ui = agent_at_work();
+    let mut said = wants(&ui, Want::Answer(true, String::new()), None);
+    assert!(refused(&mut said).contains("asks nothing"));
+    tell(
+        &ui,
+        Tell::Question {
+            tab: 1,
+            kind: Question::Confirm,
+            text: "Sure?".to_owned(),
+            default: String::new(),
+        },
+    );
+    let _said = wants(&ui, Want::Answer(true, String::new()), None);
+    let asked = ui.app().browser.take_asked();
+    assert!(
+        matches!(
+            &*asked,
+            [
+                Ask::Answer {
+                    tab: 1,
+                    yes: true,
+                    ..
+                },
+                Ask::Act {
+                    act: Act::Settle,
+                    ..
+                }
+            ]
+        ),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn the_browser_has_a_page_of_its_own_in_settings() {
+    let mut app = demo::app();
+    app.browser = Browser::pretending(places());
+    let ui = ui(app);
+    ui.press("Settings");
+    ui.section("Browser");
+    assert!(ui.shows("Browser panel"));
+    assert!(!ui.shows("Agents use the browser"), "only with the panel");
+    ui.send(Message::Sheet(SheetEvent::Switch(Setting::Browser)));
+    ui.turn();
+    assert!(ui.shows("Agents use the browser"));
+    ui.section("Experimental");
+    assert!(!ui.shows("Browser panel"));
+
+    // A copy of Harlo without the browser's program says so.
+    let ui = support::ui(demo::app());
+    ui.press("Settings");
+    ui.section("Browser");
+    assert!(ui.shows("This copy of Harlo has no browser."));
 }

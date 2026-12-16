@@ -2789,6 +2789,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.30.0",
  "ttf-parser",
+ "url",
  "zbus 5.19.0",
 ]
 
@@ -2810,10 +2811,19 @@ dependencies = [
  "ash",
  "bzip2",
  "harlo-browser-wire",
+ "serde_json",
  "tar",
  "tempfile",
  "wgpu",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "harlo-browser-read"
+version = "2.3.5"
+dependencies = [
+ "serde_json",
+ "url",
 ]
 
 [[package]]

@@ -80,7 +80,7 @@ pub use settings::{
 #[doc(inline)]
 pub use setup::{CommandSetup, Setup};
 #[doc(inline)]
-pub use tool_host::{ToolHost, ToolOutcome, ToolRun, ToolSpec};
+pub use tool_host::{Person, ToolAnswer, ToolHost, ToolOutcome, ToolRun, ToolSpec};
 #[doc(inline)]
 pub use types::{
     About, Answer, CallFact, Choice, Condition, Delivery, Effect, Failure, Field, FieldKind,
