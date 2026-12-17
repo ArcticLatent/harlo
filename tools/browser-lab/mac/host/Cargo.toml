@@ -7,8 +7,6 @@ license.workspace = true
 
 [dependencies]
 browser-mac-wire.workspace = true
-objc2.workspace = true
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
 objc2-io-surface.workspace = true
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "objc2-io-surface"] }
 serde_json.workspace = true

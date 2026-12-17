@@ -299,7 +299,14 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
         assert!(profile.join("Cookies").exists());
         drop(held);
-        clear(&profile).expect("cleared");
+        // A program another test starts holds a copy of the lock for a
+        // moment, until it runs.
+        let asked = Instant::now();
+        while let Err(error) = clear(&profile) {
+            assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
+            assert!(asked.elapsed() < PATIENCE, "still in use");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(!profile.exists());
     }
 
