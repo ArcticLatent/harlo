@@ -359,19 +359,19 @@
 
 <section id="browser">
 <h2>The browser</h2>
-<p>A browser beside the chat: look at the page you’re building while the agent changes it, point at what should be different, and let agents use it too, if you want. It’s on Linux so far.</p>
-<p>Turn on <span class="ui">Settings → Browser → Browser panel</span>. The browser is Chromium, which Harlo downloads the first time: 333&nbsp;MB, and 373&nbsp;MB on disk. Then <span class="ui">Browser</span> is in the tabs over the chat. It needs a graphics card with Vulkan. It starts with the first page you open and ends with the last tab you close.</p>
+<p>A browser beside the chat: look at the page you’re building while the agent changes it, point at what should be different, and let agents use it too, if you want.</p>
+<p>Turn on <span class="ui">Settings → Browser → Browser panel</span>. The browser is Chromium, which Harlo downloads the first time: 262&nbsp;MB on Linux (391&nbsp;MB on disk) and 105&nbsp;MB on a Mac (343&nbsp;MB on disk). Then <span class="ui">Browser</span> is in the tabs over the chat. On Linux it needs a graphics card with Vulkan. It starts with the first page you open and ends with the last tab you close.</p>
 
 <h3 id="browsing">Pages, tabs and sign-ins</h3>
 <ul>
   <li>The address field takes an address, such as <code>localhost:3000</code>, or words to search for.</li>
   <li>Right-click a page for its menu. <span class="ui">Find in page</span> is there, and zoom is remembered for each site until the browser closes.</li>
   <li>Downloads go to your Downloads folder.</li>
-  <li>Tabs, sign-ins and history are the panel’s own, apart from your other browsers. Sign-ins stay when your desktop has a keyring to protect them with; without one they last until the browser closes, and the panel says so.</li>
+  <li>Tabs, sign-ins and history are the panel’s own, apart from your other browsers. Sign-ins stay, protected by your Mac’s keychain or your Linux desktop’s keyring. Without one they last until the browser closes, and the panel says so.</li>
   <li><span class="ui">Settings → Browser → Browsing data</span> clears the sign-ins, cookies and history.</li>
   <li>Passkeys haven’t been tested with a real security key or phone yet. If a site asks for one and it doesn’t work, sign in another way, such as with a password.</li>
 </ul>
-<p>Each site runs in Chromium’s own sandbox, and Harlo doesn’t start the browser where the system won’t allow one. Ubuntu 24.04 and later allow it only for programs they know: Harlo’s .deb package sets that up, and the AppImage can’t.</p>
+<p>Each site runs in Chromium’s own sandbox, and Harlo doesn’t start the browser where the system won’t allow one. On Linux, Ubuntu 24.04 and later allow it only for programs they know: Harlo’s .deb package sets that up, and the AppImage can’t.</p>
 
 <h3 id="pointing">Pointing at things on a page</h3>
 <ol>
