@@ -4,6 +4,25 @@ What's new in each Harlo release, newest first. `packaging/release.sh`
 releases the version at the top: each section starts with `## <version>`,
 and its text becomes the release's notes.
 
+## 2.3.7
+
+- New on the Mac: the browser beside the chat. Turn it on in Settings →
+  Browser, and Harlo downloads Chromium (105 MB). It has tabs, sign-ins,
+  downloads, zoom and find, and the Mac's own keys work in its pages. Point
+  at something on a page and say what should change, and the agent gets it
+  with a picture. A second switch lets agents use the browser, on the sites
+  you allow.
+- On a Mac, answers with Chinese, Japanese or some bold words are drawn and
+  selected like the rest. Such a paragraph used to fall back to plain text.
+- Pages in the browser scroll evenly with a touchpad's small movements, on
+  Linux too.
+- On a Mac this version also brings everything in 2.3.6, which came out for
+  Linux only: the calmer chat, selecting text across answers, memory in
+  Markdown files, and phone notifications with phone access alone.
+
+After updating a Mac, press Settings → General → Restart server once no
+agent is working: phone notifications and memory come with the new server.
+
 ## 2.3.6
 
 - The chat is calmer to read. What an agent did shows as one box under its
