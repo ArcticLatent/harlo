@@ -116,7 +116,7 @@ The parts of the work you would otherwise leave the app for.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/iphone-dashboard.webp">
-  <img align="right" width="230" src="docs/readme/iphone-dashboard-light.webp" alt="The iPhone app's Dashboard: recent sessions, one running, two that need you and one done.">
+  <img align="right" width="230" src="docs/readme/iphone-dashboard-light.webp" alt="The iPhone app's sessions by project: one running, two that need your approval, and finished ones.">
 </picture>
 
 **Take Harlo with you.** Follow your sessions live and answer questions and approvals, even from a notification. Watch a run in a Live Activity. Look through changes, diffs, files and branches, undo turns, edit and resend messages, and manage the queue, approval modes and pins. The app takes your desktop's theme.
