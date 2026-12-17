@@ -1,6 +1,6 @@
 Harlo puts the coding agents running on your computer in your pocket. Start a session at your desk, then follow it, answer it and approve what it does from your iPhone.
 
-Harlo is the companion to Harlo for Linux, a desktop app whose own server runs your coding agents on your machine, with models from Anthropic, OpenAI, OpenRouter and others, your Claude or ChatGPT plan, or models on your own computer. Your code and your agents stay on your computer; the phone is your window into them.
+Harlo is the companion to Harlo for Linux and macOS, a desktop app whose own server runs your coding agents on your machine, with models from Anthropic, OpenAI, OpenRouter and others, your Claude or ChatGPT plan, or models on your own computer. Your code and your agents stay on your computer; the phone is your window into them.
 
 WHAT YOU CAN DO
 • See every session at a glance: which are running, which need you, which are done

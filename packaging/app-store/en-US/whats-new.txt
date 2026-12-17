@@ -1,4 +1,4 @@
-• A new look, the same as Harlo's on your computer: sessions listed by project with a dot for what each is doing, a quieter session screen with its tools in one row, and a smaller message box with icon buttons
-• Approvals say what they are for: Allow once, Always allow, Deny or Deny with a reason
-• Changes shows the files this session touched, or everything not yet committed
-• Settings in Harlo's own layout; avatars are gone
+• A calmer chat: the answer comes first, then one box for what each turn did, with the files it changed. Tap a file to see its changes right there, or the steps to see what was read and run
+• While an agent works, one line at the end of the chat says what it's doing
+• Pictures an agent made show under its answer
+• Settings says when your computer can't send notifications or Lock Screen updates, and what to turn on there
