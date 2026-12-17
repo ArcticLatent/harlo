@@ -216,7 +216,11 @@ jobs:
           ASC_KEY_FILE: ${{ runner.temp }}/asc-key.p8
           # (Chromium's library, unpacked: not in the cached target.)
           CEF_PATH: ${{ runner.temp }}/cef
-        run: packaging/macos/bundle.sh 2>&1 | tee "$RUNNER_TEMP/bundle.log"
+        # (pipefail: without it the step takes tee's exit code, and a bundle
+        # that failed goes on to the next step as if it had worked.)
+        run: |
+          set -o pipefail
+          packaging/macos/bundle.sh 2>&1 | tee "$RUNNER_TEMP/bundle.log"
 
       # What stopped it, on the run's own page: its errors and its last lines.
       - name: Why the bundle failed
