@@ -81,10 +81,10 @@ extension HarloModel {
             Row(key: "u1", kind: "user", text: "The session list jumps to the top when a session finishes. Can you find out why and fix it?"),
             Row(key: "t1", kind: "thinking", text: "The list is rebuilt on every status change…", group: "g1", summary: "Thought, read 2 files, edited 1 file, ran 1 command",
                 time: ms - 95_000, runMs: 18_000),
-            Row(key: "c1", kind: "tool", text: "crates/harlo/ui/sidebar.slint", title: "read", subtitle: "sidebar.slint", state: "done", group: "g1", result: "214 lines"),
+            Row(key: "c1", kind: "tool", text: "", title: "read", subtitle: "sidebar.slint", state: "done", group: "g1", result: "214 lines"),
             Row(key: "c2", kind: "tool", text: "", title: "read", subtitle: "sidebar.rs", state: "done", group: "g1", result: "460 lines"),
-            Row(key: "c2b", kind: "tool", text: "", title: "edit", subtitle: "sidebar.rs", state: "done", group: "g1", result: "+4 −2",
-                diff: "     for project in input.projects {\n-        rows.clear();\n+        let fresh = project_rows(project, input);\n+        merge_by_key(&mut rows, fresh);"),
+            Row(key: "c2b", kind: "tool", text: "", title: "edit", subtitle: "crates/harlo-core/src/sidebar.rs", state: "done", group: "g1", result: "+2 −1",
+                diff: "@@ -212,3 +212,4 @@\n     for project in input.projects {\n-        rows.clear();\n+        let fresh = project_rows(project, input);\n+        merge_by_key(&mut rows, fresh);"),
             Row(key: "c3", kind: "tool", text: "test result: ok. 112 passed", title: "bash", subtitle: "cargo test -p harlo-core sidebar", state: "done", group: "g1", result: "112 passed"),
             Row(key: "m1", kind: "markdown", html: """
                 <p>Found it in <code>crates/harlo-core/src/sidebar.rs:212</code>: <code>rebuild()</code> replaces the <strong>whole model</strong> when a status changes, so the view resets its position.</p>
@@ -107,7 +107,8 @@ extension HarloModel {
         s.followUp = ["Then update the changelog"]
         if asking {
             s.requests = [UIRequest(["id": "r1", "method": "select", "title": "Allow tool: bash", "message": "cargo test --workspace --release",
-                                     "options": ["Approve", "Deny"], "approval": true])]
+                                     "options": ["Approve", "Deny"], "approval": true, "wants": "run a command",
+                                     "detail": "cargo test --workspace --release"])]
         }
         return s
     }

@@ -211,24 +211,6 @@ final class RichTextTests: XCTestCase {
 }
 
 final class ModelPartsTests: XCTestCase {
-    func testRunsFold() {
-        let rows = [
-            Row(key: "u", kind: "user"),
-            Row(key: "t", kind: "thinking", group: "t", summary: "Thought, ran 1 command"),
-            Row(key: "c", kind: "tool", group: "t"),
-            Row(key: "m", kind: "markdown"),
-            Row(key: "x", kind: "tool", group: "x", summary: "Ran 2 commands", groupOpen: true),
-            Row(key: "y", kind: "tool", group: "x", groupOpen: true),
-        ]
-        let items = TranscriptItem.build(rows, opened: [:])
-        XCTAssertEqual(items.map(\.id), ["u", "run:t", "m", "run:x"])
-        guard case .run(_, let summary, let run, let open, let active) = items[1] else { return XCTFail() }
-        XCTAssertEqual([summary, String(run.count), String(open), String(active)], ["Thought, ran 1 command", "2", "false", "false"])
-        guard case .run(_, _, _, true, true) = items[3] else { return XCTFail("a run still going shows open") }
-        let byHand = TranscriptItem.build(rows, opened: ["t": true, "x": false])
-        guard case .run(_, _, _, true, _) = byHand[1], case .run(_, _, _, false, _) = byHand[3] else { return XCTFail("folded by hand") }
-    }
-
     func testApprovalAnswers() {
         let options = UIRequest(["id": "1", "method": "select", "approval": true, "options": ["Approve", "Deny"]])
         XCTAssertEqual(options.approval(true), ["value": "Approve"])
@@ -388,7 +370,7 @@ final class ModelPartsTests: XCTestCase {
         XCTAssertEqual(m.sessions.count, 7)
         m.openSample(asking: true)
         XCTAssertEqual(m.session?.requests.count, 1)
-        XCTAssertTrue(m.session?.items.contains { if case .run = $0 { return true }; return false } ?? false)
+        XCTAssertTrue(m.session?.items.contains { if case .work = $0 { return true }; return false } ?? false)
         XCTAssertFalse(RichText.parse(m.session?.rows.first { $0.kind == "code" }?.html ?? "").isEmpty)
     }
 
@@ -1220,6 +1202,16 @@ final class ReplayTests: XCTestCase {
         XCTAssertFalse(ActivityHandOver.unreachable.keeps(followed: false))
     }
 
+    func testAHarloThatCannotReachThePhoneSaysSo() throws {
+        func cannot(_ said: String) throws -> Bool {
+            let recording = Self.recording.replacing(#""features":["pictures","limits"]"#, with: #""features":["pictures","limits"]"# + said, maxReplacements: 1)
+            return HarloModel.replaying(try Replay(recording: recording, scene: "approval")).cannotReachPhone
+        }
+        XCTAssertTrue(try cannot(#","activities":false"#))
+        XCTAssertFalse(try cannot(#","activities":true"#))
+        XCTAssertFalse(try cannot(""), "one that doesn't say gets no warning")
+    }
+
     func testASecondTapWhileAnAnswerIsOnItsWaySendsNothing() async throws {
         let m = HarloModel.replaying(try Replay(recording: Self.recording, scene: "approval"))
         for _ in 0..<250 where m.sessions.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
@@ -1287,12 +1279,10 @@ final class RecordingTests: XCTestCase {
         var (m, s) = try await open("session")
         XCTAssertEqual(m.sessions.count, 3, "\(m.sessions.map(\.title))")
         XCTAssertTrue(m.sessions.allSatisfy { $0.harness == "harlo" })
-        // The fix's calls fold under the run's summary; the reply names the file.
-        let runs = s.items.compactMap { item -> String? in
-            if case .run(_, let summary, _, let open, _) = item, !open { return summary }
-            return nil
-        }
-        XCTAssertEqual(runs, ["Read 1 file, edited 1 file, ran 1 command, searched 1 time"])
+        // The fix's calls gather in one box after the reply, which names the file.
+        guard case .work(let work)? = s.items.last else { return XCTFail("\(s.items.map(\.id))") }
+        XCTAssertEqual(work.files.map { [$0.path, String($0.added), String($0.removed)] }, [["src/sidebar.rs", "2", "2"]])
+        XCTAssertEqual(work.steps.map(\.verb), ["Thought", "Read", "Searched", "Edited", "Ran"])
         XCTAssertEqual(tools(s).map { ToolName.words($0.title, running: false) }, ["Read file", "Searched", "Edited file", "Ran command"])
         XCTAssertTrue(tools(s).contains { $0.command == "./run-tests.sh" })
         XCTAssertTrue(s.rows.contains { $0.html.contains("Found it.") && $0.html.contains("src/sidebar.rs") })
@@ -1336,7 +1326,7 @@ final class RecordingTests: XCTestCase {
         // A command the agent waits for can go to the background.
         (m, s) = try await open("command")
         XCTAssertFalse(s.backgroundCall.isEmpty)
-        XCTAssertEqual(s.activity?.text, "Running command ./build.sh")
+        XCTAssertEqual(s.doing?.text, "Running ./build.sh")
         let sent = await m.sendToBackground()
         XCTAssertTrue(sent, m.alert ?? "")
         // There it's listed with Stop, over the goal and what it waits for.

@@ -203,9 +203,10 @@ final class HarloUITests: XCTestCase {
         let back = app.navigationBars.buttons.element(boundBy: 0)
         XCTAssertTrue(title.waitForExistence(timeout: 5), "the session's title")
         XCTAssertLessThan(title.frame.minX - back.frame.maxX, 72, "the title follows Back (\(title.frame) after \(back.frame))")
-        // Your message reads as the agent's does: who on one line, what under it.
-        let you = app.staticTexts["You"].firstMatch
+        // Your message is a bubble at the right, and says it's yours.
+        let you = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'You'")).firstMatch
         XCTAssertTrue(you.exists, "your message says who sent it")
+        XCTAssertGreaterThan(element(main).frame.minX, 40, "your message keeps to the right")
         // How full the context is: the first of the tools under the header.
         let ctx = app.buttons["contextBar"]
         XCTAssertTrue(ctx.waitForExistence(timeout: 5), "the context tool")
@@ -214,15 +215,29 @@ final class HarloUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(ctx.frame.height, 44, "a finger's height to tap (\(ctx.frame))")
         shot("02-session-reply")
         audit("session")
-        // The run folded to its summary; opened, each call on its card.
-        // (On the smallest phone the reply pushes it above the screen, and a
-        // plain tap doesn't always scroll it back.)
-        showUnderHeader("Read 1 file")
-        tap("Read 1 file")
-        see("Ran command")
+        // The turn's work in one box: the file it changed, which opens what
+        // changed in it, and its steps.
+        // (On the smallest phone the reply can push it above the screen, and
+        // a plain tap doesn't always scroll it back.)
+        let count = "5 steps"
+        XCTAssertFalse(element("./run-tests.sh").exists, "the steps start folded")
+        tapInConversation(count)
         see("./run-tests.sh")
-        showUnderHeader("Read 1 file")
-        shot("03-session-run")
+        see("Searched")
+        showUnderHeader(count)
+        shot("03-session-steps")
+        tap(count)
+        XCTAssertTrue(gone(element("./run-tests.sh")), "pressed again, they fold")
+        let file = app.buttons.matching(NSPredicate(format: "label CONTAINS 'added' AND label CONTAINS 'sidebar.rs'")).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 5), "the file it changed")
+        XCTAssertGreaterThanOrEqual(file.frame.height, 44, "a finger's height to tap (\(file.frame))")
+        file.tap()
+        see("merge_by_key")
+        showUnderHeader(count)
+        shot("03b-session-file")
+        audit("session-file")
+        tapInConversation("Open in Changes")
+        XCTAssertTrue(app.navigationBars["Changes"].waitForExistence(timeout: 8), "all the changes")
     }
 
     func test04Approval() {
@@ -360,7 +375,10 @@ final class HarloUITests: XCTestCase {
         // A path in the reply opens the file.
         let link = app.links.matching(NSPredicate(format: "label CONTAINS %@", "src/sidebar.rs")).firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 8), "the reply's path is a link")
-        link.tap()
+        // (At a large text size it's above what shows at first, and it takes
+        // two lines: the second starts at the left.)
+        for _ in 0..<4 where link.frame.minY < app.frame.height * 0.25 { app.swipeDown(velocity: .slow) }
+        link.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.75)).tap()
         see("merge_by_key")
         let screen = app.windows.firstMatch.frame
         let long = element("each project's sessions, newest first")
@@ -397,7 +415,11 @@ final class HarloUITests: XCTestCase {
         launch("end")
         openMain()
         // A plugin's panel, from the tools under the header, drawn for its folder.
-        tap("Renders")
+        // (At a large text size it's past the row's end.)
+        let panel = app.buttons["Renders"].firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 8), "the panel's button")
+        if panel.frame.maxX > app.frame.width { app.buttons["Changes"].firstMatch.swipeLeft() }
+        panel.tap()
         see("Latest render")
         see("text-to-image")
         see("20 of 20 steps")

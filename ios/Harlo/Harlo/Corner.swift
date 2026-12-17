@@ -11,4 +11,6 @@ enum Corner {
     static let tool: CGFloat = 9
     /// The message box and the cards that hold other cards.
     static let large: CGFloat = 12
+    /// Your message's bubble.
+    static let bubble: CGFloat = 18
 }

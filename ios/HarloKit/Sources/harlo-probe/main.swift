@@ -261,7 +261,7 @@ func working(_ model: HarloModel, _ s: OpenSession) async {
     _ = await model.send("pace 150 | say Working through it slowly, one word at a time, so there is time to watch it work.")
     var seen: Set<String> = []
     let busy = await waitFor(10) {
-        if let a = s.activity, !a.text.isEmpty { seen.insert(a.text) }
+        if let now = s.doing { seen.insert(now.text) }
         return s.busy
     }
     check(busy, "it says it's working")
@@ -269,7 +269,7 @@ func working(_ model: HarloModel, _ s: OpenSession) async {
     let queued = await waitFor(5) { !s.queued.isEmpty }
     check(sent, "a message can be sent while it works (\(queued ? "waits: \(s.queued.map(\.text))" : "taken at once"))")
     let finished = await waitFor(30) {
-        if let a = s.activity, !a.text.isEmpty { seen.insert(a.text) }
+        if let now = s.doing { seen.insert(now.text) }
         return !s.busy && s.rows.last?.html.contains("And this came after.") == true
     }
     check(finished, "the run ends, then the message that waited runs (\(s.rows.suffix(2).map { $0.text.prefix(30) }))")
@@ -299,7 +299,7 @@ func aside(_ model: HarloModel, _ s: OpenSession) async {
     await model.setApproval("yolo")
     _ = await model.send(#"tool shell {"command":"sleep 30"} ;; say Moved on."#)
     let waitsFor = await waitFor(15) { !s.backgroundCall.isEmpty }
-    check(waitsFor && s.activity?.text == "Running command sleep 30", "it says which command it waits for (\(s.activity?.text ?? "-"))")
+    check(waitsFor && s.doing?.text == "Running sleep 30", "it says which command it waits for (\(s.doing?.text ?? "-"))")
     let moved = await model.sendToBackground()
     let listed = await waitFor(15) { s.jobs.contains { $0.title == "Command" } && s.backgroundCall.isEmpty }
     let row = s.jobs.first { $0.title == "Command" }
@@ -475,11 +475,11 @@ func record(_ link: String, to path: String) async {
     }
     _ = await waitFor(30) { !s.busy && s.rows.last?.html.contains("All 112 tests pass") == true }
     check(s.rows.count(where: { $0.kind == "tool" }) == 4, "it reads, searches, edits and runs the tests (\(s.rows.map { $0.kind == "tool" ? "\($0.title) \($0.subtitle)" : $0.kind }))")
-    let runs = s.items.compactMap { item -> String? in
-        if case .run(_, let summary, _, let open, _) = item, !open { return summary }
+    let works = s.items.compactMap { item -> [String]? in
+        if case .work(let work) = item { return work.files.map(\.path) }
         return nil
     }
-    check(runs == ["Read 1 file, edited 1 file, ran 1 command, searched 1 time"], "its tool calls fold under the run's summary (\(runs))")
+    check(works == [["src/sidebar.rs"]], "its calls gather in one box, which names the file (\(works))")
     check(s.rows.contains { $0.command == "./run-tests.sh" }, "a command's row has the command")
     check(s.info.contextWindow > 0 && s.info.contextTokens > 0, "how full its context is (\(s.info.contextTokens) of \(s.info.contextWindow))")
     // What its other screens ask for.
@@ -561,7 +561,7 @@ func record(_ link: String, to path: String) async {
     _ = await connected()
     _ = await model.send("Build it again while I look.")
     let waits = await waitFor(20) { !s.backgroundCall.isEmpty }
-    check(waits, "it waits for a command (\(s.activity?.text ?? "-"))")
+    check(waits, "it waits for a command (\(s.doing?.text ?? "-"))")
     rec.scene("command")
     let moved = await model.sendToBackground()
     let listed = await waitFor(20) { !s.busy && s.jobs.contains { $0.title == "Command" } && s.rows.last?.html.contains("in the background") == true }

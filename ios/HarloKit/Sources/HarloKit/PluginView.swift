@@ -79,6 +79,19 @@ public indirect enum ViewPart: Equatable, Sendable {
         }
     }
 
+    /// Whether a view belongs in the conversation, not with its call's
+    /// step: it shows pictures or a video, or has something to press.
+    static func standsInChat(_ parts: [ViewPart]) -> Bool {
+        parts.contains { part in
+            switch part {
+            case .stack(let c), .row(let c), .section(_, let c): standsInChat(c)
+            case .image, .gallery, .video, .button, .form: true
+            case .progress(_, _, let button): button != nil
+            default: false
+            }
+        }
+    }
+
     /// The videos in these parts, in order, nested ones too.
     public static func videos(_ parts: [ViewPart]) -> [ViewVideo] {
         parts.flatMap { part -> [ViewVideo] in

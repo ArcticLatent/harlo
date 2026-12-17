@@ -49,6 +49,12 @@ enum Style {
         duration(max(0, now.timeIntervalSince1970 * 1000 - Double(ms)))
     }
 
+    /// How long since `ms` (unix ms), as a turn's time is said: "8 s",
+    /// "1 min 20 s" ("" under a second).
+    static func spent(since ms: Int64, now: Date) -> String {
+        Work.spent(Int64(now.timeIntervalSince1970 * 1000) - ms)
+    }
+
     /// A duration in ms, as `elapsed` says it.
     static func duration(_ ms: Double) -> String {
         let s = Int(ms / 1000)
@@ -147,15 +153,6 @@ extension Style {
 
     /// A tool call's kind, as an SF Symbol.
     static func toolSymbol(_ tool: String) -> String { ToolName.symbol(tool) }
-
-    /// A tool call's name as words, as the desktop says it: "Read file",
-    /// "Ran command", "harlo: start a session", "context-mode ctx execute".
-    static func toolWords(_ tool: String, running: Bool) -> String { ToolName.words(tool, running: running) }
-
-    /// A short duration in ms: "0.2s", "1.4s", "12s", "1m 20s".
-    static func seconds(_ ms: Double) -> String {
-        ms < 10_000 ? "\((ms / 1000).formatted(.number.precision(.fractionLength(1))))s" : duration(ms)
-    }
 
     /// "Good morning" … by the hour.
     static func greeting(_ date: Date = Date.now) -> String {

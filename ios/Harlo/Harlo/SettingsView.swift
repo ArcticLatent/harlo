@@ -194,6 +194,14 @@ struct SettingsView: View {
     /// What harlo tells this phone while the app is closed.
     @ViewBuilder var notifications: some View {
         Section {
+            if model.cannotReachPhone {
+                Label {
+                    Text("Notifications and the Lock Screen need “Reach Harlo from anywhere”, in Settings → Phone on \(model.host?.name ?? "your computer"), or a newer Harlo there.")
+                } icon: {
+                    Image(systemName: "bell.slash").foregroundStyle(Color(p.warning))
+                }
+                .scaledFont(15)
+            }
             if allowed == .denied {
                 Button("Allow in iOS Settings…") {
                     if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }

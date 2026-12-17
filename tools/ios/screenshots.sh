@@ -13,6 +13,8 @@
 # The phone is a simulator of Harlo's own (tools/ios/sim.py).
 #
 #   IOS_NO_BUILD=1   use what tools/ios/build.sh built
+#   IOS_TOUR_ONLY=…  only these screens (chatTurns,chatFiles,…: Tour.Step)
+#   IOS_TEXT_SIZE=…  at this text size (accessibility-large, …: simctl ui)
 set -euo pipefail
 
 kind=pro; theme=""
@@ -40,11 +42,11 @@ xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiMo
 # An earlier tour's pictures and its mark go with the app.
 xcrun simctl uninstall "$udid" "$app" > /dev/null 2>&1 || true
 xcrun simctl install "$udid" "$derived/Build/Products/Debug-iphonesimulator/Harlo.app"
-if [[ -n $theme ]]; then
-  xcrun simctl launch "$udid" "$app" -tour -tour-theme "$(cat "$root/ios/fixtures/site-theme.json")" > /dev/null
-else
-  xcrun simctl launch "$udid" "$app" -tour > /dev/null
-fi
+xcrun simctl ui "$udid" content_size "${IOS_TEXT_SIZE:-large}"
+tour=(-tour)
+[[ -z $theme ]] || tour+=(-tour-theme "$(cat "$root/ios/fixtures/site-theme.json")")
+[[ -z ${IOS_TOUR_ONLY:-} ]] || tour+=(-tour-only "$IOS_TOUR_ONLY")
+xcrun simctl launch "$udid" "$app" "${tour[@]}" > /dev/null
 data=$(xcrun simctl get_app_container "$udid" "$app" data)
 for _ in $(seq 180); do [[ -f $data/Documents/tour/done ]] && break; sleep 1; done
 rm -rf "$out"

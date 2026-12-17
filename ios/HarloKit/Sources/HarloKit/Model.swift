@@ -33,44 +33,6 @@ public enum ActivityHandOver: Equatable, Sendable {
     }
 }
 
-/// What the transcript shows: rows, and runs of tool calls and thoughts
-/// folded under their summary (as on the desktop).
-public enum TranscriptItem: Identifiable, Equatable, Sendable {
-    case row(Row)
-    /// `active`: still going (a call runs or waits).
-    case run(group: String, summary: String, rows: [Row], open: Bool, active: Bool)
-
-    public var id: String {
-        switch self {
-        case .row(let r): return r.key
-        case .run(let group, _, _, _, _): return "run:" + group
-        }
-    }
-
-    /// Groups rows into runs; `opened` holds runs opened (true) or folded
-    /// (false) by hand.
-    public static func build(_ rows: [Row], opened: [String: Bool]) -> [TranscriptItem] {
-        var out: [TranscriptItem] = []
-        var i = 0
-        while i < rows.count {
-            let group = rows[i].group
-            guard !group.isEmpty else {
-                out.append(.row(rows[i]))
-                i += 1
-                continue
-            }
-            var j = i
-            while j < rows.count, rows[j].group == group { j += 1 }
-            let run = Array(rows[i..<j])
-            let active = run.contains { $0.groupOpen }
-            let summary = run.first { !$0.summary.isEmpty }?.summary ?? ""
-            out.append(.run(group: group, summary: summary, rows: run, open: opened[group] ?? active, active: active))
-            i = j
-        }
-        return out
-    }
-}
-
 /// The session the phone has open.
 @MainActor @Observable
 public final class OpenSession {
@@ -179,8 +141,8 @@ public final class OpenSession {
     public var review: [ReviewComment] = []
     public internal(set) var loading = true
     public internal(set) var error: String?
-    /// Runs opened (true) or folded (false) by hand.
-    public internal(set) var opened: [String: Bool] = [:]
+    /// What you opened in the conversation.
+    public internal(set) var opened: Set<String> = []
     /// While it works, a message steers the run (true) or waits for it to
     /// end (false).
     public var steer = false
@@ -202,31 +164,25 @@ public final class OpenSession {
 
     public var busy: Bool { status == "busy" }
 
-    /// What it's doing now, and since when (unix ms; 0 unknown), while it
-    /// works or waits for you.
-    public struct Activity: Equatable, Sendable {
-        public var text: String
-        public var since: Int64
-    }
-
-    public var activity: Activity? {
+    /// What it's doing now, while it works or waits for you.
+    public var doing: Doing? {
+        var now: Doing
         if let r = requests.first {
-            return Activity(text: r.approval ? "Waiting for your approval" : "Waiting for your answer", since: asked[r.id] ?? 0)
+            now = Doing(r)
+            now.since = asked[r.id] ?? 0
+            return now
         }
         guard busy else { return nil }
         // This turn: since your latest message (a call left running from an
         // earlier one, such as a background subagent, isn't what it does now).
         let turn = rows.lastIndex(where: { $0.isSent }).map { rows.index(after: $0) } ?? rows.startIndex
-        if let last = rows.last, last.state == "streaming", last.kind != "tool" {
-            return Activity(text: last.kind == "thinking" ? "Thinking" : "Writing", since: last.time)
-        }
-        if let tool = rows[turn...].last(where: { $0.kind == "tool" && $0.state == "running" }) {
-            // "Running command npm test", "Reading file src/app.rs".
-            let doing = ToolName.words(tool.title, running: true)
-            return Activity(text: tool.subtitle.isEmpty ? doing : "\(doing) \(tool.subtitle)", since: tool.time)
-        }
-        return Activity(text: "Working", since: turn > rows.startIndex ? rows[rows.index(before: turn)].time : 0)
+        now = Doing(turn: rows[turn...])
+        if now.since == 0 { now.since = changed }
+        return now
     }
+
+    /// When what it does last changed (unix ms; 0: before this phone looked).
+    public internal(set) var changed: Int64 = 0
 
     /// Messages waiting for the agent, steering first.
     public var queued: [QueuedMessage] { QueuedMessage.list(steering: steering, followUp: followUp) }
@@ -236,12 +192,14 @@ public final class OpenSession {
 
     /// The agent can branch at one of the user's messages (edit & resend).
     public var canBranch: Bool { harness == "harlo" }
-    public var items: [TranscriptItem] { TranscriptItem.build(rows, opened: opened) }
+    public var items: [TranscriptItem] { TranscriptItem.build(rows, doing: doing) }
 
-    /// Opens a folded run, or folds an open one (`open`: how it shows now).
-    public func toggleRun(_ group: String, open: Bool) {
-        opened[group] = !open
-    }
+    /// Something folded in the conversation (a turn's steps, a file's
+    /// changes) is open.
+    public func isOpen(_ key: String) -> Bool { opened.contains(key) }
+
+    /// Opens it, or folds it.
+    public func toggle(_ key: String) { opened.formSymmetricDifference([key]) }
 
     func opened(liveKey: String, harness: String) {
         self.liveKey = liveKey
@@ -263,6 +221,11 @@ public final class OpenSession {
             return
         }
         guard k == liveKey else { return }
+        // (What it did as the phone looked began some time before.)
+        let before = loading ? nil : doing?.text ?? ""
+        defer {
+            if let before, let now = doing?.text, now != before { changed = Int64(Date.now.timeIntervalSince1970 * 1000) }
+        }
         switch ev {
         case .reset(_, let r, let e):
             rows = r
@@ -347,6 +310,9 @@ public final class HarloModel {
     /// Whether the harlo it's connected to can follow a Live Activity now
     /// (`Ready.activities`): nil when it doesn't say.
     public internal(set) var followsActivities: Bool?
+    /// The computer's Harlo can't reach this phone while the app is closed:
+    /// one before 2.3.6 does that only through its relay, which is off.
+    public var cannotReachPhone: Bool { followsActivities == false }
     /// Plan limits on harlo's computer and each machine (empty until harlo
     /// says, or when it doesn't).
     public internal(set) var limits = PlanLimits() {

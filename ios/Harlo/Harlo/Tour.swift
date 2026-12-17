@@ -19,6 +19,41 @@ enum Tour {
 
     enum Step: String, CaseIterable {
         case splash, pair, demo, widget, dashboard, session, approval, newSession, approvals, models, changes, diff, file, branches, activity, settings
+        case chatTurns, chatFiles, chatSteps, chatDecisions, chatPictures
+
+        /// The sample conversation it shows.
+        var chat: SampleChat? {
+            switch self {
+            case .chatTurns: .turns
+            case .chatFiles: .files
+            case .chatSteps: .steps
+            case .chatDecisions: .decisions
+            case .chatPictures: .pictures
+            default: nil
+            }
+        }
+    }
+
+    /// The steps to picture: all, or those `-tour-only` names (`chatTurns,session`).
+    static var steps: [Step] {
+        let args = ProcessInfo.processInfo.arguments
+        guard let at = args.firstIndex(of: "-tour-only"), at + 1 < args.count else { return Step.allCases }
+        return args[at + 1].split(separator: ",").compactMap { Step(rawValue: String($0)) }
+    }
+
+    /// A picture for the samples: a sky over water.
+    @MainActor
+    static func picture(sky: UIColor, water: UIColor, size: CGSize) -> Picture {
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            sky.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.withAlphaComponent(0.85).setFill()
+            let sun = size.height * 0.16
+            context.cgContext.fillEllipse(in: CGRect(x: size.width * 0.62, y: size.height * 0.34, width: sun, height: sun))
+            water.setFill()
+            context.fill(CGRect(x: 0, y: size.height * 0.62, width: size.width, height: size.height * 0.38))
+        }
+        return Picture(data: image.pngData() ?? Data(), type: "image/png", width: size.width, height: size.height)
     }
 
     static var folder: URL {

@@ -43,6 +43,8 @@ public final class Recorder: @unchecked Sendable {
 public struct Replay: Sendable {
     public let harloName: String
     public let features: Set<String>
+    /// What it says of Live Activities (nil: nothing).
+    let activities: Bool?
     /// Requests and their answers (all of them: one made after the scene
     /// still answers, if none before it did).
     let calls: [(op: String, args: JSON, reply: JSON, before: Bool)]
@@ -116,6 +118,7 @@ public struct Replay: Sendable {
         let ready = all.first { $0["ready"] != .null }?["ready"] ?? [:]
         harloName = ready["name"].text
         features = Set((ready["features"].array ?? []).compactMap(\.string))
+        activities = ready["activities"].bool
         calls = all.enumerated().compactMap { i, l in
             guard let op = l["call"].string else { return nil }
             return (op, l["args"], l["reply"], i < end)
@@ -168,6 +171,7 @@ extension HarloModel {
         m.host = PairedHarlo(key: Base64.encode(Data(repeating: 7, count: 32)), name: replay.harloName.isEmpty ? "harlo" : replay.harloName,
                              endpoints: [URL(string: "ws://192.168.1.20:7676/ws")!])
         m.features = replay.features
+        m.followsActivities = replay.activities
         m.active = true
         m.startLoop(with: HarloClient.replaying(replay))
         return m

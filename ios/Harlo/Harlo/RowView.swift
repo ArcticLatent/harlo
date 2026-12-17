@@ -6,6 +6,7 @@ struct RowView: View {
     @Environment(HarloModel.self) private var model
     @Environment(\.palette) private var p
     let row: Row
+    let session: OpenSession
 
     var body: some View {
         // (Your pictures are in your message, a tool's in its card, a reply's
@@ -45,20 +46,24 @@ struct RowView: View {
             EmptyView()
         case "code":
             CodeBlock(spans: codeSpans, language: row.title, raw: row.text)
-        case "thinking":
-            ThinkingRow(row: row)
+        case "tool" where row.isSubagent:
+            SubagentRow(row: row)
+        case "tool" where row.isYourCommand:
+            CommandRow(row: row, session: session)
+        // (Your own "no" isn't an error.)
         case "tool":
-            ToolCard(row: row)
+            NoticeRow(symbol: "nosign", tint: p.warning, text: "You declined", code: row.declinedCall, why: row.reasonGiven)
         case "notice" where row.fromHarlo:
             HarloMessage(row: row)
         case "images":
             // (Its pictures only: under it, the ones its reply doesn't show.)
             EmptyView()
         default:
-            Text(row.text)
-                .font(.footnote)
-                .foregroundStyle(Color(row.title == "error" ? p.error : row.title == "warning" ? p.warning : p.muted))
-                .textSelection(.enabled)
+            switch row.title {
+            case "error": NoticeRow(symbol: "exclamationmark.circle", tint: p.error, text: row.text)
+            case "warning": NoticeRow(symbol: row.isStop ? "stop.circle" : "exclamationmark.triangle", tint: p.warning, text: row.text)
+            default: NoticeRow(symbol: "info.circle", tint: p.muted, text: row.text)
+            }
         }
     }
 

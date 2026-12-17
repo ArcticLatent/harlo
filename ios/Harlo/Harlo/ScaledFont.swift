@@ -8,8 +8,11 @@ struct ScaledFont: ViewModifier {
     @ScaledMetric private var size: CGFloat
     private let weight: Font.Weight
     private let design: Font.Design
+    /// In the code font.
+    private let isCode: Bool
 
-    init(size: CGFloat, weight: Font.Weight, design: Font.Design) {
+    init(size: CGFloat, weight: Font.Weight, design: Font.Design, isCode: Bool = false) {
+        self.isCode = isCode
         _size = ScaledMetric(wrappedValue: size, relativeTo: Self.style(for: size))
         self.weight = weight
         self.design = design
@@ -30,6 +33,6 @@ struct ScaledFont: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.font(.system(size: size, weight: weight, design: design))
+        content.font(isCode ? .custom("JetBrainsMono-Regular", fixedSize: size) : .system(size: size, weight: weight, design: design))
     }
 }

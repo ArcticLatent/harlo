@@ -48,12 +48,12 @@ struct ItemMenu: View {
                 }
                 undoItem(after: r.key)
             }
-        } else if case .run(_, _, let rows, _, _) = item, let first = rows.first {
+        } else if case .work(let work) = item, let first = work.rows.first {
             undoItem(after: first.key)
         }
     }
 
-    /// The agent's work in a turn (a reply, a run): undo that turn, from
+    /// The agent's work in a turn (a reply, its box): undo that turn, from
     /// your message that started it.
     @ViewBuilder func undoItem(after key: String) -> some View {
         if undoOn, !session.busy, let start = SessionContent.turnStart(session.rows, key), session.undoable[start] != nil {

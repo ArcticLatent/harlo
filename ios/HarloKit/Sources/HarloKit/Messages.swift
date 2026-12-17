@@ -112,6 +112,8 @@ public struct Row: Equatable, Sendable, Identifiable {
     /// Tool rows: the views plugins drew for what a script called (none
     /// from a Harlo that doesn't send them).
     public var views: [CallView] = []
+    /// Tool rows: the files its diff changed (read once, as the row comes).
+    public private(set) var files: [ChangedFile] = []
 
     public var id: String { key }
 
@@ -142,6 +144,7 @@ public struct Row: Equatable, Sendable, Identifiable {
         error = v["error"].text
         child = v["child"].text
         views = CallView.all(v["views"])
+        files = ChangedFile.read(diff, path: subtitle)
     }
 
     public init(key: String, kind: String, html: String = "", text: String = "", title: String = "", subtitle: String = "",
@@ -171,6 +174,7 @@ public struct Row: Equatable, Sendable, Identifiable {
         self.group = group
         self.summary = summary
         self.groupOpen = groupOpen
+        files = ChangedFile.read(diff, path: subtitle)
     }
 }
 

@@ -32,17 +32,14 @@ struct SessionContent: View {
         return project.isEmpty ? Style.harnessLabel(session.harness) : project
     }
 
-    /// The files the last turn edited (once it's done), for "View diff".
-    var changedFiles: [String] {
-        guard !session.busy else { return [] }
-        let rows = session.rows
-        let start = (rows.lastIndex { $0.isSent } ?? -1) + 1
-        guard start < rows.count else { return [] }
-        var out: [String] = []
-        for r in rows[start...] where r.kind == "tool" && !r.diff.isEmpty && !out.contains(r.subtitle) {
-            out.append(r.subtitle)
+    /// How many files the last turn changed, once it's done.
+    var changedFiles: Int {
+        guard !session.busy else { return 0 }
+        for item in session.items.reversed() {
+            if case .work(let work) = item { return work.files.count }
+            if Self.isSent(item) { break }
         }
-        return out
+        return 0
     }
 
     var body: some View {
@@ -71,61 +68,8 @@ struct SessionContent: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                     }
-                    let items = session.items
-                    ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                        TranscriptRow(item: item, opensReply: !Self.isSent(item) && (i == 0 || Self.isSent(items[i - 1])), session: session) { sheet = $0 }
-                    }
-                    // What the last turn changed: tap for the diff, or undo it
-                    // (in a git repository: elsewhere there's no diff to show).
-                    let changed = changedFiles
-                    if !changed.isEmpty && session.git {
-                        HStack(spacing: 8) {
-                        Button {
-                            sheet = .changes
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "doc.text")
-                                    .scaledFont(17)
-                                    .foregroundStyle(Color(p.muted))
-                                // (At the largest sizes "View diff" goes under
-                                // it, so neither breaks inside a word.)
-                                let words = typeSize.isAccessibilitySize
-                                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                                    : AnyLayout(HStackLayout(spacing: 6))
-                                words {
-                                    Text(changed.count == 1 ? "1 file changed" : "\(changed.count) files changed")
-                                        .scaledFont(16)
-                                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                                    Text("View diff")
-                                        .scaledFont(16, .medium)
-                                        .foregroundStyle(Color(p.primary))
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                Image(systemName: "chevron.right")
-                                    .scaledFont(13, .semibold)
-                                    .foregroundStyle(Color(p.muted))
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 13)
-                            .card(p, radius: Corner.card)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        let last = Self.lastUser(session.rows)
-                        if undoOn && session.undoable[last] != nil {
-                            Button {
-                                sheet = .undo(last)
-                            } label: {
-                                Image(systemName: "arrow.uturn.backward")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .frame(width: 48, height: 48)
-                                    .card(p, radius: Corner.card)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Undo these changes")
-                        }
-                        }
+                    ForEach(session.items) { item in
+                        TranscriptRow(item: item, session: session, openSheet: open)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -152,7 +96,6 @@ struct SessionContent: View {
             .modifier(FollowsTheEnd(atBottom: $atBottom) { proxy.scrollTo("bottom", anchor: .bottom) })
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
-                    ActivityLine(session: session)
                     LimitLine(session: session)
                     ActivityBar(session: session) { sheet = $0 }
                     // (Under the plan's card: beside the context bar it's about.)
@@ -182,7 +125,7 @@ struct SessionContent: View {
             // The session's tools under its header.
             .safeAreaInset(edge: .top, spacing: 0) {
                 let last = session.rows.last(where: { !$0.images.isEmpty })?.images.last
-                SessionTools(session: session, changed: changedFiles.count, panels: panels, open: { sheet = $0 },
+                SessionTools(session: session, changed: changedFiles, panels: panels, open: { sheet = $0 },
                              pictures: last.map { path in { picture = PictureOpening(path: path, grid: true) } })
             }
         }
@@ -375,6 +318,8 @@ struct SessionContent: View {
 }
 
 extension SessionContent {
+    func open(_ which: SessionSheet) { sheet = which }
+
     /// The session as a Markdown file (named after it), for the share sheet.
     func shareMarkdown() async {
         guard let md = await model.markdown() else { return }
@@ -403,22 +348,6 @@ extension SessionContent {
     /// The width the header's title asks the bar for: more than any bar
     /// has, so it gets all there is.
     static let titleRoom: CGFloat = 2000
-
-    /// When an item started (unix ms; 0: unknown).
-    static func time(of item: TranscriptItem) -> Int64 {
-        switch item {
-        case .row(let r): return r.time
-        case .run(_, _, let rows, _, _): return rows.first?.time ?? 0
-        }
-    }
-
-    /// The model that wrote it ("" unknown).
-    static func model(of item: TranscriptItem) -> String {
-        switch item {
-        case .row(let r): return r.model
-        case .run(_, _, let rows, _, _): return rows.first { !$0.model.isEmpty }?.model ?? ""
-        }
-    }
 
     /// The message that started the turn a row is in (yours, or harlo's).
     static func turnStart(_ rows: [Row], _ key: String) -> String? {
