@@ -149,7 +149,7 @@ Download the file for your system from [harlo.run/download](https://harlo.run/do
 | Any other distribution | `harlo-<version>-x86_64.AppImage` | `chmod +x harlo-*.AppImage`, then run it |
 | macOS 15 or later, Apple silicon | `Harlo-<version>-arm64.dmg` | Open it and drag Harlo to Applications |
 
-The Mac's disk image joins a release a little after the Linux packages; until then, the [release before it](https://github.com/ArcticLatent/harlo/releases) has one.
+On a Mac, use [harlo.run/download](https://harlo.run/download): it always has the newest Mac version, which can come out a little later than the Linux one.
 
 On Linux, Harlo needs glibc 2.35 or newer and an x86-64 CPU with AVX2. Everywhere it needs git. It updates itself: a card in the window's corner offers a new version, and Settings → General → Updates has the rest. Each release lists its files' SHA-256 sums in `SHA256SUMS`.
 
