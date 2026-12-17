@@ -43,10 +43,10 @@ No Electron. No account required. Free and open source.</p>
 Many agent apps are a web page in an Electron window. Harlo is a desktop app:
 
 - **All Rust.** The window, the agent server and its engine are compiled Rust. Streams, transcripts, diffs, git and search never wait on a browser engine.
-- **Drawn by your GPU.** The interface is drawn by [Slint](https://slint.dev) with Skia, with a software renderer to fall back on. There's no HTML, no JavaScript framework and no bundled Chromium.
+- **Drawn by your GPU.** The interface is drawn by [Slint](https://slint.dev) with Skia, with a software renderer to fall back on. There's no HTML, no JavaScript framework and no bundled Chromium: only the browser panel uses one, which Harlo downloads if you turn it on.
 - **Agents in the background.** Harlo's own server runs your sessions, so they, their schedules and the phone keep going while the window is closed.
 - **At home on Linux:** Wayland and X11, your desktop's notifications, a tray icon in colour or in one colour to match your panel, start at login, and packages for your distribution.
-- **At home on a Mac:** the menu bar, the Dock, ⌘ shortcuts, the system's notifications, start at login, and an app signed and notarized by Apple. The browser panel is on Linux only so far.
+- **At home on a Mac:** the menu bar, the Dock, ⌘ shortcuts, the system's notifications, start at login, and an app signed and notarized by Apple.
 
 ## Everything in one window
 
@@ -101,7 +101,7 @@ The parts of the work you would otherwise leave the app for.
 
 <img align="right" width="210" src="site/assets/art-memory.webp" alt="">
 
-**It remembers what you decided.** Turn memory on to let agents save decisions directly. Each agent has a Markdown profile, long-term notes and a daily journal. Search and edit those files in Settings, choose what applies to one project or all of them, and see what the model received in Context. You can exclude individual projects. Earlier session search works even with memory off. [How memory works](https://harlo.run/docs#memory)
+**It remembers what you decided.** Turn memory on to let agents save decisions directly. Each agent has a Markdown profile, long-term notes and a daily journal. Read and edit those files in the Memory panel beside the chat or in Settings, choose what applies to one project or all of them, and see what the model received in Context. You can exclude individual projects. Earlier session search works even with memory off. [How memory works](https://harlo.run/docs#memory)
 
 <br clear="right">
 
@@ -131,6 +131,7 @@ Between the phone and your computer everything is end-to-end encrypted: on your 
 |---|---|
 | **Agents that do the work** | They read and edit files, run commands and background jobs, search the web, use MCP servers (OAuth sign-ins included), skills, commands and plugins, and run subagents. |
 | **A native chat** | Your prompts and each agent's turn, real lists and tables, code coloured by language, pictures with a viewer, and jumps between earlier prompts. Long conversations are summarized as they grow. |
+| **A browser beside the chat** | Look at the page you're building while the agent changes it. Point at something, say what should change, and the agent gets it with a picture. If you want, agents use the browser too, on the sites you allow. Off until you turn it on in Settings → Browser; on a Mac it needs Harlo 2.3.7 or later. [The browser](https://harlo.run/docs#browser) |
 | **Sessions your way** | Fork, move, archive, export and import sessions; side questions with `/btw`, goals with `/goal`, shell commands with `!`, and questions the agent asks you. |
 | **Your other machines** | Harlo follows a Harlo server on another computer over SSH: a GPU box, a build server, a NAS. Settings → Local models then sets up that computer's models. |
 | **And** | A terminal, an editor, notes, schedules that send prompts or run commands, dictation recognised on your computer, and desktop notifications with a sound each. |
@@ -172,7 +173,8 @@ A Harlo built from source doesn't update itself, and its server runs only on sys
 - **Sessions.** The sidebar lists your sessions by project. **+ Project** adds a folder; Ctrl+N starts a session. Each session opens in a tab (Ctrl+Tab and Ctrl+Shift+Tab move between them). Ctrl+K finds a session, a page of Settings or something to do by a few letters of its name.
 - **The composer.** Enter sends, Shift+Enter adds a line, `/` lists commands and skills, `@` mentions files and MCP resources, and Tab picks the next agent. While the agent works, Enter queues a message and Ctrl+Enter steers it. Ctrl+V pastes a picture; Ctrl+Shift+D dictates. Under it: the permissions shield, the agent, the model and its effort.
 - **Approvals.** Alt+A allows the action once, Alt+D denies it; a denial can say what to do instead.
-- **Panels.** Context, Todos, Subagents, Changes, Files, Notes, Side questions and the terminal open from the rail on the right; a panel can fill the window, and Esc puts it back. Ctrl+, opens Settings, which finds a setting by its name and lists every key under Shortcuts. The ring on the left rail shows how much of the last used provider's limits is gone, where the provider tells: a Claude plan's 5-hour session and week, an OpenRouter key's limit and budget, a DeepSeek balance.
+- **Panels.** Context, Todos, Subagents, Changes, Files, Notes, Memory, Side questions and, once it's turned on, Browser open from the row over the chat; a panel can fill the window, and Esc puts it back. The terminal opens from the bottom right. Ctrl+, opens Settings, which finds a setting by its name and lists every key under Shortcuts. A button at the bottom left shows how much of your provider's limits is gone, where the provider tells: a Claude plan's 5-hour session and week, an OpenRouter key's limit and budget, a DeepSeek balance.
+- **On a Mac,** ⌘ mostly takes the place of Ctrl in these keys.
 - **The server.** Harlo starts its server in the background on this computer. `harlo-server service start` starts it without the window; `harlo --server <url>` follows one elsewhere, with its password in `HARLO_SERVER_PASSWORD`. Settings → Server adds servers on your other computers over SSH (each needs `harlo-server` in its `~/.local/bin` or on its `PATH`, where Harlo starts it; a computer of the same kind without one gets this computer's with **Install Harlo's server there**, and **Update Harlo's server there** replaces one Harlo installed with this computer's newer one and restarts it) and imports sessions from OpenCode; the menu at the top of the sidebar switches between servers.
 
 </details>
