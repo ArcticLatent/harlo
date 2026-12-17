@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-browser-read"
-version = "2.3.6"
+version = "2.3.7"
 dependencies = [
  "serde_json",
  "url",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-browser-wire"
-version = "2.3.6"
+version = "2.3.7"
 dependencies = [
  "mach2",
  "objc2-core-foundation",
