@@ -9,7 +9,8 @@
 #   packaging/macos/bundle.sh --from <dir> --release
 #                                                those, as a release
 #
-# makes dist/Harlo.app (harlo and harlo-server, the icon, the licences),
+# makes dist/Harlo.app (harlo, harlo-server and the browser's program, the
+# icon, the licences),
 # signed for this Mac only ("ad hoc": no certificate, no Apple account).
 # A release is also marked as one, which is what has Harlo look for
 # updates, and packed in dist/Harlo-<version>-arm64.dmg: the file people
@@ -20,6 +21,11 @@
 # The video player's libraries (GStreamer) go inside too, taken from
 # Homebrew's (packaging/macos/gstreamer.py), so the bundle runs on a Mac
 # without them.
+#
+# Chromium isn't in the bundle: Harlo downloads it when the browser panel is
+# turned on. The program that runs it is linked with a part of it that the
+# build downloads once, into CEF_PATH (target/browser/cef if not set). With
+# --from it's taken from that folder when it's there.
 #
 # HARLO_BUNDLE_ID   the bundle's identifier, if not the usual one
 # HARLO_SIGN_AS     a signing identity from the keychain, in place of ad hoc
@@ -36,8 +42,8 @@
 # place (not a temporary folder) that was opened once or registered.
 # HARLO_BUNDLE_OUT  where the bundle goes, if not dist/
 #
-# Needs: cargo, rsvg-convert (brew install librsvg), Homebrew's gstreamer,
-# and Xcode's command line tools (iconutil, codesign, install_name_tool).
+# Needs: cargo, cmake, ninja, rsvg-convert (brew install librsvg), Homebrew's
+# gstreamer, and Xcode's command line tools (iconutil, codesign, install_name_tool).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -56,8 +62,15 @@ ID=${HARLO_BUNDLE_ID:-com.arcticlatent.harlo.desktop}
 OUT=${HARLO_BUNDLE_OUT:-dist}
 if [ -z "$FROM" ]; then
     RELEASE=1
+    TARGET=${CARGO_TARGET_DIR:-target}
     cargo build --release --locked -p harlo -p harlo-server
-    FROM=${CARGO_TARGET_DIR:-target}/release
+    FROM=$TARGET/release
+    # The browser's program, a workspace of its own (browser-helper/README.md).
+    mkdir -p "$TARGET/browser"
+    BROWSER=$(cd "$TARGET/browser" && pwd -P)
+    CEF_PATH=${CEF_PATH:-$BROWSER/cef} CARGO_TARGET_DIR=$BROWSER \
+        cargo build --release --locked --manifest-path browser-helper/Cargo.toml
+    cp "$BROWSER/release/harlo-browser-helper" "$FROM/"
 fi
 for binary in harlo harlo-server; do
     [ -x "$FROM/$binary" ] || { echo "bundle.sh: no $FROM/$binary" >&2; exit 1; }
@@ -66,8 +79,13 @@ done
 APP=$OUT/Harlo.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/licenses"
-# harlo starts the harlo-server beside it.
+# harlo starts the harlo-server and the browser's program beside it.
 cp "$FROM/harlo" "$FROM/harlo-server" "$APP/Contents/MacOS/"
+if [ -x "$FROM/harlo-browser-helper" ]; then
+    cp "$FROM/harlo-browser-helper" "$APP/Contents/MacOS/"
+else
+    echo "bundle.sh: no $FROM/harlo-browser-helper, so this Harlo has no browser panel" >&2
+fi
 
 # The icon: the logo's square at the size macOS draws its own (about four
 # fifths of the canvas), at every size the Dock and Finder ask for.
@@ -162,6 +180,9 @@ fi
 find "$APP/Contents/Frameworks" "$APP/Contents/Resources/gstreamer-1.0" -name '*.dylib' -exec "${SIGN[@]}" {} +
 "${SIGN[@]}" "$APP/Contents/MacOS/gst-plugin-scanner"
 "${SIGN[@]}" "$APP/Contents/MacOS/harlo-server"
+if [ -e "$APP/Contents/MacOS/harlo-browser-helper" ]; then
+    "${SIGN[@]}" --entitlements packaging/macos/browser.entitlements "$APP/Contents/MacOS/harlo-browser-helper"
+fi
 "${SIGN[@]}" --entitlements packaging/macos/harlo.entitlements "$APP"
 codesign --verify --strict "$APP"
 

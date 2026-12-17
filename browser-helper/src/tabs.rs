@@ -3,7 +3,6 @@
 // Rust guideline compliant 2026-10-09
 
 use std::collections::BTreeMap;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -16,7 +15,8 @@ use cef::{
     MouseEvent, PaintElementType, WindowInfo, browser_host_create_browser_sync, quit_message_loop,
 };
 use harlo_browser_wire::{
-    Ask, Button, Edit, FIRST_POPUP, Frame, Held, Page, Place, Tab, Tell, attach, send,
+    Ask, Buffer, Button, Edit, FIRST_POPUP, Frame, Held, Page, Place, Socket, Tab, Tell, lend,
+    send, send_with,
 };
 
 use crate::agent::Desk;
@@ -88,7 +88,7 @@ struct Tabs {
 pub(crate) struct Browsing {
     /// What agents do to the tabs.
     pub(crate) desk: Desk,
-    socket: OwnedFd,
+    socket: Socket,
     downloads: PathBuf,
     view: Mutex<View>,
     /// Never held while calling the browser, which may call back at once.
@@ -131,12 +131,32 @@ const NO_RANGE: cef::Range = cef::Range {
     to: u32::MAX,
 };
 
+/// Chromium's flags for Control and for Command, as the window calls them.
+#[cfg(target_os = "macos")]
+const CONTROL: u32 = 128;
+#[cfg(target_os = "macos")]
+const META: u32 = 4;
+#[cfg(not(target_os = "macos"))]
+const CONTROL: u32 = 4;
+/// The desktop's own, which pages aren't told of.
+#[cfg(not(target_os = "macos"))]
+const META: u32 = 0;
+
+/// Chromium's flag for a wheel that says exactly how far it turned, as all do
+/// on a Mac: it mustn't glide after one that glides already.
+const EXACT: u32 = if cfg!(target_os = "macos") {
+    1 << 14
+} else {
+    0
+};
+
 /// The flags Chromium gives the keys held.
 fn flags(held: Held) -> u32 {
     [
         (held.shift, 2),
-        (held.control, 4),
+        (held.control, CONTROL),
         (held.alt, 8),
+        (held.meta, META),
         (held.pressed, 16),
     ]
     .iter()
@@ -150,7 +170,11 @@ pub(crate) fn key(host: &BrowserHost, code: i32, writes: Option<char>, down: boo
     let mut units = [0; 2];
     let units: &[u16] = writes.map_or(&[], |c| c.encode_utf16(&mut units));
     let letter = units.first().copied().unwrap_or(0);
-    let event = KeyEvent {
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_mut, reason = "a Mac wants more")
+    )]
+    let mut event = KeyEvent {
         type_: if down {
             KeyEventType::RAWKEYDOWN
         } else {
@@ -162,9 +186,11 @@ pub(crate) fn key(host: &BrowserHost, code: i32, writes: Option<char>, down: boo
         unmodified_character: letter,
         ..KeyEvent::default()
     };
+    #[cfg(target_os = "macos")]
+    crate::mac::complete(&mut event);
     host.send_key_event(Some(&event));
     // A key held with Control is a command, and writes nothing.
-    if down && !held.control {
+    if down && !held.control && !(cfg!(target_os = "macos") && held.meta) {
         for unit in units {
             host.send_key_event(Some(&KeyEvent {
                 type_: KeyEventType::CHAR,
@@ -180,9 +206,13 @@ pub(crate) fn key(host: &BrowserHost, code: i32, writes: Option<char>, down: boo
 /// How windows of tabs are made: without one on the screen, in buffers that
 /// can be shared.
 pub(crate) fn windowless() -> WindowInfo {
+    #[cfg(target_os = "macos")]
+    let none = std::ptr::null_mut();
+    #[cfg(not(target_os = "macos"))]
+    let none = 0;
     WindowInfo {
         shared_texture_enabled: 1,
-        ..WindowInfo::default().set_as_windowless(0)
+        ..WindowInfo::default().set_as_windowless(none)
     }
 }
 
@@ -201,7 +231,7 @@ pub(crate) fn behaviour() -> BrowserSettings {
 }
 
 impl Browsing {
-    pub(crate) fn new(socket: OwnedFd, downloads: PathBuf) -> Self {
+    pub(crate) fn new(socket: Socket, downloads: PathBuf) -> Self {
         Self {
             desk: Desk::default(),
             socket,
@@ -221,8 +251,8 @@ impl Browsing {
         }
     }
 
-    pub(crate) fn socket(&self) -> BorrowedFd<'_> {
-        self.socket.as_fd()
+    pub(crate) fn socket(&self) -> &Socket {
+        &self.socket
     }
 
     pub(crate) fn downloads(&self) -> &Path {
@@ -231,17 +261,15 @@ impl Browsing {
 
     /// Tells the window something.
     pub(crate) fn tell(&self, message: &Tell) {
-        if send(&self.socket, message, None).is_err() {
+        if send(&self.socket, message).is_err() {
             self.gone.store(true, Ordering::Release);
         }
     }
 
     /// Tells the window the text that's selected in `tab`.
     pub(crate) fn selected(&self, tab: Tab, text: &str) {
-        if self.is_shown(tab)
-            && let Ok(memory) = attach(text)
-        {
-            let _ = send(&self.socket, &Tell::Selected, Some(memory.as_fd()));
+        if self.is_shown(tab) {
+            let _ = send_with(&self.socket, &Tell::Selected, text);
         }
     }
 
@@ -274,12 +302,12 @@ impl Browsing {
     }
 
     /// Lends a frame's buffer to the window until it's done with it.
-    pub(crate) fn lend(&self, mut frame: Frame, buffer: BorrowedFd<'_>) {
+    pub(crate) fn lend(&self, mut frame: Frame, buffer: Buffer<'_>) {
         if self.gone.load(Ordering::Acquire) || !self.is_shown(frame.tab) {
             return;
         }
         frame.number = self.sent.fetch_add(1, Ordering::Relaxed) + 1;
-        if send(&self.socket, &Tell::Frame(frame), Some(buffer)).is_err() {
+        if lend(&self.socket, frame, buffer).is_err() {
             self.gone.store(true, Ordering::Release);
             return;
         }
@@ -729,11 +757,9 @@ impl Browsing {
                 by,
                 held,
             } => {
-                host.send_mouse_wheel_event(
-                    Some(&at(x, y, held)),
-                    view.scaled(across),
-                    view.scaled(by),
-                );
+                let mut at = at(x, y, held);
+                at.modifiers |= EXACT;
+                host.send_mouse_wheel_event(Some(&at), view.scaled(across), view.scaled(by));
             }
             Ask::Key {
                 code,
@@ -741,6 +767,12 @@ impl Browsing {
                 down,
                 held,
             } => {
+                #[cfg(target_os = "macos")]
+                if down && let Some(command) = crate::mac::command(code, held) {
+                    let number = self.desk.number();
+                    crate::mac::send(&host, number, command, (code, writes), held);
+                    return;
+                }
                 key(&host, code, writes, down, held);
             }
             Ask::Compose(ref text) if text.is_empty() => host.ime_cancel_composition(),

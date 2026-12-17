@@ -70,6 +70,26 @@ While it asks, Chromium lets no click through to the page. Its prompt is a windo
 
 Not tried: several tabs, real websites (which need more memory than this page), other GPUs and machines with two, X11, and the Mac, whose shared surfaces work differently.
 
+## On a Mac
+
+`mac/` is the split experiment again for macOS, kept apart from the Linux one: `mac/lab.py` builds it, opens a real window with the same local page, and checks and measures its life. The browser has a scratch profile and a stand-in for the keychain, and nothing goes on the network. `CEF_PATH` names an unpacked CEF for `macosarm64`. The bindings build with Ninja; `CMAKE` can name a wrapper that asks for Unix Makefiles instead.
+
+All of it passed on 2026-12-16 with CEF 156.0.35 on an M5 Pro, one 720 × 720 page, release builds. Memory is the footprint macOS counts, of the window and every browser process:
+
+| | Memory (MiB) | CPU, window + browser (% of a core) |
+| --- | ---: | ---: |
+| No browser | 63 | 0 |
+| Page open, still | 425 | 1.0 + 2.3 |
+| Page moving, 60 frames a second | 572 | 21.5 + 30.6 |
+| The same at 2× scale | | 26.5 + 29.8 |
+| Page hidden | | 0 + 0.9 |
+
+The first frame comes after 270 to 460 ms, and about 180 ms when opened again. Taking a frame over takes 1.7 ms (p95 2.4 ms), at 2× 2.8 ms (p95 3.6 ms). Closing ends all processes in 60 ms. The window keeps about 250 MiB after 20 openings, and doesn't grow further.
+
+- **Frames.** Each is an `IOSurface`, sent as a Mach port to an inbox the window opens under a random name. The window takes only messages the kernel says are from the browser it started. Metal reads the surface in place; the window copies it and answers, as on Linux.
+- **Where Chromium lies.** Its sandbox lets its processes read the folder, or the app, that their program lies in. `main_bundle_path` doesn't change that. So the browser's program has to lie beside Chromium, and its property list is inside the program.
+- **Signing.** A release has the hardened runtime, which refuses the downloaded Chromium: it isn't signed by the same team. It loads when the browser's program, not Harlo, has `com.apple.security.cs.disable-library-validation`. Pages also need `com.apple.security.cs.allow-jit`; without it they end at once. With both, a hardened copy passes the short check, sandbox included. This was tried with ad hoc signatures, not with a Developer ID or a notarized app.
+
 ## Linux WebAuthn follow-up
 
 The checks below used the same windowless binary (CEF 156.0.31, Chromium 156.0.8078.100) in a disposable directory with a private Wayland compositor, fresh profile, disconnected session bus and Chromium sandbox enabled. A temporary loopback-only DevTools connection drove **virtual** authenticators against a secure `http://localhost` origin. No screencast, real account, physical authenticator, external identity provider or production profile was involved. `run.sh` does not open this connection or run these tests.

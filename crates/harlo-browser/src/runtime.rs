@@ -15,13 +15,31 @@ use lzma_rust2::XzReader;
 /// number: within one, CEF keeps its interface as it is.
 const VERSION: &str = "156.0.35";
 
-/// The official build's archive.
+/// The official build's archive, for this system.
+#[cfg(not(target_os = "macos"))]
 const URL: &str = "https://cef-builds.spotifycdn.com/cef_binary_156.0.35+gee5e2fa+chromium-156.0.8078.149_linux64_minimal.tar.xz";
+#[cfg(not(target_os = "macos"))]
 const SIZE: u64 = 262_448_892;
+#[cfg(not(target_os = "macos"))]
 const SHA256: &str = "97cfc0203daef493db706a177155d45ff086f6f34c6cf7dda9869c11f8cae663";
 
+#[cfg(not(target_os = "macos"))]
+const ROOM: u64 = 391_000_000;
+
+#[cfg(target_os = "macos")]
+const URL: &str = "https://cef-builds.spotifycdn.com/cef_binary_156.0.35+gee5e2fa+chromium-156.0.8078.149_macosarm64_minimal.tar.xz";
+#[cfg(target_os = "macos")]
+const SIZE: u64 = 105_549_160;
+#[cfg(target_os = "macos")]
+const SHA256: &str = "0e5581353f2afa0dcc514a11e64a69e3b168da04d5e85d92b8c820b69847d6fd";
+#[cfg(target_os = "macos")]
+const ROOM: u64 = 343_000_000;
+
 /// Chromium itself.
+#[cfg(not(target_os = "macos"))]
 const LIBRARY: &str = "libcef.so";
+#[cfg(target_os = "macos")]
+const LIBRARY: &str = "Chromium Embedded Framework.framework/Chromium Embedded Framework";
 
 /// An archive to download.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +65,7 @@ impl Runtime {
     pub const DOWNLOAD: u64 = SIZE;
 
     /// The room the files take once unpacked, in bytes, about.
-    pub const ON_DISK: u64 = 391_000_000;
+    pub const ON_DISK: u64 = ROOM;
 
     /// The files kept under `root`, a folder of their own.
     #[must_use]
@@ -326,7 +344,7 @@ mod tests {
             archive(&[
                 ("cef/LICENSE.txt", b"license"),
                 ("cef/include/cef_app.h", b"header"),
-                ("cef/Release/libcef.so", &library),
+                (&format!("cef/Release/{LIBRARY}"), &library),
                 ("cef/Release/chrome-sandbox", b"root's"),
                 ("cef/Resources/icudtl.dat", b"letters"),
                 ("cef/Resources/locales/en-US.pak", b"words"),
@@ -345,8 +363,11 @@ mod tests {
             .map(|entry| entry.expect("entry").file_name())
             .collect();
         names.sort();
-        assert_eq!(names, ["LICENSE.txt", "icudtl.dat", "libcef.so", "locales"]);
-        let kept = std::fs::read(here.join("libcef.so")).expect("library");
+        let chromium = LIBRARY.split('/').next().expect("a name");
+        let mut wanted = ["LICENSE.txt", "icudtl.dat", chromium, "locales"];
+        wanted.sort_unstable();
+        assert_eq!(names, wanted);
+        let kept = std::fs::read(here.join(LIBRARY)).expect("library");
         assert_eq!(kept.len(), 68_100);
         assert_eq!(kept[40..48], [0; 8]);
         assert_eq!(kept[60..64], [0; 4]);

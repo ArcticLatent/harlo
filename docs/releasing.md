@@ -47,7 +47,7 @@ version doesn't follow this one.
 | --- | --- | --- |
 | linux | `ubuntu-22.04` | Builds harlo, harlo-server and the browser panel's program, the AppImage and the .deb, .rpm and Arch packages (`packaging/linux/bundle.sh`, nfpm) |
 | install | Ubuntu 22.04 and 24.04, Debian 12, Fedora 42, openSUSE Tumbleweed, Arch containers | Installs each package with its system's package manager, and the AppImage, then starts the server and the window there (`packaging/linux/check-start.sh`) |
-| macos | `macos-15` (Apple silicon) | Only when the workflow is started by hand, never for a tag: builds `Harlo.app` in a disk image (`packaging/macos/bundle.sh`), signed and notarized, and checks that the app is whole and needs nothing of Homebrew's |
+| macos | `macos-15` (Apple silicon) | Only when the workflow is started by hand, never for a tag: builds `Harlo.app`, with the browser panel's program, in a disk image (`packaging/macos/bundle.sh`), signed and notarized, and checks that the app is whole and needs nothing of Homebrew's |
 | publish-macos | `ubuntu-22.04` | Only when started by hand with a version: signs `macos-release.json` and adds it and the disk image to that version's release, with their checksums in `SHA256SUMS` |
 | publish | `ubuntu-22.04` | Checks the tag against `Cargo.toml`, writes and signs `linux-release.json`, writes `SHA256SUMS`, publishes the release |
 
@@ -76,6 +76,8 @@ on.
   (`apparmor-profile`, `deb/postinst`, `deb/postrm`). An AppImage can't, so
   there the panel says why it doesn't open. Containers don't have that rule:
   try a change to it on a real Ubuntu.
+- On a Mac only this program gets the two permissions Chromium needs of the
+  hardened runtime (`packaging/macos/browser.entitlements`).
 - The pinned Chromium gets security fixes only through a new Harlo. Run
   `tools/browser-version.py` before a release: it says whether a newer one is
   out (GitHub runs it every Monday too). `browser-helper/README.md` has the

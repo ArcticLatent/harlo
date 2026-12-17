@@ -513,11 +513,15 @@ component Page inherits Rectangle {
                 Logic.browser-do(3);
                 return accept;
             }
-            if event.modifiers.alt && event.text == Key.LeftArrow {
+            // On a Mac these go through the text by words, and pages are
+            // gone through with Command and a bracket.
+            if Keyboard.mac ? event.modifiers.control && event.text == "["
+                    : event.modifiers.alt && event.text == Key.LeftArrow {
                 Logic.browser-do(1);
                 return accept;
             }
-            if event.modifiers.alt && event.text == Key.RightArrow {
+            if Keyboard.mac ? event.modifiers.control && event.text == "]"
+                    : event.modifiers.alt && event.text == Key.RightArrow {
                 Logic.browser-do(2);
                 return accept;
             }
@@ -525,6 +529,7 @@ component Page inherits Rectangle {
                 shift: event.modifiers.shift,
                 control: event.modifiers.control,
                 alt: event.modifiers.alt,
+                meta: event.modifiers.meta,
                 pressed: touch.pressed,
             }) ? accept : reject
         }
@@ -533,6 +538,7 @@ component Page inherits Rectangle {
                 shift: event.modifiers.shift,
                 control: event.modifiers.control,
                 alt: event.modifiers.alt,
+                meta: event.modifiers.meta,
                 pressed: touch.pressed,
             }) ? accept : reject
         }
@@ -561,6 +567,9 @@ component Page inherits Rectangle {
 
     touch := TouchArea {
         property <PageHeld> held;
+        // Whether the button went down with Control held, which on a Mac is
+        // the other button's click.
+        property <bool> secondary;
         property <int> at: State.browser.pointing ? 7 : State.browser.pointer;
         // Pointing: where the button went down, and whether an area is
         // drawn from there.
@@ -615,6 +624,7 @@ component Page inherits Rectangle {
                 shift: event.modifiers.shift,
                 control: event.modifiers.control,
                 alt: event.modifiers.alt,
+                meta: event.modifiers.meta,
                 pressed: self.pressed,
             };
             if State.browser.pointing {
@@ -626,7 +636,7 @@ component Page inherits Rectangle {
                     keys.focus();
                     root.caret-x = self.mouse-x;
                     root.caret-y = self.mouse-y;
-                    if event.button == PointerEventButton.right {
+                    if event.button == PointerEventButton.right || (Keyboard.mac && event.modifiers.meta) {
                         // Where the page's menu opens, if it has one.
                         Requests.anchor-x = self.absolute-position.x + self.mouse-x;
                         Requests.anchor-y = self.absolute-position.y + self.mouse-y;
@@ -638,8 +648,11 @@ component Page inherits Rectangle {
                 } else if event.button == PointerEventButton.forward {
                     if event.kind == PointerEventKind.down { Logic.browser-do(2); }
                 } else {
+                    if event.kind == PointerEventKind.down {
+                        self.secondary = Keyboard.mac && event.modifiers.meta;
+                    }
                     Logic.browser-pressed(self.mouse-x, self.mouse-y,
-                        event.button == PointerEventButton.left ? 0
+                        event.button == PointerEventButton.left ? (self.secondary ? 2 : 0)
                             : event.button == PointerEventButton.middle ? 1 : 2,
                         event.kind == PointerEventKind.down, self.held);
                 }
@@ -671,6 +684,7 @@ component Page inherits Rectangle {
                     shift: event.modifiers.shift,
                     control: event.modifiers.control,
                     alt: event.modifiers.alt,
+                    meta: event.modifiers.meta,
                     pressed: false,
                 });
             accept
@@ -782,7 +796,7 @@ export component BrowserPanel inherits Rectangle {
                 alignment: center;
                 IconButton {
                     label: "Back";
-                    keys: "Alt+Left";
+                    keys: Keyboard.mac ? "Ctrl+[" : "Alt+Left";
                     glyph: Icons.arrow-left;
                     enabled: State.browser.back;
                     glyph-color: self.enabled ? Theme.icon-base : Theme.icon-quiet.transparentize(0.5);
@@ -793,7 +807,7 @@ export component BrowserPanel inherits Rectangle {
                 alignment: center;
                 IconButton {
                     label: "Forward";
-                    keys: "Alt+Right";
+                    keys: Keyboard.mac ? "Ctrl+]" : "Alt+Right";
                     glyph: Icons.arrow-right;
                     enabled: State.browser.forward;
                     glyph-color: self.enabled ? Theme.icon-base : Theme.icon-quiet.transparentize(0.5);
@@ -899,7 +913,9 @@ export component BrowserPanel inherits Rectangle {
             padding-right: Space.l;
             padding-bottom: Space.m;
             Text {
-                text: "Sign-ins last only until the browser closes: no keyring was found to protect them.";
+                text: "Sign-ins last only until the browser closes: "
+                    + (Keyboard.mac ? "this copy of Harlo isn't signed, so your keychain can't protect them."
+                        : "no keyring was found to protect them.");
                 wrap: word-wrap;
                 font-size: Size.small;
                 color: Theme.text-weak;

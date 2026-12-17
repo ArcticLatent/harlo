@@ -15,5 +15,16 @@ serde = { workspace = true, features = ["std", "derive"] }
 rustix = { workspace = true, features = ["std", "net", "stdio", "fs"] }
 serde_json = { workspace = true, features = ["std"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { workspace = true, features = ["std", "stdio"] }
+serde_json = { workspace = true, features = ["std"] }
+# Frames go as surfaces, which Mach messages carry.
+mach2 = { workspace = true }
+objc2-core-foundation = { workspace = true, features = ["std"] }
+objc2-io-surface = { workspace = true, features = ["std", "libc", "objc2", "objc2-core-foundation", "IOSurfaceRef"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-foundation = { workspace = true, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+
 [lints]
 workspace = true

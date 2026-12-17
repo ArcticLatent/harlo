@@ -23,6 +23,14 @@ tempfile = { workspace = true }
 # Whether the desktop keeps keys, to seal sign-ins with.
 zbus = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+serde_json = { workspace = true, features = ["std"] }
+tempfile = { workspace = true }
+wgpu = { workspace = true, features = ["std", "metal", "wgsl"] }
+objc2-metal = { workspace = true, features = ["std", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "objc2-io-surface"] }
+# Whether the keychain would know this program again.
+security-framework = { workspace = true }
+
 [dev-dependencies]
 lzma-rust2 = { workspace = true, features = ["encoder"] }
 tempfile = { workspace = true }

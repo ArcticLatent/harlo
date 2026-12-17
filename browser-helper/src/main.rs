@@ -13,6 +13,8 @@
 
 mod agent;
 mod callbacks;
+#[cfg(target_os = "macos")]
+mod mac;
 mod point;
 mod tabs;
 
@@ -52,8 +54,8 @@ fn listen(browsing: &Arc<Browsing>) {
     post_task(ThreadId::UI, Some(&mut task));
 }
 
-/// Starts Chromium with `profile`.
-fn start(args: &Args, profile: &Path) -> Result<(), Box<dyn Error>> {
+/// Starts Chromium with `profile`, and `settings` for the rest.
+fn start(args: &Args, profile: &Path, settings: Settings) -> Result<(), Box<dyn Error>> {
     let path = CefString::from(profile.to_str().ok_or("The profile's path isn't UTF-8")?);
     let settings = Settings {
         windowless_rendering_enabled: 1,
@@ -62,7 +64,7 @@ fn start(args: &Args, profile: &Path) -> Result<(), Box<dyn Error>> {
         // The browser ends whenever it isn't needed, which isn't when the
         // person means to sign out. A temporary profile goes all the same.
         persist_session_cookies: 1,
-        ..Settings::default()
+        ..settings
     };
     let started = initialize(
         Some(args.as_main_args()),
@@ -78,19 +80,23 @@ fn start(args: &Args, profile: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let args = Args::new();
+    #[cfg(target_os = "macos")]
+    mac::load(&args)?;
+    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     // Chromium starts its other processes from this program too; they end
     // here.
     let status = execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
     if status >= 0 {
         std::process::exit(status);
     }
+    #[cfg(target_os = "macos")]
+    mac::start()?;
     let socket = inherited()?;
     let scratch = std::env::temp_dir().canonicalize()?;
     let profile = folder("--profile=").unwrap_or_else(|| scratch.join("profile"));
     let Some(_held) = lock(&profile)? else {
-        send(&socket, &Tell::Busy, None)?;
+        send(&socket, &Tell::Busy)?;
         // Ending with messages unread would take that one back.
         while let Ok(Some((ask, _))) = receive::<Ask>(&socket) {
             if ask == Ask::Quit {
@@ -99,7 +105,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         return Ok(());
     };
-    start(&args, &profile)?;
+    #[cfg(target_os = "macos")]
+    let settings = mac::settings(&scratch)?;
+    #[cfg(not(target_os = "macos"))]
+    let settings = Settings::default();
+    start(&args, &profile, settings)?;
 
     let downloads = folder("--downloads=").unwrap_or_else(|| scratch.join("downloads"));
     let browsing = Arc::new(Browsing::new(socket, downloads));

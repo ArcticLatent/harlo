@@ -16,7 +16,8 @@ CARGO_TARGET_DIR=$PWD/target/browser CEF_PATH=$PWD/target/browser/cef \
 install -m 755 target/browser/release/harlo-browser-helper target/debug/
 ```
 
-The first build downloads Chromium's library into `CEF_PATH`. Harlo offers the
+It needs cmake and ninja. The first build downloads Chromium's library into
+`CEF_PATH`. Harlo offers the
 panel only when the program is beside its own (or where `HARLO_BROWSER_BIN`
 says), in Settings → Browser.
 
@@ -29,11 +30,13 @@ line to move to, and `.github/workflows/browser-version.yml` runs it every
 Monday: a run that fails means it's time to update.
 
 1. Give `crates/harlo-browser/src/runtime.rs` the new `VERSION`, the `URL` of its
-   `linux64_minimal` archive, and that archive's `SIZE` and `SHA256`.
+   `linux64_minimal` archive, and that archive's `SIZE` and `SHA256`. The same
+   for a Mac, from the `macosarm64_minimal` one.
 2. When the first number changes, raise `cef` in `browser-helper/Cargo.toml` and
    its `Cargo.lock` to a release for the same line, and build the helper.
    Within a line the helper stays as it is: CEF keeps its interface.
-3. Run the four checks below, the first with `--download`.
+3. Run the four checks below, the first with `--download`; on a Mac the first
+   two.
 4. Compare what `readelf -d` says the new `libcef.so` needs with
    `packaging/linux/browser-libraries`. `packaging/linux/bundle.sh` does that too,
    but with the build the `cef` crate brings, which may be an older one of the line.
@@ -50,12 +53,29 @@ The program runs from where it was installed and finds Chromium through
 namespaces Chromium's sandbox needs: the .deb installs an AppArmor profile
 (`packaging/linux/apparmor-profile`).
 
+On a Mac there is more to it (`src/mac.rs`):
+
+- Chromium's processes may read only the folder their program lies in, so
+  Harlo puts a copy of the program beside Chromium's files and runs that. It
+  loads Chromium itself: nothing is linked.
+- In a signed Harlo the program has two permissions that the window and the
+  server don't (`packaging/macos/browser.entitlements`): to load Chromium,
+  which Harlo doesn't sign, and to compile pages' scripts.
+- Sign-ins are sealed with a key in the person's keychain, but only when an
+  Apple certificate signed Harlo: the keychain knows a program by that. Others,
+  such as a build of your own, keep them until the browser closes, and never
+  touch the keychain.
+- No window of the system's knows the page, so nothing turns the Mac's editing
+  keys into commands. `src/mac/keys.rs` does.
+
 With `HARLO_BROWSER_LOG=1`, what Chromium writes about itself reaches the
 terminal; otherwise it's left out.
 
 `tools/browser-panel.py` tests the panel in the real window, on a private
 display and with pages of its own. It reads Chromium's files from
 `target/browser/runtime`; with `--download` it gets them as a first use does.
+On a Mac the window opens on the screen, and the system's file dialog is left
+out, as nothing can drive it there.
 
 `tools/browser-agents.py` tests agents in the browser the same way, with a
 scripted model. `tools/browser-typing.py` writes Chinese and Japanese in a page,

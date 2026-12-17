@@ -6,36 +6,55 @@
 //! starts and ends that process ([`Browser`]), and copies its frames on the
 //! window's GPU ([`Gpu`]).
 //!
-//! It works on Linux; elsewhere [`SUPPORTED`] is `false` and nothing starts.
+//! It works on Linux and on Macs with Apple's chips; elsewhere [`SUPPORTED`]
+//! is `false`. Where there's neither, nothing starts.
 
 // Rust guideline compliant 2026-10-09
 
 mod runtime;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod browser;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[path = "elsewhere.rs"]
 mod browser;
 #[cfg(target_os = "linux")]
 mod gpu;
+#[cfg(target_os = "macos")]
+#[path = "metal.rs"]
+mod gpu;
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod system;
+#[cfg(target_os = "macos")]
+#[path = "mac.rs"]
+mod system;
 
 use std::path::PathBuf;
 
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[doc(inline)]
-pub use browser::{Browser, Lent, clear, keeps_keys};
-#[cfg(target_os = "linux")]
+pub use browser::keeps_keys;
+#[doc(inline)]
+pub use browser::{Browser, Lent, clear};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[doc(inline)]
 pub use gpu::Gpu;
 #[doc(inline)]
 pub use harlo_browser_wire as wire;
 #[doc(inline)]
 pub use runtime::{Archive, Runtime};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[doc(inline)]
+pub use system::keeps_keys;
 
 use harlo_browser_wire::{Outcome, Tell};
 
 /// Whether the browser works on this system.
-pub const SUPPORTED: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+pub const SUPPORTED: bool = cfg!(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+));
 
 /// The browser's own program.
 pub const PROGRAM: &str = "harlo-browser-helper";

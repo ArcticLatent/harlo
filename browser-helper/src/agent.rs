@@ -17,7 +17,6 @@
 )]
 
 use std::collections::{HashMap, HashSet};
-use std::os::fd::AsFd as _;
 use std::os::raw::c_int;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -26,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use cef::{rc::Rc as _, *};
 use harlo_browser_read::{fields, is_secret, outline, plain_address};
-use harlo_browser_wire::{Act, Held, KEYS, Outcome, Spot, Tab, Tell, attach, send};
+use harlo_browser_wire::{Act, Held, KEYS, Outcome, Spot, Tab, Tell, send_with};
 use serde_json::{Value, json};
 
 use crate::tabs::{Browsing, held, key};
@@ -169,6 +168,11 @@ pub(crate) struct Desk {
 }
 
 impl Desk {
+    /// The number of the next step. Chromium wants them to go up.
+    pub(crate) fn number(&self) -> i32 {
+        self.calls.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     /// Whether an agent acts on `tab` right now.
     pub(crate) fn acts(&self, tab: Tab) -> bool {
         held(&self.acting).contains(&tab)
@@ -232,14 +236,7 @@ pub(crate) fn start(browsing: &Arc<Browsing>, call: u64, tab: Tab, sites: Vec<St
         held(&hand.browsing.desk.acting).remove(&tab);
         let told = serde_json::to_string(&outcome)
             .map_err(std::io::Error::other)
-            .and_then(|text| attach(&text))
-            .and_then(|text| {
-                send(
-                    hand.browsing.socket(),
-                    &Tell::Acted(call),
-                    Some(text.as_fd()),
-                )
-            });
+            .and_then(|text| send_with(hand.browsing.socket(), &Tell::Acted(call), &text));
         if told.is_err() {
             hand.browsing.tell(&Tell::Acted(call));
         }
@@ -301,7 +298,7 @@ impl Hand {
     )]
     pub(crate) fn step(&self, method: &'static str, params: Value) -> Step<Value> {
         let desk = &self.browsing.desk;
-        let id = desk.calls.fetch_add(1, Ordering::Relaxed) + 1;
+        let id = desk.number();
         let (say, said) = channel();
         held(&desk.waiting).insert(id, say);
         let message = json!({ "id": id, "method": method, "params": params }).to_string();

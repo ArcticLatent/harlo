@@ -383,7 +383,7 @@ pub fn run(options: &Options) -> Result<(), RunError> {
     });
     connect(&window, &controller);
     watch_focus(&window, &controller);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     connect_browser_frames(&window, &controller);
     let receiver = Rc::clone(&controller);
     slint::spawn_local(async move {
@@ -1470,7 +1470,7 @@ fn browser_action(app: &App, number: i32) -> Option<BrowserEvent> {
 }
 
 /// Draws the browser's frames in the window.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn connect_browser_frames(window: &AppWindow, controller: &Rc<Controller>) {
     let c = Rc::downgrade(controller);
     let screen = present::browser::connect_frames(window, move || {
@@ -1546,6 +1546,7 @@ fn connect_browser(logic: &Logic<'_>, controller: &Rc<Controller>) {
         shift: held.shift,
         control: held.control,
         alt: held.alt,
+        meta: held.meta,
         pressed: held.pressed,
     };
     let c = Rc::clone(controller);
@@ -1586,7 +1587,12 @@ fn connect_browser(logic: &Logic<'_>, controller: &Rc<Controller>) {
     });
     let wheeled = ask.clone();
     let ask_compose = ask.clone();
+    // A touchpad goes by less than a pixel at a time: what's left over counts
+    // with the next.
+    let rest = std::cell::Cell::new((0.0, 0.0));
     logic.on_browser_wheeled(move |x, y, across, by, keys| {
+        let (across, by) = (across + rest.get().0, by + rest.get().1);
+        rest.set((across - across.round(), by - by.round()));
         wheeled(Ask::Wheel {
             x: whole(x),
             y: whole(y),

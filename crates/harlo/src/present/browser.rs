@@ -134,9 +134,14 @@ fn problem(failure: &Failure) -> (&'static str, String, &'static str) {
         ),
         Failure::NoGpu => (
             "This computer can't show the browser",
-            "Harlo draws pages with the graphics card, through Vulkan, and this one doesn't \
-             share them that way."
-                .to_owned(),
+            if cfg!(target_os = "macos") {
+                "Harlo draws pages with the graphics card, through Metal, and here it doesn't \
+                 share them that way."
+            } else {
+                "Harlo draws pages with the graphics card, through Vulkan, and this one doesn't \
+                 share them that way."
+            }
+            .to_owned(),
             "Try again",
         ),
         Failure::Stopped => (
@@ -386,10 +391,10 @@ fn pointer(pointer: Pointer) -> i32 {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use frames::connect as connect_frames;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod frames {
     //! The browser's frames, onto the window.
 
@@ -449,7 +454,7 @@ mod frames {
 
     /// Copies a frame, and shows it.
     fn put(window: &AppWindow, gpu: Option<&Gpu>, lent: &Lent) -> Result<(), Box<dyn Error>> {
-        let gpu = gpu.ok_or("the window isn't drawn with Vulkan")?;
+        let gpu = gpu.ok_or("the window's graphics card doesn't take it")?;
         let image = Image::try_from(gpu.take(lent)?)?;
         let state = window.global::<State>();
         if let Some((x, y)) = lent.frame.list {

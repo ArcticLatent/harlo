@@ -7,6 +7,7 @@
     reason = "cef-rs 156 generates reference transmutes in wrap_* macros"
 )]
 
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::BorrowedFd;
 use std::os::raw::c_int;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,12 @@ use cef::{rc::Rc as _, *};
 use harlo_browser_wire::{Ask, Choice, Download, Frame, Menu, Pointer, Question, Tab, Tell};
 
 use crate::tabs::{Browsing, behaviour, short, windowless};
+
+/// What the system calls a pointer's look.
+#[cfg(target_os = "macos")]
+type Cursor = *mut u8;
+#[cfg(not(target_os = "macos"))]
+type Cursor = std::os::raw::c_ulong;
 
 /// Chromium's number for a load that another one, or the person, stopped.
 const ABORTED: i32 = -3;
@@ -78,6 +85,78 @@ fn free(folder: &Path, name: &str) -> PathBuf {
         .unwrap_or_else(|| folder.join(name))
 }
 
+/// Lends what `info` says was drawn of `tab` to the window.
+#[cfg(not(target_os = "macos"))]
+fn paint(browsing: &Browsing, tab: Tab, kind: PaintElementType, info: &AcceleratedPaintInfo) {
+    let size = |n: i32| u32::try_from(n).unwrap_or(0);
+    let plane = &info.planes[0];
+    if info.plane_count != 1 || plane.fd < 0 {
+        browsing.tell(&Tell::NoGpu);
+        return;
+    }
+    let frame = Frame {
+        number: 0,
+        tab,
+        list: (kind == PaintElementType::POPUP).then(|| browsing.list(tab)),
+        width: size(info.extra.coded_size.width),
+        height: size(info.extra.coded_size.height),
+        visible: (
+            size(info.extra.visible_rect.width),
+            size(info.extra.visible_rect.height),
+        ),
+        stride: plane.stride,
+        offset: plane.offset,
+        modifier: info.modifier,
+        bgra: info.format == ColorType::BGRA_8888,
+    };
+    #[expect(
+        unsafe_code,
+        reason = "the browser hands the descriptor over as a number"
+    )]
+    // SAFETY: The browser keeps the descriptor open until its callback
+    // returns, and `lend` doesn't keep it.
+    let buffer = unsafe { BorrowedFd::borrow_raw(plane.fd) };
+    browsing.lend(frame, buffer);
+}
+
+/// Lends what `info` says was drawn of `tab` to the window.
+#[cfg(target_os = "macos")]
+fn paint(browsing: &Browsing, tab: Tab, kind: PaintElementType, info: &AcceleratedPaintInfo) {
+    let size = |n: i32| u32::try_from(n).unwrap_or(0);
+    #[expect(
+        unsafe_code,
+        reason = "the browser hands the surface over as a pointer"
+    )]
+    // SAFETY: The browser keeps the surface until its callback returns, and
+    // `lend` doesn't keep it.
+    let surface = unsafe {
+        info.shared_texture_io_surface
+            .cast::<objc2_io_surface::IOSurfaceRef>()
+            .as_ref()
+    };
+    let Some(surface) = surface else {
+        browsing.tell(&Tell::NoGpu);
+        return;
+    };
+    let frame = Frame {
+        number: 0,
+        tab,
+        list: (kind == PaintElementType::POPUP).then(|| browsing.list(tab)),
+        width: size(info.extra.coded_size.width),
+        height: size(info.extra.coded_size.height),
+        visible: (
+            size(info.extra.visible_rect.width),
+            size(info.extra.visible_rect.height),
+        ),
+        // The surface knows how it's laid out.
+        stride: 0,
+        offset: 0,
+        modifier: 0,
+        bgra: info.format == ColorType::BGRA_8888,
+    };
+    browsing.lend(frame, surface);
+}
+
 wrap_render_handler! {
     struct Paint { browsing: Arc<Browsing>, tab: Tab }
     impl RenderHandler {
@@ -97,30 +176,7 @@ wrap_render_handler! {
         }
         fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType,
             _dirty: Option<&[Rect]>, info: Option<&AcceleratedPaintInfo>) {
-            let Some(info) = info else { return; };
-            let size = |n: i32| u32::try_from(n).unwrap_or(0);
-            let plane = &info.planes[0];
-            if info.plane_count != 1 || plane.fd < 0 {
-                self.browsing.tell(&Tell::NoGpu);
-                return;
-            }
-            let frame = Frame {
-                number: 0,
-                tab: self.tab,
-                list: (kind == PaintElementType::POPUP).then(|| self.browsing.list(self.tab)),
-                width: size(info.extra.coded_size.width),
-                height: size(info.extra.coded_size.height),
-                visible: (size(info.extra.visible_rect.width), size(info.extra.visible_rect.height)),
-                stride: plane.stride,
-                offset: plane.offset,
-                modifier: info.modifier,
-                bgra: info.format == ColorType::BGRA_8888,
-            };
-            // SAFETY: The browser keeps the descriptor open until this
-            // callback returns, and `lend` doesn't keep it.
-            #[expect(unsafe_code, reason = "the browser hands the descriptor over as a number")]
-            let buffer = unsafe { BorrowedFd::borrow_raw(plane.fd) };
-            self.browsing.lend(frame, buffer);
+            if let Some(info) = info { paint(&self.browsing, self.tab, kind, info); }
         }
         fn on_paint(&self, _browser: Option<&mut Browser>, _kind: PaintElementType,
             _dirty: Option<&[Rect]>, _buffer: *const u8, _width: c_int, _height: c_int) {
@@ -181,7 +237,7 @@ wrap_display_handler! {
                 self.browsing.page(self.tab, |page| page.title = short(&title.to_string()));
             }
         }
-        fn on_cursor_change(&self, _browser: Option<&mut Browser>, _cursor: std::os::raw::c_ulong,
+        fn on_cursor_change(&self, _browser: Option<&mut Browser>, _cursor: Cursor,
             kind: CursorType, _custom: Option<&CursorInfo>) -> c_int {
             if self.browsing.is_shown(self.tab) { self.browsing.tell(&Tell::Pointer(pointer(kind))); }
             1

@@ -170,7 +170,7 @@ jobs:
           ref: ${{ inputs.mac_release && format('v{0}', inputs.mac_release) || github.sha }}
 
       - name: Tools
-        run: brew install gstreamer librsvg
+        run: brew install gstreamer librsvg ninja
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -214,6 +214,8 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_FILE: ${{ runner.temp }}/asc-key.p8
+          # (Chromium's library, unpacked: not in the cached target.)
+          CEF_PATH: ${{ runner.temp }}/cef
         run: packaging/macos/bundle.sh 2>&1 | tee "$RUNNER_TEMP/bundle.log"
 
       # What stopped it, on the run's own page: its errors and its last lines.
@@ -235,6 +237,7 @@ jobs:
           "$app/Contents/MacOS/harlo" --version
           "$app/Contents/MacOS/harlo-server" --version
           test "$(cat "$app/Contents/Resources/install-kind")" = mac
+          test -x "$app/Contents/MacOS/harlo-browser-helper"
           # Nothing inside may point at a library outside the app.
           if find "$app/Contents" -type f \( -name '*.dylib' -o -perm -u+x \) -exec otool -L {} \; | grep -E '/opt/homebrew|/usr/local'; then
             echo "The app still needs Homebrew's libraries" >&2

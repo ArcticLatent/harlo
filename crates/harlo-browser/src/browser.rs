@@ -2,21 +2,20 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::ffi::OsString;
 use std::io::{self, BufRead as _, BufReader, Read, Write as _};
-use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use harlo_browser_wire::{
-    Ask, Frame, Outcome, Picked, Tab, Tell, attach, attached, end, lock, pair, receive, send,
+    Along, Ask, Frame, Outcome, Picked, Socket, Tab, Tell, attached, end, lock, pair, receive,
+    send, send_with,
 };
 use tempfile::TempDir;
 
-use crate::{Heard, Options, Why};
+use crate::{Heard, Options, Why, system};
 
 /// Lets what Chromium writes reach the terminal, when it's set.
 const LOG: &str = "HARLO_BROWSER_LOG";
@@ -42,7 +41,7 @@ pub struct Browser {
 #[derive(Debug)]
 struct Running {
     child: Child,
-    socket: Arc<OwnedFd>,
+    socket: Arc<Socket>,
     /// All that the browser writes, but for the profile that stays and the
     /// downloads.
     scratch: TempDir,
@@ -54,39 +53,15 @@ struct Running {
 pub struct Lent {
     /// Where the picture lies in the buffer.
     pub frame: Frame,
-    pub(crate) buffer: OwnedFd,
-    socket: Arc<OwnedFd>,
+    pub(crate) buffer: Along,
+    socket: Arc<Socket>,
 }
 
 impl Drop for Lent {
     fn drop(&mut self) {
         // Fails only once the browser is gone.
-        let _ = send(self.socket.as_fd(), &Ask::Done(self.frame.number), None);
+        let _ = send(&self.socket, &Ask::Done(self.frame.number));
     }
-}
-
-/// The variable that names folders with libraries.
-const LIBRARIES: &str = "LD_LIBRARY_PATH";
-
-/// Where the browser's program looks for libraries: `runtime`, with
-/// Chromium, and then wherever this one does.
-fn libraries(runtime: &Path) -> io::Result<OsString> {
-    let others = std::env::var_os(LIBRARIES).unwrap_or_default();
-    let others = std::env::split_paths(&others).filter(|path| !path.as_os_str().is_empty());
-    std::env::join_paths(std::iter::once(runtime.to_owned()).chain(others))
-        .map_err(|why| io::Error::new(io::ErrorKind::InvalidInput, why))
-}
-
-/// Why a browser can't start here, if `line`, which it wrote, says so.
-fn why(line: &str) -> Option<Why> {
-    // The system's loader: "…: error while loading shared libraries:
-    // libnss3.so: cannot open shared object file: No such file or directory".
-    if let Some((_, rest)) = line.split_once("error while loading shared libraries: ") {
-        let (library, _) = rest.split_once(':')?;
-        return Some(Why::Library(library.to_owned()));
-    }
-    // Chromium, where programs may not make namespaces of their own.
-    line.contains("No usable sandbox!").then_some(Why::Sandbox)
 }
 
 /// Reads what a browser writes about itself until it ends, and tells `said`
@@ -98,7 +73,7 @@ fn overhear(from: impl Read, aloud: bool, said: &mpsc::Sender<Why>) {
         if aloud {
             let _ = io::stderr().write_all(&line);
         }
-        if let Some(why) = why(&String::from_utf8_lossy(&line)) {
+        if let Some(why) = system::why(&String::from_utf8_lossy(&line)) {
             let _ = said.send(why);
         }
         line.clear();
@@ -122,19 +97,8 @@ impl Browser {
     ) -> io::Result<Self> {
         let (here, there) = pair()?;
         let scratch = TempDir::with_prefix("harlo-browser-")?;
-        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty());
-        // Run from where it was installed: systems that let only known
-        // programs shut their pages in know it by that place.
-        let mut command = Command::new(&options.program);
+        let mut command = system::command(options)?;
         command
-            .env(LIBRARIES, libraries(&options.runtime)?)
-            // It opens no window, but only a real platform gives it buffers
-            // to share: the headless one has none.
-            .arg(if wayland {
-                "--ozone-platform=wayland"
-            } else {
-                "--ozone-platform=x11"
-            })
             .args([
                 "--disable-background-networking",
                 "--disable-component-update",
@@ -148,13 +112,7 @@ impl Browser {
             .stderr(Stdio::piped());
         if let Some(profile) = &options.profile {
             std::fs::create_dir_all(profile)?;
-            command
-                // Named, so the same one is asked each time: a profile
-                // sealed with one key can't be opened with another's.
-                .arg("--password-store=gnome-libsecret")
-                .arg(format!("--profile={}", profile.display()));
-        } else {
-            command.arg("--password-store=basic");
+            command.arg(format!("--profile={}", profile.display()));
         }
         let mut child = command.spawn()?;
         // The command holds the browser's end until it's dropped.
@@ -173,7 +131,7 @@ impl Browser {
             .name("harlo-browser".to_owned())
             .spawn(move || {
                 let mut ready = false;
-                while let Ok(Some((tell, along))) = receive::<Tell>(from.as_fd()) {
+                while let Ok(Some((tell, along))) = receive::<Tell>(&from) {
                     ready |= matches!(tell, Tell::Ready);
                     match (tell, along) {
                         (Tell::Frame(frame), Some(buffer)) => see(Lent {
@@ -222,16 +180,14 @@ impl Browser {
     /// Asks the browser for something. One that's gone says so to `hear`.
     pub fn ask(&self, ask: &Ask) {
         if let Some(running) = &self.running {
-            let _ = send(running.socket.as_fd(), ask, None);
+            let _ = send(&running.socket, ask);
         }
     }
 
     /// Puts `text` in the field of the shown page that has the keyboard.
     pub fn paste(&self, text: &str) {
-        if let Some(running) = &self.running
-            && let Ok(text) = attach(text)
-        {
-            let _ = send(running.socket.as_fd(), &Ask::Paste, Some(text.as_fd()));
+        if let Some(running) = &self.running {
+            let _ = send_with(&running.socket, &Ask::Paste, text);
         }
     }
 
@@ -239,13 +195,8 @@ impl Browser {
     pub fn choose(&self, tab: Tab, paths: &[String]) {
         if let Some(running) = &self.running
             && let Ok(paths) = serde_json::to_string(paths)
-            && let Ok(paths) = attach(&paths)
         {
-            let _ = send(
-                running.socket.as_fd(),
-                &Ask::Chosen(tab),
-                Some(paths.as_fd()),
-            );
+            let _ = send_with(&running.socket, &Ask::Chosen(tab), &paths);
         }
     }
 
@@ -278,7 +229,7 @@ impl Running {
             socket,
             scratch,
         } = self;
-        let _ = send(socket.as_fd(), &Ask::Quit, None);
+        let _ = send(&socket, &Ask::Quit);
         let asked = Instant::now();
         loop {
             match child.try_wait() {
@@ -293,7 +244,7 @@ impl Running {
                 }
             }
         }
-        end(socket.as_fd());
+        end(&socket);
         // A killed browser's other processes may write for a moment yet.
         let folder = scratch.keep();
         for _ in 0..100 {
@@ -311,29 +262,6 @@ fn remove(folder: &Path) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
-}
-
-/// Whether the desktop keeps keys to seal sign-ins with: a Secret Service
-/// on the session's bus, running or ready to be started.
-///
-/// Asks over D-Bus, and waits for the answer.
-#[must_use]
-pub fn keeps_keys() -> bool {
-    const SERVICE: &str = "org.freedesktop.secrets";
-    let ask = async || -> zbus::Result<bool> {
-        let bus = zbus::connection::Builder::session()
-            .method_timeout(Duration::from_secs(2))
-            .build()
-            .await?;
-        let bus = zbus::fdo::DBusProxy::new(&bus).await?;
-        Ok(bus.name_has_owner(SERVICE.try_into()?).await?
-            || bus
-                .list_activatable_names()
-                .await?
-                .iter()
-                .any(|name| name.as_str() == SERVICE))
-    };
-    zbus::block_on(ask()).unwrap_or(false)
 }
 
 /// Removes all that the profile at `profile` holds: sign-ins, cookies,
@@ -380,7 +308,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let folder = TempDir::new().expect("folder");
-        let program = folder.path().join("browser");
+        let program = folder.path().join("program");
         let script =
             format!("#!/bin/sh\necho 'Chromium started.' >&2\necho '{line}' >&2\nexit 1\n");
         std::fs::write(&program, script).expect("write");
@@ -406,13 +334,18 @@ mod tests {
     }
 
     #[test]
-    fn a_browser_that_cannot_start_says_why() {
+    fn a_browser_that_cannot_start_is_gone() {
+        assert_eq!(heard("Trace/breakpoint trap"), Heard::Gone(None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_this_system_lacks_is_said() {
         let missing = "harlo-browser-helper: error while loading shared libraries: \
                        libnss3.so: cannot open shared object file: No such file or directory";
         let library = Why::Library("libnss3.so".to_owned());
         assert_eq!(heard(missing), Heard::Gone(Some(library)));
         let closed = "[1:1:FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox! If you are";
         assert_eq!(heard(closed), Heard::Gone(Some(Why::Sandbox)));
-        assert_eq!(heard("Trace/breakpoint trap"), Heard::Gone(None));
     }
 }

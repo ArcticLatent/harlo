@@ -1,18 +1,33 @@
 //! What Harlo's window and its browser say to each other.
 //!
 //! The browser runs in a process of its own, `harlo-browser-helper`. The two
-//! share one `SOCK_SEQPACKET` pair: each packet is one JSON message, and one
-//! can carry a descriptor along, for a frame's GPU buffer or a long text.
+//! share a pair of sockets: each message is JSON, and one can bring a frame's
+//! GPU buffer or a long text along. On Linux those go as descriptors with the
+//! packet; a Mac lends surfaces as Mach ports instead, beside the socket.
 
 // Rust guideline compliant 2026-10-09
 
 use serde::{Deserialize, Serialize};
 
+mod lock;
+#[cfg(target_os = "macos")]
+#[path = "mac.rs"]
+mod socket;
 #[cfg(target_os = "linux")]
 mod socket;
+#[cfg(target_os = "macos")]
+mod surface;
 
-#[cfg(target_os = "linux")]
-pub use socket::{attach, attached, end, inherited, lock, pair, receive, send};
+#[doc(inline)]
+pub use lock::lock;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[doc(inline)]
+pub use socket::{
+    Along, Buffer, Socket, attached, end, inherited, lend, pair, receive, send, send_with,
+};
+#[cfg(target_os = "macos")]
+#[doc(inline)]
+pub use surface::Surface;
 
 /// A tab of the browser, by its number.
 pub type Tab = u32;
@@ -30,10 +45,13 @@ pub const FIRST_POPUP: Tab = 1 << 20;
 pub struct Held {
     /// Shift.
     pub shift: bool,
-    /// Control.
+    /// Control, or Command on a Mac.
     pub control: bool,
     /// Alt.
     pub alt: bool,
+    /// The fourth one. On a Mac `control` is the Command key, which does what
+    /// Control does elsewhere, and this is the Control key.
+    pub meta: bool,
     /// Whether the main button is down, as in a drag.
     pub pressed: bool,
 }

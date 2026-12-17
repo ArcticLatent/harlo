@@ -24,6 +24,14 @@ url = { version = "2.5.9", default-features = false }
 rustix = { version = "1.1.6", default-features = false }
 # The window's GPU, to take the browser's frames over; as Slint has it.
 wgpu = { version = "=30.0.2", default-features = false }
+# The same on a Mac: surfaces, Mach messages that lend them, and Metal
+# (MIT/Apache; mach2 is BSD-2-Clause/MIT/Apache).
+mach2 = { version = "0.6.0", default-features = false }
+objc2-core-foundation = { version = "0.3.2", default-features = false }
+objc2-io-surface = { version = "0.3.2", default-features = false }
+objc2-metal = { version = "0.3.2", default-features = false }
+# Whether this copy of Harlo is signed (MIT/Apache).
+security-framework = { version = "3.7.0", default-features = false }
 ash = { version = "0.38.0", default-features = false }
 # Chromium's builds are .tar.xz (Apache-2.0, in Rust).
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz"] }

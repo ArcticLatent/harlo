@@ -21,6 +21,13 @@ url = { version = "2.5.9", default-features = false, features = ["std"] }
 # that crates/harlo-browser downloads: the two must match.
 cef = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Chromium is loaded here, not linked, and needs an application of its kind.
+libloading = { version = "0.9.1", default-features = false, features = ["std"] }
+objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSRunningApplication"] }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef"] }
+
 [lints.rust]
 unsafe_code = "deny"
 

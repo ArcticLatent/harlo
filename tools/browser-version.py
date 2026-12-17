@@ -26,6 +26,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 PINNED = REPO / "crates/harlo-browser/src/runtime.rs"
 BUILDS = "https://cef-builds.spotifycdn.com/index.json"
+# CEF's names for the systems Harlo's browser runs on.
+SYSTEMS = ("linux64", "macosarm64")
 CRATE = "https://crates.io/api/v1/crates/cef/versions"
 # What Chrome's extended stable channel serves now. Linux has no such channel,
 # but the fixes are the same.
@@ -60,17 +62,28 @@ def pinned(source):
 
 
 def stable(index):
-    """Every stable Linux build: its Chromium and the day it came out."""
+    """Every stable build there is for all of Harlo's systems: its Chromium and
+    the day the last of them came out."""
+    lists = [listed(index[system]["versions"]) for system in SYSTEMS]
+    builds = {
+        build: (lists[0][build][0], max(there[build][1] for there in lists))
+        for build in set.intersection(*map(set, lists))
+    }
+    if not builds:
+        raise ValueError("no stable builds in CEF's list")
+    return builds
+
+
+def listed(versions):
+    """The stable builds among one system's."""
     builds = {}
-    for build in index["linux64"]["versions"]:
+    for build in versions:
         days = [file["last_modified"][:10] for file in build["files"]]
         # Those of 2019 and before are numbered another way, as in 3.3683.1920.
         old = build["cef_version"].startswith("3.")
         if build["channel"] == "stable" and days and not old:
             out = datetime.date.fromisoformat(min(days))
             builds[number(build["cef_version"])] = (build["chromium_version"], out)
-    if not builds:
-        raise ValueError("no stable builds in CEF's list")
     return builds
 
 

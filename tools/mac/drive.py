@@ -136,6 +136,10 @@ def bundle(state):
     os.makedirs(stage)
     shutil.copy2(state["binary"], f"{stage}/harlo")
     shutil.copy2(f"{REPO}/target/debug/harlo-server", f"{stage}/harlo-server")
+    # The browser's program, when it's there (browser-helper/README.md).
+    browser = os.path.join(os.path.dirname(state["binary"]), "harlo-browser-helper")
+    if os.path.exists(browser):
+        shutil.copy2(browser, stage)
     # HARLO_GUI_INSTALLED=mac: marked as a release, so it looks for updates.
     release = ["--release"] if state.get("installed") == "mac" else []
     subprocess.run([f"{REPO}/packaging/macos/bundle.sh", "--from", stage, *release], check=True,

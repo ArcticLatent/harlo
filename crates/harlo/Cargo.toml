@@ -64,8 +64,9 @@ serde_json = { workspace = true, features = ["std"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 # Faces of a font collection past its first, which Skia doesn't open here.
 write-fonts = { workspace = true, features = ["read"] }
-# The menu-bar item (tray::mac), on Slint's own tray element.
-slint = { workspace = true, features = ["system-tray"] }
+# The menu-bar item (tray::mac), on Slint's own tray element; and the GPU the
+# window is drawn with, on which the browser's frames are copied.
+slint = { workspace = true, features = ["system-tray", "unstable-wgpu-30"] }
 # Notifications, through the system's notification centre.
 objc2 = { workspace = true, features = ["std"] }
 objc2-foundation = { workspace = true, features = ["std", "NSString", "NSBundle", "NSError", "NSSet"] }

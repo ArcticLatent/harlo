@@ -7,12 +7,11 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::os::fd::AsFd as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use harlo_browser_read::plain_address;
-use harlo_browser_wire::{Outcome, Picked, Place, Tab, Tell, attach, send};
+use harlo_browser_wire::{Outcome, Picked, Place, Tab, Tell, send_with};
 use serde_json::{Value, json};
 
 use crate::agent::{Hand, Step};
@@ -184,14 +183,7 @@ pub(crate) fn pick(browsing: &Arc<Browsing>, tab: Tab, id: u64, place: Place) {
         });
         let sent = serde_json::to_string(&picked)
             .map_err(std::io::Error::other)
-            .and_then(|text| attach(&text))
-            .and_then(|text| {
-                send(
-                    hand.browsing.socket(),
-                    &Tell::Picked(id),
-                    Some(text.as_fd()),
-                )
-            });
+            .and_then(|text| send_with(hand.browsing.socket(), &Tell::Picked(id), &text));
         if sent.is_err() {
             // Without its text the window knows that it failed.
             hand.browsing.tell(&Tell::Picked(id));

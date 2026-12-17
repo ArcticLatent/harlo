@@ -9,9 +9,14 @@ or sign-in of the user's is touched. The pages come from a server in this
 script; nothing else goes on the network. The pointer and the keys are the
 compositor's, so they go the whole way a person's do.
 
+On a Mac the window opens on the real screen, and gets its pointer and keys
+through Slint's test channels (tools/mac/panel.py). The system's file dialog
+can't be driven that way, so files are left out there.
+
 It needs:
 - the window: SLINT_EMIT_DEBUG_INFO=1 cargo build -p harlo
   --features slint/mcp --target-dir target/mcp
+  (on a Mac --features slint/mcp,slint/system-testing)
 - the server: cargo build -p harlo-server
 - the browser's program beside the window, and Chromium's files unpacked in
   target/browser/runtime (see browser-helper/README.md).
@@ -38,13 +43,19 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 sys.dont_write_bytecode = True
 sys.path[:0] = [os.path.join(REPO, "tools", "parley-lab"), os.path.join(REPO, "tools", "verify"),
                 os.path.join(REPO, "tools", "verify", "scenarios")]
-import compare  # noqa: E402
+MAC = sys.platform == "darwin"
+if MAC:
+    sys.path.insert(0, os.path.join(REPO, "tools", "mac"))
+    import panel  # noqa: E402
+else:
+    import compare  # noqa: E402
 import driver  # noqa: E402
 from _common import bars, close_sheet, composer, settings  # noqa: E402
 
 BINARY = f"{REPO}/target/mcp/debug/harlo"
 RUNTIME = f"{REPO}/target/browser/runtime"
-SIZE = (1500, 950)
+# (On a Mac the window's own, which needs no leave to size it.)
+SIZE = (1588, 947) if MAC else (1500, 950)
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>Start</title>
 <style>
@@ -148,9 +159,11 @@ class Site(http.server.BaseHTTPRequestHandler):
 
 KEYS = {"Return": 0xFF0D, "Escape": 0xFF1B, "Left": 0xFF51, "Down": 0xFF54, "F6": 0xFFC3, "Tab": 0xFF09,
         "BackSpace": 0xFF08, "Control": 0xFFE3, "Shift": 0xFFE1, "Alt": 0xFFE9, "Home": 0xFF50, "plus": ord("+"), "space": 0x20}
+if MAC:
+    KEYS = {key: key for key in KEYS}
 
 
-class Window(compare.Window):
+class Window(object if MAC else compare.Window):
     """The window, with the compositor's pointer and keys."""
 
     def __init__(self, sandbox, compositor, out, scale):
@@ -271,7 +284,6 @@ class Portal:
 def everyday(h, site):
     """The page's menu, zoom, find and files."""
     root = h.info["gui_root"]
-    portal = Portal(f"{root}/bus")
     h.key("Control+l")
     h.type(site.removeprefix("http://") + "/more")
     h.key("Return")
@@ -355,7 +367,15 @@ def everyday(h, site):
     h.wait_gone("Find in page", "TextInput")
     h.key("Control+f", "Escape")
     ok("a text is found, on and back")
+    if not MAC:
+        files(h, root)
+    h.key("Control+w")
+    h.settle(0.5)
 
+
+def files(h, root):
+    """Files for a page, from the desktop's dialog."""
+    portal = Portal(f"{root}/bus")
     for name in ("one", "two"):
         with open(f"{root}/{name}.txt", "w") as f:
             f.write(f"words of {name}")
@@ -370,8 +390,6 @@ def everyday(h, site):
     title, options = portal.asked[-1]
     print("      asked for:", title, [f"{f[0]}: " + " ".join(str(g[1]) for g in f[1]) for f in options["filters"]])
     ok("files are chosen in the desktop's dialog, or not")
-    h.key("Control+w")
-    h.settle(0.5)
 
 
 def pointing(h, site):
@@ -474,8 +492,11 @@ def pointing(h, site):
         with open(os.path.join(h.shots_dir, f"sent-{name}"), "wb") as f:
             f.write(picture)
     # The page has no background of its own, which is white.
-    from PIL import Image
-    corner = Image.open(io.BytesIO(files["page-note-1.png"])).convert("RGB").getpixel((5, 5))
+    if MAC:
+        corner = panel.pixel(files["page-note-1.png"], 5, 5)
+    else:
+        from PIL import Image
+        corner = Image.open(io.BytesIO(files["page-note-1.png"])).convert("RGB").getpixel((5, 5))
     assert corner == (255, 255, 255), f"the page's background is {corner}"
     for words in ("> make it blue", "> these two closer", "> what is this", "(The user added no words.)",
                   "button “Buy now”", 'class="main wide"', "button#buy", "link “More”"):
@@ -490,6 +511,8 @@ def pointing(h, site):
 
 def browsers(folder):
     """The processes that run Chromium from `folder`."""
+    if MAC:
+        return panel.browsers(folder)
     found, files = [], os.path.realpath(folder) + "/"
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
@@ -522,8 +545,18 @@ def get(h):
     ok(f"Chromium downloads, stops, downloads again and unpacks ({time.time() - began:.0f} s)")
 
 
+def command(pid):
+    """The words `pid` was started with."""
+    if MAC:
+        return panel.command(pid)
+    with open(f"/proc/{pid}/cmdline") as f:
+        return f.read()
+
+
 def pss(pids):
     """The memory of `pids` in MB, what they share counted once."""
+    if MAC:
+        return panel.memory(pids)
     total = 0
     for pid in pids:
         with open(f"/proc/{pid}/smaps_rollup") as f:
@@ -582,6 +615,9 @@ def run(h, site, download):
     h.at(100, 100, clicks=2)
     h.tab("pressed 2")
     ok("a click and a double click")
+
+    if MAC:
+        panel.editing(h, ok)
 
     h.at(100, 520)
     for combo, says in (("Left", "key ArrowLeft 37"), ("a", "key a 65"), ("Tab", "key Tab 9")):
@@ -698,7 +734,8 @@ def run(h, site, download):
     h.settle(1)
     h.shot("again")
     for pid in browsers(files):
-        if f"--type=" not in open(f"/proc/{pid}/cmdline").read():
+        # (The others are gone as soon as the first is.)
+        if (words := command(pid)) and "--type=" not in words:
             os.kill(pid, 9)
     h.wait_says("The browser stopped")
     h.shot("stopped")
@@ -719,6 +756,8 @@ def drive(args, run, attached=None):
     """Runs `run` with the window, on a display of its own and the server
     that `attached` describes, or else one of its own."""
     os.makedirs(args.out, exist_ok=True)
+    if MAC:
+        return drive_mac(args, run, attached)
     sandbox = attached or dict(line.split("=", 1) for line in subprocess.run(
         [f"{REPO}/tools/sandbox.sh"], capture_output=True, text=True, check=True).stdout.split())
     try:
@@ -748,6 +787,28 @@ def drive(args, run, attached=None):
     finally:
         if not attached:
             subprocess.run([f"{REPO}/tools/sandbox.sh", "stop", sandbox["DIR"]], check=False)
+
+
+def drive_mac(args, run, attached):
+    """Runs `run` with a window on a Mac's own screen."""
+    env = {"HARLO_GUI_BINARY": BINARY}
+    if attached:
+        env["HARLO_GUI_ATTACH"] = json.dumps({"dir": attached["DIR"], "url": attached["URL"],
+                                              "password": attached["PASSWORD"], "project": attached["PROJECT"]})
+    window = panel.Window(args.out, SIZE, env)
+    try:
+        window.start()
+        run(window)
+    except BaseException:
+        try:
+            window.shot("last")
+            print("\n".join(map(repr, window.find(None, "Tab"))))
+            print(window.log(60))
+        except Exception:
+            pass
+        raise
+    finally:
+        window.stop()
 
 
 def main():
