@@ -17,7 +17,7 @@ pub struct Browser(Infallible);
 
 /// A frame lent by the browser; there is none on this system.
 #[derive(Debug)]
-pub struct Lent(#[expect(dead_code, reason = "never made")] Infallible);
+pub struct Lent(Infallible);
 
 impl Browser {
     /// Starts a browser, which this system can't.

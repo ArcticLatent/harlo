@@ -13,7 +13,7 @@ use std::{
     rc::Rc,
 };
 
-use parley::{FontContext, LayoutContext, PositionedLayoutItem};
+use parley::{FontContext, FontData, LayoutContext, PositionedLayoutItem};
 use skia_safe::{
     AlphaType, Canvas, Color, ColorType, Data, Font, FontMgr, ImageInfo, Paint, PaintStyle, Point,
     RRect, Typeface, canvas::GlyphPositions, surfaces,
@@ -67,6 +67,29 @@ fn draw_check(canvas: &Canvas, paint: &mut Paint, check: &Check, style: &Reading
 
 fn ink(c: slint::Color) -> Color {
     Color::from_argb(c.alpha(), c.red(), c.green(), c.blue())
+}
+
+/// Opens a font's face for drawing.
+fn load(font: &FontData) -> Option<Typeface> {
+    let whole = Data::new_with_owner(font.data.clone());
+    let face = FontMgr::new().new_from_data(whole, Some(font.index));
+    #[cfg(target_os = "macos")]
+    let face = face.or_else(|| load_alone(font));
+    face
+}
+
+/// Opens a face of a collection as a font of its own.
+///
+/// Skia opens only a collection's first face on a Mac
+/// (<https://issues.skia.org/issues/310510989>), where the system's fonts
+/// for Chinese and Japanese, and many bold ones, are later faces.
+#[cfg(target_os = "macos")]
+fn load_alone(font: &FontData) -> Option<Typeface> {
+    use write_fonts::{FontBuilder, read::FontRef};
+
+    let face = FontRef::from_index(font.data.as_ref(), font.index).ok()?;
+    let alone = FontBuilder::new().copy_missing_tables(face).build();
+    FontMgr::new().new_from_data(Data::new_with_owner(alone), None)
 }
 
 struct Block {
@@ -239,11 +262,7 @@ impl Cache {
                     let face = match self.faces.entry(key) {
                         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                         std::collections::hash_map::Entry::Vacant(entry) => {
-                            let face = FontMgr::new().new_from_data(
-                                Data::new_with_owner(data.data.clone()),
-                                Some(data.index),
-                            )?;
-                            entry.insert(face)
+                            entry.insert(load(data)?)
                         }
                     };
                     let mut font = Font::from_typeface(face.clone(), run.font_size());

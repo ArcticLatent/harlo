@@ -1,9 +1,14 @@
 """The composer: "/" lists commands and skills, "@" files; the agent and
 model menus open and close."""
 
+import sys
 from pathlib import Path
 
 from _common import composer, open_project_session
+
+# The keys to a text's start and end: ⌘↑ and ⌘↓ on a Mac.
+START, END = (("ctrl+Up", "ctrl+Down") if sys.platform == "darwin"
+              else ("ctrl+Home", "ctrl+End"))
 
 
 def run(h, s):
@@ -13,10 +18,10 @@ def run(h, s):
     empty = h.wait(None, role="TextInput", where=composer)
     draft = "This paragraph wraps without any explicit line breaks. " * 48
     h.fill(None, draft, where=composer)
-    h.key("ctrl+Home")
+    h.key(START)
     top = h.wait(None, role="TextInput", where=composer)
     s.expect(top.y < empty.y and top.h > empty.h, "the composer grew upwards")
-    h.key("ctrl+End")
+    h.key(END)
     end = h.wait(None, role="TextInput", where=composer)
     send = h.wait("Send", role="Button")
     s.expect(end.y < top.y and end.y + end.h <= send.y,
@@ -26,7 +31,7 @@ def run(h, s):
 
     s.step("paste a copied image without also inserting its path")
     h.fill(None, "Draft", where=composer)
-    h.key("ctrl+End")
+    h.key(END)
     h.gui("clip-text", str(screenshot))
     h.key("ctrl+v")
     remove = "Remove pasted-image-1.png"

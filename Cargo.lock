@@ -2782,6 +2782,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "ttf-parser",
  "url",
+ "write-fonts",
  "zbus 6.5.0",
 ]
 

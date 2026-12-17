@@ -129,6 +129,9 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 # The same shaping and rasterization crates as Slint, for continuous answer selection.
 parley = { version = "=0.12.0", default-features = false, features = ["system"] }
 skia-safe = { version = "=0.157.0", default-features = false }
+# Takes one face out of a font collection, for Skia on a Mac (MIT/Apache);
+# the version Slint already uses there.
+write-fonts = { version = "0.50.0", default-features = false }
 # Colours code blocks (MIT); pure-Rust regexes, Sublime syntaxes and themes.
 syntect = { version = "5.3.0", default-features = false }
 # The phone: its WebSocket and page (MIT), and NaCl's box, as the phone app

@@ -171,6 +171,48 @@ fn html_and_oversize_blocks_stay_native() {
     assert!(api.invoke_draw(prose, style).height <= 0.);
 }
 
+/// A Mac keeps most of these scripts' fonts in collections, several faces to
+/// a file, and their bold words are in a later face than the first.
+#[test]
+fn every_script_is_drawn_plain_and_bold() {
+    let ui = reader();
+    let api = ui.window.global::<Reading>();
+    let mut native = Vec::new();
+    for words in [
+        "漢字と仮名",
+        "简体中文",
+        "繁體中文",
+        "한국어",
+        "العربية",
+        "עברית",
+        "हिन्दी",
+        "ไทย",
+        "Ελληνικά",
+        "Кириллица",
+        "🎉 👩‍🚀",
+        "→ ✓ ∑",
+    ] {
+        for source in [format!("Before {words}."), format!("Before **{words}**.")] {
+            ui.send(Message::Recent(SESSION.into(), 0, Ok(answer(&source))));
+            let rows = ui.window.global::<State>().get_timeline();
+            let row = rows.iter().find(|r| r.answer).expect("the answer");
+            for family in ["Harlo Reading", ""] {
+                let style = ReadingStyle {
+                    width: 240.,
+                    size: 14.,
+                    scale: 2.,
+                    family: family.into(),
+                    ..ReadingStyle::default()
+                };
+                if api.invoke_draw(row.clone(), style).height <= 0. {
+                    native.push(format!("{source} in {family:?}"));
+                }
+            }
+        }
+    }
+    assert!(native.is_empty(), "left to the native text: {native:#?}");
+}
+
 #[test]
 fn crosses_a_prompt_in_either_direction_without_copying_it() {
     let ui = reader();
