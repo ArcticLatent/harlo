@@ -144,22 +144,58 @@ impl Ui {
         self.button(label).invoke_accessible_default_action();
     }
 
-    /// Shows Settings' section titled `title`, opening its group first
-    /// when it's folded.
+    /// Shows Settings' section titled `title`; every group is open, and
+    /// the list is turned down to it when it's out of sight.
     ///
     /// # Panics
     ///
     /// Panics if Settings lists no such section.
     pub fn section(&self, title: &str) {
-        let group = harlo::app::Section::ALL
-            .iter()
-            .find(|s| s.title() == title)
-            .expect("a section of Settings")
-            .group();
-        if self.button(group).accessible_description().as_deref() != Some("Open") {
-            self.press(group);
+        assert!(
+            harlo::app::Section::ALL.iter().any(|s| s.title() == title),
+            "a section of Settings"
+        );
+        let listed = |e: &ElementHandle| e.size().height <= 30.0 && e.size().width > 100.0;
+        let found = |ui: &Self| {
+            ui.find(title)
+                .into_iter()
+                .any(|e| e.accessible_role() == Some(AccessibleRole::Button) && listed(&e))
+        };
+        // The list starts under the search field.
+        let field = self
+            .find("Search settings")
+            .into_iter()
+            .next()
+            .expect("Settings' search field");
+        let at = field.absolute_position();
+        let position = LogicalPosition::new(
+            at.x + field.size().width / 2.0,
+            at.y + field.size().height + 200.0,
+        );
+        let window = self.window.window();
+        // From the top of the list, down until it shows.
+        if !found(self) {
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerScrolled {
+                position,
+                delta_x: 0.0,
+                delta_y: 6000.0,
+            });
+            self.turn();
         }
-        self.button_where(title, |e| e.size().height <= 30.0 && e.size().width > 100.0)
+        for _ in 0..12 {
+            if found(self) {
+                break;
+            }
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerScrolled {
+                position,
+                delta_x: 0.0,
+                delta_y: -360.0,
+            });
+            self.turn();
+        }
+        self.button_where(title, listed)
             .invoke_accessible_default_action();
     }
 

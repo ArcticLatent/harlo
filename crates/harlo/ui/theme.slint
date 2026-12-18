@@ -367,6 +367,9 @@ export global Motion {
     /// Slint animates a wheel notch over 180 ms. Allow another frame for
     /// the last layout. This wait is independent of the app's motion setting.
     out property <duration> wheel-settle: 220ms;
+    /// How long scrolling rests before a scroll bar takes its new size. A
+    /// wait, so the motion setting leaves it alone.
+    out property <duration> scroll-settle: 400ms;
     /// How often a selection dragged to the timeline's edge scrolls it.
     out property <duration> step: 16ms;
     /// How long a button says that it did what was asked. A wait too.

@@ -837,7 +837,7 @@ fn shell_rows(
         ShellStatus::Exited => run
             .exit
             .filter(|code| *code != 0)
-            .map(|code| format!("Exit {code}")),
+            .map(|_| "Failed".to_owned()),
         ShellStatus::Timeout => Some("Timed out".to_owned()),
         ShellStatus::Killed => Some("Stopped".to_owned()),
     };
@@ -1202,14 +1202,7 @@ fn note_row(
             let mut row = line(t, key, gap, icon, tone);
             row.detail = first_line(command);
             row.mono = true;
-            if let Some(code) = exit {
-                row.note = format!("Exit {code}").into();
-                row.note_color = color(if *failed {
-                    t.icon_critical_base
-                } else {
-                    t.text_weak
-                });
-            }
+            // The heading and the mark already say how it ended.
             row
         }
         About::Command(command) => {

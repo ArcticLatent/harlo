@@ -188,7 +188,7 @@ fn a_background_result_is_not_a_prompt_and_its_output_opens_on_request() {
     ui.send(Message::History(PI_UPDATE.into(), Ok(vec![entry])));
     let output = "$ check > log\n\nline one\nline two";
     assert!(!ui.shows("You") && !ui.shows(output));
-    assert!(ui.shows("Background command failed") && ui.shows("Exit 7"));
+    assert!(ui.shows("Background command failed") && !ui.shows("Exit 7"));
     ui.press("Background command failed");
     assert!(ui.shows(output));
     ui.press("Background command failed");

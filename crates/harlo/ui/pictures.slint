@@ -73,6 +73,10 @@ export component ThumbStrip inherits Rectangle {
     }
 
     height: Math.ceil(root.pictures.length / root.columns) * (root.side + root.gap) - root.gap;
+    // As wide as the pictures in one line, so what holds it can be: a
+    // prompt's bubble around pictures alone.
+    preferred-width: root.pictures.length * (root.side + root.gap) - root.gap;
+    min-width: root.pictures.length > 0 ? root.side : 0px;
 
     // The pictures are one Tab stop; the arrow keys move over them.
     for thumb[i] in root.pictures: PictureThumb {

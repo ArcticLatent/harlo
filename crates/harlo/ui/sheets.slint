@@ -1044,16 +1044,13 @@ component SectionButton inherits Press {
     }
 }
 
-/// A group of sections in Settings' list: its name opens it and folds
-/// the others.
-component GroupButton inherits Press {
+/// A group's name over its sections in Settings' list.
+component GroupHeading inherits Rectangle {
     in property <string> text;
     in property <string> glyph;
-    in property <bool> open;
     height: 37px;
-    border-radius: Size.radius-bar;
-    label: root.text;
-    about: root.open ? "Open" : "Folded";
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
 
     HorizontalLayout {
         padding-left: Space.m;
@@ -1073,11 +1070,6 @@ component GroupButton inherits Press {
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
-        }
-        Icon {
-            text: root.open ? Icons.chevron-down : Icons.chevron-right;
-            font-size: Size.icon-small;
-            color: Theme.text-weak;
         }
     }
 }
@@ -1150,16 +1142,9 @@ component SectionList inherits Rectangle {
     /// stop.
     property <int> keyed: -1;
     property <int> grab;
-    /// The open group; the shown section's until another is opened.
-    property <string> open: State.settings-sections[State.settings-section].group;
-    property <int> section: State.settings-section;
-    changed section => {
-        root.open = State.settings-sections[State.settings-section].group;
-    }
     function go(to: int, count: int) -> bool {
         root.keyed = clamp(to, 0, count - 1);
-        // The arrow keys walk every section, opening its group.
-        root.open = State.settings-sections[root.keyed].group;
+        // The arrow keys walk every section.
         root.grab += 1;
         true
     }
@@ -1208,15 +1193,15 @@ component SectionList inherits Rectangle {
                 alignment: start;
 
                 for section[index] in State.settings-sections: VerticalLayout {
-                    if index == 0 || State.settings-sections[index - 1].group != section.group: GroupButton {
+                    // Every group stays open: each section is in sight.
+                    if index > 0 && State.settings-sections[index - 1].group != section.group: Rectangle {
+                        height: Space.m;
+                    }
+                    if index == 0 || State.settings-sections[index - 1].group != section.group: GroupHeading {
                         text: section.group;
                         glyph: section.group-glyph;
-                        open: root.open == section.group;
-                        clicked => {
-                            root.open = root.open == section.group ? "" : section.group;
-                        }
                     }
-                    if root.open == section.group: SectionButton {
+                    SectionButton {
                         text: section.title;
                         selected: State.settings-section == index && State.settings-query == "";
                         tab-stop: root.keyed < 0 ? index == (State.settings-query == "" ? State.settings-section : 0) : index == root.keyed;
@@ -1231,12 +1216,6 @@ component SectionList inherits Rectangle {
                         step(dx, dy) => { root.go(index + dy, State.settings-sections.length) }
                         edge(last) => { root.go(last ? State.settings-sections.length - 1 : 0, State.settings-sections.length) }
                         clicked => { Logic.pick-section(index); }
-                    }
-                    // A little room under an open group.
-                    if root.open == section.group
-                        && (index == State.settings-sections.length - 1
-                            || State.settings-sections[index + 1].group != section.group): Rectangle {
-                        height: 4px;
                     }
                 }
             }

@@ -211,6 +211,7 @@ component PromptRow inherits Rectangle {
 
     property <length> rise: (1 - root.shown) * Motion.rise;
     property <length> button: Space.xxl;
+
     property <length> room: root.width - (root.item.undo ? 2 * root.button + Space.l : 0px);
     height: max(root.button, bubble.preferred-height);
     opacity: root.shown * (root.item.sending ? 0.7 : 1);
@@ -816,8 +817,9 @@ component RowView inherits Rectangle {
     private property <bool> code: root.item.answer && root.item.shape == Shape.code;
     private property <bool> quote: root.item.answer && root.item.shape == Shape.quote;
     private property <bool> heading: root.item.shape == Shape.heading;
-    /// The answer's left edge, and the room its card keeps around its words.
-    private property <length> edge: root.left + Column.gutter;
+    /// The answer's left edge: the column's, as the composer's, with any
+    /// marker hanging left of it.
+    private property <length> edge: root.left;
     /// Room a row keeps inside the box around the work, and how far in what
     /// a step shows under it starts.
     private property <length> inset: root.item.boxed ? Space.xl : 0px;
@@ -1436,7 +1438,32 @@ export component TimelineScrollbar inherits Rectangle {
     property <length> min-thumb: 48px;
     property <length> pad: 6px;
     property <length> track: root.height - 2 * root.pad;
-    property <length> thumb-height: min(root.track, max(root.min-thumb, root.track * root.shown));
+    /// The share the thumb shows. The list guesses its whole height from
+    /// the rows it has drawn, so the guess moves as it scrolls: the thumb
+    /// keeps its size while the view moves and takes the new one once it
+    /// stops.
+    property <float> held: root.shown;
+    property <bool> moving;
+    changed fraction => {
+        root.moving = true;
+        settle.running = false;
+        settle.running = true;
+    }
+    changed shown => {
+        if !root.moving {
+            root.held = root.shown;
+        }
+    }
+    settle := Timer {
+        interval: Motion.scroll-settle;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.moving = false;
+            root.held = root.shown;
+        }
+    }
+    property <length> thumb-height: min(root.track, max(root.min-thumb, root.track * root.held));
     property <length> travel: root.track - root.thumb-height;
     property <bool> active: touch.has-hover || touch.pressed;
 
@@ -1451,7 +1478,7 @@ export component TimelineScrollbar inherits Rectangle {
         background: Theme.icon-quiet;
         opacity: root.active ? 0.9 : 0.55;
 
-        animate width, opacity { duration: Motion.quick; easing: ease-out; }
+        animate width, opacity, height { duration: Motion.quick; easing: ease-out; }
     }
 
     touch := TouchArea {

@@ -200,14 +200,17 @@ fn settings_list_their_sections_and_open_with_ctrl_comma() {
     key(&ui, ',', true);
     assert_eq!(ui.app().sheets.open, Some(Sheet::Settings));
     assert_eq!(ui.app().sheets.section, Section::General);
-    // The shown section's group is open, and the others are folded.
+    // Every group is open: its name over its sections.
     for section in &Section::ALL[..7] {
         assert!(ui.shows(section.title()), "{} is listed", section.title());
     }
-    assert!(!ui.shows("Providers"), "a folded group's section");
-    ui.press("Models & providers");
-    assert!(ui.shows("Providers"));
-    assert!(!ui.shows("Notifications"), "one group is open at a time");
+    assert!(ui.shows("Models & providers") && ui.shows("Providers"));
+    assert!(
+        ui.find("Models & providers")
+            .iter()
+            .all(|e| e.accessible_role() != Some(AccessibleRole::Button)),
+        "a heading, not a button"
+    );
     assert!(ui.shows("Reopen tabs"));
 
     ui.section("Server");

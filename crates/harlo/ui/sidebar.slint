@@ -498,7 +498,7 @@ export component Sidebar inherits Rectangle {
                         }
                     }
 
-                    Rectangle { height: 14px; }
+                    Rectangle { height: Space.l; }
 
                     // The main action, in the main action's colours.
                     Press {
@@ -536,10 +536,13 @@ export component Sidebar inherits Rectangle {
                         }
                     }
 
+                    // The same room under the main action as over it.
+                    Rectangle { height: Space.l; }
+
                     // The filter is a line of the sidebar, bounded by the
                     // line under it.
                     Field {
-                        height: 46px;
+                        height: 40px;
                         glyph: Icons.search;
                         placeholder: "Filter sessions…";
                         label: "Filter sessions";

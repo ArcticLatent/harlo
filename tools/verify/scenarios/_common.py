@@ -75,15 +75,11 @@ def bars(h):
 
 
 def settings(h, section):
-    """Opens Settings at `section`, opening its group first when it's folded."""
+    """Opens Settings at `section`: every group's sections are listed."""
     if not h.find("Search settings", role="TextInput"):
         h.click("Settings", where=lambda e: e.y > h.size[1] - 45)
         h.wait("Search settings", role="TextInput")
     listed = lambda e: e.x > 20 and e.w > 100 and e.h <= 32
-    if not h.find(section, role="Button", where=listed):
-        group = next(g for g, sections in SETTINGS_GROUPS.items() if section in sections)
-        h.click(group, role="Button")
-        h.wait(section, role="Button", where=listed)
     h.click(section, role="Button", where=listed)
 
 

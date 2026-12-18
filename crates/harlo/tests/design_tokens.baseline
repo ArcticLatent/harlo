@@ -25,10 +25,10 @@ session.slint length 42
 session.slint radius 2
 session.slint shadow 2
 sheets.slint font-size 5
-sheets.slint length 207
+sheets.slint length 206
 sheets.slint radius 16
 sidebar.slint font-size 3
-sidebar.slint length 53
+sidebar.slint length 52
 terminal.slint length 14
 timeline.slint font-size 2
 timeline.slint length 65
