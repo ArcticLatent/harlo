@@ -263,6 +263,8 @@ impl Presenter {
                 .and_then(timeline::work::spent);
             state.set_live_time(spent.unwrap_or_default().into());
             state.set_timeline_more(timeline.has_earlier());
+            let unread = self.timeline.unread_rows();
+            state.set_timeline_unread(i32::try_from(unread).unwrap_or(i32::MAX));
             if let Some(rows) = self.timeline.take_came_above() {
                 state.set_timeline_above(i32::try_from(rows).unwrap_or(i32::MAX));
                 state.set_timeline_above_serial(state.get_timeline_above_serial().wrapping_add(1));

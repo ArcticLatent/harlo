@@ -1494,6 +1494,8 @@ export global State {
     /// Whether history from before the timeline's first row waits to be
     /// read: coming near the start asks for it.
     in property <bool> timeline-more;
+    /// About how many rows that history holds, for the scroll bar.
+    in property <int> timeline-unread;
     /// How long what the agent does now has gone on, once it's long.
     in property <string> live-time;
     /// How many rows last came before the row that was first, and a count

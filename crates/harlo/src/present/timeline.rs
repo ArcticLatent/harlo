@@ -187,6 +187,24 @@ impl Rows {
         ModelRc::from(Rc::clone(&self.model))
     }
 
+    /// About how many rows the history not read yet holds: its prompts,
+    /// at as many rows each as the prompts already shown have.
+    ///
+    /// The scroll bar counts them, so its thumb doesn't shrink each time
+    /// an earlier page arrives.
+    #[must_use]
+    pub fn unread_rows(&self) -> usize {
+        let marks = self.marks.iter();
+        let (unread, shown) = marks.fold((0_usize, 0_usize), |(unread, shown), mark| {
+            if mark.row < 0 {
+                (unread + 1, shown)
+            } else {
+                (unread, shown + 1)
+            }
+        });
+        unread * self.model.row_count() / shown.max(1)
+    }
+
     /// The prompts among the rows, in order.
     #[must_use]
     pub fn marks(&self) -> ModelRc<PromptMark> {

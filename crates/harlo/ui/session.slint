@@ -587,7 +587,8 @@ export component SessionView inherits Rectangle {
         y: reading.y;
         height: timeline.height;
         fraction: timeline.fraction;
-        shown: timeline.shown;
+        rows: State.timeline.length;
+        unread: State.timeline-unread;
         scroll-to(fraction) => { timeline.scroll-to(fraction); }
         page(direction) => { timeline.page(direction); }
     }
