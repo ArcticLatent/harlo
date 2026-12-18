@@ -79,8 +79,8 @@ export struct SidebarRow {
     asking: bool,
     /// Whether it has an answer nobody has looked at yet.
     unread: bool,
-    /// Whether the session runs without asking ("Don't ask").
-    trusted: bool,
+    /// The broad permission mode, if selected.
+    shield: string,
     /// A session's maker logo, by its number from 1; 0 none.
     maker: int,
     /// The maker's tone, or a project's colour.
@@ -972,6 +972,9 @@ export struct SheetRow {
     /// For a text field (kind 6) with no `action`: saved when Enter is
     /// pressed or the field is left, rather than as it's typed.
     saves: bool,
+    /// A one-use Telegram field rather than a stored setting. Its draft
+    /// belongs to this connection only; `value` is always empty.
+    secret-scope: string,
     /// For a row with a line under its name (kind 13): code under that
     /// line, such as the commands a task runs, in the code font; `label`
     /// then holds it as written, for screen readers.
@@ -1482,8 +1485,8 @@ export global State {
     in property <string> session-agent-glyph;
     in property <color> session-agent-color;
     in property <bool> session-read-only;
-    /// Whether the open session runs without asking ("Don't ask").
-    in property <bool> session-trusted;
+    /// The open session's broad permission mode, if selected.
+    in property <string> session-shield;
     in property <string> session-model;
     in property <bool> session-busy;
     in property <string> session-placeholder;
@@ -1563,6 +1566,7 @@ export global Logic {
     callback settings-action(int, int);
     /// Save a row's text field, by its number.
     callback settings-text(int, string);
+    callback connect-telegram(string, string);
 
     callback manage-memory();
     callback memory-refresh();
@@ -1888,6 +1892,9 @@ export global Requests {
     in property <string> scroll;
     in property <length> scroll-y;
     in property <int> scroll-serial;
+    in property <int> prompt-index: -1;
+    in property <string> prompt;
+    in property <int> prompt-serial;
     /// Where the open picker's chip is in the window, which the menu hangs from.
     in-out property <length> anchor-x;
     in-out property <length> anchor-y;

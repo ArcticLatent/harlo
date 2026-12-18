@@ -39,10 +39,11 @@ pub use harlo_client::{
     PhoneState as ServerPhone, PhoneWanted, Picture, Plugin, PluginOption, PluginPanel,
     PluginRequirement, PluginSetting, PluginSettingKind, PluginState, PluginTask, PluginTaskRun,
     ProjectChange, Prompt, Provider, ProviderUsage, Pty, PtyInput, PtyOutput, PublishedPlugin,
-    Rule, SavedApproval, ScriptCall, SessionContext, ShellRun, ShellStatus, SignInMethod, Skill,
-    Stats, Streamed, Tokens, Tone, ToolAnswer, ToolHost, ToolOutcome, ToolRun, ToolSpec,
-    UsageAmount, UsageLimit, View, ViewAction, ViewField, ViewFieldKind, ViewItem, ViewPart,
-    ViewPicture, ViewVideo, WebSearch, message_id,
+    Rule, SavedApproval, ScheduleTiming, ScheduledRun, ScheduledRunStatus, ScriptCall,
+    SessionContext, ShellRun, ShellStatus, SignInMethod, Skill, Stats, Streamed, TelegramChat,
+    TelegramChatInvite, TelegramDestination, TelegramStatus, Tokens, Tone, ToolAnswer, ToolHost,
+    ToolOutcome, ToolRun, ToolSpec, UsageAmount, UsageLimit, View, ViewAction, ViewField,
+    ViewFieldKind, ViewItem, ViewPart, ViewPicture, ViewVideo, WebSearch, message_id,
 };
 
 /// The longest wait between reconnection attempts.

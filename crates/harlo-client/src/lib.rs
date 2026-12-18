@@ -26,8 +26,11 @@ mod job;
 mod local;
 mod prompt;
 mod pty;
+mod schedule_telegram;
 mod settings;
 mod setup;
+mod telegram;
+mod telegram_chat;
 mod tool_host;
 mod transfer;
 mod types;
@@ -38,8 +41,8 @@ mod wire;
 pub use approval::SavedApproval;
 #[doc(inline)]
 pub use automation::{
-    Action as AutomationAction, Automation, NewAction, NewAutomation, Status as AutomationStatus,
-    Trigger as AutomationTrigger,
+    Action as AutomationAction, Automation, NewAction, NewAutomation, ScheduleTiming, ScheduledRun,
+    ScheduledRunStatus, Status as AutomationStatus, Trigger as AutomationTrigger,
 };
 #[doc(inline)]
 pub use catalog::{Agent, Command, FileMatch, McpResource, Model, Skill};
@@ -74,11 +77,17 @@ pub use prompt::{Attachment, Mention, Prompt};
 #[doc(inline)]
 pub use pty::{Pty, PtyInput, PtyOutput};
 #[doc(inline)]
+pub use schedule_telegram::TelegramDestination;
+#[doc(inline)]
 pub use settings::{
     Connection, Day, Integration, McpServer, McpStatus, ModelUsage, Provider, Stats, WebSearch,
 };
 #[doc(inline)]
 pub use setup::{CommandSetup, Setup};
+#[doc(inline)]
+pub use telegram::TelegramStatus;
+#[doc(inline)]
+pub use telegram_chat::{TelegramChat, TelegramChatInvite};
 #[doc(inline)]
 pub use tool_host::{Person, ToolAnswer, ToolHost, ToolOutcome, ToolRun, ToolSpec};
 #[doc(inline)]

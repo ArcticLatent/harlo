@@ -40,6 +40,7 @@ mod stale;
 mod stats;
 mod store;
 mod subagents;
+mod telegram;
 mod transfer;
 mod trust;
 mod undo;

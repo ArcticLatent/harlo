@@ -357,7 +357,7 @@ impl Server {
             .await
             .ok()
             .flatten()
-            .ok_or_else(|| "The user dismissed the question about web search.".to_owned())?;
+            .ok_or_else(|| "No one answered the question about web search: it was dismissed, or the session runs unattended.".to_owned())?;
         answer
             .into_iter()
             .next()

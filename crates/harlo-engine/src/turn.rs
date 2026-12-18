@@ -1543,6 +1543,9 @@ async fn finish(
     stop: &CancellationToken,
 ) -> Called {
     if let Plan::Question { questions } = plan {
+        if crate::rules::unattended_turn(&turn.rules) {
+            return Called::Refused(failed(input, "unattended", UNATTENDED_QUESTION.to_owned()));
+        }
         return ask_questions(input, questions, message, call, gate, stop).await;
     }
     // A script's calls are decided by the rules one by one, the turn's
@@ -1721,6 +1724,9 @@ fn ran(input: Map<String, Value>, result: Result<tools::Output, String>) -> Call
         Err(why) => Called::Ran(failed(input, "tool", why), Vec::new()),
     }
 }
+
+pub(crate) const UNATTENDED_QUESTION: &str = "No one is available to answer in Unattended mode. \
+    Do the work you can without an answer, and report anything you could not complete.";
 
 /// Asks the person the agent's questions and waits. Dismissed, the turn
 /// stops, as a declined call without a reason does.

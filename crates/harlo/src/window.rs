@@ -17,8 +17,8 @@ use harlo_browser::wire::{Ask, Button, Held, Place};
 use harlo_core::hosting::Service;
 use harlo_core::layout::Store;
 use harlo_core::server::{Location, NoteScope, PermissionReply};
-use slint::ComponentHandle as _;
 use slint::winit_030::{EventResult, WinitWindowAccessor as _, winit::event::WindowEvent};
+use slint::{ComponentHandle as _, Model as _};
 
 use crate::app::Load;
 use crate::app::browser::{Browser, BrowserEvent, Places};
@@ -233,6 +233,20 @@ fn perform(window: &AppWindow, effect: Effect) {
             requests.set_scroll_serial(requests.get_scroll_serial().wrapping_add(1));
         }
         Effect::Raise => raise(window),
+        Effect::RevealPrompt(id) => {
+            let Some(index) = window
+                .global::<crate::ui::State>()
+                .get_prompt_marks()
+                .iter()
+                .position(|mark| mark.key == id.as_str())
+                .and_then(|index| i32::try_from(index).ok())
+            else {
+                return;
+            };
+            requests.set_prompt_index(index);
+            requests.set_prompt(id.into());
+            requests.set_prompt_serial(requests.get_prompt_serial().wrapping_add(1));
+        }
         Effect::ShowInFolder(path) => {
             // A folder that can't be opened leaves nothing to show.
             if let Some(folder) = path.parent() {
@@ -951,6 +965,43 @@ pub const RESTART_SERVER: i32 = 91;
 
 /// Settings → Appearance: import a theme file.
 pub const IMPORT_THEME: i32 = 119;
+/// Starts a schedule recipe draft.
+pub const PICK_SCHEDULE_RECIPE: i32 = 129;
+/// Checks a draft's next occurrence on the server.
+pub const PREVIEW_SCHEDULE: i32 = 130;
+/// Opens a schedule draft's agent menu.
+pub const CHOOSE_SCHEDULE_AGENT: i32 = 131;
+/// Opens a schedule draft's model menu.
+pub const CHOOSE_SCHEDULE_MODEL: i32 = 132;
+/// Opens an exact occurrence from run history.
+pub const OPEN_SCHEDULE_RUN: i32 = 133;
+/// Reloads a schedule and its history.
+pub const REFRESH_SCHEDULE: i32 = 134;
+
+/// Settings search: go to Messaging.
+pub(crate) const OPEN_MESSAGING: i32 = 135;
+/// Settings → Messaging: disconnect the bot.
+pub(crate) const DISCONNECT_TELEGRAM: i32 = 136;
+/// Settings → Messaging: reload the bot's connection status.
+pub(crate) const REFRESH_TELEGRAM: i32 = 137;
+
+/// Settings → Schedules: opt this prompt schedule into Telegram notices.
+pub(crate) const ENABLE_SCHEDULE_TELEGRAM: i32 = 138;
+/// Settings → Schedules: stop Telegram notices for this schedule.
+pub(crate) const DISABLE_SCHEDULE_TELEGRAM: i32 = 139;
+/// Settings → Schedules: reload this schedule’s Telegram destination.
+pub(crate) const REFRESH_SCHEDULE_TELEGRAM: i32 = 140;
+
+/// Settings → Messaging: enable private text chat by making an invite.
+pub(crate) const INVITE_TELEGRAM_CHAT: i32 = 141;
+/// Settings → Messaging: open the requested invite in Telegram.
+pub(crate) const OPEN_TELEGRAM_CHAT: i32 = 142;
+/// Settings → Messaging: revoke private text chat or its invite.
+pub(crate) const REVOKE_TELEGRAM_CHAT: i32 = 143;
+/// Settings → Messaging: check whether a Telegram account has paired.
+pub(crate) const REFRESH_TELEGRAM_CHAT: i32 = 144;
+/// Settings → Messaging: copy the private pairing command.
+pub(crate) const COPY_TELEGRAM_COMMAND: i32 = 145;
 
 /// The first number of Settings → Models' switches: the one for the model
 /// at place `n` of [`App::models`] is numbered this plus `n`.
@@ -1003,7 +1054,7 @@ pub fn docs_page(app: &App) -> String {
             Section::Memory => "memory",
             Section::Experimental => "experimental",
             Section::Schedules => "schedules",
-            Section::Server => "server",
+            Section::Server | Section::Messaging => "server",
             Section::Phone => "iphone",
             Section::About => "help",
         },
@@ -1173,6 +1224,29 @@ fn look_action(number: i32, item: i32) -> Option<Message> {
     }
 }
 
+fn messaging_action(number: i32) -> Option<Message> {
+    let chat = |event| {
+        Some(Message::Sheet(SheetEvent::Telegram(
+            app::TelegramEvent::Chat(event),
+        )))
+    };
+    match number {
+        OPEN_MESSAGING => Some(Message::Sheet(SheetEvent::Section(app::Section::Messaging))),
+        DISCONNECT_TELEGRAM => Some(Message::Sheet(SheetEvent::Telegram(
+            app::TelegramEvent::Disconnect,
+        ))),
+        REFRESH_TELEGRAM => Some(Message::Sheet(SheetEvent::Telegram(
+            app::TelegramEvent::Refresh,
+        ))),
+        INVITE_TELEGRAM_CHAT => chat(app::TelegramChatEvent::Invite),
+        OPEN_TELEGRAM_CHAT => chat(app::TelegramChatEvent::Open),
+        COPY_TELEGRAM_COMMAND => chat(app::TelegramChatEvent::CopyCommand),
+        REVOKE_TELEGRAM_CHAT => chat(app::TelegramChatEvent::Revoke),
+        REFRESH_TELEGRAM_CHAT => chat(app::TelegramChatEvent::Refresh),
+        _ => None,
+    }
+}
+
 /// The step the Settings button numbered `number` takes for item `item`.
 fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
     let project = |event| Some(Message::Sheet(SheetEvent::Project(event)));
@@ -1190,6 +1264,14 @@ fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
     match number {
         CHOOSE_DEFAULT_MODEL => Some(Message::TogglePicker(Picker::DefaultModel)),
         OPEN_SETUP => Some(Message::Sheet(SheetEvent::OpenSetup)),
+        OPEN_MESSAGING
+        | DISCONNECT_TELEGRAM
+        | REFRESH_TELEGRAM
+        | INVITE_TELEGRAM_CHAT
+        | OPEN_TELEGRAM_CHAT
+        | COPY_TELEGRAM_COMMAND
+        | REVOKE_TELEGRAM_CHAT
+        | REFRESH_TELEGRAM_CHAT => messaging_action(number),
         OPEN_DOCS => Some(Message::OpenLink(DOCS.to_owned())),
         ALL_MODELS => Some(Message::Sheet(SheetEvent::AllModels)),
         CHECK_UPDATE => Some(Message::Update(UpdateEvent::Check { asked: true })),
@@ -1231,7 +1313,10 @@ fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
         OPEN_SIGN_IN_PAGE => Some(Message::Sheet(SheetEvent::Hosting(
             app::HostingEvent::OpenPage,
         ))),
-        NEW_SCHEDULE..=CHOOSE_SCHEDULE_FOLDER | OPEN_SCHEDULE_SESSION => {
+        NEW_SCHEDULE..=CHOOSE_SCHEDULE_FOLDER
+        | OPEN_SCHEDULE_SESSION
+        | PICK_SCHEDULE_RECIPE..=REFRESH_SCHEDULE
+        | ENABLE_SCHEDULE_TELEGRAM..=REFRESH_SCHEDULE_TELEGRAM => {
             schedule_action(app, number, item)
         }
         OPEN_PROVIDER..=ADD_PROVIDER
@@ -1308,6 +1393,26 @@ fn schedule_action(app: &App, number: i32, item: i32) -> Option<Message> {
     let schedule = |event| Some(Message::Sheet(SheetEvent::Schedule(event)));
     match number {
         NEW_SCHEDULE => schedule(ScheduleEvent::New),
+        PICK_SCHEDULE_RECIPE => schedule(ScheduleEvent::Recipe(
+            *app::ScheduleRecipe::ALL.get(usize::try_from(item).ok()?)?,
+        )),
+        PREVIEW_SCHEDULE => schedule(ScheduleEvent::Preview),
+        CHOOSE_SCHEDULE_AGENT => Some(Message::TogglePicker(Picker::ScheduleAgent)),
+        CHOOSE_SCHEDULE_MODEL => Some(Message::TogglePicker(Picker::ScheduleModel)),
+        REFRESH_SCHEDULE => schedule(ScheduleEvent::Refresh),
+        ENABLE_SCHEDULE_TELEGRAM => schedule(ScheduleEvent::EnableTelegram),
+        DISABLE_SCHEDULE_TELEGRAM => schedule(ScheduleEvent::DisableTelegram),
+        REFRESH_SCHEDULE_TELEGRAM => schedule(ScheduleEvent::RefreshTelegram),
+        OPEN_SCHEDULE_RUN => {
+            let Load::Loaded(runs) = &app.sheets.schedules.runs else {
+                return None;
+            };
+            let run = runs.get(usize::try_from(item).ok()?)?;
+            schedule(ScheduleEvent::OpenRun(
+                run.session_id.clone(),
+                run.message_id.clone()?,
+            ))
+        }
         ALL_SCHEDULES => schedule(ScheduleEvent::Back),
         CREATE_SCHEDULE => schedule(ScheduleEvent::Create),
         PICK_SCHEDULE => {
@@ -1831,6 +1936,15 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
     .ok()
     .and_then(|i| app::Field::ALL.get(i).copied())
     .map(|field| Message::Sheet(SheetEvent::Text(field, text.to_string()))));
+    send_with!(on_connect_telegram, |_app, scope, token| scope
+        .parse()
+        .ok()
+        .map(|epoch| {
+            Message::Sheet(SheetEvent::Telegram(app::TelegramEvent::Connect(
+                epoch,
+                app::BotToken::from(token.to_string()),
+            )))
+        }));
     send!(on_pick_theme, |id| Message::Sheet(SheetEvent::Theme(
         id.to_string()
     )));

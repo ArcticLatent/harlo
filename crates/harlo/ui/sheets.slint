@@ -364,6 +364,52 @@ component ChoiceRow inherits Rectangle {
     }
 }
 
+/// A one-use password field. It never reads from or writes to a settings model.
+component TelegramTokenRow inherits HorizontalLayout {
+    in property <SheetRow> entry;
+    property <string> scope: root.entry.secret-scope;
+    property <string> drafted-for;
+    changed scope => { field.text = ""; root.drafted-for = ""; }
+
+    function submit(token: string) {
+        if token != "" && root.drafted-for == root.scope {
+            field.text = "";
+            root.drafted-for = "";
+            Logic.connect-telegram(root.scope, token);
+        }
+    }
+
+    padding-top: Space.xs;
+    padding-bottom: Space.xs;
+    spacing: Space.l;
+    Text {
+        width: max(Size.fact-label, self.preferred-width);
+        text: root.entry.name;
+        font-size: Size.label;
+        color: Theme.text-base;
+        vertical-alignment: center;
+    }
+    field := Field {
+        horizontal-stretch: 1;
+        height: Size.control;
+        text-size: Size.small;
+        placeholder: root.entry.hint;
+        label: root.entry.name;
+        secret: true;
+        edited(_text) => { root.drafted-for = root.scope; }
+        accepted => { root.submit(self.text); }
+    }
+    VerticalLayout {
+        alignment: center;
+        ActionButton {
+            text: root.entry.action;
+            label: "Connect Telegram bot";
+            enabled: field.text != "" && root.drafted-for == root.scope;
+            clicked => { root.submit(field.text); }
+        }
+    }
+}
+
 /// One row: a heading, a name with its value, a note, a switch with what
 /// it does, or the light-or-dark choice.
 /// What a row shows, by its kind.
@@ -822,14 +868,14 @@ component RowBody inherits VerticalLayout {
         }
     }
     // A long name, such as a sign-in form's question, sits above the field.
-    if root.entry.kind == 6 && root.entry.name.character-count > 12: Text {
+    if root.entry.kind == 6 && root.entry.secret-scope == "" && root.entry.name.character-count > 12: Text {
         text: root.entry.name;
         font-size: Size.label;
         color: Theme.text-base;
         wrap: word-wrap;
         accessible-role: AccessibleRole.text;
     }
-    if root.entry.kind == 6: HorizontalLayout {
+    if root.entry.kind == 6 && root.entry.secret-scope == "": HorizontalLayout {
         padding-top: 4px;
         padding-bottom: 4px;
         spacing: 12px;
@@ -900,6 +946,9 @@ component RowBody inherits VerticalLayout {
                 clicked => { Logic.settings-text(root.entry.setting, field.text); }
             }
         }
+    }
+    if root.entry.kind == 6 && root.entry.secret-scope != "": TelegramTokenRow {
+        entry: root.entry;
     }
     if root.entry.kind == 3: HorizontalLayout {
         padding-top: 6px;

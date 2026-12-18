@@ -570,10 +570,19 @@ impl Server {
                         chatgpt = c["id"].as_str().map(str::to_owned);
                     }
                     let key = value["key"].as_str().or_else(|| value["access"].as_str());
-                    e.provider(
+                    let mut provider = e.provider(
                         key.map(str::to_owned),
                         value["metadata"].as_object().unwrap_or(&Map::new()),
-                    )
+                    )?;
+                    // A ChatGPT plan may use only some of OpenAI's models;
+                    // the others are refused, so they aren't offered.
+                    if e.id == "openai"
+                        && let Some(sign_in) = &chatgpt
+                        && let Some(allowed) = self.plan_models(sign_in)
+                    {
+                        only_plan_models(&mut provider, &allowed);
+                    }
+                    Some(provider)
                 } else {
                     let (_, key) = from_env(&e.env)?;
                     e.provider(Some(key), &Map::new())
@@ -603,11 +612,23 @@ impl Server {
     }
 }
 
+/// Keeps of `provider`'s models those in `allowed`.
+///
+/// A list that names none of them is ignored: an answer that broke would
+/// otherwise leave the provider with no models at all.
+fn only_plan_models(provider: &mut ProviderSpec, allowed: &[String]) {
+    if provider.models.iter().any(|m| allowed.contains(&m.id)) {
+        provider.models.retain(|m| allowed.contains(&m.id));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use serde_json::json;
+
+    use serde_json::Value;
 
     use crate::{PhoneHost, Server, Store};
 
@@ -645,5 +666,63 @@ mod tests {
         assert!(server.global().0.resolve(&model).is_none());
         // With no model named there is one to write with.
         assert!(config.default_model().is_some());
+    }
+
+    /// Signed in with a `ChatGPT` plan, only the models `OpenAI` lists for
+    /// the plan are offered; the plan refuses the others.
+    #[test]
+    fn a_chatgpt_plan_offers_only_its_models() {
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let config = harlo_engine::Config::load(scratch.path()).expect("no configuration");
+        let server = Arc::new(Server::new(
+            Store::in_memory().expect("a store"),
+            config,
+            scratch.path(),
+            None,
+            PhoneHost::new(None, scratch.path().join("phone.json")),
+            scratch.path().join("snapshot"),
+            Vec::new(),
+        ));
+        let value = json!({
+            "type": "oauth", "methodID": crate::oauth::CHATGPT, "access": "a",
+            "refresh": "r", "expires": harlo_engine::now() + 3_600_000, "metadata": {},
+        });
+        server
+            .store
+            .put_credential("openai", "ChatGPT", &value)
+            .expect("kept");
+        let id = server.store.credentials().expect("read")[0]["id"]
+            .as_str()
+            .expect("an ID")
+            .to_owned();
+        let ids = |server: &Server| -> Vec<String> {
+            let config = server.with_sign_ins();
+            let provider = config.provider("openai").expect("signed in");
+            provider.models.iter().map(|m| m.id.clone()).collect()
+        };
+        let all = ids(&server);
+        assert!(all.len() > 2, "the catalog lists OpenAI's models");
+        let keep = |list: Value| {
+            server
+                .store
+                .put_setting(crate::oauth::PLAN_MODELS, &list.to_string())
+                .expect("kept");
+        };
+
+        keep(json!({ "signIn": id, "at": 0, "models": [all[1], "not-in-the-catalog"] }));
+        assert_eq!(ids(&server), vec![all[1].clone()]);
+        let refused = harlo_engine::ModelRef {
+            provider: "openai".to_owned(),
+            model: all[0].clone(),
+            variant: None,
+        };
+        assert!(server.with_sign_ins().resolve(&refused).is_none());
+
+        // A list kept for another sign-in, or naming none of the catalog's
+        // models, changes nothing.
+        keep(json!({ "signIn": "another", "at": 0, "models": [all[1]] }));
+        assert_eq!(ids(&server), all);
+        keep(json!({ "signIn": id, "at": 0, "models": ["not-in-the-catalog"] }));
+        assert_eq!(ids(&server), all);
     }
 }

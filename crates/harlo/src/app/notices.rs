@@ -9,7 +9,7 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::Duration;
 
@@ -54,6 +54,8 @@ pub(super) struct Notices {
     /// Each session's last answer text, or its last error, since its run
     /// started.
     last_words: HashMap<String, String>,
+    /// An exact scheduled completion just replaced the ordinary notice.
+    scheduled_ended: HashSet<String>,
 }
 
 impl Notices {
@@ -62,7 +64,7 @@ impl Notices {
         Self {
             enabled,
             focused: true,
-            last_words: HashMap::new(),
+            ..Self::default()
         }
     }
 }
@@ -84,9 +86,13 @@ impl App {
     /// Notes what a later notification may quote, and notifies for a run
     /// that ended or an agent that needs the user, as Settings allows.
     pub(super) fn notice(&mut self, kind: &EventKind) -> Task<Message> {
+        if let EventKind::ScheduledRunChanged(run) = kind {
+            return self.scheduled_notice(run);
+        }
         let (kind, session, said) = match kind {
             EventKind::Busy { session_id } => {
                 self.notices.last_words.remove(session_id);
+                self.notices.scheduled_ended.remove(session_id);
                 return Task::none();
             }
             EventKind::TextEnded {
@@ -110,6 +116,9 @@ impl App {
                 session_id,
                 outcome,
             } => {
+                if self.notices.scheduled_ended.remove(session_id) {
+                    return Task::none();
+                }
                 let kind = match outcome.as_str() {
                     "succeeded" => Kind::Finished,
                     "failed" => Kind::Failed,
@@ -152,6 +161,38 @@ impl App {
             }
             _ => return Task::none(),
         };
+        self.notice_values(kind, session, &said, None)
+    }
+
+    /// Sends the notice for a completed scheduled turn, retaining its exact prompt.
+    fn scheduled_notice(&mut self, run: &harlo_core::server::ScheduledRun) -> Task<Message> {
+        use harlo_core::server::ScheduledRunStatus as Status;
+        let kind = match run.status {
+            Status::Succeeded => Kind::Finished,
+            Status::Failed => Kind::Failed,
+            _ => return Task::none(),
+        };
+        let Some(message) = &run.message_id else {
+            return Task::none();
+        };
+        let session = &run.session_id;
+        self.notices.scheduled_ended.insert(session.clone());
+        let summary = run
+            .detail
+            .as_ref()
+            .or_else(|| self.notices.last_words.get(session));
+        let said = summary.map_or_else(|| run.name.clone(), |text| format!("{}: {text}", run.name));
+        self.notice_values(kind, session, &said, Some(message.clone()))
+    }
+
+    /// Applies the user's notification and sound settings to a session event.
+    fn notice_values(
+        &mut self,
+        kind: Kind,
+        session: &str,
+        said: &str,
+        prompt: Option<String>,
+    ) -> Task<Message> {
         let minute = local_minute(self.now);
         let sound = self.preferences.notifications.sound(kind, minute);
         let chime = sound.map_or_else(Task::none, |sound| self.play(sound));
@@ -160,16 +201,16 @@ impl App {
             return chime;
         }
         if self.notices.focused
-            && (!settings.while_focused || self.active.as_deref() == Some(session.as_str()))
+            && (!settings.while_focused || self.active.as_deref() == Some(session))
         {
             return chime;
         }
         let values = Values {
-            last_message: summary(&said, LAST_MESSAGE_CHARS),
+            last_message: summary(said, LAST_MESSAGE_CHARS),
             ..self.values(session)
         };
-        let session = session.clone();
-        Task::batch([chime, self.send_notice(kind, Some(session), values)])
+        let session = session.to_owned();
+        Task::batch([chime, self.send_notice(kind, Some(session), values, prompt)])
     }
 
     /// Plays `sound`, such as an event's or one chosen in Settings, while
@@ -195,7 +236,7 @@ impl App {
             model_name: "Big Pickle".to_owned(),
             last_message: "This is how a finished run looks.".to_owned(),
         };
-        self.send_notice(Kind::Finished, None, values)
+        self.send_notice(Kind::Finished, None, values, None)
     }
 
     /// Shows the notification for `kind` with `values`, reading the branch
@@ -205,6 +246,7 @@ impl App {
         kind: Kind,
         session_id: Option<String>,
         values: Values,
+        prompt: Option<String>,
     ) -> Task<Message> {
         let settings = self.preferences.notifications.clone();
         let (title, body) = settings.render(kind, &values);
@@ -222,6 +264,7 @@ impl App {
             .and_then(|id| self.workspace.session(id))
             .filter(|_| self.location.is_local())
             .map(|s| s.directory.clone());
+        let location = self.location.clone();
         let wants_branch = uses_branch(&settings, kind);
         let opened = async move {
             let mut values = values;
@@ -235,10 +278,14 @@ impl App {
             }
             let (title, body) = settings.render(kind, &values);
             let clicked = show(&title, &body).await;
-            clicked
-                .then_some(session_id)
-                .flatten()
-                .map(Message::NoticeOpened)
+            if !clicked {
+                return None;
+            }
+            let session = session_id?;
+            Some(match prompt {
+                Some(prompt) => Message::ScheduledNoticeOpened(location, session, prompt),
+                None => Message::NoticeOpened(session),
+            })
         };
         Task::stream(futures_util::stream::once(opened).filter_map(std::future::ready))
     }

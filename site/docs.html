@@ -266,7 +266,9 @@
   <tr><td>Agent’s own rules</td><td>The agent decides. Commands usually ask. This is the default.</td></tr>
   <tr><td>Ask before edits and commands</td><td>Every edit and every command waits for you.</td></tr>
   <tr><td>Don’t ask</td><td>Edits and commands run without asking. A command that wants to leave the sandbox still asks.</td></tr>
+  <tr><td>Unattended</td><td>Ordinary tool approvals don’t wait, even when a command requests to run outside the sandbox. Subagents with <span class="ui">Follow parent</span> inherit this mode. Questions go back to the agent unanswered so it can continue or report what blocked it.</td></tr>
 </table>
+<p>Choose <span class="ui">Unattended</span> only for work you trust, before sending the prompt. Commands still run in the sandbox unless they request to leave it. Explicit denials and agent restrictions still apply; this mode does not grant project trust, browser consent, system permissions or sign-in. Changing the mode affects later turns; to end work immediately, stop the running session and any running subagents. The desktop and server both need to support this mode.</p>
 
 <h3 id="questions">Questions</h3>
 <p>An agent can ask you a question with choices to pick from. Pick one, or choose <span class="ui">Something else…</span> and answer in your own words. The run waits and then carries on with your answer.</p>
@@ -561,13 +563,18 @@ what it is for, how it is used, and what to read next.</code></pre>
 
 <section id="schedules">
 <h2>Schedules</h2>
-<p>A schedule has the server do something at a time, even with Harlo closed. Open <span class="ui">Settings → Schedules</span> and press <span class="ui">New schedule</span>:</p>
-<ol>
-  <li><b>Name</b> it.</li>
-  <li><b>When</b>: once at a time, every so often, or on a repeating schedule.</li>
-  <li><b>What it does</b>: sends a prompt, to a new session named after the schedule or to a session you choose; or runs a shell command or a script with no model.</li>
-</ol>
-<p>A schedule’s page shows its next run and how its earlier runs went, and has <span class="ui">Pause</span>, <span class="ui">Resume</span> and <span class="ui">Delete</span>. A run that came due while the server was down runs once when the server is back; the other repeats it missed are skipped. <span class="ui">Allow schedules</span> turns them all off.</p>
+<p>A schedule runs on Harlo’s server, even when the desktop app is closed. In <span class="ui">Settings → Schedules</span>, choose a daily repository brief, a weekly changelog draft, or a project health report under <span class="ui">Start with a recipe</span>. A recipe is only a draft. Review and edit its prompt, project, agent, model, time and time zone before pressing <span class="ui">Enable schedule</span>. <span class="ui">Check timing</span> shows when the server would next run it. Leave the time zone empty to use the server’s zone, or enter an IANA name such as <code>America/Toronto</code>.</p>
+<p><span class="ui">New schedule</span> also lets you start from scratch: run once, at an interval or on cron; send a prompt to a new or existing session; or run a shell command or Code Mode script without a model.</p>
+<p>Prompt schedules use the session’s normal permissions. A recipe doesn’t grant <b>Unattended</b>, trust a project, sign you in, or approve tools. A run that needs you shows <b>Blocked</b> until you answer in its session. It can name ordinary project files it produced; there’s no separate output store.</p>
+<p>A schedule’s page shows the next run and has <span class="ui">Pause</span>, <span class="ui">Resume</span> and <span class="ui">Delete</span>. If the server was down, one overdue occurrence fires when it returns and extra missed repeats are skipped. When you resume a paused schedule, repeating schedules wait for their next occurrence; a missed one-off runs once.</p>
+<p>For prompt schedules, recent history distinguishes queued, running, blocked, completed, failed and interrupted turns. <span class="ui">Open run</span> jumps to that occurrence’s prompt, not the latest turn in its session. If Harlo is running and your desktop notification settings allow it, a completion notification opens the same prompt. If the run never reached the transcript or the transcript entry was removed, there’s no substitute link. These history and timing preview features require a server version that supports them.</p>
+</section>
+
+<section id="messaging">
+<h2>Telegram messaging</h2>
+<p>In <span class="ui">Settings → Messaging</span>, connect a dedicated Telegram bot using its BotFather token. Harlo verifies the token and stores it on the server; other clients see the public bot name, not the token. Manage the connection over local access, SSH, or HTTPS to a password-protected Harlo server. Connecting does not enable private chat or send any scheduled messages.</p>
+<p>Open a prompt schedule in <span class="ui">Settings → Schedules</span> and find <span class="ui">Telegram notices</span>. Enter the Telegram chat’s numeric ID, a short label safe to share, and the reachable HTTPS address of your Harlo server. Add the bot to that chat and allow it to post, then choose <span class="ui">Enable Telegram notices</span>. The bot sends only the label, run outcome, and link, not the prompt, generated report, or tool output. The link opens that occurrence in a browser for people who already have access to that Harlo server. It does not grant access. A missing run does not open a different result. Harlo does not resend an occurrence when delivery cannot be confirmed.</p>
+<p>Private chat is a separate choice. Open the one-time pairing link in Telegram within five minutes and start the bot from the account you want to pair. If Telegram’s Start button does nothing, use <span class="ui">Copy pairing command</span> and paste and send it in the bot’s private chat instead. It accepts text only from that account in private messages. Replies use the server’s default model and a short separate conversation history, not your projects, sessions, files, or tools. Group messages, attachments, and approval commands are not accepted. You can revoke private chat without turning off scheduled posts; disconnecting the bot removes both.</p>
 </section>
 
 <section id="server">
@@ -635,6 +642,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td>Plugins</td><td>Adding plugins, allowing what they ask, setting them up.</td></tr>
   <tr><td>Server</td><td>The server Harlo follows, and your other computers.</td></tr>
   <tr><td>Phone</td><td>Phone access, the relay, pairing, and paired phones.</td></tr>
+  <tr><td>Messaging</td><td>Connect a Telegram bot and manage its private chat.</td></tr>
 </table>
 </div>
 

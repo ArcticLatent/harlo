@@ -123,6 +123,38 @@ const MARGIN_MS: i64 = 5 * 60 * 1000;
 /// whole minute; the request would fail then anyway, and says why sooner.
 const REFRESH_WAIT: Duration = Duration::from_secs(15);
 
+/// The setting that keeps which models the `ChatGPT` plan may use.
+///
+/// It holds the sign-in's credential ID, when the list was asked for and
+/// the models' IDs, so a sign-in to another account asks again.
+pub(crate) const PLAN_MODELS: &str = "oauth/openai-plan-models";
+
+/// How long a kept list of the plan's models is used before asking again.
+///
+/// `OpenAI` changes which models a plan may use when it adds or retires
+/// one, a few times a year; asking four times a day finds a change the
+/// same day and costs nothing a person notices.
+const PLAN_MODELS_AGE_MS: i64 = 6 * 60 * 60 * 1000;
+
+/// How long asking for the plan's models may take.
+///
+/// The list is small and comes in well under a second; a slow answer
+/// waits for the next try, and the list kept meanwhile is used.
+const PLAN_MODELS_WAIT: Duration = Duration::from_secs(20);
+
+/// The model IDs in `OpenAI`'s answer to which models a `ChatGPT` plan may
+/// use; none when it names none.
+fn plan_models(answer: &Value) -> Option<Vec<String>> {
+    let models: Vec<String> = answer["models"]
+        .as_array()?
+        .iter()
+        .filter_map(|m| m["slug"].as_str())
+        .filter(|slug| !slug.trim().is_empty())
+        .map(str::to_owned)
+        .collect();
+    (!models.is_empty()).then_some(models)
+}
+
 /// Whether the credential `value` is a `ChatGPT` sign-in whose token has
 /// run out or is about to.
 fn stale(value: &Value) -> bool {
@@ -492,7 +524,98 @@ impl Server {
             .put_credential("openai", "ChatGPT", &value)
             .map_err(|e| e.to_string())?;
         self.integrations_changed();
+        self.learn_plan_models(RESOURCE).await;
         Ok(())
+    }
+
+    /// The models the `ChatGPT` sign-in `sign_in` may use, as `OpenAI`
+    /// last listed them; none when it hasn't been asked yet.
+    pub(crate) fn plan_models(&self, sign_in: &str) -> Option<Vec<String>> {
+        let kept: Value = serde_json::from_str(&self.store.setting(PLAN_MODELS).ok()??).ok()?;
+        if kept["signIn"] != sign_in {
+            return None;
+        }
+        serde_json::from_value(kept["models"].clone()).ok()
+    }
+
+    /// Asks `OpenAI` at `base` which models the `ChatGPT` sign-in's plan
+    /// may use, unless the list kept is for this sign-in and recent.
+    ///
+    /// `OpenAI` lists for a plan the catalog's models, less those the plan
+    /// refuses. A failed request keeps the list as it was.
+    async fn learn_plan_models(&self, base: &str) {
+        let Some((sign_in, access)) = self.store.credentials().ok().and_then(|all| {
+            all.iter().find_map(|c| {
+                let value = &c["value"];
+                (value["type"] == "oauth" && value["methodID"] == CHATGPT).then(|| {
+                    (
+                        c["id"].as_str().unwrap_or_default().to_owned(),
+                        value["access"].as_str().unwrap_or_default().to_owned(),
+                    )
+                })
+            })
+        }) else {
+            return;
+        };
+        let kept: Option<Value> = self
+            .store
+            .setting(PLAN_MODELS)
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        let fresh = kept.as_ref().is_some_and(|kept| {
+            kept["signIn"] == sign_in.as_str()
+                && kept["at"]
+                    .as_i64()
+                    .is_some_and(|at| now() - at < PLAN_MODELS_AGE_MS)
+        });
+        if fresh {
+            return;
+        }
+        // `client=codex` asks for the list a ChatGPT plan's sign-in may
+        // use; without it the answer is empty.
+        let answer = reqwest::Client::new()
+            .get(format!(
+                "{}/models?client=codex",
+                base.trim_end_matches('/')
+            ))
+            .bearer_auth(&access)
+            .timeout(PLAN_MODELS_WAIT)
+            .send()
+            .await
+            .ok()
+            .filter(|r| r.status().is_success());
+        let Some(answer) = answer else {
+            // Offline, or `OpenAI` busy: the next minute's tick asks again.
+            tracing::debug!(name: "oauth.plan_models.failed", "trying again in a minute");
+            return;
+        };
+        let Some(models) = answer
+            .json::<Value>()
+            .await
+            .ok()
+            .as_ref()
+            .and_then(plan_models)
+        else {
+            tracing::debug!(name: "oauth.plan_models.empty", "trying again in a minute");
+            return;
+        };
+        let changed = kept.is_none_or(|kept| {
+            kept["signIn"] != sign_in.as_str() || kept["models"] != json!(models)
+        });
+        let next = json!({ "signIn": sign_in, "at": now(), "models": models });
+        if self
+            .store
+            .put_setting(PLAN_MODELS, &next.to_string())
+            .is_err()
+        {
+            tracing::warn!(name: "oauth.store.failed", "couldn't keep the plan's models");
+            return;
+        }
+        if changed {
+            tracing::info!(name: "oauth.plan_models", count = models.len(), "learned the ChatGPT plan's models");
+            self.integrations_changed();
+        }
     }
 
     /// Runs browser sign-in `run` as a new attempt, which ends when `run`
@@ -664,6 +787,7 @@ impl Server {
             loop {
                 every.tick().await;
                 server.refresh_tokens().await;
+                server.learn_plan_models(RESOURCE).await;
             }
         });
     }
@@ -838,5 +962,122 @@ mod tests {
             (kept["access"].as_str(), kept["methodID"].as_str()),
             (Some("a"), Some(CHATGPT))
         );
+    }
+
+    /// A server with a `ChatGPT` sign-in, and the sign-in's credential ID.
+    fn signed_in_server(scratch: &std::path::Path) -> (Arc<Server>, String) {
+        let config = harlo_engine::Config::load(scratch).expect("no configuration");
+        let server = Arc::new(Server::new(
+            crate::Store::in_memory().expect("a store"),
+            config,
+            scratch,
+            None,
+            crate::PhoneHost::new(None, scratch.join("phone.json")),
+            scratch.join("snapshot"),
+            Vec::new(),
+        ));
+        let value = json!({
+            "type": "oauth", "methodID": CHATGPT, "access": "plan-token",
+            "refresh": "r", "expires": now() + 3_600_000, "metadata": {},
+        });
+        server
+            .store
+            .put_credential("openai", "ChatGPT", &value)
+            .expect("kept");
+        let id = server.store.credentials().expect("read")[0]["id"]
+            .as_str()
+            .expect("an ID")
+            .to_owned();
+        (server, id)
+    }
+
+    /// A stand-in for `OpenAI` that lists `models` for the plan's token
+    /// and counts the requests.
+    async fn plan_list(models: Value) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::extract::{Query, State};
+        use axum::http::HeaderMap;
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app = axum::Router::new()
+            .route(
+                "/models",
+                axum::routing::get(
+                    |State((asked, models)): State<(
+                        Arc<std::sync::atomic::AtomicUsize>,
+                        Value,
+                    )>,
+                     Query(query): Query<HashMap<String, String>>,
+                     headers: HeaderMap| async move {
+                        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let plan = query.get("client").map(String::as_str) == Some("codex")
+                            && headers["authorization"] == "Bearer plan-token";
+                        axum::Json(if plan {
+                            models
+                        } else {
+                            json!({ "models": [] })
+                        })
+                    },
+                ),
+            )
+            .with_state((Arc::clone(&asked), models));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (base, asked)
+    }
+
+    #[test]
+    fn the_plans_list_names_its_models() {
+        let answer = json!({ "models": [
+            { "slug": "gpt-6.2-sol", "visibility": "list" },
+            { "slug": "gpt-5.6-terra", "visibility": "hide" },
+            { "slug": " " },
+            { "display_name": "no slug" },
+        ] });
+        assert_eq!(
+            plan_models(&answer),
+            Some(vec!["gpt-6.2-sol".to_owned(), "gpt-5.6-terra".to_owned()])
+        );
+        assert_eq!(plan_models(&json!({ "models": [] })), None);
+        assert_eq!(plan_models(&json!({ "data": [] })), None);
+    }
+
+    #[tokio::test]
+    async fn the_plans_models_are_asked_once_and_kept_for_the_sign_in() {
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let (server, id) = signed_in_server(scratch.path());
+        assert_eq!(server.plan_models(&id), None);
+        let (base, asked) =
+            plan_list(json!({ "models": [{ "slug": "gpt-6.2-sol" }, { "slug": "gpt-6-luna" }] }))
+                .await;
+        server.learn_plan_models(&base).await;
+        assert_eq!(
+            server.plan_models(&id),
+            Some(vec!["gpt-6.2-sol".to_owned(), "gpt-6-luna".to_owned()])
+        );
+        // Kept for a while: the next tick doesn't ask again.
+        server.learn_plan_models(&base).await;
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Another sign-in's list isn't this one's.
+        assert_eq!(server.plan_models("another"), None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_answer_keeps_the_list_as_it_was() {
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let (server, id) = signed_in_server(scratch.path());
+        let old = json!({ "signIn": id, "at": 0, "models": ["gpt-6-luna"] });
+        server
+            .store
+            .put_setting(PLAN_MODELS, &old.to_string())
+            .expect("kept");
+        let (base, asked) = plan_list(json!({ "models": [] })).await;
+        server.learn_plan_models(&base).await;
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(server.plan_models(&id), Some(vec!["gpt-6-luna".to_owned()]));
+        // Nobody answering at all keeps it too.
+        server.learn_plan_models("http://127.0.0.1:9").await;
+        assert_eq!(server.plan_models(&id), Some(vec!["gpt-6-luna".to_owned()]));
     }
 }

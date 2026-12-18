@@ -41,7 +41,7 @@ impl When {
     #[must_use]
     pub fn hint(self) -> &'static str {
         match self {
-            Self::Once => "in 20 minutes, or 2026-12-01T09:00",
+            Self::Once => "17:30, tomorrow 9am or in 45 minutes",
             Self::Every => "30 minutes, 2 hours or 1 day",
             Self::Cron => "0 9 * * 1-5",
         }
@@ -51,7 +51,10 @@ impl When {
     #[must_use]
     pub fn help(self) -> &'static str {
         match self {
-            Self::Once => "A time on the server's clock, or how long from now.",
+            Self::Once => {
+                "Pick one, or write a time on the server's clock, such as 17:30 or tomorrow 9am, \
+                 or how long from now, such as in 45 minutes."
+            }
             Self::Every => {
                 "Intervals must be at least one minute. The first run is one interval from now."
             }
@@ -73,6 +76,15 @@ impl When {
         }
     }
 }
+
+/// One-click times for a schedule that runs once: what each says, and what
+/// the time field gets.
+pub const SOON: [(&str, &str); 4] = [
+    ("In 10 minutes", "in 10 minutes"),
+    ("In 1 hour", "in 1 hour"),
+    ("Tonight 18:00", "today 18:00"),
+    ("Tomorrow 09:00", "tomorrow 09:00"),
+];
 
 /// What a new schedule does each time it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -184,6 +196,29 @@ pub fn moment(ms: f64, now: &ZonedDateTime) -> String {
 #[must_use]
 pub fn moment_now(ms: f64) -> String {
     moment(ms, &now())
+}
+
+/// Shows a time relative to now in the schedule's own time zone.
+#[must_use]
+pub fn moment_in_zone(ms: f64, zone: &str) -> String {
+    moment(
+        ms,
+        &Timestamp::now().to_zoned_datetime(TimeZone::get(zone).unwrap_or(TimeZone::UTC)),
+    )
+}
+
+/// Displays Unix milliseconds using the schedule's own wall clock.
+#[must_use]
+pub fn schedule_moment(ms: i64, zone: &str) -> String {
+    let zone = TimeZone::get(zone).unwrap_or(TimeZone::UTC);
+    Timestamp::from_millisecond(ms).map_or_else(
+        |_| String::new(),
+        |at| {
+            at.to_zoned_datetime(zone)
+                .strftime("%a %-d %b %Y, %H:%M %:z")
+                .to_string()
+        },
+    )
 }
 
 /// `instant` as [`moment`] words it.

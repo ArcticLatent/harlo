@@ -2,6 +2,8 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::sync::Arc;
+
 use harlo_engine::{Message, ascending_id, descending_id, now};
 use serde_json::{Value, json};
 
@@ -14,6 +16,20 @@ fn renumbered(message: &Message) -> Option<Message> {
     let mut v = serde_json::to_value(message).ok()?;
     v["id"] = json!(ascending_id("msg"));
     serde_json::from_value(v).ok()
+}
+
+// Forks and imports keep their history, but never arm an unattended run.
+// Keep the parent link for display without inheriting its grant by default.
+fn clear_unattended(session: &mut Session) {
+    if harlo_engine::unattended(&session.permissions) {
+        session.permissions.clear();
+    }
+    if session.permissions.is_empty() && session.parent_id.is_some() {
+        session.permissions.push(harlo_engine::Rule::any(
+            "unattended",
+            harlo_engine::Effect::Deny,
+        ));
+    }
 }
 
 impl Server {
@@ -52,6 +68,7 @@ impl Server {
             .count();
         let created = now();
         let mut session = from.clone();
+        clear_unattended(&mut session);
         session.id = descending_id("ses");
         session.title = from
             .title
@@ -160,7 +177,7 @@ impl Server {
     /// # Errors
     ///
     /// When there's no such session, or the store fails.
-    pub(crate) fn delete_session(&self, id: &str) -> Result<(), Refusal> {
+    pub(crate) fn delete_session(self: &Arc<Self>, id: &str) -> Result<(), Refusal> {
         let session = self.session(id)?;
         for child in self.store.sessions()? {
             if child.parent_id.as_deref() == Some(id) {
@@ -168,7 +185,24 @@ impl Server {
             }
         }
         self.interrupt(id);
-        lock(&self.live).inbox.remove(id);
+        let scheduled = {
+            let mut live = lock(&self.live);
+            live.inbox
+                .remove(id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(message, _)| live.scheduled.take(message.id()))
+                .collect::<Vec<_>>()
+        };
+        for item in scheduled {
+            self.scheduled_status(
+                &item,
+                "interrupted",
+                Some("The destination session was deleted."),
+                None,
+            );
+            crate::telegram::deliver(self, &item);
+        }
         self.forget_files(id);
         self.refresh_prompt(id);
         self.store.delete_session(id)?;
@@ -221,6 +255,7 @@ impl Server {
             directory: directory.to_owned(),
         };
         session.project_id = git::project_id(directory).await;
+        clear_unattended(&mut session);
         session.time.updated = now();
         self.store.put_session(&session)?;
         for message in &messages {

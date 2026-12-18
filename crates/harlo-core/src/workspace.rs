@@ -472,6 +472,38 @@ impl Workspace {
         self.sessions.get(id)
     }
 
+    /// The session's chosen shield, including inherited Unattended mode.
+    #[must_use]
+    pub fn shield(&self, id: &str) -> crate::approvals::Shield {
+        use crate::approvals::Shield;
+        let Some(session) = self.session(id) else {
+            return Shield::Agent;
+        };
+        let own = Shield::of(&session.permissions);
+        if !session.permissions.is_empty() {
+            return own;
+        }
+        let mut parent = session.parent_id.as_deref();
+        for _ in 0..2 {
+            let Some(ancestor) = parent.and_then(|key| self.session(key)) else {
+                break;
+            };
+            if ancestor.project_id != session.project_id || ancestor.directory != session.directory
+            {
+                break;
+            }
+            if !ancestor.permissions.is_empty() {
+                return if Shield::of(&ancestor.permissions) == Shield::Unattended {
+                    Shield::Unattended
+                } else {
+                    Shield::Agent
+                };
+            }
+            parent = ancestor.parent_id.as_deref();
+        }
+        Shield::Agent
+    }
+
     /// The sessions with an answer from after `since` (milliseconds since
     /// the Unix epoch): their last run ended later, by itself.
     ///

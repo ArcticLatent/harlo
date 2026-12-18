@@ -21,6 +21,8 @@ export global Pickers {
     out property <int> commit-model: 7;
     out property <int> schedule-folder: 8;
     out property <int> schedule-session: 9;
+    out property <int> schedule-agent: 97;
+    out property <int> schedule-model: 98;
     out property <int> provider: 10;
     out property <int> voice-language: 11;
     out property <int> interface-font: 12;
@@ -1052,7 +1054,7 @@ export component PickerMenu inherits Rectangle {
         ? Size.menu-row + Size.two-line-extra : Size.menu-row) + 2px;
     property <length> card-width: State.picker == Pickers.variant
         || State.picker == Pickers.voice-language
-        || (State.picker >= Pickers.first-sound && State.picker < Pickers.microphone) ? 200px
+        || (State.picker >= Pickers.first-sound && State.picker < Pickers.schedule-agent) ? 200px
         : State.picker == Pickers.agent || State.picker == Pickers.folder
         || State.picker == Pickers.session-menu ? 260px
         : State.picker == Pickers.context ? Size.context-menu
@@ -1108,6 +1110,7 @@ export component PickerMenu inherits Rectangle {
             if State.picker == Pickers.model || State.picker == Pickers.default-model
                 || State.picker == Pickers.project-model
                 || State.picker == Pickers.commit-model
+                || State.picker == Pickers.schedule-model
                 || State.picker == Pickers.provider
                 || State.picker == Pickers.interface-font
                 || State.picker == Pickers.code-font
@@ -1118,7 +1121,7 @@ export component PickerMenu inherits Rectangle {
                 placeholder: root.finding ? "Find a session, a setting or something to do"
                     : State.picker == Pickers.provider ? "Filter providers"
                     : State.picker == Pickers.tabs ? "Filter tabs"
-                    : State.picker >= Pickers.interface-font ? "Filter fonts" : "Filter models";
+                    : (State.picker == Pickers.interface-font || State.picker == Pickers.code-font) ? "Filter fonts" : "Filter models";
                 text-size: root.finding ? Size.text : Size.label;
                 text: State.menu-filter;
                 edited(text) => { Logic.menu-filter-edited(text); }

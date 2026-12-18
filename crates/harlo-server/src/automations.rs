@@ -21,7 +21,7 @@ use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::server::{Refusal, Server};
+use crate::server::{Refusal, Server, lock};
 use crate::store::{Error, Store};
 
 /// How long an automation's command or script may run.
@@ -32,6 +32,22 @@ const SHORTEST: i64 = 60_000;
 
 /// The most of a run's output kept, in bytes: its end.
 const KEPT: usize = 32 * 1024;
+
+/// How many recent prompt runs the history endpoint returns.
+const RECENT_RUNS: u32 = 30;
+
+/// How many ended prompt runs of a schedule are kept.
+///
+/// More than [`RECENT_RUNS`], so the history shows its full page while
+/// runs end out of order; a schedule that fires every minute would
+/// otherwise keep half a million rows a year.
+const KEPT_RUNS: u32 = 100;
+
+/// An authoritative timing preview, without making a schedule.
+pub(crate) fn preview(trigger: &Map<String, Value>) -> Result<Value, Refusal> {
+    let (trigger, due) = first_due(trigger).map_err(Refusal::Bad)?;
+    Ok(json!({ "timeZone": trigger["tz"], "nextDueAt": due }))
+}
 
 /// An automation to make, as a client sends it.
 #[derive(Debug, serde::Deserialize)]
@@ -76,18 +92,89 @@ fn zone(name: Option<&str>) -> (TimeZone, String) {
     (local, named)
 }
 
-/// When `at` is, in Unix milliseconds: "in 10 minutes", an instant with an
-/// offset, or a wall-clock time in `tz`.
+/// When `at` is, in Unix milliseconds: "in 10 minutes" or "10 minutes",
+/// "17:30" (its next time), "today 9am" or "tomorrow 09:00", an instant
+/// with an offset, or a wall-clock date and time in `tz`.
 fn instant(at: &str, tz: &TimeZone) -> Option<i64> {
-    if let Some(after) = at.trim().strip_prefix("in ") {
-        return duration(after).map(|d| now() + d);
+    instant_from(at, tz, now())
+}
+
+/// [`instant`] as seen at Unix milliseconds `now`.
+fn instant_from(at: &str, tz: &TimeZone, now: i64) -> Option<i64> {
+    let at = at.trim().to_lowercase();
+    if let Some(after) = at.strip_prefix("in ") {
+        return duration(after).map(|d| now + d);
+    }
+    if let Some(d) = duration(&at) {
+        return Some(now + d);
     }
     if let Ok(t) = at.parse::<jiff::Timestamp>() {
         return Some(t.as_millisecond());
     }
-    let civil: jiff::civil::DateTime = at.parse().ok()?;
-    let zoned = civil.to_zoned_datetime(tz.clone()).ok()?;
-    Some(zoned.timestamp().as_millisecond())
+    let today = jiff::Timestamp::from_millisecond(now)
+        .ok()?
+        .to_zoned_datetime(tz.clone())
+        .date();
+    let (day, clock, next) = if let Some(clock) = at.strip_prefix("today ") {
+        (today, clock, false)
+    } else if let Some(clock) = at.strip_prefix("tomorrow ") {
+        (today.tomorrow().ok()?, clock, false)
+    } else {
+        (today, at.as_str(), true)
+    };
+    let civil = match clock_time(clock) {
+        Some(time) => day.to_datetime(time),
+        // A date and time, with a T or a space between them.
+        None => at
+            .parse()
+            .or_else(|_| at.replacen(' ', "T", 1).parse())
+            .ok()?,
+    };
+    let due = civil
+        .to_zoned_datetime(tz.clone())
+        .ok()?
+        .timestamp()
+        .as_millisecond();
+    // A bare time that's passed today means tomorrow's.
+    if next && due <= now && clock_time(clock).is_some() {
+        let tomorrow = today.tomorrow().ok()?.to_datetime(clock_time(clock)?);
+        return Some(
+            tomorrow
+                .to_zoned_datetime(tz.clone())
+                .ok()?
+                .timestamp()
+                .as_millisecond(),
+        );
+    }
+    Some(due)
+}
+
+/// A time of day: "17:30", "9:05", "9am", "5:30 pm" or "noon".
+fn clock_time(text: &str) -> Option<jiff::civil::Time> {
+    let text = text.trim();
+    if text == "noon" {
+        return jiff::civil::Time::new(12, 0, 0, 0).ok();
+    }
+    let (text, half) = match text
+        .strip_suffix("am")
+        .map(|t| (t, Some(false)))
+        .or_else(|| text.strip_suffix("pm").map(|t| (t, Some(true))))
+    {
+        Some((t, half)) => (t.trim_end(), half),
+        None => (text, None),
+    };
+    let (hour, minute) = text.split_once(':').unwrap_or((text, "0"));
+    let (mut hour, minute): (i8, i8) = (hour.parse().ok()?, minute.parse().ok()?);
+    if minute.to_string().len() > 2 || !(0..60).contains(&minute) {
+        return None;
+    }
+    if let Some(pm) = half {
+        if !(1..=12).contains(&hour) {
+            return None;
+        }
+        hour = hour % 12 + if pm { 12 } else { 0 };
+    }
+    jiff::civil::Time::new(hour, minute, 0, 0).ok()
 }
 
 /// The next time `cron` fires in `tz` after Unix milliseconds `after`.
@@ -108,14 +195,25 @@ fn next_cron(cron: &str, tz: &TimeZone, after: i64) -> Result<i64, String> {
 /// first fires.
 fn first_due(trigger: &Map<String, Value>) -> Result<(Value, i64), String> {
     let text = |k: &str| trigger.get(k).and_then(Value::as_str).unwrap_or_default();
-    let (tz, tz_name) = zone(trigger.get("tz").and_then(Value::as_str));
+    let name = trigger.get("tz").and_then(Value::as_str);
+    if let Some(name) = name
+        && TimeZone::get(name).is_err()
+    {
+        return Err(format!(
+            "Unknown time zone: {name}. Use an IANA name such as America/Toronto."
+        ));
+    }
+    let (tz, tz_name) = zone(name);
     let mut kept = Value::Object(trigger.clone());
     kept["tz"] = json!(tz_name);
     let due = match text("type") {
         "at" => {
             let at = text("at");
             let due = instant(at, &tz).ok_or_else(|| {
-                format!("Invalid time \"{at}\": say \"in 10 minutes\" or 2026-10-27T09:00.")
+                format!(
+                    "Invalid time \"{at}\": say \"in 10 minutes\", \"17:30\", \"tomorrow 9am\" \
+                     or 2026-10-27 09:00."
+                )
             })?;
             if due < now() - 1_000 {
                 return Err(format!("Invalid time: \"{at}\" has passed."));
@@ -169,6 +267,14 @@ fn next_due(automation: &Value, due: i64) -> Option<i64> {
     }
 }
 
+/// Whether the scheduler fired this run more than a minute after it was due.
+fn is_late(run: &Value) -> bool {
+    run["firedAt"]
+        .as_i64()
+        .zip(run["dueAt"].as_i64())
+        .is_some_and(|(fired, due)| fired.saturating_sub(due) > 60_000)
+}
+
 /// The end of `text`, at most [`KEPT`] bytes.
 fn kept(text: &str) -> String {
     if text.len() <= KEPT {
@@ -185,7 +291,14 @@ impl Store {
     /// Makes the automations' table.
     pub(crate) fn make_automations(conn: &rusqlite::Connection) -> Result<(), Error> {
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS automation (id TEXT PRIMARY KEY, data TEXT NOT NULL);",
+            "CREATE TABLE IF NOT EXISTS automation (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS scheduled_prompt (
+                 id TEXT PRIMARY KEY, automation TEXT NOT NULL, session TEXT NOT NULL,
+                 name TEXT NOT NULL, due INTEGER NOT NULL, fired INTEGER NOT NULL,
+                 status TEXT NOT NULL, message TEXT, detail TEXT
+             );
+             CREATE INDEX IF NOT EXISTS scheduled_prompt_history
+                 ON scheduled_prompt(automation, id DESC);",
         )
     }
 
@@ -230,13 +343,59 @@ impl Store {
     ///
     /// Fails when the write fails.
     pub(crate) fn delete_automation(&self, id: &str) -> Result<bool, Error> {
-        Ok(self
-            .conn()
-            .execute("DELETE FROM automation WHERE id = ?1", [id])?
-            > 0)
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let changed = tx.execute("DELETE FROM automation WHERE id = ?1", [id])?;
+        tx.execute(
+            "DELETE FROM telegram_delivery WHERE occurrence IN
+               (SELECT id FROM scheduled_prompt WHERE automation = ?1)",
+            [id],
+        )?;
+        tx.execute("DELETE FROM telegram_destination WHERE schedule = ?1", [id])?;
+        tx.execute("DELETE FROM scheduled_prompt WHERE automation = ?1", [id])?;
+        tx.commit()?;
+        Ok(changed > 0)
+    }
+
+    /// Marks in-flight prompt runs interrupted after a server restart;
+    /// returns their IDs.
+    pub(crate) fn end_scheduled_prompts(&self) -> Result<Vec<String>, Error> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "UPDATE scheduled_prompt SET status = 'interrupted', detail = 'The server stopped.'
+             WHERE status IN ('queued', 'running') RETURNING id",
+        )?;
+        stmt.query_map([], |row| row.get(0))?.collect()
     }
 }
 
+/// Removes automation `automation`'s ended prompt runs beyond the newest
+/// [`KEPT_RUNS`], with their notices' records: only recent runs are shown.
+fn prune_runs(conn: &rusqlite::Connection, automation: &str) -> Result<(), Error> {
+    let old = "SELECT id FROM scheduled_prompt
+         WHERE automation = ?1 AND status NOT IN ('queued', 'running')
+         ORDER BY id DESC LIMIT -1 OFFSET ?2";
+    conn.execute(
+        &format!("DELETE FROM telegram_delivery WHERE occurrence IN ({old})"),
+        rusqlite::params![automation, KEPT_RUNS],
+    )?;
+    conn.execute(
+        &format!("DELETE FROM scheduled_prompt WHERE id IN ({old})"),
+        rusqlite::params![automation, KEPT_RUNS],
+    )?;
+    Ok(())
+}
+
+/// A history row, also used in scheduled prompt events.
+fn prompt_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let id = row.get::<_, String>(0)?;
+    Ok(json!({
+        "id": id, "automationID": row.get::<_, String>(1)?, "sessionID": row.get::<_, String>(2)?,
+        "name": row.get::<_, String>(3)?, "dueAt": row.get::<_, i64>(4)?,
+        "firedAt": row.get::<_, i64>(5)?, "status": row.get::<_, String>(6)?,
+        "messageID": row.get::<_, Option<String>>(7)?, "detail": row.get::<_, Option<String>>(8)?,
+    }))
+}
 impl Server {
     /// The automations, of project `project` or all.
     ///
@@ -357,13 +516,21 @@ impl Server {
             )));
         };
         let folder = self.folder(&session.location.directory);
+        // Unattended mode is checked at each turn's start and can be
+        // revoked; an automation outlives it. Its runs, and leaving the
+        // sandbox, need rules of their own.
+        let own = if harlo_engine::unattended(&session.permissions) {
+            Vec::new()
+        } else {
+            session.permissions.clone()
+        };
         let layers: Vec<(String, Vec<harlo_engine::Rule>)> = self
             .plugin_rules()
             .into_iter()
             .chain([
                 ("config".to_owned(), folder.config.permissions.clone()),
                 ("saved".to_owned(), self.saved_rules(&session.project_id)),
-                ("session".to_owned(), session.permissions.clone()),
+                ("session".to_owned(), own),
             ])
             .collect();
         let borrowed: Vec<(&str, &[harlo_engine::Rule])> = layers
@@ -415,13 +582,154 @@ impl Server {
             .ok_or_else(|| Refusal::NotFound(format!("There's no automation {id}.")))
     }
 
+    /// Returns recent prompt runs, marking the exact one waiting for input.
+    pub(crate) fn automation_runs(&self, id: &str) -> Result<Vec<Value>, Refusal> {
+        self.automation(id)?;
+        let read = || -> Result<Vec<Value>, Error> {
+            let conn = self.store.conn();
+            let mut stmt = conn.prepare(
+                "SELECT * FROM scheduled_prompt WHERE automation = ?1 ORDER BY id DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![id, RECENT_RUNS], prompt_run)?;
+            rows.collect()
+        };
+        let mut rows = read()?;
+        let live = lock(&self.live);
+        for row in &mut rows {
+            if row["status"] == "running"
+                && let Some(session) = row["sessionID"].as_str()
+                && let Some(run) = live.runs.get(session)
+                && run.scheduled.as_deref() == row["id"].as_str()
+                && run.waits_for_input()
+            {
+                row["status"] = json!("blocked");
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Records when a prompt reaches its transcript, or when its turn ends.
+    pub(crate) fn scheduled_status(
+        &self,
+        id: &str,
+        status: &str,
+        detail: Option<&str>,
+        message: Option<&str>,
+    ) {
+        let update = || -> Result<Option<Value>, Error> {
+            use rusqlite::OptionalExtension as _;
+            let conn = self.store.conn();
+            let row = conn
+                .query_row(
+                    "UPDATE scheduled_prompt SET status = ?2, detail = ?3,
+                    message = coalesce(?4, message)
+                 WHERE id = ?1 AND status IN ('queued', 'running')
+                 RETURNING *",
+                    rusqlite::params![id, status, detail.map(kept), message],
+                    prompt_run,
+                )
+                .optional()?;
+            if let Some(row) = &row
+                && status != "running"
+            {
+                let outcome = match status {
+                    "succeeded" if is_late(row) => "late",
+                    "succeeded" => "fired",
+                    "interrupted" => "skipped",
+                    _ => "failed",
+                };
+                // An older turn may finish after the schedule has fired again.
+                conn.execute(
+                    "UPDATE automation SET data = json_set(data, '$.lastOutcome', ?2,
+                         '$.lastOutput', ?3, '$.time.updated', ?5) WHERE id = ?1
+                         AND json_extract(data, '$.lastPromptRunID') = ?4",
+                    rusqlite::params![
+                        row["automationID"].as_str(),
+                        outcome,
+                        detail.map(kept),
+                        id,
+                        now()
+                    ],
+                )?;
+            }
+            Ok(row)
+        };
+        match update() {
+            Ok(Some(row)) => {
+                let kind = if status == "running" {
+                    "automation.run.started"
+                } else {
+                    "automation.run.finished"
+                };
+                let session = row["sessionID"].as_str().filter(|id| !id.is_empty());
+                self.emit(
+                    kind,
+                    row.clone(),
+                    None,
+                    (status != "running").then_some(session).flatten(),
+                );
+            }
+            Ok(None) => {}
+            Err(error) => tracing::error!(%error, id, "couldn't update a scheduled prompt"),
+        }
+    }
+
+    /// Queues a recorded scheduled prompt without reporting a successful turn.
+    fn fire_prompt(self: &Arc<Self>, automation: &Value, id: &str, due: i64) {
+        let action = &automation["action"];
+        let session = action["to"]["session"].as_str().unwrap_or_default();
+        let prompt = action["prompt"].as_str().unwrap_or_default();
+        self.emit(
+            "automation.run.queued",
+            json!({
+                "id": id, "automationID": automation["id"], "sessionID": session,
+                "name": automation["name"], "dueAt": due, "firedAt": automation["lastRunAt"],
+                "status": "queued",
+            }),
+            None,
+            None,
+        );
+        lock(&self.live).scheduled.insert(id.to_owned());
+        // A session made for the schedule waits in the archive until its
+        // first run, and a run in an archived one should be seen: either
+        // way, it comes back to the lists.
+        if self
+            .store
+            .session(session)
+            .ok()
+            .flatten()
+            .is_some_and(|s| s.time.archived.is_some())
+            && let Err(error) = self.archive_session(session, false)
+        {
+            tracing::warn!(%error, session, "couldn't bring a scheduled run's session back");
+        }
+        if let Err(error) = self.prompt(
+            session,
+            Some(id.to_owned()),
+            prompt,
+            "queue",
+            Vec::new(),
+            Vec::new(),
+        ) {
+            lock(&self.live).scheduled.remove(id);
+            self.scheduled_status(id, "failed", Some(&error.to_string()), None);
+            crate::telegram::deliver(self, id);
+        }
+    }
+
     /// Marks automation `automation`, due at `due`, as run: counted, and
     /// moved on to its next time or done. Kept before it runs, so a long
     /// run isn't started twice.
-    fn mark(&self, mut automation: Value, due: i64) -> Value {
+    fn mark(
+        &self,
+        mut automation: Value,
+        due: i64,
+    ) -> Result<Option<(Value, Option<String>)>, Error> {
+        let previous_status = automation["time"]["updated"].as_i64();
         let runs = automation["runCount"].as_u64().unwrap_or_default();
         automation["runCount"] = json!(runs + 1);
-        automation["lastRunAt"] = json!(now());
+        let fired = now();
+        automation["lastRunAt"] = json!(fired);
         if let Some(next) = next_due(&automation, due) {
             automation["nextDueAt"] = json!(next);
         } else {
@@ -430,8 +738,53 @@ impl Server {
                 a.remove("nextDueAt");
             }
         }
-        let _ = self.store.put_automation(&automation);
-        automation
+        let id = (automation["action"]["type"] == "prompt").then(|| ascending_id("msg"));
+        if let Some(id) = &id {
+            automation["lastPromptRunID"] = json!(id);
+            if let Some(fields) = automation.as_object_mut() {
+                fields.remove("lastOutcome");
+                fields.remove("lastOutput");
+            }
+        }
+        let mut conn = self.store.conn();
+        let tx = conn.transaction()?;
+        // Pause, deletion, or a completion may have changed the row since the tick read it.
+        let changed = tx.execute(
+            "UPDATE automation SET data = ?2 WHERE id = ?1
+                AND json_extract(data, '$.status') = 'active'
+                AND json_extract(data, '$.nextDueAt') = ?3
+                AND json_extract(data, '$.time.updated') IS ?4",
+            rusqlite::params![
+                automation["id"].as_str(),
+                automation.to_string(),
+                due,
+                previous_status
+            ],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        let Some(id) = id else {
+            tx.commit()?;
+            return Ok(Some((automation, None)));
+        };
+        tx.execute(
+            "INSERT INTO scheduled_prompt (id, automation, session, name, due, fired, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued')",
+            rusqlite::params![
+                id,
+                automation["id"].as_str(),
+                automation["action"]["to"]["session"]
+                    .as_str()
+                    .unwrap_or_default(),
+                automation["name"].as_str().unwrap_or_default(),
+                due,
+                fired
+            ],
+        )?;
+        prune_runs(&tx, automation["id"].as_str().unwrap_or_default())?;
+        tx.commit()?;
+        Ok(Some((automation, Some(id))))
     }
 
     /// Runs marked automation `automation`, which was due at `due`, and
@@ -465,16 +818,6 @@ impl Server {
             .to_owned();
         let action = automation["action"].clone();
         match action["type"].as_str() {
-            Some("prompt") => {
-                let Some(session) = action["to"]["session"].as_str() else {
-                    return (false, "It has no session to send to.".to_owned());
-                };
-                let prompt = action["prompt"].as_str().unwrap_or_default();
-                match self.prompt(session, None, prompt, "queue", Vec::new(), Vec::new()) {
-                    Ok(_) => (true, format!("Sent to session {session}.")),
-                    Err(why) => (false, why.to_string()),
-                }
-            }
             Some("shell") => {
                 let command = action["command"].as_str().unwrap_or_default();
                 let session = automation["sessionID"].as_str();
@@ -591,9 +934,15 @@ impl Server {
             if automation["status"] == "active"
                 && let Some(due) = due.filter(|d| *d <= now())
             {
-                let marked = self.mark(automation, due);
-                let server = Arc::clone(self);
-                tokio::spawn(async move { server.fire(marked, due).await });
+                match self.mark(automation, due) {
+                    Ok(Some((marked, Some(id)))) => self.fire_prompt(&marked, &id, due),
+                    Ok(Some((marked, None))) => {
+                        let server = Arc::clone(self);
+                        tokio::spawn(async move { server.fire(marked, due).await });
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::error!(%error, "couldn't start a scheduled run"),
+                }
             }
         }
     }
@@ -616,6 +965,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_schedules_newest_ended_runs_are_kept() {
+        let store = crate::Store::in_memory().expect("a store");
+        let conn = store.conn();
+        let total = KEPT_RUNS + 5;
+        for n in 0..total {
+            // The oldest is still running and stays.
+            let status = if n == 0 { "running" } else { "succeeded" };
+            conn.execute(
+                "INSERT INTO scheduled_prompt (id, automation, session, name, due, fired, status)
+                 VALUES (?1, 'aut_kept', 'ses', 'Brief', 0, 0, ?2)",
+                rusqlite::params![format!("run_{n:04}"), status],
+            )
+            .expect("a run");
+            conn.execute(
+                "INSERT INTO telegram_delivery (occurrence, status) VALUES (?1, 'sent')",
+                [format!("run_{n:04}")],
+            )
+            .expect("a notice");
+        }
+        conn.execute(
+            "INSERT INTO scheduled_prompt (id, automation, session, name, due, fired, status)
+             VALUES ('run_other', 'aut_other', 'ses', 'Other', 0, 0, 'failed')",
+            [],
+        )
+        .expect("another schedule's run");
+        prune_runs(&conn, "aut_kept").expect("pruned");
+        let count =
+            |sql: &str| -> u32 { conn.query_row(sql, [], |row| row.get(0)).expect("count") };
+        assert_eq!(
+            count("SELECT count(*) FROM scheduled_prompt WHERE automation = 'aut_kept'"),
+            KEPT_RUNS + 1
+        );
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM scheduled_prompt WHERE id IN ('run_0000', 'run_0104', 'run_other')"
+            ),
+            3
+        );
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM scheduled_prompt WHERE id BETWEEN 'run_0001' AND 'run_0004'"
+            ),
+            0
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM telegram_delivery"),
+            KEPT_RUNS + 1
+        );
+    }
+
+    #[test]
     fn durations_and_times_read() {
         assert_eq!(duration("90 seconds"), Some(90_000));
         assert_eq!(duration("2 hours"), Some(7_200_000));
@@ -623,6 +1023,36 @@ mod tests {
         let utc = TimeZone::UTC;
         assert_eq!(instant("2026-10-27T09:00", &utc), Some(1_793_091_600_000));
         assert!(instant("tomorrow-ish", &utc).is_none());
+        assert_eq!(instant("2026-10-27 09:00", &utc), Some(1_793_091_600_000));
+    }
+
+    /// Everyday ways of saying when are read in the schedule's time zone.
+    #[test]
+    fn everyday_times_are_read() {
+        let utc = TimeZone::UTC;
+        // Tuesday 2026-10-27 at 09:00 UTC.
+        let now = 1_793_091_600_000;
+        let hour = 3_600_000;
+        let at = |text| instant_from(text, &utc, now);
+        assert_eq!(at("in 2 minutes"), Some(now + 120_000));
+        assert_eq!(at("10 minutes"), Some(now + 600_000));
+        assert_eq!(at("17:30"), Some(now + 8 * hour + hour / 2));
+        assert_eq!(at("5:30 PM"), Some(now + 8 * hour + hour / 2));
+        assert_eq!(at("noon"), Some(now + 3 * hour));
+        // A time that's passed today is tomorrow's.
+        assert_eq!(at("8:00"), Some(now + 23 * hour));
+        assert_eq!(at("today 8am"), Some(now - hour));
+        assert_eq!(at("Tomorrow 09:00"), Some(now + 24 * hour));
+        assert_eq!(at("tomorrow 12am"), Some(now + 15 * hour));
+        for wrong in ["25:00", "9:75", "13pm", "tomorrow", "soonish"] {
+            assert_eq!(at(wrong), None, "{wrong}");
+        }
+        // Wall-clock times are the zone's.
+        let toronto = TimeZone::get("America/Toronto").expect("zone");
+        assert_eq!(
+            instant_from("tomorrow 09:00", &toronto, now),
+            Some(now + 24 * hour + 4 * hour)
+        );
         let due = next_cron("0 9 * * 1-5", &utc, 1_793_091_600_000).expect("next");
         // From Tuesday 09:00, the next weekday 09:00 is Wednesday's.
         assert_eq!(due, 1_793_091_600_000 + 86_400_000);

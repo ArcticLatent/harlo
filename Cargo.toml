@@ -226,6 +226,7 @@ tokio-util = { version = "0.7.20", default-features = false }
 # Ending a command's whole process group (MIT/Apache).
 libc = { version = "0.2.191", default-features = false }
 tracing = { version = "0.1.41", default-features = false }
+tracing-subscriber = { version = "=0.3.24", default-features = false }
 
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"

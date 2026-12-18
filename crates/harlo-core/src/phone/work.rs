@@ -451,15 +451,17 @@ async fn actions(server: &Server, key: &str) -> Value {
 
 /// The approval mode the session is in, and the ones it can be put in.
 fn modes(server: &Server, key: &str) -> Value {
-    let rules = super::lock(&server.workspace)
-        .session(key)
-        .map(|s| s.permissions.clone())
-        .unwrap_or_default();
-    let shield = Shield::of(&rules);
-    let approval = MODES
-        .iter()
-        .find(|(_, s)| *s == shield)
-        .map_or("", |(name, _)| name);
+    let shield = super::lock(&server.workspace).shield(key);
+    // Arming Unattended requires the explicit desktop choice. Phones can
+    // still report it and offer the existing, less permissive modes.
+    let approval = if shield == Shield::Unattended {
+        "unattended"
+    } else {
+        MODES
+            .iter()
+            .find(|(_, s)| *s == shield)
+            .map_or("", |(name, _)| name)
+    };
     json!({ "approval": approval, "approvals": MODES.map(|(name, _)| name) })
 }
 

@@ -7,7 +7,7 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -74,8 +74,17 @@ pub struct Outgoing {
 pub(crate) struct Run {
     stop: CancellationToken,
     asks: Vec<Pending>,
+    /// The scheduled occurrence driving this turn, if any.
+    pub(crate) scheduled: Option<String>,
     /// The agent's questions waiting for answers.
     pub(crate) forms: Vec<crate::forms::PendingForm>,
+}
+
+impl Run {
+    /// Whether this turn needs a person to answer before it continues.
+    pub(crate) fn waits_for_input(&self) -> bool {
+        !self.asks.is_empty() || !self.forms.is_empty()
+    }
 }
 
 /// A permission request waiting for an answer.
@@ -95,6 +104,8 @@ pub(crate) struct Live {
     pub(crate) settled_forms: HashMap<String, Value>,
     /// Prompts not yet delivered to a run, by session.
     pub(crate) inbox: HashMap<String, Vec<(Message, String)>>,
+    /// Inbox IDs reserved for an individual scheduled turn.
+    pub(crate) scheduled: HashSet<String>,
     /// Background jobs, such as subagents, by ID.
     pub(crate) jobs: HashMap<String, Value>,
     /// Files clients watch.
@@ -206,6 +217,9 @@ pub struct Server {
     /// Held while sign-in tokens are refreshed: a refresh token works
     /// once, so two refreshes at a time would end the sign-in.
     pub(crate) refreshing: tokio::sync::Mutex<()>,
+    /// The scheduled prompts the last stop of the server cut short, whose
+    /// notices go out once it runs again.
+    pub(crate) stopped: Mutex<Vec<String>>,
     /// Serializes file saves, including aliases of the same path.
     pub(crate) saving: Arc<tokio::sync::Mutex<()>>,
     /// The plugins in use, as last worked out.
@@ -319,6 +333,10 @@ impl Server {
         }
         sealed.push(harlo_engine::tools::real_path(&root));
         end_unfinished(&store);
+        let stopped = store.end_scheduled_prompts().unwrap_or_else(|error| {
+            tracing::error!(%error, "couldn't end interrupted scheduled prompts");
+            Vec::new()
+        });
         crate::goals::pause_unfinished(&store);
         Self {
             store,
@@ -327,6 +345,7 @@ impl Server {
             catalog: Mutex::new(Arc::new(harlo_engine::catalog::Catalog::bundled())),
             attempts: Mutex::default(),
             refreshing: tokio::sync::Mutex::default(),
+            stopped: Mutex::new(stopped),
             saving: Arc::default(),
             plugins: Mutex::default(),
             mcp: crate::mcp::Mcp::default(),
@@ -400,7 +419,7 @@ impl Server {
     }
 
     /// Whether [`Self::begin_stop`] was called.
-    fn stopping(&self) -> bool {
+    pub(crate) fn stopping(&self) -> bool {
         lock(&self.live).stopping
     }
 
@@ -588,6 +607,34 @@ impl Server {
             .ok_or_else(|| Refusal::NotFound(format!("There's no session {id}.")))
     }
 
+    /// Takes only Unattended mode from an ancestor, never its individual rules.
+    /// A child with its own rules does not inherit. Read the tree at turn
+    /// start so later turns do not retain a revoked parent's permission.
+    pub(crate) fn turn_permissions(&self, session: &Session) -> Vec<Rule> {
+        if !session.permissions.is_empty() {
+            return session.permissions.clone();
+        }
+        let mut parent = session.parent_id.clone();
+        for _ in 0..crate::subagents::DEEPEST {
+            let Some(ancestor) = parent.as_deref().and_then(|id| self.session(id).ok()) else {
+                break;
+            };
+            if ancestor.project_id != session.project_id
+                || ancestor.location.directory != session.location.directory
+            {
+                break;
+            }
+            if !ancestor.permissions.is_empty() {
+                if harlo_engine::unattended(&ancestor.permissions) {
+                    return ancestor.permissions;
+                }
+                break;
+            }
+            parent = ancestor.parent_id;
+        }
+        Vec::new()
+    }
+
     /// Changes a session's permission rules or title.
     ///
     /// # Errors
@@ -708,6 +755,7 @@ impl Server {
                     Run {
                         stop: stop.clone(),
                         asks: Vec::new(),
+                        scheduled: None,
                         forms: Vec::new(),
                     },
                 );
@@ -750,6 +798,11 @@ impl Server {
     pub(crate) fn set_delivery(&self, id: &str, item: &str, delivery: &str) -> Result<(), Refusal> {
         let session = self.session(id)?;
         let mut live = lock(&self.live);
+        if delivery != "queue" && live.scheduled.contains(item) {
+            return Err(Refusal::Bad(
+                "A scheduled prompt must start its own turn.".to_owned(),
+            ));
+        }
         let waiting = live
             .inbox
             .get_mut(id)
@@ -772,16 +825,21 @@ impl Server {
     /// # Errors
     ///
     /// When there's no such session.
-    pub(crate) fn cancel_inbox(&self, id: &str, item: &str) -> Result<(), Refusal> {
+    pub(crate) fn cancel_inbox(self: &Arc<Self>, id: &str, item: &str) -> Result<(), Refusal> {
         let session = self.session(id)?;
-        let removed = {
+        let (removed, scheduled) = {
             let mut live = lock(&self.live);
-            live.inbox.get_mut(id).is_some_and(|q| {
+            let removed = live.inbox.get_mut(id).is_some_and(|q| {
                 let before = q.len();
                 q.retain(|(m, _)| m.id() != item);
                 q.len() < before
-            })
+            });
+            (removed, removed && live.scheduled.remove(item))
         };
+        if scheduled {
+            self.scheduled_status(item, "interrupted", Some("Removed from the queue."), None);
+            crate::telegram::deliver(self, item);
+        }
         if removed {
             self.emit(
                 "session.inbox.cancelled",
@@ -825,6 +883,7 @@ impl Server {
         let run = Run {
             stop: CancellationToken::new(),
             asks: Vec::new(),
+            scheduled: None,
             forms: Vec::new(),
         };
         lock(&self.live).runs.insert(id.to_owned(), run);
@@ -977,6 +1036,38 @@ impl Server {
         }
     }
 
+    /// Takes the next batch, ensuring each scheduled prompt owns a separate turn.
+    fn take_turn(&self, id: &str) -> (Vec<(Message, String)>, Option<String>) {
+        let mut live = lock(&self.live);
+        let mut batch = live.inbox.remove(id).unwrap_or_default();
+        let mut scheduled = None;
+        if let Some(at) = batch
+            .iter()
+            .position(|(m, _)| live.scheduled.contains(m.id()))
+        {
+            // Agent/model notices can travel with a scheduled prompt. Earlier
+            // user prompts and compactions must be delivered separately.
+            let end = if batch[..at]
+                .iter()
+                .any(|(m, _)| wakes(m) || matches!(m, Message::Compaction(_)))
+            {
+                at
+            } else {
+                let item = batch[at].0.id();
+                live.scheduled.remove(item);
+                scheduled = Some(item.to_owned());
+                at + 1
+            };
+            if end < batch.len() {
+                live.inbox.insert(id.to_owned(), batch.split_off(end));
+            }
+        }
+        if let Some(run) = live.runs.get_mut(id) {
+            run.scheduled.clone_from(&scheduled);
+        }
+        (batch, scheduled)
+    }
+
     /// Runs session `id` until its inbox is empty or it's stopped.
     async fn drive(self: Arc<Self>, id: String, stop: CancellationToken) {
         let started = |s: &mut Session| {
@@ -986,19 +1077,39 @@ impl Server {
         };
         while let Ok(session) = self.change(&id, started) {
             self.tell_instructions(&session).await;
-            let mut delivered = lock(&self.live).inbox.remove(&id).unwrap_or_default();
+            let (mut delivered, scheduled) = self.take_turn(&id);
             let inbox_ids: Vec<String> = delivered.iter().map(|(m, _)| m.id().to_owned()).collect();
+            if let Some(scheduled) = &scheduled
+                && let Some((Message::User { id, .. }, _)) =
+                    delivered.iter_mut().find(|(m, _)| m.id() == scheduled)
+            {
+                // Transcript order is by ID. A prompt queued during another
+                // turn must sort after that turn, not back among its steps.
+                *id = ascending_id("msg");
+            }
             order_notices(&mut delivered);
             self.emit(
                 "session.execution.started",
-                json!({ "sessionID": id }),
+                json!({ "sessionID": id, "scheduled": scheduled.is_some() }),
                 None,
                 Some(&id),
             );
             let directory = session.location.directory.clone();
+            let mut prompt_store_error = None;
             for ((message, _), inbox_id) in delivered.iter().zip(&inbox_ids) {
-                if let Err(e) = self.store.put_message(&id, message) {
-                    tracing::error!(name: "message.store.failed", error = %e, "couldn't store a prompt");
+                let is_scheduled = scheduled.as_ref() == Some(inbox_id);
+                match self.store.put_message(&id, message) {
+                    Ok(()) if is_scheduled => {
+                        self.scheduled_status(inbox_id, "running", None, Some(message.id()));
+                    }
+                    Ok(()) => {}
+                    Err(e) => {
+                        tracing::error!(name: "message.store.failed", error = %e, "couldn't store a prompt");
+                        if is_scheduled {
+                            prompt_store_error =
+                                Some(format!("Couldn't store the scheduled prompt: {e}"));
+                        }
+                    }
                 }
                 self.emit(
                     "session.inbox.delivered",
@@ -1020,7 +1131,9 @@ impl Server {
                 ended = self.run_compaction(&session, pending, &stop).await;
             }
             // A summary asked for on its own ends the run there.
-            let (word, error) = if prompted && ended.0 == "succeeded" {
+            let (word, error) = if let Some(error) = prompt_store_error {
+                ("failed", Some(error))
+            } else if prompted && ended.0 == "succeeded" {
                 // (What this run brought the model, for one that's told
                 // what's new by name.)
                 let brought: Vec<String> = delivered
@@ -1041,7 +1154,7 @@ impl Server {
                 self.review_goal(&session, word, &stop).await;
             }
             self.plugins_turn_ended(&session, word, error.as_deref());
-            self.finish(&id, word, error);
+            self.finish(&id, word, error.as_deref(), scheduled.as_deref());
 
             let mut live = lock(&self.live);
             // (Notices alone, such as a change of agent, wait for a prompt.)
@@ -1143,7 +1256,7 @@ impl Server {
             .chain([
                 ("config".to_owned(), folder.config.permissions.clone()),
                 ("saved".to_owned(), self.saved_rules(&session.project_id)),
-                ("session".to_owned(), session.permissions.clone()),
+                ("session".to_owned(), self.turn_permissions(session)),
             ])
             .collect();
         Ok(Chosen {
@@ -1703,15 +1816,21 @@ impl Server {
     }
 
     /// Records how a run ended.
-    fn finish(&self, id: &str, word: &str, error: Option<String>) {
+    fn finish(
+        self: &Arc<Self>,
+        id: &str,
+        word: &str,
+        error: Option<&str>,
+        scheduled: Option<&str>,
+    ) {
         let time = now();
         let idle = Message::Idle {
             id: ascending_id("msg"),
             time: Created { created: time },
             outcome: word.to_owned(),
-            error: error.clone().map(|message| ErrorInfo {
+            error: error.map(|message| ErrorInfo {
                 kind: "run".to_owned(),
-                message,
+                message: message.to_owned(),
             }),
         };
         if let Err(e) = self.store.put_message(id, &idle) {
@@ -1722,6 +1841,10 @@ impl Server {
             s.time.idle = Some(time);
             s.time.updated = time;
         });
+        if let Some(scheduled) = scheduled {
+            self.scheduled_status(scheduled, word, error, None);
+            crate::telegram::deliver(self, scheduled);
+        }
         let mut data = json!({ "sessionID": id });
         if let Some(message) = error {
             data["error"] = json!({ "type": "run", "message": message });

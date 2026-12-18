@@ -205,7 +205,7 @@ impl Client {
         Some(format!("Basic {token}"))
     }
 
-    fn authorized(&self, builder: RequestBuilder) -> RequestBuilder {
+    pub(crate) fn authorized(&self, builder: RequestBuilder) -> RequestBuilder {
         match self.endpoint.password() {
             Some(password) => builder.basic_auth(USER, Some(password)),
             None => builder,

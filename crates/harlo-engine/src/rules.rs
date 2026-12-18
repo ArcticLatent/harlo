@@ -19,7 +19,8 @@
 //! `outside_sandbox`, part by part like any command. Only a rule that
 //! names that action covers it: one for every action (`*`) doesn't, so a
 //! session that runs everything unasked still asks before a command
-//! leaves the sandbox.
+//! leaves the sandbox. An explicit Unattended session lets ordinary
+//! approval checks through, including sandbox exits, but never a denial.
 
 // Rust guideline compliant 2026-10-09
 
@@ -173,6 +174,14 @@ impl Rule {
         }
     }
 
+    fn names(&self, action: &str) -> bool {
+        if action == OUTSIDE_SANDBOX {
+            self.action == action
+        } else {
+            glob(&self.action, action)
+        }
+    }
+
     fn matches(&self, action: &str, resource: &str) -> bool {
         // A pattern ending in " *" also covers the command with no
         // arguments: `git status *` covers `git status`.
@@ -181,12 +190,7 @@ impl Rule {
             .strip_suffix(" *")
             .is_some_and(|lead| glob(lead, resource));
         // Leaving the sandbox is covered only by a rule that says so.
-        let names = if action == OUTSIDE_SANDBOX {
-            self.action == action
-        } else {
-            glob(&self.action, action)
-        };
-        names && (bare || glob(&self.resource, resource))
+        self.names(action) && (bare || glob(&self.resource, resource))
     }
 }
 
@@ -210,6 +214,28 @@ pub(crate) fn for_a_script<'a>(
 /// The name of the layer that holds the agent's own rules. What it
 /// refuses, no later layer allows.
 pub const AGENT: &str = "agent";
+
+/// The session-only rule marker for Unattended mode, shared with the shield picker.
+const UNATTENDED: &str = "unattended";
+
+/// Whether `rules` explicitly select Unattended mode.
+#[must_use]
+pub fn unattended(rules: &[Rule]) -> bool {
+    matches!(rules, [rule] if rule.action == UNATTENDED && rule.resource == "*" && rule.effect == Effect::Allow)
+}
+
+pub(crate) fn unattended_turn(rules: &[(String, Vec<Rule>)]) -> bool {
+    rules
+        .iter()
+        .any(|(name, rules)| name == "session" && unattended(rules))
+}
+
+fn unattended_layer(layers: &[(&str, &[Rule])]) -> Option<&'static str> {
+    layers
+        .iter()
+        .any(|(name, rules)| *name == "session" && unattended(rules))
+        .then_some("session")
+}
 
 /// The action of keeping a note for every project of the user's, which
 /// asks by default; a note for the project alone is `remember`.
@@ -309,6 +335,20 @@ pub fn decide(layers: &[(&str, &[Rule])], action: &str, resource: &str) -> Decis
     }
     let parts = crate::command::parts(resource).filter(|p| !p.is_empty());
     let Some(parts) = parts else {
+        // Without a parsed command we can't prove it avoids a prohibited part.
+        if unattended_layer(layers).is_some()
+            && let Some((layer, rule)) = layers.iter().find_map(|(layer, rules)| {
+                rules
+                    .iter()
+                    .find(|rule| rule.effect == Effect::Deny && rule.names(action))
+                    .map(|rule| (layer.to_string(), rule.clone()))
+            })
+        {
+            return Decision {
+                effect: Effect::Deny,
+                because: Some((layer, rule)),
+            };
+        }
         let whole = decide_one(layers, action, resource);
         let every = whole
             .because
@@ -377,6 +417,23 @@ fn decide_one(layers: &[(&str, &[Rule])], action: &str, resource: &str) -> Decis
             .find(|r| r.matches(action, resource))
             .map(|r| (layer.to_owned(), r.clone()))
     };
+    if let Some(mode) = unattended_layer(layers) {
+        if let Some(because) = layers
+            .iter()
+            .rev()
+            .filter_map(|(name, rules)| last_in(name, rules))
+            .find(|(_, rule)| rule.effect == Effect::Deny)
+        {
+            return Decision {
+                effect: Effect::Deny,
+                because: Some(because),
+            };
+        }
+        return Decision {
+            effect: Effect::Allow,
+            because: Some((mode.to_owned(), Rule::any(UNATTENDED, Effect::Allow))),
+        };
+    }
     // What the agent's own rules refuse is what the agent is: Plan changes
     // no files. No rule of the configuration, saved approval or session
     // rule after it lets that through; they can only hold it back further.

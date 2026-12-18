@@ -980,6 +980,8 @@ export component Field inherits Rectangle {
                 width: 100%;
                 single-line: true;
                 input-type: root.secret ? InputType.password : InputType.text;
+                // Slint's default accessible value binds to the raw text.
+                accessible-value: root.secret ? "" : self.text;
                 vertical-alignment: center;
                 color: Theme.text-strong;
                 font-size: root.text-size;

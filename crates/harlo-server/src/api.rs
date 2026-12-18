@@ -42,6 +42,14 @@ fn automation_routes() -> Router<Arc<Server>> {
             get(automation_list).post(create_automation),
         )
         .route(
+            "/api/experimental/automation/preview",
+            post(automation_preview),
+        )
+        .route(
+            "/api/experimental/automation/{id}/runs",
+            get(automation_runs),
+        )
+        .route(
             "/api/experimental/automation/{id}",
             get(automation_info).delete(remove_automation),
         )
@@ -143,6 +151,7 @@ fn integration_routes() -> Router<Arc<Server>> {
 pub fn router(server: Arc<Server>) -> Router {
     Router::new()
         .merge(automation_routes())
+        .merge(crate::telegram::routes())
         .merge(integration_routes())
         .merge(file_and_harlo_routes())
         .route("/api/info", get(info))
@@ -1378,6 +1387,16 @@ async fn create_automation(
     axum::Json(body): axum::Json<crate::automations::NewAutomation>,
 ) -> Answer {
     ok(json!({ "data": server.create_automation(body)? }))
+}
+
+async fn automation_preview(
+    axum::Json(trigger): axum::Json<serde_json::Map<String, Value>>,
+) -> Answer {
+    ok(json!({ "data": crate::automations::preview(&trigger)? }))
+}
+
+async fn automation_runs(State(server): Shared, Path(id): Path<String>) -> Answer {
+    ok(json!({ "data": server.automation_runs(&id)? }))
 }
 
 async fn automation_info(State(server): Shared, Path(id): Path<String>) -> Answer {

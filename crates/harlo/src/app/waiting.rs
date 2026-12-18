@@ -199,13 +199,18 @@ impl App {
         }
     }
 
+    pub(crate) fn active_is_subagent(&self) -> bool {
+        self.active
+            .as_deref()
+            .and_then(|id| self.workspace.session(id))
+            .is_some_and(|s| s.parent_id.is_some())
+    }
+
     /// How much session `id` may do without asking; the agent's own rules
     /// for a session not known.
     #[must_use]
     pub fn shield_of(&self, id: &str) -> Shield {
-        self.workspace
-            .session(id)
-            .map_or(Shield::Agent, |s| Shield::of(&s.permissions))
+        self.workspace.shield(id)
     }
 
     /// Sends a reply to an approval request in the open session.

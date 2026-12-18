@@ -24,6 +24,7 @@ mod phone;
 mod plugins;
 mod providers;
 mod schedules;
+mod telegram;
 mod voice;
 use harlo_core::claude::{ClaudeCode, Limit, Login, Severity};
 use harlo_core::theme::{Mode, Scheme};
@@ -416,6 +417,7 @@ fn section_icon(section: Section) -> Icon {
         Section::Schedules => Icon::CalendarClock,
         Section::Server => Icon::Server,
         Section::Phone => Icon::Smartphone,
+        Section::Messaging => Icon::MessageCircle,
         Section::About => Icon::Info,
     }
 }
@@ -434,7 +436,7 @@ fn group_icon(section: Section) -> Icon {
         Section::Providers | Section::Models | Section::LocalModels => Icon::Cpu,
         Section::Agents | Section::Tools | Section::Memory | Section::Experimental => Icon::Bot,
         Section::Mcp | Section::Skills | Section::Plugins => Icon::Files,
-        Section::Server | Section::Phone => Icon::Smartphone,
+        Section::Server | Section::Phone | Section::Messaging => Icon::Smartphone,
     }
 }
 
@@ -575,6 +577,7 @@ fn section_rows(app: &App, section: Section, under: Option<Under>) -> Vec<SheetR
         Section::Schedules => schedules::schedule_rows(app),
         Section::Server => server_rows(app),
         Section::Phone => phone::phone_rows(app),
+        Section::Messaging => telegram::rows(app),
         Section::Memory => memory::memory_rows(app),
         Section::Experimental => experimental::experimental_rows(app),
         Section::About => about_rows(app),
@@ -605,6 +608,18 @@ fn found(app: &App, query: &str) -> (String, Vec<SheetRow>) {
     let mut rows = Vec::new();
     for section in Section::ALL {
         let titled = section.title().to_lowercase().contains(&needle);
+        // Search can open Messaging, but never shows its token entry or actions.
+        if section == Section::Messaging {
+            if titled || "telegram bot token".contains(&needle) {
+                rows.push(heading(section.title()));
+                rows.push(SheetRow {
+                    setting: crate::window::OPEN_MESSAGING,
+                    action: "Open Messaging".into(),
+                    ..pair("Telegram", "Bot connection", 0)
+                });
+            }
+            continue;
+        }
         // The section's own page, then the pages under it.
         let pages = core::iter::once(None).chain(
             Under::ALL

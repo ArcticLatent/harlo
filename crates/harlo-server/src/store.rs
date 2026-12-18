@@ -326,6 +326,7 @@ impl Store {
         )?;
         Self::make_approvals(&conn)?;
         Self::make_automations(&conn)?;
+        crate::telegram::make_tables(&conn)?;
         Self::make_credentials(&conn)?;
         // A message knows its row in the search index. A store from before
         // it did gets the column, and its index made again, once.

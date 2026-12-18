@@ -118,6 +118,9 @@ async fn run(mut password: Option<String>) -> ExitCode {
             }
         }
     }
+    // The other server events can contain raw provider errors. Only this
+    // explicitly sanitized event goes to stderr and the service log.
+    let _ = tracing::subscriber::set_global_default(reply_diagnostics(std::io::stderr));
     let server = match harlo_server::open(&harlo_server::Places::from_env(), password) {
         Ok(s) => s,
         Err(e) => return fail(&e),
@@ -152,6 +155,7 @@ async fn run(mut password: Option<String>) -> ExitCode {
     );
     tokio::spawn(async move { phone.attach(url, pw).await });
     server.start_automations();
+    server.start_telegram();
     server.start_catalog();
     server.start_refreshing();
     server.refresh_claude();
@@ -185,6 +189,25 @@ async fn run(mut password: Option<String>) -> ExitCode {
         harlo_server::service::unregister();
     }
     code
+}
+
+/// Writes only the sanitized Telegram reply failure event.
+fn reply_diagnostics<W>(writer: W) -> impl tracing::Subscriber
+where
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
+    use tracing_subscriber::{Layer as _, layer::SubscriberExt as _};
+
+    tracing_subscriber::registry().with(
+        tracing_subscriber::fmt::layer()
+            .with_writer(writer)
+            .with_ansi(false)
+            .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
+                meta.is_event()
+                    && meta.target() == "harlo_server::telegram::chat"
+                    && meta.name() == "telegram.reply.failed"
+            })),
+    )
 }
 
 /// Ends when the server is told to stop: interrupted, or sent `TERM`.
@@ -231,4 +254,29 @@ fn finished(result: std::io::Result<()>) -> ExitCode {
 fn fail(message: &str) -> ExitCode {
     eprintln!("harlo-server: {message}");
     ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn server_log_only_enables_the_sanitized_telegram_event() {
+        let log = tempfile::NamedTempFile::new().expect("scratch log");
+        let subscriber = super::reply_diagnostics(log.reopen().expect("log writer"));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: "harlo_server::server", "private provider error");
+            tracing::warn!(target: "harlo_server::telegram::chat", "private update");
+            tracing::warn!(
+                name: "telegram.reply.failed",
+                target: "harlo_server::telegram::chat",
+                reason = "provider_rejected_request",
+                http_status = 401_u16,
+                "Telegram private reply failed"
+            );
+        });
+        let output = std::fs::read_to_string(log.path()).expect("logged event");
+        assert_eq!(output.lines().count(), 1, "{output}");
+        assert!(output.contains("Telegram private reply failed"), "{output}");
+        assert!(output.contains("provider_rejected_request"), "{output}");
+        assert!(output.contains("http_status=401"), "{output}");
+    }
 }

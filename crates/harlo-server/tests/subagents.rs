@@ -388,3 +388,88 @@ async fn a_search_runs_on_the_sessions_model_without_a_small_one() {
         ["fake-coder"]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_inherits_unattended_and_loses_it_on_the_next_turn_after_revocation() {
+    use harlo_client::{Effect, Rule};
+
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let folder = sandbox.project();
+    let session = client
+        .create_session(folder.to_str().expect("utf-8"))
+        .await
+        .expect("session");
+    let call = serde_json::json!({
+        "agent":"explore", "description":"Check the scratch project",
+        "prompt": r#"tool shell {"command":"printf inherited"}"#,
+    });
+    client
+        .set_permissions(&session.id, &[Rule::any("unattended", Effect::Allow)])
+        .await
+        .expect("unattended");
+    let mut events = client.events().await.expect("events");
+    client
+        .prompt(
+            &session.id,
+            &Prompt::new(
+                format!("tool subagent {call} ;; say Parent done."),
+                Delivery::Queue,
+            ),
+        )
+        .await
+        .expect("prompt");
+    let child = until(&mut events, |kind| {
+        assert!(
+            !matches!(kind, EventKind::PermissionAsked(_)),
+            "unexpected approval"
+        );
+        match kind {
+            EventKind::Done {
+                session_id,
+                outcome,
+            } if session_id != session.id => {
+                assert_eq!(outcome, "succeeded");
+                Some(session_id)
+            }
+            _ => None,
+        }
+    })
+    .await;
+    assert_eq!(client.session(&child).await.expect("child").permissions, []);
+    let messages = client.messages(&child).await.expect("messages");
+    assert!(
+        messages
+            .iter()
+            .any(|message| matches!(message, Message::Assistant { parts, .. }
+        if parts.iter().any(|part| matches!(part, harlo_client::Part::Tool(tool)
+            if tool.name == "shell" && tool.status == harlo_client::ToolStatus::Completed)))),
+        "{messages:?}"
+    );
+
+    client
+        .set_permissions(&session.id, &[])
+        .await
+        .expect("revoke unattended");
+    client
+        .prompt(
+            &child,
+            &Prompt::new(
+                r#"tool shell {"command":"printf ordinary"}"#,
+                Delivery::Queue,
+            ),
+        )
+        .await
+        .expect("child follow-up");
+    let asked = until(&mut events, |kind| match kind {
+        EventKind::PermissionAsked(p) => Some(*p),
+        _ => None,
+    })
+    .await;
+    assert_eq!(asked.session_id, child);
+    assert_eq!(asked.action, "shell");
+    client
+        .reply_permission(&child, &asked.id, harlo_client::PermissionReply::Once, None)
+        .await
+        .expect("settle the scratch run");
+}

@@ -484,3 +484,42 @@ async fn web_search_turned_off_leaves_the_tool_out() {
     );
     assert!(seen.lock().expect("seen").is_empty());
 }
+
+/// In Unattended mode no one is there to say which service to search
+/// with: the search ends unanswered at once, the run goes on, and no
+/// question is left waiting.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unattended_search_doesnt_wait_for_a_service_to_be_chosen() {
+    let (at, seen) = stand_in(&[]).await;
+    let sandbox = Sandbox::start_with_env(&[("HARLO_WEBSEARCH_BASE", &at)]).await;
+    let client = sandbox.client();
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    let session = client.create_session(&folder).await.expect("session");
+    client
+        .set_permissions(
+            &session.id,
+            &[harlo_client::Rule::any(
+                "unattended",
+                harlo_client::Effect::Allow,
+            )],
+        )
+        .await
+        .expect("unattended");
+
+    run_until(
+        &sandbox,
+        &session.id,
+        SEARCH,
+        "No one answered the question about web search",
+    )
+    .await;
+    idle(&client, &session.id).await;
+    assert_eq!(
+        client.forms(&session.id).await.expect("forms"),
+        [] as [harlo_client::Form; 0]
+    );
+    assert!(
+        seen.lock().expect("seen").is_empty(),
+        "no service was asked"
+    );
+}

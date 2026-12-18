@@ -116,6 +116,7 @@ fn covers(section: Section) -> &'static str {
         Section::Schedules => "automations timed prompts",
         Section::Server => "ssh hosts connection import sessions",
         Section::Phone => "pair iphone relay",
+        Section::Messaging => "telegram bot token",
         Section::About => "version licences",
     }
 }

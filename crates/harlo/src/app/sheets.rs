@@ -135,13 +135,15 @@ pub enum Section {
     Server,
     /// Paired phones and the relay.
     Phone,
+    /// Messaging services connected to the server.
+    Messaging,
     /// Harlo's version and Slint's notice.
     About,
 }
 
 impl Section {
     /// Every section, in the order Settings lists them, group by group.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::General,
         Self::Appearance,
         Self::Notifications,
@@ -164,6 +166,7 @@ impl Section {
         Self::Plugins,
         Self::Server,
         Self::Phone,
+        Self::Messaging,
     ];
 
     /// Its title.
@@ -191,6 +194,7 @@ impl Section {
             Self::Schedules => "Schedules",
             Self::Server => "Server",
             Self::Phone => "Phone",
+            Self::Messaging => "Messaging",
             Self::About => "About",
         }
     }
@@ -210,7 +214,7 @@ impl Section {
             Self::Providers | Self::Models | Self::LocalModels => "Models & providers",
             Self::Agents | Self::Tools | Self::Memory | Self::Experimental => "Agent behavior",
             Self::Mcp | Self::Skills | Self::Plugins => "Extensions",
-            Self::Server | Self::Phone => "Connections",
+            Self::Server | Self::Phone | Self::Messaging => "Connections",
         }
     }
 }
@@ -339,6 +343,14 @@ pub enum Field {
     ScheduleTime,
     /// The prompt it sends.
     SchedulePrompt,
+    /// Optional IANA time zone for the draft.
+    ScheduleZone,
+    /// The Telegram destination’s signed numeric chat ID, as typed.
+    ScheduleTelegramChat,
+    /// The public operator-written notice label.
+    ScheduleTelegramLabel,
+    /// The HTTPS Harlo address for links to exact runs.
+    ScheduleTelegramUrl,
     /// The key a provider signs in with.
     SignInKey,
     /// The code or address that finishes a browser sign-in.
@@ -368,7 +380,7 @@ pub enum Field {
 
 impl Field {
     /// Every field, in the order the UI numbers them.
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 58] = [
         Self::Identity(Identity::Name),
         Self::Identity(Identity::Email),
         Self::QuietFrom,
@@ -423,6 +435,10 @@ impl Field {
         Self::TaskInput(6),
         Self::TaskInput(7),
         Self::LocalSearch,
+        Self::ScheduleZone,
+        Self::ScheduleTelegramChat,
+        Self::ScheduleTelegramLabel,
+        Self::ScheduleTelegramUrl,
     ];
 }
 
@@ -483,11 +499,14 @@ pub enum SettingChoice {
     TrayIcon,
     /// Which tab of a plugin's page shows (see [`super::PluginTab`]).
     PluginTab,
+    /// A one-click time for a schedule that runs once (see
+    /// [`harlo_core::schedules::SOON`]).
+    ScheduleSoon,
 }
 
 impl SettingChoice {
     /// Every choice, in the order the UI numbers them.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::SignInMethod,
         Self::Appearance,
         Self::Contrast,
@@ -515,6 +534,7 @@ impl SettingChoice {
         Self::LocalContext,
         Self::TrayIcon,
         Self::PluginTab,
+        Self::ScheduleSoon,
     ];
 
     /// The options, as Settings names them, in order.
@@ -536,6 +556,12 @@ impl SettingChoice {
             ],
             Self::ProjectSessions => &["Keep them", "Archive them"],
             Self::ScheduleWhen => &["Once", "Every", "Cron"],
+            Self::ScheduleSoon => &[
+                harlo_core::schedules::SOON[0].0,
+                harlo_core::schedules::SOON[1].0,
+                harlo_core::schedules::SOON[2].0,
+                harlo_core::schedules::SOON[3].0,
+            ],
             // Each form brings its own.
             Self::SignInAnswer(_) | Self::SignInMethod | Self::LocalEngine | Self::LocalContext => {
                 &[]
@@ -671,6 +697,8 @@ pub enum Event {
     Mcp(super::McpEvent),
     /// Something happened to the other computers Harlo follows.
     Computer(super::ComputerEvent),
+    /// Something happened in Settings → Messaging.
+    Telegram(super::TelegramEvent),
     /// Starting at login was turned on (`true`) or off, or why it couldn't be.
     AutostartSet(Result<bool, String>),
     /// Open the setup guide at its first step.
@@ -796,6 +824,7 @@ pub struct Sheets {
     pub stats: Load<Stats>,
     /// The set-up.
     pub setup: Load<Box<SetUp>>,
+    pub(crate) telegram: super::telegram::Telegram,
     /// Why the model new sessions use couldn't be set, if it couldn't.
     pub model_error: Option<String>,
     /// Why starting at login couldn't be changed, if it couldn't.
@@ -919,7 +948,7 @@ impl App {
                 self.picker = None;
             }
             Event::Section(section) => return self.show_section(section),
-            Event::Query(query) => self.sheets.query = query,
+            Event::Query(query) => return self.query_settings(query),
             Event::Switch(setting) => return self.flip(setting),
             Event::GitSettings(event) => return self.git_event(event),
             Event::Experimental(event) => return self.experiment_event(event),
@@ -929,6 +958,7 @@ impl App {
             Event::Approval(event) => return self.approval_event(event),
             Event::Mcp(event) => return self.mcp_event(event),
             Event::Computer(event) => return self.computer_event(event),
+            Event::Telegram(event) => return self.telegram_event(event),
             Event::AutostartSet(result) => match (result, self.autostart.as_mut()) {
                 (Ok(on), Some(autostart)) => {
                     autostart.on = on;
@@ -986,6 +1016,16 @@ impl App {
         Task::none()
     }
 
+    /// Updates the search, refreshing Messaging when its page comes back.
+    fn query_settings(&mut self, query: String) -> Task<Message> {
+        let searching = !self.sheets.query.is_empty();
+        self.sheets.query = query;
+        if searching && self.sheets.showing_messaging() {
+            return self.load_telegram();
+        }
+        Task::none()
+    }
+
     /// Shows Settings' `section`, loading what the server keeps for it.
     fn show_section(&mut self, section: Section) -> Task<Message> {
         self.sheets.section = section;
@@ -993,7 +1033,10 @@ impl App {
         self.sheets.query.clear();
         // The server keeps them: they may have changed since.
         match section {
-            Section::Schedules => self.load_schedules(),
+            Section::Schedules => {
+                Task::batch([self.load_schedules(), self.load_schedule_telegram()])
+            }
+            Section::Messaging => self.load_telegram(),
             Section::Models => {
                 self.sheets.model_list = ModelList::default();
                 self.load_setup()
@@ -1147,9 +1190,13 @@ impl App {
             Field::GitLabHost | Field::ForgejoHost | Field::ForgejoToken => {
                 self.hosting_text(field, value)
             }
-            Field::ScheduleName | Field::ScheduleTime | Field::SchedulePrompt => {
-                self.schedule_text(field, value)
-            }
+            Field::ScheduleName
+            | Field::ScheduleTime
+            | Field::SchedulePrompt
+            | Field::ScheduleZone => self.schedule_text(field, value),
+            Field::ScheduleTelegramChat
+            | Field::ScheduleTelegramLabel
+            | Field::ScheduleTelegramUrl => self.schedule_telegram_text(field, value),
             Field::SignInKey | Field::SignInCode | Field::SignInAnswer(_) => {
                 self.provider_text(field, value)
             }
@@ -1274,6 +1321,10 @@ impl App {
             | Field::ScheduleName
             | Field::ScheduleTime
             | Field::SchedulePrompt
+            | Field::ScheduleZone
+            | Field::ScheduleTelegramChat
+            | Field::ScheduleTelegramLabel
+            | Field::ScheduleTelegramUrl
             | Field::SignInKey
             | Field::SignInCode
             | Field::SignInAnswer(_)
@@ -1391,6 +1442,16 @@ impl App {
             SettingChoice::ScheduleWhen => {
                 if let Some(&when) = harlo_core::schedules::When::ALL.get(option) {
                     self.sheets.schedules.draft.when = when;
+                    self.sheets.schedules.timing = Load::Idle;
+                }
+                Task::none()
+            }
+            SettingChoice::ScheduleSoon => {
+                if let Some((_, time)) = harlo_core::schedules::SOON.get(option) {
+                    let page = &mut self.sheets.schedules;
+                    (*time).clone_into(&mut page.draft.time);
+                    page.error = None;
+                    return self.schedule_event(super::ScheduleEvent::Preview);
                 }
                 Task::none()
             }
@@ -1428,10 +1489,11 @@ impl App {
     fn reopen_settings(&mut self) -> Task<Message> {
         self.sheets.query.clear();
         let open = self.open_settings();
-        if self.sheets.section == Section::Memory {
-            Task::batch([open, self.load_memory()])
-        } else {
-            open
+        match self.sheets.section {
+            Section::Memory => Task::batch([open, self.load_memory()]),
+            Section::Schedules => Task::batch([open, self.load_schedule_telegram()]),
+            Section::Messaging => Task::batch([open, self.load_telegram()]),
+            _ => open,
         }
     }
 

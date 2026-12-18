@@ -29,6 +29,12 @@ pub(super) enum When {
 /// Independent reads. A later request replaces only the same resource.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Read {
+    /// Resolves the most recently requested exact scheduled result.
+    ScheduledResult,
+    ScheduleList,
+    ScheduleRuns,
+    ScheduleTelegram,
+    SchedulePreview,
     Workspace(Fetch),
     Recent(String),
     Earlier(String),
@@ -198,6 +204,13 @@ impl App {
     pub(super) fn invalidate_connection(&mut self) {
         self.requests.connection += 1;
         self.requests.pending.clear();
+        self.sheets.telegram = super::telegram::Telegram::default();
+        self.sheets.schedules.reading_runs = false;
+        self.sheets.schedules.refresh_runs = false;
+        self.sheets.schedules.telegram = super::schedules::Notices::default();
+        if matches!(self.sheets.schedules.timing, super::Load::Loading) {
+            self.sheets.schedules.timing = super::Load::Idle;
+        }
         self.browser.agents.withdraw();
         for timeline in self.timelines.values_mut() {
             timeline.earlier_failed();

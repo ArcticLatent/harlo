@@ -110,6 +110,9 @@ impl Server {
     /// Registers form `data`, with ID `id`, with session `session`'s run
     /// and announces it; the receiver gets the answers, one list per
     /// field. `None` when the run has ended.
+    ///
+    /// In Unattended mode no one is there to answer: the form isn't shown
+    /// and the receiver gets no answers at once, so the run goes on.
     pub(crate) fn ask_form(
         &self,
         session: &str,
@@ -118,6 +121,13 @@ impl Server {
         data: Value,
     ) -> Option<oneshot::Receiver<Option<Vec<Vec<String>>>>> {
         let (tx, rx) = oneshot::channel();
+        if self
+            .session(session)
+            .is_ok_and(|found| harlo_engine::unattended(&self.turn_permissions(&found)))
+        {
+            let _ = tx.send(None);
+            return Some(rx);
+        }
         let announced = json!({ "form": data.clone() });
         let mut live = lock(&self.live);
         live.runs.get_mut(session)?.forms.push(PendingForm {

@@ -70,6 +70,8 @@ mod session_menu;
 mod sheets;
 mod sidebar_menu;
 mod subagents;
+mod telegram;
+pub use telegram::{BotToken, ChatEvent as TelegramChatEvent, TelegramEvent};
 mod terminal;
 mod todos;
 mod undo;
@@ -115,8 +117,8 @@ pub use providers::{
     Attempt as SignInAttempt, FORM_FIELDS, Page as ProviderPage, ProviderEvent, Providers,
 };
 pub use schedules::{
-    Draft as ScheduleDraft, Page as SchedulePage, ScheduleEvent, Schedules,
-    session_of as schedule_session,
+    Draft as ScheduleDraft, Page as SchedulePage, Recipe as ScheduleRecipe, ScheduleEvent,
+    Schedules, session_of as schedule_session,
 };
 pub use session_menu::SessionAction;
 pub use sheets::{
@@ -403,6 +405,8 @@ pub enum Message {
     OpenSession(String),
     /// A notification about this session was clicked.
     NoticeOpened(String),
+    /// A notification was clicked for an exact scheduled prompt.
+    ScheduledNoticeOpened(Location, String, String),
     /// Close a session's tab.
     CloseTab(String),
     /// Close the active tab, if a session is shown.
@@ -1276,6 +1280,7 @@ impl App {
             Message::Go(go) => return self.go(go),
             message @ (Message::OpenSession(_)
             | Message::NoticeOpened(_)
+            | Message::ScheduledNoticeOpened(..)
             | Message::CloseTab(_)
             | Message::CloseActiveTab
             | Message::NewSession(_)) => return self.tab_action(message),
@@ -1591,6 +1596,13 @@ impl App {
                 // A page showing the server's set-up shows the new one's.
                 if matches!(self.sheets.open, Some(Sheet::Settings | Sheet::Setup)) {
                     reloads.push(self.load_setup());
+                    if self.sheets.section == Section::Schedules {
+                        reloads.push(self.load_schedules());
+                        reloads.push(self.load_schedule_runs());
+                    }
+                    if self.sheets.showing_messaging() {
+                        reloads.push(self.load_telegram());
+                    }
                 }
                 reloads.push(self.reconnect_files());
                 reloads.push(ask_host);
@@ -1625,6 +1637,7 @@ impl App {
         let mut fetches = self.workspace.apply(&event.kind, event.time);
         self.requests.refresh_pending(&event.kind, &mut fetches);
         let notice = self.notice(&event.kind);
+        let schedules = self.schedule_run_changed(&event.kind);
         self.track_unread(&event.kind, event.time);
         if let EventKind::Busy { session_id } = &event.kind {
             self.cleared_subagents.remove(session_id);
@@ -1673,7 +1686,7 @@ impl App {
             }
         }
         let fetches = self.fetch_when(When::Settled, fetches);
-        Task::batch([fetches, reload, notice, files, resources, meter])
+        Task::batch([fetches, reload, notice, files, resources, meter, schedules])
     }
 
     /// Starts the loads the workspace asked for.
@@ -1753,6 +1766,13 @@ impl App {
         match message {
             Message::OpenSession(id) => return self.open(id),
             Message::NoticeOpened(id) => return self.notice_opened(id),
+            Message::ScheduledNoticeOpened(location, session, prompt) => {
+                if location == self.location {
+                    return self.open_schedule_result(session, prompt);
+                }
+                self.send_error = Some("That run is on another server. Switch to it in Harlo and use Schedules to open the run.".to_owned());
+                return Task::effect(Effect::Raise);
+            }
             Message::NewSession(folder) => {
                 self.fs.shown = None;
                 self.active = None;
@@ -1905,6 +1925,7 @@ impl App {
         self.server_home = None;
         self.new_folder = None;
         self.sheets.server_there = None;
+        self.sheets.schedules = Schedules::default();
         self.status = Status::Connecting { attempt: 1 };
         self.client = None;
         self.active = None;
@@ -2352,15 +2373,26 @@ impl App {
     /// Loads what the current folder offers if it isn't loaded, and keeps the model picker on it.
     fn follow_folder(&mut self) -> Task<Message> {
         let folder = self.folder();
-        let task = if let Some(client) = self.client.clone()
-            && !self.catalogs.contains_key(&folder)
-            && self.loading_catalogs.insert(folder.clone())
+        let task = self.load_catalog_for(&folder);
+        if self.models_for.as_deref() != Some(folder.as_str()) {
+            self.invalidate_search();
+            self.models_for = Some(folder);
+            self.rebuild_models();
+        }
+        task
+    }
+
+    /// Loads the catalog for a folder without changing the composer's selection.
+    fn load_catalog_for(&mut self, folder: &str) -> Task<Message> {
+        if let Some(client) = self.client.clone()
+            && !self.catalogs.contains_key(folder)
+            && self.loading_catalogs.insert(folder.to_owned())
         {
             // A catalog loaded from now on has the resources as they are.
-            self.stale_resources.remove(&folder);
-            let directory = folder.clone();
+            self.stale_resources.remove(folder);
+            let directory = folder.to_owned();
             self.requests.latest(
-                Read::Catalog(folder.clone()),
+                Read::Catalog(folder.to_owned()),
                 Task::perform(
                     async move {
                         let result = server::catalog(&client, &directory)
@@ -2372,15 +2404,11 @@ impl App {
                     |(directory, result)| Message::Catalog(directory, result),
                 ),
             )
-        } else {
+        } else if folder == self.folder() {
             self.load_resources()
-        };
-        if self.models_for.as_deref() != Some(folder.as_str()) {
-            self.invalidate_search();
-            self.models_for = Some(folder);
-            self.rebuild_models();
+        } else {
+            Task::none()
         }
-        task
     }
 
     /// Asks again for the current folder's MCP resources if they changed.

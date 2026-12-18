@@ -260,7 +260,7 @@ component Header inherits Rectangle {
                 }
                 // Running without asking is said where the session is named,
                 // not only in the composer.
-                if State.session-trusted: HorizontalLayout {
+                if State.session-shield != "": HorizontalLayout {
                     spacing: 4px;
                     Icon {
                         text: Icons.shield-off;
@@ -268,7 +268,7 @@ component Header inherits Rectangle {
                         color: Theme.icon-warning-base;
                     }
                     Text {
-                        text: "Don't ask";
+                        text: State.session-shield;
                         vertical-alignment: center;
                         font-size: Size.tiny;
                         color: Theme.icon-warning-base;
@@ -361,6 +361,20 @@ export component SessionView inherits Rectangle {
     changed scroll-serial => {
         if Requests.scroll == "timeline" {
             timeline.to-end();
+        }
+    }
+    // A scheduled result opens the same prompt marker as the transcript rail.
+    property <int> prompt-serial: Requests.prompt-serial;
+    changed prompt-serial => { reveal-prompt.running = true; }
+    reveal-prompt := Timer {
+        interval: 0ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if Requests.prompt-index >= 0 && Requests.prompt-index < State.prompt-marks.length
+                && State.prompt-marks[Requests.prompt-index].key == Requests.prompt {
+                timeline.choose(Requests.prompt-index);
+            }
         }
     }
     // Earlier history came above the rows: the reader keeps their place.

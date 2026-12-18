@@ -32,6 +32,8 @@ pub enum Effect {
     },
     /// Show the window and ask the desktop to focus it.
     Raise,
+    /// Reveal this exact prompt in the active transcript.
+    RevealPrompt(String),
     /// Open the folder holding this file in the desktop's file manager.
     ShowInFolder(std::path::PathBuf),
     /// Open this folder in the desktop's file manager.

@@ -9,6 +9,7 @@
 
 use serde_json::Value;
 
+use crate::automation::ScheduledRun;
 use crate::job::Job;
 use crate::types::{
     Delivery, FileDiff, Form, InboxItem, ModelRef, Permission, Report, Revert, Rule, ShellRun,
@@ -349,6 +350,8 @@ pub enum Kind {
     },
     /// A background job started, moved to the background, or ended.
     JobUpdated(Job),
+    /// An occurrence of a scheduled prompt changed state.
+    ScheduledRunChanged(ScheduledRun),
     Other {
         kind: String,
     },
@@ -414,6 +417,7 @@ impl Kind {
             | Self::PluginTaskOutput { .. }
             | Self::LocalChanged
             | Self::FileChanged { .. }
+            | Self::ScheduledRunChanged(_)
             | Self::Other { .. } => None,
         }
     }
@@ -797,6 +801,9 @@ fn decode(kind: &str, data: Value) -> Result<Kind, serde_json::Error> {
         "session.revert.committed" => Kind::RevertCommitted {
             session_id: data["sessionID"].as_str().unwrap_or_default().to_owned(),
         },
+        "automation.run.queued" | "automation.run.started" | "automation.run.finished" => {
+            Kind::ScheduledRunChanged(from(data)?)
+        }
         other => Kind::Other {
             kind: other.to_owned(),
         },

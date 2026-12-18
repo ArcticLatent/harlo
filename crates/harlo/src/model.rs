@@ -78,6 +78,10 @@ pub enum Picker {
     ScheduleFolder,
     /// The session a new schedule's prompt goes to.
     ScheduleSession,
+    /// The agent in a new schedule session.
+    ScheduleAgent,
+    /// The model in a new schedule session.
+    ScheduleModel,
     /// A model provider to sign in to, from Settings → Providers.
     Provider,
     /// The language dictation listens for, from Settings → Voice.
@@ -124,6 +128,8 @@ impl Picker {
             Self::CommitModel => 7,
             Self::ScheduleFolder => 8,
             Self::ScheduleSession => 9,
+            Self::ScheduleAgent => SCHEDULE_AGENT,
+            Self::ScheduleModel => SCHEDULE_MODEL,
             Self::Provider => 10,
             Self::VoiceLanguage => 11,
             Self::InterfaceFont => 12,
@@ -169,7 +175,11 @@ impl Picker {
     pub fn lists_models(self) -> bool {
         matches!(
             self,
-            Self::Model | Self::DefaultModel | Self::ProjectModel | Self::CommitModel
+            Self::Model
+                | Self::DefaultModel
+                | Self::ProjectModel
+                | Self::CommitModel
+                | Self::ScheduleModel
         )
     }
 
@@ -191,6 +201,8 @@ impl Picker {
             11 => Self::VoiceLanguage,
             12 => Self::InterfaceFont,
             13 => Self::CodeFont,
+            SCHEDULE_AGENT => Self::ScheduleAgent,
+            SCHEDULE_MODEL => Self::ScheduleModel,
             MICROPHONE => Self::Microphone,
             SESSION_MENU => Self::SessionMenu,
             PROJECT_MENU => Self::ProjectMenu,
@@ -294,16 +306,27 @@ fn variant_items(app: &App) -> Vec<Item> {
 /// The permission menu: each mode and what it means, the current one ticked.
 fn shield_items(app: &App) -> Vec<Item> {
     let current = app.current_shield();
+    let child = app.active_is_subagent();
     Shield::CHOICES
         .into_iter()
-        .map(|mode| Item {
-            selected: mode == current,
-            label: mode.label().to_owned(),
-            detail: None,
-            below: Some(mode.detail().to_owned()),
-            dot: None,
-            glyph: None,
-            message: Message::PickShield(mode),
+        .map(|mode| {
+            let (label, detail) = if child && mode == Shield::Agent {
+                (
+                    "Follow parent",
+                    "Inherit Unattended, otherwise use the agent's rules.",
+                )
+            } else {
+                (mode.label(), mode.detail())
+            };
+            Item {
+                selected: mode == current,
+                label: label.to_owned(),
+                detail: None,
+                below: Some(detail.to_owned()),
+                dot: None,
+                glyph: None,
+                message: Message::PickShield(mode),
+            }
         })
         .collect()
 }
@@ -332,6 +355,9 @@ fn window_items(app: &App) -> Vec<Item> {
 /// The microphones' menu's number in the UI: the last one that shows over
 /// Settings, after the sounds' menus.
 const MICROPHONE: i32 = 99;
+/// Settings-only pickers for a schedule draft, after the sound menus.
+const SCHEDULE_AGENT: i32 = 97;
+const SCHEDULE_MODEL: i32 = 98;
 /// The open session's menu's number in the UI; the window's own menus
 /// from here on show over the session, not Settings.
 const SESSION_MENU: i32 = 100;
@@ -524,6 +550,7 @@ pub fn items(app: &App, picker: Picker) -> Vec<Item> {
     match picker {
         Picker::Folder => folder_items(app),
         Picker::ScheduleFolder | Picker::ScheduleSession => schedule_items(app, picker),
+        Picker::ScheduleAgent | Picker::ScheduleModel => schedule_catalog_items(app, picker),
         Picker::Provider => provider_items(app),
         Picker::SessionMenu => session_menu_items(app),
         Picker::Finder => crate::app::finder_rows(app)
@@ -752,6 +779,77 @@ fn microphone_items(app: &App) -> Vec<Item> {
             .map(|one| item(one.name.clone(), &one.id)),
     );
     items
+}
+
+/// Reuses the normal project catalog and picker rows without editing a session.
+fn schedule_catalog_items(app: &App, picker: Picker) -> Vec<Item> {
+    let draft = &app.sheets.schedules.draft;
+    let item = |label, detail, selected, event| Item {
+        selected,
+        label,
+        detail,
+        below: None,
+        dot: None,
+        glyph: None,
+        message: schedule_message(event),
+    };
+    let catalog = app.schedule_catalog();
+    if picker == Picker::ScheduleAgent {
+        return std::iter::once(item(
+            "Project default".to_owned(),
+            None,
+            draft.agent.is_none(),
+            ScheduleEvent::Agent(None),
+        ))
+        .chain(
+            catalog
+                .into_iter()
+                .flat_map(harlo_core::server::Catalog::primary_agents)
+                .map(|agent| {
+                    item(
+                        agent.name.clone(),
+                        agent.description.clone(),
+                        draft.agent.as_ref() == Some(&agent.id),
+                        ScheduleEvent::Agent(Some(agent.id.clone())),
+                    )
+                }),
+        )
+        .collect();
+    }
+    std::iter::once(item(
+        "Project default".to_owned(),
+        None,
+        draft.model.is_none(),
+        ScheduleEvent::Model(None),
+    ))
+    .chain(
+        catalog
+            .into_iter()
+            .flat_map(|c| &c.models)
+            .filter_map(|model| {
+                let provider = provider_name(&model.provider_id);
+                let choice = ModelChoice {
+                    provider_id: model.provider_id.clone(),
+                    id: model.id.clone(),
+                    name: model.name.clone(),
+                };
+                let chosen = draft.model.as_ref() == Some(&choice);
+                (chosen || app.model_shown(&model.provider_id, &model.id)).then_some(())?;
+                matches(
+                    &format!("{} {provider} {}", model.name, model.provider_id),
+                    &app.picker_filter,
+                )
+                .then(|| {
+                    item(
+                        model.name.clone(),
+                        Some(provider.to_owned()),
+                        chosen,
+                        ScheduleEvent::Model(Some(choice)),
+                    )
+                })
+            }),
+    )
+    .collect()
 }
 
 /// The menu of a new schedule's project or session.

@@ -477,7 +477,11 @@ impl Presenter {
                 t.text_interactive_base,
                 "Ask before edits",
             ),
-            Shield::Trusted => (Icon::ShieldOff, t.icon_warning_base, "Don't ask"),
+            Shield::Trusted | Shield::Unattended => (
+                Icon::ShieldOff,
+                t.icon_warning_base,
+                app.current_shield().label(),
+            ),
             Shield::Custom => (Icon::ShieldEllipsis, t.icon_base, "Custom rules"),
         };
         state.set_shield_glyph(glyph(shield));
@@ -487,7 +491,12 @@ impl Presenter {
         // Pausing means something only once a phone can be told.
         state.set_phone_paired(app.preferences.phone && !app.phone.devices.is_empty());
         state.set_phone_paused(app.preferences.phone_paused);
-        state.set_session_trusted(app.active.is_some() && shield_label == "Don't ask");
+        let broad = matches!(app.current_shield(), Shield::Trusted | Shield::Unattended);
+        state.set_session_shield(if app.active.is_some() && broad {
+            shield_label.into()
+        } else {
+            "".into()
+        });
     }
 
     /// The `/` or `@` menu over the composer, while one is open.
@@ -681,6 +690,8 @@ fn menu_note(app: &App, picker: Picker) -> String {
         | Picker::Folder
         | Picker::Model
         | Picker::ScheduleFolder
+        | Picker::ScheduleAgent
+        | Picker::ScheduleModel
         | Picker::VoiceLanguage
         | Picker::Tabs
         | Picker::Sound(_) => String::new(),
@@ -985,7 +996,10 @@ fn session_rows(
             waiting: session.waiting,
             asking: session.asking,
             unread: app.unread.contains(&session.id),
-            trusted: app.shield_of(&session.id) == Shield::Trusted,
+            shield: match app.shield_of(&session.id) {
+                mode @ (Shield::Trusted | Shield::Unattended) => mode.label().into(),
+                _ => "".into(),
+            },
             maker,
             tone: color(tone),
             ..SidebarRow::default()

@@ -35,6 +35,24 @@ pub enum Trigger {
     },
 }
 
+impl Trigger {
+    /// The request body, optionally with an explicit IANA time zone.
+    fn json(&self, time_zone: Option<&str>) -> Value {
+        let mut trigger = match self {
+            Trigger::At(at) => json!({ "type": "at", "at": at }),
+            Trigger::Every(every) => json!({ "type": "every", "every": every }),
+            Trigger::Cron(cron) => json!({ "type": "cron", "cron": cron }),
+            Trigger::Event { server, event } => {
+                json!({ "type": "event", "server": server, "event": event })
+            }
+        };
+        if let Some(time_zone) = time_zone {
+            trigger["tz"] = json!(time_zone);
+        }
+        trigger
+    }
+}
+
 /// What an automation does when it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -155,6 +173,65 @@ impl From<g::AutomationInfo> for Automation {
     }
 }
 
+/// The server's interpretation of a draft schedule's timing.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleTiming {
+    /// IANA time zone used by the scheduler.
+    pub time_zone: String,
+    /// First occurrence in Unix milliseconds, if enabled now.
+    pub next_due_at: i64,
+}
+
+/// A recorded occurrence of a scheduled prompt.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledRun {
+    /// The occurrence's ID; it isn't the message ID.
+    pub id: String,
+    /// The schedule that fired it.
+    #[serde(rename = "automationID")]
+    pub automation_id: String,
+    /// The destination session.
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+    /// The schedule's name when it ran.
+    pub name: String,
+    /// The due time in Unix milliseconds.
+    pub due_at: i64,
+    /// When the scheduler fired, in Unix milliseconds.
+    pub fired_at: i64,
+    /// The run's state, not the delivery result.
+    pub status: ScheduledRunStatus,
+    /// The exact transcript prompt, absent until delivered and saved.
+    #[serde(rename = "messageID")]
+    pub message_id: Option<String>,
+    /// Diagnostic text, if there is any.
+    pub detail: Option<String>,
+}
+
+/// How far a scheduled prompt has made it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ScheduledRunStatus {
+    /// Waiting for its own turn in the session.
+    Queued,
+    /// The prompt is being worked on.
+    Running,
+    /// This turn needs a response to a permission request or question.
+    Blocked,
+    /// The session turn finished normally.
+    Succeeded,
+    /// Dispatch or the turn failed.
+    Failed,
+    /// The prompt or its turn was stopped.
+    Interrupted,
+    /// A status this client does not recognize.
+    #[serde(other)]
+    Unknown,
+}
+
 /// A new automation that sends a prompt to a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAutomation {
@@ -185,15 +262,8 @@ pub enum NewAction {
 
 impl NewAutomation {
     /// The request body.
-    fn json(&self) -> Value {
-        let trigger = match &self.trigger {
-            Trigger::At(at) => json!({ "type": "at", "at": at }),
-            Trigger::Every(every) => json!({ "type": "every", "every": every }),
-            Trigger::Cron(cron) => json!({ "type": "cron", "cron": cron }),
-            Trigger::Event { server, event } => {
-                json!({ "type": "event", "server": server, "event": event })
-            }
-        };
+    fn json(&self, time_zone: Option<&str>) -> Value {
+        let trigger = self.trigger.json(time_zone);
         let action = match &self.action {
             NewAction::Prompt(prompt) => json!({ "type": "prompt", "prompt": prompt }),
             NewAction::Code(code) => json!({ "type": "code", "code": code }),
@@ -230,10 +300,51 @@ impl Client {
     /// server says why), when the session doesn't exist, or when the
     /// server can't be reached.
     pub async fn create_automation(&self, new: &NewAutomation) -> Result<Automation, Error> {
+        self.create_automation_in_zone(new, None).await
+    }
+
+    /// Creates a schedule in the supplied time zone, or the server's default.
+    ///
+    /// # Errors
+    ///
+    /// Fails when creation fails or the time zone is not an IANA name.
+    pub async fn create_automation_in_zone(
+        &self,
+        new: &NewAutomation,
+        time_zone: Option<&str>,
+    ) -> Result<Automation, Error> {
         let req = self
             .request(Method::POST, "/api/experimental/automation")
-            .json(&new.json());
+            .json(&new.json(time_zone));
         automation(&Self::json(req).await?)
+    }
+
+    /// Previews the first occurrence without creating or enabling anything.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server doesn't support previews or rejects the timing.
+    pub async fn preview_schedule(
+        &self,
+        trigger: &Trigger,
+        time_zone: Option<&str>,
+    ) -> Result<ScheduleTiming, Error> {
+        let request = self
+            .request(Method::POST, "/api/experimental/automation/preview")
+            .json(&trigger.json(time_zone));
+        let answer = Self::json(request).await?;
+        Ok(serde_json::from_value(answer["data"].clone())?)
+    }
+
+    /// Lists recent occurrences of a schedule's prompt, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the schedule is gone or the server doesn't support history.
+    pub async fn scheduled_runs(&self, id: &str) -> Result<Vec<ScheduledRun>, Error> {
+        let path = format!("/api/experimental/automation/{id}/runs");
+        let answer = Self::json(self.request(Method::GET, &path)).await?;
+        Ok(serde_json::from_value(answer["data"].clone())?)
     }
 
     /// Stops an automation from running until it's resumed.

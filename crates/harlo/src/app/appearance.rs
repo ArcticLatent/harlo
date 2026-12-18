@@ -167,6 +167,11 @@ impl App {
                 .iter()
                 .position(|w| *w == self.sheets.schedules.draft.when)
                 .unwrap_or_default(),
+            // None when the field holds something else.
+            SettingChoice::ScheduleSoon => harlo_core::schedules::SOON
+                .iter()
+                .position(|(_, time)| self.sheets.schedules.draft.time.trim() == *time)
+                .unwrap_or(harlo_core::schedules::SOON.len()),
             SettingChoice::ScheduleDoes => harlo_core::schedules::Does::ALL
                 .iter()
                 .position(|d| *d == self.sheets.schedules.draft.does)
@@ -206,6 +211,7 @@ impl App {
             | SettingChoice::ProjectSessions
             | SettingChoice::ScheduleWhen
             | SettingChoice::ScheduleDoes
+            | SettingChoice::ScheduleSoon
             | SettingChoice::SignInAnswer(_)
             | SettingChoice::SignInMethod
             | SettingChoice::McpKind

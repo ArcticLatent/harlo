@@ -989,6 +989,29 @@ async fn a_command_asks_once_to_leave_the_sandbox_whatever_else_runs_unasked() {
     assert_eq!(asked_for(&once), ["outside_sandbox"]);
     assert!(first_result(&events).contains("Refused"));
 
+    let unattended = || vec![Rule::any("unattended", Effect::Allow)];
+    let (events, nobody) = (Events::default(), person(Answer::Reject(None)));
+    let outcome = run(confined(leave, unattended()), &events, &nobody, &stop).await;
+    assert!(matches!(outcome, Outcome::Succeeded), "{outcome:?}");
+    assert_eq!(asked_for(&nobody), [] as [String; 0]);
+    assert_eq!(first_result(&events).trim(), "out");
+
+    let (events, nobody) = (Events::default(), person(Answer::Reject(None)));
+    let mut blocked = confined(leave, unattended());
+    blocked.rules.push((
+        "config".to_owned(),
+        vec![Rule::any(harlo_engine::OUTSIDE_SANDBOX, Effect::Deny)],
+    ));
+    run(blocked, &events, &nobody, &stop).await;
+    assert_eq!(asked_for(&nobody), [] as [String; 0]);
+    assert!(first_result(&events).contains("Refused"));
+
+    let (events, nobody) = (Events::default(), person(Answer::Reject(None)));
+    let question = r#"tool question {"questions":[{"question":"Anything else?","options":[]}]} ;; say Kept going."#;
+    let outcome = run(confined(question, unattended()), &events, &nobody, &stop).await;
+    assert!(matches!(outcome, Outcome::Succeeded), "{outcome:?}");
+    assert!(first_result(&events).contains("No one is available"));
+
     // Where there is no sandbox, there is nothing to leave or to offer.
     let (events, nobody) = (Events::default(), person(Answer::Reject(None)));
     let sent = requests(dir.path()).len();

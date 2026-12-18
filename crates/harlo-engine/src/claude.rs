@@ -819,6 +819,12 @@ impl<S: Sink> Reading<'_, S> {
         gate: &impl Gate,
         stop: &CancellationToken,
     ) -> (Value, bool) {
+        if crate::rules::unattended_turn(&self.turn.rules) {
+            return (
+                json!({ "behavior": "deny", "message": crate::turn::UNATTENDED_QUESTION }),
+                false,
+            );
+        }
         let input = &request["input"];
         let questions = match questions_of(input) {
             Ok(questions) => questions,
@@ -1147,6 +1153,34 @@ pub async fn answer(program: &Path, system: &str, prompt: &str) -> Result<String
         // (Away from the project, whose instructions a name doesn't need.)
         cwd: std::env::temp_dir(),
         limit: ANSWER_TIME,
+    };
+    once.ask(prompt, &CancellationToken::new()).await
+}
+
+/// Asks Claude Code (`program`) on `model` for a plain answer to `prompt`
+/// under `system`, taking at most `limit`.
+///
+/// It's offered no tools and runs away from any project, and its session
+/// isn't kept: the prompt carries whatever came before.
+///
+/// # Errors
+///
+/// When Claude Code can't be started, fails, answers nothing or takes
+/// longer than `limit`.
+pub async fn answer_on(
+    program: &Path,
+    model: &ModelRef,
+    system: &str,
+    prompt: &str,
+    limit: Duration,
+) -> Result<String, String> {
+    let once = Once {
+        program,
+        model: &model.model,
+        system: Some(system),
+        resume: None,
+        cwd: std::env::temp_dir(),
+        limit,
     };
     once.ask(prompt, &CancellationToken::new()).await
 }
@@ -1561,6 +1595,50 @@ pub async fn models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chat answer goes to Claude Code on the model asked, with the
+    /// instructions given, no tools and no session kept; the prompt goes
+    /// in on its input.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_on_a_model_asks_claude_code_with_no_tools() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("scratch");
+        let seen = dir.path().join("seen");
+        let program = dir.path().join("claude");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat >> '{}'\nprintf '{{\"result\":\" Hello there. \"}}'\n",
+                seen.display(),
+                seen.display()
+            ),
+        )
+        .expect("stand-in");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))
+            .expect("runnable");
+        let model = ModelRef {
+            provider: PROVIDER.to_owned(),
+            model: "sonnet".to_owned(),
+            variant: None,
+        };
+        let answer = answer_on(&program, &model, "Be brief.", "hi", Duration::from_secs(10))
+            .await
+            .expect("an answer");
+        assert_eq!(answer, "Hello there.");
+        let seen = std::fs::read_to_string(&seen).expect("what it was asked");
+        let lines: Vec<&str> = seen.lines().collect();
+        for (flag, value) in [
+            ("--model", "sonnet"),
+            ("--tools", ""),
+            ("--system-prompt", "Be brief."),
+        ] {
+            let at = lines.iter().position(|l| *l == flag).expect(flag);
+            assert_eq!(lines[at + 1], value, "{seen}");
+        }
+        assert!(lines.contains(&"--no-session-persistence"), "{seen}");
+        assert_eq!(lines.last(), Some(&"hi"), "{seen}");
+    }
 
     #[test]
     fn the_context_window_is_the_conversations_models() {

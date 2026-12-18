@@ -63,6 +63,7 @@ fn create(ui: &Ui, name: &str, when: &str, time: &str) {
     ui.fill("Name", name);
     ui.press(&format!("Runs: {when}"));
     ui.fill("Time", time);
+    ui.scroll_page(-12);
     ui.fill("Prompt", "Check the build.");
     ui.press("Create schedule");
 }
@@ -119,14 +120,16 @@ fn a_schedule_is_allowed_made_paused_resumed_and_deleted() {
     );
     assert!(ui.shows("Every 30 minutes"));
     assert!(ui.shows("Check the build."));
-    // Its prompt goes to a new session named after it.
+    // Its prompt goes to a new session named after it, which waits in the
+    // archive until the first run.
+    assert!(ui.shows("Morning check, from its first run"));
     let sessions = tasks
-        .block_on(sandbox.client().root_sessions())
+        .block_on(sandbox.client().sessions(None))
         .expect("the sessions");
     assert!(
         sessions
             .iter()
-            .any(|s| s.title.as_deref() == Some("Morning check")),
+            .any(|s| s.title.as_deref() == Some("Morning check") && s.archived.is_some()),
         "{sessions:?}"
     );
 
@@ -149,10 +152,11 @@ fn a_schedule_is_allowed_made_paused_resumed_and_deleted() {
     ui.press("Cancel");
     ui.press("Morning check");
 
-    ui.press("Pause");
+    ui.press_on_page("Pause");
     assert!(tasks.until(&ui, WAIT, |ui| status(ui) == Some(AutomationStatus::Paused)));
+    ui.scroll_page(40);
     assert!(ui.shows("Paused"));
-    ui.press("Resume");
+    ui.press_on_page("Resume");
     assert!(tasks.until(&ui, WAIT, |ui| status(ui) == Some(AutomationStatus::Active)));
 
     ui.press("Back to Schedules");
@@ -184,16 +188,19 @@ fn a_time_the_server_cant_read_says_why_and_leaves_no_session() {
     assert_eq!(ui.app().sheets.schedules.allowed, Load::Loaded(true));
     // Nothing filled in yet: the form says what's missing.
     ui.press("New schedule");
-    ui.press("Create schedule");
+    ui.press_on_page("Create schedule");
     assert!(ui.shows("Give it a name."));
 
+    ui.scroll_page(40);
     ui.fill("Name", "Bad one");
     ui.fill("Time", "tomorrow-ish");
+    ui.scroll_page(-12);
     ui.fill("Prompt", "Check the build.");
     ui.press("Create schedule");
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.shows(
-            "Invalid time \"tomorrow-ish\": say \"in 10 minutes\" or 2026-10-27T09:00."
+            "Invalid time \"tomorrow-ish\": say \"in 10 minutes\", \"17:30\", \"tomorrow 9am\" or \
+             2026-10-27 09:00."
         )),
         "the server's reason: {:?}",
         ui.app().sheets.schedules.error
@@ -209,6 +216,77 @@ fn a_time_the_server_cant_read_says_why_and_leaves_no_session() {
     );
 }
 
+/// A schedule that runs once can take a one-click time or an everyday one,
+/// and the form shows when the server would run it.
+#[test]
+fn a_once_schedule_takes_a_one_click_or_everyday_time() {
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    harlo_core::config::set_automations(&sandbox.root().join("config/harlo"), true)
+        .expect("allowed");
+    let ui = schedules(&sandbox, &mut tasks);
+    ui.press("New schedule");
+    ui.fill("Name", "Everyday time");
+    assert!(ui.shows("Check the server's next run"));
+    let next = |ui: &Ui| match &ui.app().sheets.schedules.timing {
+        Load::Loaded(timing) => Some(timing.next_due_at),
+        _ => None,
+    };
+
+    ui.press("Tomorrow 09:00");
+    assert_eq!(ui.app().sheets.schedules.draft.time, "tomorrow 09:00");
+    assert!(
+        tasks.until(&ui, WAIT, |ui| next(ui).is_some()),
+        "{:?}",
+        ui.app().sheets.schedules.timing
+    );
+    let tomorrow = next(&ui).expect("a time");
+    let now = now_ms();
+    assert!(
+        tomorrow > now && tomorrow <= now + 48 * 3_600_000,
+        "{tomorrow} from {now}"
+    );
+
+    ui.press("In 10 minutes");
+    assert!(tasks.until(&ui, WAIT, |ui| next(ui).is_some_and(|at| at < tomorrow)));
+    let soon = next(&ui).expect("a time") - now_ms();
+    assert!((9 * 60_000..=10 * 60_000).contains(&soon), "{soon}");
+
+    // A time of its own picks no choice; Check timing reads it.
+    ui.fill("Time", "17:30");
+    ui.press("Check timing");
+    assert!(tasks.until(&ui, WAIT, |ui| next(ui).is_some_and(|at| at != tomorrow)));
+    ui.scroll_page(-12);
+    ui.fill("Prompt", "Check the build.");
+    ui.press("Create schedule");
+    assert!(
+        tasks.until(&ui, WAIT, |ui| ui.shows("Everyday time")
+            && ui.app().sheets.schedules.error.is_none()
+            && !ui.shows("Create schedule")),
+        "made: {:?}",
+        ui.app().sheets.schedules.error
+    );
+    // Its session waits, out of the sidebar, for the run at 17:30.
+    assert!(ui.shows("Everyday time, from its first run"));
+    let sessions = tasks
+        .block_on(sandbox.client().root_sessions())
+        .expect("the sessions");
+    assert!(
+        !sessions
+            .iter()
+            .any(|s| s.title.as_deref() == Some("Everyday time")),
+        "{sessions:?}"
+    );
+}
+
+/// Unix milliseconds now.
+fn now_ms() -> i64 {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970");
+    i64::try_from(since.as_millis()).expect("in range")
+}
+
 #[test]
 fn a_shell_command_runs_on_time_in_a_session_that_allows_just_it() {
     let mut tasks = Tasks::new();
@@ -217,6 +295,7 @@ fn a_shell_command_runs_on_time_in_a_session_that_allows_just_it() {
     ui.press("New schedule");
     ui.fill("Name", "Where am I");
     ui.fill("Time", "in 2 seconds");
+    ui.scroll_page(-12);
     ui.press("Does: A shell command");
     // No session to choose: it gets one of its own.
     assert!(ui.find("Goes to").is_empty());
@@ -299,4 +378,139 @@ fn a_shell_command_runs_on_time_in_a_session_that_allows_just_it() {
         "opened"
     );
     assert!(ui.app().sheets.open.is_none());
+}
+
+#[test]
+fn a_recipe_can_be_reviewed_and_edited_without_enabling_it() {
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let ui = schedules(&sandbox, &mut tasks);
+    for name in [
+        "Daily repository brief",
+        "Weekly changelog draft",
+        "Project health report",
+    ] {
+        ui.press(name);
+        assert_eq!(ui.app().sheets.schedules.draft.name, name);
+        let prompt = ui.app().sheets.schedules.draft.prompt.clone();
+        assert!(!prompt.contains("  "), "{prompt:?}");
+        assert_eq!(
+            ui.app().sheets.schedules.draft.folder,
+            Some(sandbox.project_str())
+        );
+        assert!(tasks.until(&ui, WAIT, |ui| matches!(
+            ui.app().sheets.schedules.timing,
+            Load::Loaded(_)
+        )));
+        assert!(ui.shows("Next run if enabled now"));
+        ui.scroll_page(-10);
+        assert!(ui.shows("Choose agent"));
+        assert!(ui.shows("Choose model"));
+        ui.fill(
+            "Prompt",
+            "Summarize the last five commits, without editing files.",
+        );
+        ui.scroll_page(10);
+        ui.fill("Time", "0 11 * * 5");
+        ui.fill("Time zone", "America/Toronto");
+        assert_eq!(ui.app().sheets.schedules.timing, Load::Idle);
+        ui.press("Check timing");
+        assert!(tasks.until(&ui, WAIT, |ui| matches!(
+            &ui.app().sheets.schedules.timing, Load::Loaded(t) if t.time_zone == "America/Toronto"
+        )));
+        ui.press("Cancel");
+    }
+    let client = sandbox.client();
+    assert_eq!(
+        tasks.block_on(client.automations()).expect("schedules"),
+        [] as [harlo_client::Automation; 0]
+    );
+    assert_eq!(
+        tasks.block_on(client.root_sessions()).expect("sessions"),
+        [] as [harlo_core::workspace::Session; 0]
+    );
+}
+
+#[test]
+fn history_and_notification_open_their_exact_transcript_prompts() {
+    use harlo_core::server::AutomationTrigger::At;
+    use harlo_core::server::{Location, NewAction, NewAutomation, ScheduledRunStatus};
+
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let client = sandbox.client();
+    let (session, old, new) = tasks.block_on(async {
+        let session = client
+            .create_session(&sandbox.project_str())
+            .await
+            .expect("session");
+        let schedule = |name: &str, time: &str| NewAutomation {
+            name: name.to_owned(),
+            session_id: Some(session.id.clone()),
+            directory: None,
+            trigger: At(time.to_owned()),
+            action: NewAction::Prompt("say Exactly the same.".to_owned()),
+        };
+        let old = client
+            .create_automation(&schedule("Older run", "in 1 second"))
+            .await
+            .expect("old schedule");
+        let new = client
+            .create_automation(&schedule("Newer run", "in 3 seconds"))
+            .await
+            .expect("new schedule");
+        let completion = async |id: &str| {
+            loop {
+                let runs = client.scheduled_runs(id).await.expect("runs");
+                if let Some(run) = runs
+                    .into_iter()
+                    .find(|r| r.status == ScheduledRunStatus::Succeeded)
+                {
+                    return run;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        };
+        let (old, new) = tokio::time::timeout(WAIT, async {
+            (completion(&old.id).await, completion(&new.id).await)
+        })
+        .await
+        .expect("the two turns complete");
+        (session, old, new)
+    });
+    let ui = schedules(&sandbox, &mut tasks);
+    ui.press("Older run");
+    assert!(tasks.until(&ui, WAIT, |ui| ui.shows("Open run")));
+    ui.press("Open run");
+    let old_prompt = old.message_id.expect("older prompt");
+    let new_prompt = new.message_id.expect("newer prompt");
+    assert_ne!(old_prompt, new_prompt);
+    let request = || {
+        ui.window
+            .global::<harlo::ui::Requests>()
+            .get_prompt()
+            .to_string()
+    };
+    assert!(tasks.until(&ui, WAIT, |_| request() == old_prompt));
+    assert_eq!(ui.app().active.as_deref(), Some(session.id.as_str()));
+    assert!(ui.app().sheets.open.is_none());
+
+    ui.send(Message::ScheduledNoticeOpened(
+        Location::Local,
+        session.id.clone(),
+        new_prompt.clone(),
+    ));
+    assert!(tasks.until(&ui, WAIT, |_| request() == new_prompt));
+    ui.send(Message::ScheduledNoticeOpened(
+        Location::Local,
+        session.id,
+        "msg_missing".to_owned(),
+    ));
+    assert!(tasks.until(&ui, WAIT, |ui| ui.app().send_error.as_deref()
+        == Some("That scheduled run is no longer in the transcript.")));
+    assert_eq!(
+        request(),
+        new_prompt,
+        "a missing run must not move the transcript"
+    );
 }

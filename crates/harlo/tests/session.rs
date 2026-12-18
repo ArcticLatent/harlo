@@ -1975,6 +1975,17 @@ fn a_session_that_doesnt_ask_says_so_in_its_header_and_sidebar_row() {
     // The header, the composer's shield and the sidebar row.
     assert!(marks.len() >= 3, "marked in {} places", marks.len());
     assert!(marks.iter().any(|at| at.x < 344.0), "on the sidebar row");
+    ui.send(event(
+        EventKind::SessionPermissions {
+            session_id: PI_UPDATE.into(),
+            rules: Shield::Unattended.rules().expect("rules"),
+        },
+        3.0,
+    ));
+    assert!(!ui.shows("Don't ask"));
+    let marks = ui.find("Unattended");
+    assert!(marks.len() >= 3, "marked in {} places", marks.len());
+    assert!(marks.iter().any(|mark| mark.absolute_position().x < 344.0));
 }
 
 /// A Code Mode script's row in "pi update", `lines` long, having called

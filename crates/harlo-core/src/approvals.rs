@@ -18,19 +18,25 @@ pub enum Shield {
     Agent,
     /// Edits and commands ask first.
     Careful,
-    /// Nothing asks first.
+    /// Tool calls run without asking, except separate approvals such as sandbox exits.
     Trusted,
+    /// Also approves sandbox exits and skips questions. Refusals still apply.
+    Unattended,
     /// Rules set elsewhere that match none of the above.
     Custom,
 }
 
 impl Shield {
     /// The modes the user can choose, in menu order.
-    pub const CHOICES: [Self; 3] = [Self::Agent, Self::Careful, Self::Trusted];
+    pub const CHOICES: [Self; 4] = [Self::Agent, Self::Careful, Self::Trusted, Self::Unattended];
 
     /// The mode a session's own `rules` amount to.
     #[must_use]
     pub fn of(rules: &[Rule]) -> Self {
+        if matches!(rules, [rule] if rule.action == "unattended" && rule.resource == "*" && rule.effect == Effect::Deny)
+        {
+            return Self::Agent;
+        }
         Self::CHOICES
             .into_iter()
             .find(|mode| mode.rules().as_deref() == Some(rules))
@@ -47,6 +53,8 @@ impl Shield {
                 Rule::any("shell", Effect::Ask),
             ]),
             Self::Trusted => Some(vec![Rule::any("*", Effect::Allow)]),
+            // A session marker, not a wildcard permission; see the engine's unattended rules.
+            Self::Unattended => Some(vec![Rule::any("unattended", Effect::Allow)]),
             Self::Custom => None,
         }
     }
@@ -58,6 +66,7 @@ impl Shield {
             Self::Agent => "Agent's own rules",
             Self::Careful => "Ask before edits and commands",
             Self::Trusted => "Don't ask",
+            Self::Unattended => "Unattended",
             Self::Custom => "Custom rules",
         }
     }
@@ -68,7 +77,8 @@ impl Shield {
         match self {
             Self::Agent => "The agent decides. Commands usually ask.",
             Self::Careful => "Every edit and command waits for you.",
-            Self::Trusted => "Edits and commands run without asking.",
+            Self::Trusted => "Commands ask before leaving the sandbox.",
+            Self::Unattended => "No prompts. Can leave the sandbox.",
             Self::Custom => "This session has rules set elsewhere.",
         }
     }

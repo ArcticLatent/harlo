@@ -24,7 +24,7 @@ const AT_ONCE: usize = 8;
 /// How deep subagents nest: a session's subagent may start its own, and
 /// those may not. The built-in subagents start none; this bounds agents
 /// from the configuration that may.
-const DEEPEST: usize = 2;
+pub(crate) const DEEPEST: usize = 2;
 
 /// The model for a subagent of a session on `session`'s model, when
 /// neither its task nor its agent names one: the configuration's

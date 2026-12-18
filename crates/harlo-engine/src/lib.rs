@@ -59,6 +59,6 @@ pub use message::{
 };
 pub use rules::{
     AGENT, Decision, Effect, OUTSIDE, OUTSIDE_SANDBOX, REMEMBER_USER, Rule, SEARCH_EVERYWHERE,
-    agent_rules, decide, outside_rules,
+    agent_rules, decide, outside_rules, unattended,
 };
 pub use turn::{Access, Answer, Ask, Event, Gate, Outcome, Sink, Steering, Turn, now, run};
