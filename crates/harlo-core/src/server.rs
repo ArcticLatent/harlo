@@ -131,6 +131,8 @@ pub struct Connected {
     /// The home folder on its computer, when it tells it: another
     /// computer's is not this one's.
     pub home: Option<String>,
+    /// Whether it runs sessions in Unattended mode; an older server doesn't.
+    pub unattended: bool,
     /// Projects, worktrees and sessions at the moment of connecting.
     pub snapshot: Snapshot,
 }
@@ -283,8 +285,8 @@ async fn session(
         Ok(reached) => reached,
         Err(why) => return Ok(Err(why)),
     };
-    let (server, version, home) = match client.info().await {
-        Ok(info) => (info.name, info.version, info.home),
+    let (server, version, home, unattended) = match client.info().await {
+        Ok(info) => (info.name, info.version, info.home, info.unattended),
         Err(e) => return Ok(Err(describe(&e).into())),
     };
     // A server from before servers told their home is asked over SSH;
@@ -315,6 +317,7 @@ async fn session(
         server,
         version,
         home,
+        unattended,
         snapshot,
     };
     tx.send(Update::Connected(Arc::new(connected)))

@@ -35,6 +35,7 @@ fn connected(ui: &Ui) {
         server: "Test server".into(),
         version: "test".into(),
         home: None,
+        unattended: true,
         snapshot: Snapshot::default(),
     }))));
 }

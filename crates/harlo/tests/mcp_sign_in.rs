@@ -63,6 +63,7 @@ fn a_remote_server_signs_in_from_its_page() {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot: demo::snapshot(),
     }))));
     app.new_folder = Some(folder.clone());

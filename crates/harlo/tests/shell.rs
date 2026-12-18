@@ -392,6 +392,26 @@ fn each_permissions_mode_says_what_it_means_under_its_name() {
 }
 
 #[test]
+fn an_older_server_is_not_offered_unattended() {
+    let mut app = demo::app();
+    app.active = None;
+    app.server_unattended = false;
+    let ui = ui(app);
+    ui.press("Permissions");
+    assert!(ui.shows("Don't ask"), "the other modes stay");
+    assert!(
+        !ui.shows("Unattended"),
+        "a server that can't run it isn't offered it"
+    );
+    // Nor can it be picked another way.
+    ui.send(Message::PickShield(Shield::Unattended));
+    assert_ne!(
+        ui.button("Permissions").accessible_description().as_deref(),
+        Some("Unattended")
+    );
+}
+
+#[test]
 fn a_rail_button_shows_its_name_and_keys_when_the_pointer_rests_on_it() {
     use slint::ComponentHandle as _;
     let ui = ui(demo::app());

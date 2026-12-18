@@ -34,6 +34,7 @@ fn connected(client: Client, project: String) -> App {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot: demo::snapshot(),
     }))));
     app

@@ -49,6 +49,7 @@ fn models(sandbox: &Sandbox, tasks: &mut Tasks) -> Ui {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot: demo::snapshot(),
     }))));
     app.new_folder = Some(sandbox.project_str());

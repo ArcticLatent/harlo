@@ -107,6 +107,7 @@ fn schedules_window(tasks: &mut Tasks) -> (Ui, Arc<Mutex<Option<Value>>>) {
         server: "Test server".into(),
         version: "test".into(),
         home: None,
+        unattended: true,
         snapshot: demo::snapshot(),
     }))));
     let ui = ui(app);

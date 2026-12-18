@@ -613,6 +613,7 @@ fn connected(snapshot: Snapshot) -> Message {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot,
     })))
 }

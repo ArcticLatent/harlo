@@ -92,6 +92,7 @@ fn a_goal_shows_above_the_composer_and_resumes_and_dismisses_from_there() {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot,
     }))));
     let ui = ui(app);

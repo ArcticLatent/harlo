@@ -78,6 +78,7 @@ fn agents_and_saved_approvals_are_shown_and_an_approval_removed() {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot,
     }))));
     app.new_folder = Some(sandbox.project_str());
@@ -134,6 +135,7 @@ fn the_sandbox_for_agents_commands_is_turned_off_in_harlos_config() {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot: demo::snapshot(),
     }))));
     app.new_folder = Some(sandbox.project_str());

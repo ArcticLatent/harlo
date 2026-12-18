@@ -198,6 +198,14 @@ pub fn moment_now(ms: f64) -> String {
     moment(ms, &now())
 }
 
+/// Whether `zone` names a time zone this computer knows, such as
+/// `America/Toronto`; empty means the server's own, which is always known.
+#[must_use]
+pub fn known_zone(zone: &str) -> bool {
+    let zone = zone.trim();
+    zone.is_empty() || TimeZone::get(zone).is_ok()
+}
+
 /// Shows a time relative to now in the schedule's own time zone.
 #[must_use]
 pub fn moment_in_zone(ms: f64, zone: &str) -> String {

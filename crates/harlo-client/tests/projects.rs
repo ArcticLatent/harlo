@@ -19,6 +19,8 @@ async fn the_server_tells_its_computers_home_folder() {
     // Its own, which a client on another computer can't know otherwise.
     let home = sandbox.root().join("home");
     assert_eq!(info.home.as_deref(), home.to_str());
+    // And that it runs sessions unattended, which an older one doesn't.
+    assert!(info.unattended);
 }
 
 /// The sandbox's project, once the server knows it from a session there.

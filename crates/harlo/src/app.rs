@@ -695,6 +695,9 @@ pub struct App {
     /// The home folder on the server's computer, when the server tells
     /// it: on another computer it is not this one's.
     server_home: Option<String>,
+    /// Whether the server runs sessions in Unattended mode; an older one
+    /// doesn't, so the mode isn't offered there.
+    pub server_unattended: bool,
     /// The server's global config folder on this computer, which Settings may
     /// change for the background service. Only the running app sets it;
     /// tests give a scratch folder or none.
@@ -899,6 +902,7 @@ impl App {
             new_folder: None,
             home: home_folder(),
             server_home: None,
+            server_unattended: false,
             config_folder: None,
             ssh_config: None,
             server_program: None,
@@ -1567,6 +1571,10 @@ impl App {
                 };
                 self.client = Some(connected.client.clone());
                 self.server_home.clone_from(&connected.home);
+                self.server_unattended = connected.unattended;
+                if !connected.unattended && self.new_shield == Shield::Unattended {
+                    self.new_shield = Shield::Agent;
+                }
                 let ask_host = self.ask_phone_host(connected.client.clone());
                 self.workspace.resync(connected.snapshot.clone());
                 self.forget_catalogs();

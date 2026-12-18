@@ -37,6 +37,7 @@ fn window(sandbox: &Sandbox) -> Ui {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot: demo::snapshot(),
     }))));
     app.new_folder = Some(sandbox.project_str());
@@ -1040,6 +1041,7 @@ fn a_tools_view_shows_under_its_call_and_its_button_draws_another() {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot,
     }))));
     let ui = ui(app);

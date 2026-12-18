@@ -325,6 +325,10 @@ impl App {
         let Some(rules) = mode.rules() else {
             return Task::none();
         };
+        // An older server wouldn't run the session unattended at all.
+        if mode == Shield::Unattended && !self.server_unattended {
+            return Task::none();
+        }
         if self.active.is_none() {
             self.new_shield = mode;
             return Task::none();

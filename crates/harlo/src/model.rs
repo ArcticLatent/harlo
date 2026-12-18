@@ -309,6 +309,9 @@ fn shield_items(app: &App) -> Vec<Item> {
     let child = app.active_is_subagent();
     Shield::CHOICES
         .into_iter()
+        // An older server doesn't run sessions unattended; a session
+        // marked so still shows it, to be switched off.
+        .filter(|&mode| mode != Shield::Unattended || app.server_unattended || mode == current)
         .map(|mode| {
             let (label, detail) = if child && mode == Shield::Agent {
                 (

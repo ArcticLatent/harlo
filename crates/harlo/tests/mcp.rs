@@ -10,11 +10,9 @@
 mod server;
 mod support;
 
-use std::sync::Arc;
-
 use harlo::app::{Load, McpView, Message};
 use harlo_core::config;
-use harlo_core::server::{Connected, McpStatus, Update, load};
+use harlo_core::server::{McpStatus, load};
 use server::{Sandbox, WAIT};
 use support::tasks::Tasks;
 use support::{Ui, demo, ui};
@@ -84,13 +82,8 @@ fn ones_own_server_is_added_connected_turned_off_and_removed() {
     let mut app = demo::new_app();
     app.config_folder = Some(folder.clone());
     let _ = app.update(Message::Tick(demo::now()));
-    let _ = app.update(Message::Server(Update::Connected(Arc::new(Connected {
-        client: sandbox.client(),
-        server: "Harlo".into(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-        home: None,
-        snapshot: tasks.block_on(load(&sandbox.client())).expect("snapshot"),
-    }))));
+    let snapshot = tasks.block_on(load(&sandbox.client())).expect("snapshot");
+    let _ = app.update(demo::connected_to(sandbox.client(), snapshot));
     app.new_folder = Some(sandbox.project_str());
     let ui = ui(app);
     ui.press("Settings");

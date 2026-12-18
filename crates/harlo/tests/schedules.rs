@@ -33,6 +33,7 @@ fn schedules(sandbox: &Sandbox, tasks: &mut Tasks) -> Ui {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot: demo::snapshot(),
     }))));
     app.new_folder = Some(sandbox.project_str());
@@ -412,7 +413,13 @@ fn a_recipe_can_be_reviewed_and_edited_without_enabling_it() {
         );
         ui.scroll_page(10);
         ui.fill("Time", "0 11 * * 5");
+        ui.fill("Time zone", "Mars/Olympus");
+        assert!(
+            ui.shows("Not a time zone"),
+            "an unknown zone is said at once"
+        );
         ui.fill("Time zone", "America/Toronto");
+        assert!(!ui.shows("Not a time zone"));
         assert_eq!(ui.app().sheets.schedules.timing, Load::Idle);
         ui.press("Check timing");
         assert!(tasks.until(&ui, WAIT, |ui| matches!(

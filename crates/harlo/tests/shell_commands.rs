@@ -93,6 +93,7 @@ fn opened(tasks: &mut Tasks) -> (Sandbox, String, Events, Ui) {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot,
     }))));
     let ui = ui(app);

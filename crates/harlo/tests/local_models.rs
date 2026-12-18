@@ -59,6 +59,7 @@ fn window(client: Client, location: Location) -> Ui {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot: demo::snapshot(),
     }))));
     ui_at(app, WINDOW)

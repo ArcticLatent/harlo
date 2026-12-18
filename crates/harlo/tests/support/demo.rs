@@ -149,6 +149,20 @@ pub fn connected(snapshot: Snapshot) -> Message {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
+        snapshot,
+    })))
+}
+
+/// The update a connection sends for Harlo's server at `client`, now
+/// holding `snapshot`.
+pub fn connected_to(client: Client, snapshot: Snapshot) -> Message {
+    Message::Server(Update::Connected(Arc::new(Connected {
+        client,
+        server: "Harlo".into(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        home: None,
+        unattended: true,
         snapshot,
     })))
 }
@@ -161,6 +175,7 @@ pub fn connected_at(home: &str, snapshot: Snapshot) -> Message {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: Some(home.to_owned()),
+        unattended: true,
         snapshot,
     })))
 }

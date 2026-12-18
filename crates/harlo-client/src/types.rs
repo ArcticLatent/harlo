@@ -27,6 +27,9 @@ pub struct ServerInfo {
     pub urls: Vec<String>,
     /// The home folder on the server's computer, when it tells it.
     pub home: Option<String>,
+    /// Whether it runs sessions in Unattended mode. An older server reads
+    /// the mode's rule as one it doesn't know, and keeps asking.
+    pub unattended: bool,
 }
 
 impl From<g::ServerInfo> for ServerInfo {
@@ -36,6 +39,7 @@ impl From<g::ServerInfo> for ServerInfo {
             version: v.version,
             urls: v.urls,
             home: None,
+            unattended: false,
         }
     }
 }

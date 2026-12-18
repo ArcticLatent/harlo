@@ -366,7 +366,7 @@ async fn info(headers: HeaderMap) -> Answer {
         "paths": { "tmp": std::env::temp_dir(), "home": dirs::home_dir() },
         "capabilities": {
             "server": "harlo", "persistentPty": false, "clientTools": true, "phone": true, "memory": true,
-            "memoryWorkspaces": true,
+            "memoryWorkspaces": true, "unattended": true,
         },
     }))
 }

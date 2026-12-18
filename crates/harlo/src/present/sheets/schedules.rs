@@ -3,7 +3,9 @@
 
 // Rust guideline compliant 2026-10-09
 
-use harlo_core::schedules::{Does, SOON, When, describe_now, moment_in_zone, schedule_moment};
+use harlo_core::schedules::{
+    Does, SOON, When, describe_now, known_zone, moment_in_zone, schedule_moment,
+};
 use harlo_core::server::{Automation, AutomationAction, AutomationStatus, ScheduledRunStatus};
 use lucide_icons::Icon;
 
@@ -404,6 +406,24 @@ fn action_rows(app: &App, automation: &Automation) -> Vec<SheetRow> {
 }
 
 /// The form for a new schedule.
+/// The time-zone field, and a warning under it when no zone has the name.
+fn zone_rows(zone: &str) -> Vec<SheetRow> {
+    let mut rows = vec![live_field(
+        Field::ScheduleZone,
+        "Time zone",
+        zone,
+        "Server default; or e.g. America/Toronto",
+    )];
+    if !known_zone(zone) {
+        rows.push(pair(
+            "Not a time zone",
+            "Use a name such as America/Toronto, or leave it empty for the server's",
+            2,
+        ));
+    }
+    rows
+}
+
 fn new_rows(app: &App) -> Vec<SheetRow> {
     let page = &app.sheets.schedules;
     let draft = &page.draft;
@@ -436,12 +456,7 @@ fn new_rows(app: &App) -> Vec<SheetRow> {
         rows.extend(soon_rows(app));
     }
     if draft.recipe.is_some() {
-        rows.push(live_field(
-            Field::ScheduleZone,
-            "Time zone",
-            &draft.time_zone,
-            "Server default; or e.g. America/Toronto",
-        ));
+        rows.extend(zone_rows(&draft.time_zone));
         rows.extend(timing_rows(page));
     }
     rows.push(heading("What it does"));

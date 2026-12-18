@@ -483,6 +483,7 @@ fn retry_after_creation_uses_the_same_real_session_and_original_attachment() {
         server: "Harlo".into(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         home: None,
+        unattended: true,
         snapshot: demo::snapshot(),
     }))));
     let ui = ui(app);
