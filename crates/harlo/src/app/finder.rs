@@ -99,6 +99,7 @@ fn covers(section: Section) -> &'static str {
         Section::Shortcuts => "keyboard keys",
         Section::Voice => "dictation microphone speech language",
         Section::Browser => "web pages chromium agents sites sign-ins cookies history",
+        Section::Desktop => "desktop control apps agents accessibility computer use",
         Section::Projects => "folders worktrees icons",
         Section::Git => "commits name email snapshots undo commit messages",
         Section::Providers => "sign in api keys accounts usage limits plans",

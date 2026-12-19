@@ -80,6 +80,9 @@ pub struct Preferences {
     pub browser: bool,
     /// Whether agents can use it, once the person allows a site.
     pub browser_agents: bool,
+    /// Whether agents can use the desktop's apps, once the person allows
+    /// each one.
+    pub desktop_agents: bool,
     /// The interface's font family; empty for Harlo's own.
     pub interface_font: String,
     /// The family for code, diffs and the terminal; empty for Harlo's own
@@ -183,6 +186,7 @@ impl Default for Preferences {
             glass: false,
             browser: false,
             browser_agents: false,
+            desktop_agents: false,
             interface_font: String::new(),
             code_font: String::new(),
             project_models: BTreeMap::new(),

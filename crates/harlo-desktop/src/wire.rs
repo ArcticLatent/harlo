@@ -1,0 +1,271 @@
+//! What the window and the desktop helper say to each other: one JSON
+//! message a line, an [`Ask`] from the window and a [`Tell`] in reply.
+
+// Rust guideline compliant 2026-10-09
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// A request from the window to the desktop helper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ask", rename_all = "snake_case")]
+pub enum Ask {
+    /// The running apps with windows an agent could be allowed to use.
+    Apps,
+    /// The outline of an app's windows, numbering the controls.
+    Read {
+        /// The app's name, as [`AppInfo::name`] gives it.
+        app: String,
+        /// The apps this chat may use. The helper refuses any other.
+        allowed: Vec<String>,
+    },
+    /// An action on a control numbered in the app's last outline.
+    Act {
+        /// The app's name, as [`AppInfo::name`] gives it.
+        app: String,
+        /// The apps this chat may use. The helper refuses any other.
+        allowed: Vec<String>,
+        /// The control's number in the app's last outline.
+        control: u32,
+        /// What to do to it.
+        action: Action,
+    },
+    /// A picture of the app's window in front, brought to the front first.
+    /// On X11 only, so far.
+    Picture {
+        /// The app's name, as [`AppInfo::name`] gives it.
+        app: String,
+        /// The apps this chat may use. The helper refuses any other.
+        allowed: Vec<String>,
+    },
+    /// A real click, with the pointer, on a control numbered in the app's
+    /// last outline, its window brought to the front first. On X11 only.
+    Click {
+        /// The app's name, as [`AppInfo::name`] gives it.
+        app: String,
+        /// The apps this chat may use. The helper refuses any other.
+        allowed: Vec<String>,
+        /// The control's number in the app's last outline.
+        control: u32,
+    },
+    /// Real key presses into the app's window, brought to the front first.
+    /// On X11 only.
+    Keys {
+        /// The app's name, as [`AppInfo::name`] gives it.
+        app: String,
+        /// The apps this chat may use. The helper refuses any other.
+        allowed: Vec<String>,
+        /// The keys, as combinations such as `ctrl+s` or `enter`, separated
+        /// by spaces.
+        keys: String,
+    },
+}
+
+/// What an agent can do to a control.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", content = "text", rename_all = "snake_case")]
+pub enum Action {
+    /// Press a button, or activate a link or menu item.
+    Press,
+    /// Move keyboard focus to the control.
+    Focus,
+    /// Replace a field's text.
+    SetText(String),
+    /// Switch a check box or toggle.
+    Toggle,
+    /// Select an item of a list, tab group or menu.
+    Select,
+    /// Open a tree item, combo box or disclosure.
+    Expand,
+    /// Close a tree item, combo box or disclosure.
+    Collapse,
+    /// Scroll the control's container until it shows.
+    ScrollIntoView,
+    /// Step a slider or spin button up.
+    Increment,
+    /// Step a slider or spin button down.
+    Decrement,
+}
+
+/// The desktop helper's reply to an [`Ask`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "tell", rename_all = "snake_case")]
+pub enum Tell {
+    /// The reply to [`Ask::Apps`].
+    Apps {
+        /// The apps, in the order the system lists them.
+        apps: Vec<AppInfo>,
+    },
+    /// The reply to [`Ask::Read`], and to [`Ask::Act`], [`Ask::Click`] and
+    /// [`Ask::Keys`] once done: the app as it is now.
+    Outline(Outline),
+    /// The reply to [`Ask::Picture`].
+    Picture {
+        /// The picture, a PNG in base64.
+        png: String,
+        /// Its width, in pixels.
+        width: u32,
+        /// Its height, in pixels.
+        height: u32,
+    },
+    /// The helper would not do it.
+    Refused {
+        /// Why.
+        refusal: Refusal,
+    },
+    /// The system could not do it.
+    Failed {
+        /// What went wrong, in a sentence for the agent.
+        message: String,
+    },
+}
+
+/// A running app with windows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppInfo {
+    /// The name the system knows the app by, and an agent asks for it by.
+    pub name: String,
+    /// Its process, when the system says.
+    pub pid: Option<u32>,
+    /// Whether it is a terminal, which the window asks about more plainly.
+    pub kind: AppKind,
+    /// Its windows' titles.
+    pub windows: Vec<String>,
+}
+
+/// What sort of app an [`AppInfo`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppKind {
+    /// Any app that is neither off limits nor a terminal.
+    Ordinary,
+    /// A terminal: whoever uses it can run any command as the user.
+    Terminal,
+}
+
+/// An app's windows as text, a line for each control.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outline {
+    /// The app's name.
+    pub app: String,
+    /// The outline. Controls an agent can act on start with `[n]`.
+    pub text: String,
+    /// How many controls are numbered.
+    pub controls: u32,
+    /// Whether the app had more than an outline holds.
+    pub cut: bool,
+}
+
+/// Why the desktop helper would not do what it was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    /// The chat has not been allowed to use the app.
+    NotAllowed,
+    /// The app is never used by an agent: the desktop's shell, lock screen,
+    /// sign-in and password dialogs, and Harlo itself.
+    OffLimits,
+    /// No app of that name is running with a window.
+    NotRunning,
+    /// The control is a password field.
+    Secret,
+    /// The control has changed since the app was read.
+    Stale,
+    /// No control has that number in the app's last outline.
+    NoSuchControl,
+    /// Pictures, clicks and keys aren't available on this desktop: they
+    /// work on X11 only, so far.
+    NotHere,
+    /// Another window covers the app's, even after it was brought to the
+    /// front, or the app's window doesn't have the keyboard.
+    Covered,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotAllowed => "This chat has not been allowed to use that app.",
+            Self::OffLimits => {
+                "That app is off limits: agents never use the desktop's shell, its lock \
+                 screen, sign-in and password dialogs, or Harlo itself."
+            }
+            Self::NotRunning => "No app of that name is running with a window.",
+            Self::Secret => "That is a password field: agents never read or fill in passwords.",
+            Self::Stale => {
+                "The app has changed since it was read, so nothing was done: read it again and \
+                 use the new numbers."
+            }
+            Self::NoSuchControl => {
+                "No control has that number in the app's last outline: read the app again."
+            }
+            Self::NotHere => {
+                "Pictures, clicks and keys aren't available on this desktop yet. Use read and \
+                 act instead."
+            }
+            Self::Covered => {
+                "The app's window couldn't be brought to the front, so nothing was done. Ask \
+                 the person to bring it to the front, or use read and act."
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asks_read_as_plain_json() {
+        let ask = Ask::Act {
+            app: "gnome-calculator".to_owned(),
+            allowed: vec!["gnome-calculator".to_owned()],
+            control: 4,
+            action: Action::SetText("12".to_owned()),
+        };
+        let line = serde_json::to_string(&ask).expect("an ask is always JSON");
+        assert_eq!(
+            line,
+            r#"{"ask":"act","app":"gnome-calculator","allowed":["gnome-calculator"],"control":4,"action":{"do":"set_text","text":"12"}}"#
+        );
+        assert_eq!(serde_json::from_str::<Ask>(&line).ok(), Some(ask));
+        assert_eq!(
+            serde_json::from_str::<Action>(r#"{"do":"press"}"#).ok(),
+            Some(Action::Press)
+        );
+    }
+
+    #[test]
+    fn tells_come_back_whole() {
+        for tell in [
+            Tell::Refused {
+                refusal: Refusal::Secret,
+            },
+            Tell::Outline(Outline {
+                app: "a".to_owned(),
+                text: "[1] button \"OK\"".to_owned(),
+                controls: 1,
+                cut: false,
+            }),
+            Tell::Apps {
+                apps: vec![AppInfo {
+                    name: "kitty".to_owned(),
+                    pid: Some(7),
+                    kind: AppKind::Terminal,
+                    windows: vec!["~".to_owned()],
+                }],
+            },
+            Tell::Picture {
+                png: "iVBORw0KGgo=".to_owned(),
+                width: 640,
+                height: 480,
+            },
+            Tell::Refused {
+                refusal: Refusal::NotHere,
+            },
+        ] {
+            let line = serde_json::to_string(&tell).expect("a tell is always JSON");
+            assert_eq!(serde_json::from_str::<Tell>(&line).ok(), Some(tell));
+        }
+    }
+}

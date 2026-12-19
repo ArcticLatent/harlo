@@ -66,6 +66,7 @@
     <li><a href="#changes">Changes, Git and undo</a></li>
     <li><a href="#panels">Panels</a></li>
     <li><a href="#browser">The browser</a></li>
+    <li><a href="#desktop-control">Desktop control</a></li>
   </ol>
   <p>Agents and models</p>
   <ol>
@@ -413,6 +414,37 @@
 <p>A page can carry text meant to mislead an agent. Allow the sites a task needs, and stay near when it works where you’re signed in.</p>
 </section>
 
+<section id="desktop-control">
+<h2>Desktop control</h2>
+<p>Agents can use the other apps on your desktop: read their windows, press their buttons, fill in their fields and pick from their lists. On Linux so far; the Mac comes later.</p>
+<p>Turn on <span class="ui">Settings → Desktop control → Agents use desktop apps</span>. It’s off until you do, works for agents of this computer’s server, and costs more tokens. Agents then have the tools <code>apps</code>, <code>read</code> and <code>act</code>, and on X11 also <code>picture</code>, <code>click</code> and <code>keys</code>.</p>
+<ul>
+  <li>The chat asks you about each app, once per chat: <span class="ui">Allow for this chat</span> or <span class="ui">Don’t allow</span>. For a terminal, the question says that what the agent puts there can run as commands.</li>
+  <li>While an agent uses an app, a <span class="ui">Desktop</span> line above the message box says which. <span class="ui">Stop</span> ends what the agent is doing there, and the chat is asked again before it uses any app. Deleting or archiving the chat, or turning the setting off, does the same.</li>
+  <li>Agents never get password fields: they see that one is there, not what’s in it, and can’t type into it. Harlo itself, the desktop’s panels and lock screen, and sign-in and password prompts are left out altogether.</li>
+  <li>An agent reads an app as a list of its controls, each with a number, and acts on one by its number. If the app has changed since it read it, nothing is done and it reads again.</li>
+</ul>
+
+<h3 id="desktop-sessions">X11 and Wayland</h3>
+<div class="scroll">
+<table>
+  <tr><th></th><th>X11</th><th>Wayland</th></tr>
+  <tr><td>Read apps and use their controls</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>A picture of an app’s window</td><td>Yes</td><td>Not yet</td></tr>
+  <tr><td>Real clicks and key presses</td><td>Yes</td><td>No</td></tr>
+</table>
+</div>
+<p>On X11, a picture, a click or keys first bring the app’s window to the front. If another window still covers it, or takes the keyboard meanwhile, nothing more is done. Keys never go into a password field. On Wayland, real clicks and keys would need a virtual input device, which reaches every app and your own typing, so Harlo doesn’t use one.</p>
+
+<h3 id="desktop-accessibility">Accessibility</h3>
+<p>Apps show their controls through the desktop’s accessibility service. <span class="ui">Settings → Desktop control</span> says whether it runs:</p>
+<ul>
+  <li><b>On for every app.</b> Nothing to do.</li>
+  <li><b>On for GTK apps only.</b> GNOME’s apps show their controls, but apps on Qt (most of KDE’s), Chromium, Electron and Firefox wait to be asked. <span class="ui">Turn on</span> asks them all. It’s the switch screen readers use, and it stays on; apps already open see it when they start again.</li>
+  <li><b>Not running.</b> Agents find no apps. Install <code>at-spi2-core</code> from your system’s packages, then sign out and in again.</li>
+</ul>
+</section>
+
 <section id="models">
 <h2>Models</h2>
 
@@ -626,6 +658,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td>Shortcuts</td><td>Every key, by where it works.</td></tr>
   <tr><td>Voice</td><td>The speech model, language and microphone for dictation.</td></tr>
   <tr><td>Browser</td><td><a href="#browser">The browser panel</a>, whether agents use it, and the browsing data it keeps.</td></tr>
+  <tr><td>Desktop control</td><td>Whether <a href="#desktop-control">agents use other apps</a>, and whether the desktop lets apps show their controls.</td></tr>
   <tr><td>About</td><td>The version, the source, release notes, and licences.</td></tr>
   <tr><td>Projects</td><td>Each project’s name, colour, icon and model; its worktrees; removing a project.</td></tr>
   <tr><td>Git</td><td>Your name and email, snapshots for undo, the model for commit messages, and sign-in to GitHub, GitLab and Forgejo.</td></tr>

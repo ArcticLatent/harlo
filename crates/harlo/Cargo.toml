@@ -18,6 +18,7 @@ path = "src/main.rs"
 harlo-video = { workspace = true }
 # The browser beside the chat: its files, its process and its frames.
 harlo-browser = { workspace = true }
+harlo-desktop = { workspace = true }
 url = { workspace = true, features = ["std"] }
 # Harlo's state and runtime folders, for the single-instance socket.
 dirs = { workspace = true }

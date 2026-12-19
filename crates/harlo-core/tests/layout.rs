@@ -140,6 +140,7 @@ fn preferences_load_back_beside_the_layout() {
         glass: true,
         browser: true,
         browser_agents: true,
+        desktop_agents: true,
         interface_font: "Noto Sans".to_owned(),
         code_font: "Fira Code".to_owned(),
         models: std::collections::BTreeMap::from([("openai/gpt-5".to_owned(), false)]),

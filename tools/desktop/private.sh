@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Runs a command on a private desktop with the probe app open, for
+# desktop-control tests:
+#
+#   tools/desktop/private.sh x11|wayland COMMAND [ARGS...]
+#
+# x11 is an Xvfb display; wayland is a headless GNOME Shell with a virtual
+# monitor. Either way the desktop has its own session bus, accessibility bus
+# and scratch HOME, and the command sees PROBE_PID, the probe app's process.
+# On x11, HARLO_DESKTOP_WM names a window manager command to run too.
+#
+# Everything runs in a sandbox with no input devices: a virtual keyboard or
+# mouse made through /dev/uinput would reach the user's real desktop, not
+# this one.
+set -euo pipefail
+
+MODE=${1:?x11 or wayland}
+shift
+TOOLS=$(cd "$(dirname "$0")" && pwd)
+
+if [ -z "${HARLO_DESKTOP_SANDBOX:-}" ]; then
+  # The GPU is kept: Xvfb crashes without it.
+  exec bwrap --dev-bind / / --dev /dev --dev-bind-try /dev/dri /dev/dri --tmpfs /dev/input \
+    --setenv HARLO_DESKTOP_SANDBOX 1 bash "$0" "$MODE" "$@"
+fi
+if [ -e /dev/uinput ]; then
+  echo "private.sh: /dev/uinput is reachable; refusing to run" >&2
+  exit 1
+fi
+
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/harlo-desktop.XXXXXX")
+# A Wayland socket's path must be short.
+RUNTIME=$(mktemp -d /tmp/hd.XXXXXX)
+chmod 700 "$RUNTIME"
+mkdir -p "$SCRATCH"/{config,data,cache}
+cleanup() { rm -rf "$SCRATCH" "$RUNTIME"; }
+trap cleanup EXIT
+
+export HOME=$SCRATCH XDG_CONFIG_HOME=$SCRATCH/config XDG_DATA_HOME=$SCRATCH/data \
+  XDG_CACHE_HOME=$SCRATCH/cache XDG_RUNTIME_DIR=$RUNTIME \
+  GDK_DEBUG=no-portals GSETTINGS_BACKEND=keyfile NO_AT_BRIDGE=0 \
+  XA11Y_LINUX_INPUT_BACKEND=x11 XA11Y_LINUX_SCREENSHOT_BACKEND=x11
+unset XAUTHORITY DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS AT_SPI_BUS_ADDRESS \
+  GNOME_SETUP_DISPLAY XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_DESKTOP
+
+case "$MODE" in
+  x11)
+    export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11
+    ;;
+  wayland)
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME DESKTOP_SESSION=gnome
+    ;;
+  *)
+    echo "private.sh: x11 or wayland, not $MODE" >&2
+    exit 2
+    ;;
+esac
+
+export TOOLS MODE
+dbus-run-session -- bash -c '
+  set -u
+  python3 -I "$TOOLS/a11y_bus.py" >/dev/null 2>&1 &
+  sleep 1
+  /usr/libexec/at-spi2-registryd >/dev/null 2>&1 &
+  if [ "$MODE" = x11 ]; then
+    Xvfb :79 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+    export DISPLAY=:79
+    sleep 1
+    if [ -n "${HARLO_DESKTOP_WM:-}" ]; then
+      $HARLO_DESKTOP_WM >"$HOME/wm.log" 2>&1 &
+      sleep 1
+    fi
+  else
+    gnome-shell --headless --wayland --no-x11 --wayland-display=wl-hd \
+      --virtual-monitor 1280x800 >"$HOME/shell.log" 2>&1 &
+    for _ in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/wl-hd" ] && break; sleep 0.2; done
+    export WAYLAND_DISPLAY=wl-hd GDK_BACKEND=wayland
+    sleep 2
+  fi
+  python3 -I "$TOOLS/probe_app.py" >/dev/null 2>&1 &
+  export PROBE_PID=$!
+  sleep 2
+  set +e
+  "$@"
+  status=$?
+  kill $(jobs -p) 2>/dev/null
+  sleep 1
+  exit $status
+' inner "$@"

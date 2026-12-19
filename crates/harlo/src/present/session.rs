@@ -105,6 +105,21 @@ pub fn header(app: &App, id: &str, state: &State<'_>) {
     });
 }
 
+/// The line saying which app session `id`'s agent uses on the desktop.
+fn desktop_row(t: &Tokens, app: &App, id: &str) -> Option<InboxRow> {
+    let using = app.desktop.using(id)?;
+    Some(InboxRow {
+        kind: 6,
+        id: id.into(),
+        glyph: glyph(Icon::Monitor),
+        glyph_color: color(t.text_interactive_base),
+        strong: "Desktop".into(),
+        text: format!("The agent is using {using}").into(),
+        action: "Stop".into(),
+        ..InboxRow::default()
+    })
+}
+
 /// The lines above session `id`'s composer: its goal, its todos, subagents
 /// at work, and prompts waiting for it.
 #[must_use]
@@ -172,6 +187,8 @@ pub fn inbox(app: &App, id: &str) -> Vec<InboxRow> {
     rows.extend(app.jobs(id).filter_map(|job| job_row(t, job)));
     // The server's own notes to the agent aren't the user's to see or cancel.
     let busy = app.is_busy(id);
+    // An agent using another app while it works, with a way to stop it.
+    rows.extend(desktop_row(t, app, id).filter(|_| busy));
     let waiting = app
         .inbox(id)
         .iter()

@@ -105,6 +105,8 @@ pub enum Section {
     Voice,
     /// The browser beside the chat.
     Browser,
+    /// Agents using the desktop's apps.
+    Desktop,
     /// Each project's settings and worktrees.
     Projects,
     /// Git: the name on commits, undo's snapshots, commit messages.
@@ -143,13 +145,14 @@ pub enum Section {
 
 impl Section {
     /// Every section, in the order Settings lists them, group by group.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::General,
         Self::Appearance,
         Self::Notifications,
         Self::Shortcuts,
         Self::Voice,
         Self::Browser,
+        Self::Desktop,
         Self::About,
         Self::Projects,
         Self::Git,
@@ -179,6 +182,7 @@ impl Section {
             Self::Shortcuts => "Shortcuts",
             Self::Voice => "Voice",
             Self::Browser => "Browser",
+            Self::Desktop => "Desktop control",
             Self::Projects => "Projects",
             Self::Git => "Git",
             Self::Providers => "Providers",
@@ -209,6 +213,7 @@ impl Section {
             | Self::Shortcuts
             | Self::Voice
             | Self::Browser
+            | Self::Desktop
             | Self::About => "Desktop",
             Self::Projects | Self::Git | Self::Schedules => "Projects & Git",
             Self::Providers | Self::Models | Self::LocalModels => "Models & providers",
@@ -272,11 +277,13 @@ pub enum Setting {
     Browser,
     /// [`Preferences::browser_agents`].
     BrowserAgents,
+    /// [`Preferences::desktop_agents`].
+    DesktopAgents,
 }
 
 impl Setting {
     /// Every setting, in the order the UI numbers them.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::ReopenTabs,
         Self::Glass,
         Self::StartAtLogin,
@@ -309,6 +316,7 @@ impl Setting {
         Self::ShownProjectNotes,
         Self::Browser,
         Self::BrowserAgents,
+        Self::DesktopAgents,
     ];
 }
 
@@ -1059,6 +1067,7 @@ impl App {
             }
             Section::Tools => Task::batch([self.load_mcp(), self.load_setup()]),
             Section::Memory => self.load_memory(),
+            Section::Desktop => super::desktop_agents::check_access(),
             // The sound system's: for the name of its default microphone.
             Section::Voice => self.list_microphones(),
             Section::Appearance => {
@@ -1165,6 +1174,10 @@ impl App {
             Setting::BrowserAgents => {
                 self.preferences.browser_agents = !self.preferences.browser_agents;
                 return Task::batch([self.offer_browser(), self.save_preferences()]);
+            }
+            Setting::DesktopAgents => {
+                self.preferences.desktop_agents = !self.preferences.desktop_agents;
+                return Task::batch([self.offer_desktop(), self.save_preferences()]);
             }
             // Phone access and the relay start or stop after this update.
             Setting::Phone => {
@@ -1279,6 +1292,7 @@ impl App {
             | Setting::Experiment(_)
             | Setting::Browser
             | Setting::BrowserAgents
+            | Setting::DesktopAgents
             | Setting::CheckUpdates => {
                 return;
             }
@@ -1493,6 +1507,7 @@ impl App {
             Section::Memory => Task::batch([open, self.load_memory()]),
             Section::Schedules => Task::batch([open, self.load_schedule_telegram()]),
             Section::Messaging => Task::batch([open, self.load_telegram()]),
+            Section::Desktop => Task::batch([open, super::desktop_agents::check_access()]),
             _ => open,
         }
     }

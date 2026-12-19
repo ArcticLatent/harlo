@@ -1,0 +1,51 @@
+//! Desktop control for Harlo's agents.
+//!
+//! An agent reads another app's windows as an outline of its controls, each
+//! one it can act on numbered, and acts on a control by its number: press,
+//! focus, set text and so on, through the system's accessibility API rather
+//! than a mouse or keyboard. On X11 only, it can also take a picture of an
+//! app's window and click or press keys in it, through `XTest`, once the
+//! window is in front; never through `/dev/uinput`, which would reach every
+//! app and the person's own session.
+//!
+//! [`access`] says whether the desktop's accessibility service runs and asks
+//! apps to show their controls.
+//!
+//! The work happens in a helper process of its own ([`serve`]), so an app
+//! whose accessibility tree hangs or crashes never stops the window, and
+//! stopping the agent can end the helper at once. The window talks to it
+//! through a [`Helper`], in the [`Ask`] and [`Tell`] messages of this crate.
+//!
+//! The helper refuses, whatever it is asked:
+//! - an app the chat has not been allowed ([`Refusal::NotAllowed`]);
+//! - the desktop's shell, lock screen, sign-in and password dialogs, and
+//!   Harlo itself ([`Refusal::OffLimits`]);
+//! - password fields, which are shown without their contents and never
+//!   acted on ([`Refusal::Secret`]);
+//! - a control that is no longer the one the agent read
+//!   ([`Refusal::Stale`]): each action reads the app again first.
+
+// Rust guideline compliant 2026-10-09
+
+mod access;
+#[cfg(target_os = "linux")]
+mod desktop;
+mod helper;
+#[cfg(target_os = "linux")]
+mod outline;
+#[cfg(target_os = "linux")]
+mod rules;
+#[cfg(target_os = "linux")]
+mod screen;
+mod wire;
+
+pub use access::Access;
+#[cfg(target_os = "linux")]
+pub use access::{access, turn_on_access};
+#[cfg(target_os = "linux")]
+pub use desktop::Desktop;
+#[cfg(unix)]
+pub use helper::{Helper, HelperError, Stopper};
+#[cfg(target_os = "linux")]
+pub use helper::{serve, serve_stdio};
+pub use wire::{Action, AppInfo, AppKind, Ask, Outline, Refusal, Tell};

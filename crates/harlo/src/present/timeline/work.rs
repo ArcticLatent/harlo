@@ -181,6 +181,7 @@ fn summed_up(work: &Work<'_>) -> (Icon, String) {
             "search_sessions" => (Icon::Search, "searched", "past sessions"),
             "todowrite" | "todoread" | "todo" => (Icon::ListChecks, "updated", "the todos"),
             "skill" => (Icon::BookOpen, "loaded", "skill"),
+            name if name.starts_with("harlo_desktop") => (Icon::Monitor, "used", "the desktop"),
             "write" | "edit" | "multiedit" | "notebookedit" | "apply_patch" | "patch" => {
                 (Icon::FileText, "edited", "file")
             }

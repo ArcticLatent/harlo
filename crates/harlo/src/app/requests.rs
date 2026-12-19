@@ -212,6 +212,7 @@ impl App {
             self.sheets.schedules.timing = super::Load::Idle;
         }
         self.browser.agents.withdraw();
+        self.desktop.withdraw();
         for timeline in self.timelines.values_mut() {
             timeline.earlier_failed();
         }

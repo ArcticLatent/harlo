@@ -1,0 +1,29 @@
+[package]
+name = "harlo-desktop"
+description = "Desktop control for Harlo's agents: other apps' controls read and used through accessibility, with what is off limits refused"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["std", "derive"] }
+serde_json = { workspace = true, features = ["std"] }
+
+# Only Linux reads other apps so far; the messages and the helper's handle
+# build everywhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+xa11y = { workspace = true }
+x11rb = { workspace = true }
+base64 = { workspace = true, features = ["std"] }
+# The desktop's accessibility switch, over D-Bus.
+zbus = { workspace = true }
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# To look inside the pictures the stress test gets.
+png = { workspace = true }

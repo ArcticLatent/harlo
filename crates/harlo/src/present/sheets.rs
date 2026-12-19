@@ -16,6 +16,7 @@ use super::{glyph, sync};
 
 mod agents;
 mod browser;
+mod desktop;
 mod experimental;
 mod local_models;
 mod mcp;
@@ -402,6 +403,7 @@ fn section_icon(section: Section) -> Icon {
         Section::Shortcuts => Icon::Keyboard,
         Section::Voice => Icon::Mic,
         Section::Browser => Icon::Globe,
+        Section::Desktop => Icon::Monitor,
         Section::Projects => Icon::FolderGit2,
         Section::Git => Icon::GitBranch,
         Section::Providers => Icon::Plug,
@@ -431,6 +433,7 @@ fn group_icon(section: Section) -> Icon {
         | Section::Shortcuts
         | Section::Voice
         | Section::Browser
+        | Section::Desktop
         | Section::About => Icon::Settings,
         Section::Projects | Section::Git | Section::Schedules => Icon::GitBranch,
         Section::Providers | Section::Models | Section::LocalModels => Icon::Cpu,
@@ -510,6 +513,7 @@ fn section_rows(app: &App, section: Section, under: Option<Under>) -> Vec<SheetR
         Section::Shortcuts => shortcuts(under),
         Section::Voice => voice::voice_rows(app),
         Section::Browser => browser::browser_rows(app),
+        Section::Desktop => desktop::desktop_rows(app),
         Section::LocalModels => local_models::local_rows(app),
         // Searched without their icons.
         Section::Projects => project_rows(app, &Marks::default()),

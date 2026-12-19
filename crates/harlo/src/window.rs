@@ -1002,6 +1002,8 @@ pub(crate) const REVOKE_TELEGRAM_CHAT: i32 = 143;
 pub(crate) const REFRESH_TELEGRAM_CHAT: i32 = 144;
 /// Settings → Messaging: copy the private pairing command.
 pub(crate) const COPY_TELEGRAM_COMMAND: i32 = 145;
+/// Settings → Desktop control: turn the desktop's accessibility switch on.
+pub(crate) const TURN_ON_ACCESSIBILITY: i32 = 146;
 
 /// The first number of Settings → Models' switches: the one for the model
 /// at place `n` of [`App::models`] is numbered this plus `n`.
@@ -1041,6 +1043,7 @@ pub fn docs_page(app: &App) -> String {
             Section::Shortcuts => "shortcuts",
             Section::Voice => "dictation",
             Section::Browser => "browser",
+            Section::Desktop => "desktop-control",
             Section::Projects => "projects",
             Section::Git => "commit",
             Section::Providers => "providers",
@@ -1273,6 +1276,7 @@ fn settings_action(app: &App, number: i32, item: i32) -> Option<Message> {
         | REVOKE_TELEGRAM_CHAT
         | REFRESH_TELEGRAM_CHAT => messaging_action(number),
         OPEN_DOCS => Some(Message::OpenLink(DOCS.to_owned())),
+        TURN_ON_ACCESSIBILITY => Some(Message::Desktop(app::desktop_agents::DesktopEvent::TurnOn)),
         ALL_MODELS => Some(Message::Sheet(SheetEvent::AllModels)),
         CHECK_UPDATE => Some(Message::Update(UpdateEvent::Check { asked: true })),
         INSTALL_UPDATE => Some(Message::Update(UpdateEvent::Install)),
@@ -2296,6 +2300,9 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
     send!(on_stop_job, |id| Message::Job(crate::app::JobEvent::Stop(
         id.to_string()
     )));
+    send!(on_stop_desktop, |id| Message::Desktop(
+        crate::app::desktop_agents::DesktopEvent::Stop(id.to_string())
+    ));
     send!(on_move_command, |call| Message::Job(
         crate::app::JobEvent::Move(call.to_string())
     ));

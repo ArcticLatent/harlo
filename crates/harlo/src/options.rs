@@ -7,6 +7,10 @@ use harlo_core::server::Location;
 /// The environment variable holding the password for `--server`.
 pub const PASSWORD_VAR: &str = "HARLO_SERVER_PASSWORD";
 
+/// The first argument that starts Harlo as its desktop helper process,
+/// which reads other apps for agents, instead of a window.
+pub const DESKTOP_HELPER: &str = "desktop-helper";
+
 /// What Harlo was started with.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct Options {

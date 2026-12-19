@@ -39,6 +39,7 @@ mod commit_message;
 mod compaction;
 mod computers;
 mod context;
+pub mod desktop_agents;
 mod experimental;
 mod files;
 mod finder;
@@ -592,6 +593,9 @@ pub enum Message {
     Notes(NotesEvent),
     /// The browser said something, or was asked for something.
     Browser(browser::BrowserEvent),
+    /// An agent on the desktop was allowed an app or used one, or the
+    /// person stopped it.
+    Desktop(desktop_agents::DesktopEvent),
     /// The Context panel asked to reload, or its load finished.
     Context(ContextEvent),
     /// A staged undo was kept or cancelled, or couldn't be.
@@ -848,6 +852,8 @@ pub struct App {
     pub pictures: PicturesState,
     /// The browser beside the chat.
     pub browser: browser::Browser,
+    /// Agents using the desktop's apps.
+    pub desktop: desktop_agents::DesktopAgents,
     /// What plugins draw: the plugin panel shown, and its fields.
     pub views: Views,
 }
@@ -973,6 +979,7 @@ impl App {
             updates: updates::Updates::default(),
             pictures: PicturesState::default(),
             browser: browser::Browser::default(),
+            desktop: desktop_agents::DesktopAgents::default(),
             views: Views::default(),
             saved: layout,
         };
@@ -1273,6 +1280,7 @@ impl App {
             Message::Files(event) => return self.files_action(event),
             Message::Notes(event) => return self.notes_action(event),
             Message::Browser(event) => return self.browser_event(event),
+            Message::Desktop(event) => return self.desktop_event(event),
             Message::Context(event) => self.context_action(event),
             message @ (Message::UndoStaged(..)
             | Message::UndoChecked(..)
@@ -1619,6 +1627,7 @@ impl App {
                 reloads.push(self.read_meter());
                 reloads.push(self.compare_server());
                 reloads.push(self.offer_browser());
+                reloads.push(self.offer_desktop());
                 return Task::batch(reloads);
             }
             Update::Event(event) => {
@@ -1658,10 +1667,12 @@ impl App {
             self.requests
                 .cancel(&Read::Workspace(Fetch::Session(session_id.clone())));
             self.forget_agent(session_id);
+            self.forget_desktop(session_id);
             self.cleared_subagents.remove(session_id);
             self.close(session_id);
         }
         self.refresh();
+        self.desktop_settle();
         self.changes_event(&event.kind);
         self.context_event(&event.kind);
         self.memory_changed(&event.kind);
