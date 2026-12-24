@@ -15,7 +15,7 @@ use xa11y::{
 use crate::outline::{self, Control};
 use crate::rules;
 use crate::screen::{self, Screen};
-use crate::wire::{Action, AppInfo, Ask, Outline, Refusal, Tell};
+use crate::wire::{Action, AppInfo, AppKind, Ask, Outline, Refusal, Tell};
 
 /// How long an app has after an action before it is read again. Read at
 /// once, an app often still shows how it was.
@@ -102,14 +102,14 @@ impl Desktop {
             .into_iter()
             .filter(|app| !self.owned(app))
             .filter_map(|app| {
-                let kind = rules::kind(&app.name)?;
+                let (name, kind) = identify(&app)?;
                 let windows = app.windows().ok()?;
                 if windows.is_empty() {
                     return None;
                 }
                 let windows = windows.iter().map(|window| title(window.data())).collect();
                 Some(AppInfo {
-                    name: app.name,
+                    name,
                     pid: app.pid,
                     kind,
                     windows,
@@ -385,12 +385,15 @@ impl Desktop {
         Err(refused(Refusal::Stale))
     }
 
-    /// The running copies of `app`, Harlo's own processes left out.
+    /// The running copies of `app`, Harlo's own processes and any that turn
+    /// out to be off limits left out.
     fn running(&self, app: &str) -> Result<Vec<App>, Tell> {
         let running: Vec<App> = App::list()
             .map_err(|error| failed(&error))?
             .into_iter()
-            .filter(|running| running.name == app && !self.owned(running))
+            .filter(|running| {
+                !self.owned(running) && identify(running).is_some_and(|(name, _)| name == app)
+            })
             .collect();
         if running.is_empty() {
             return Err(refused(Refusal::NotRunning));
@@ -402,6 +405,15 @@ impl Desktop {
     fn owned(&self, app: &App) -> bool {
         app.pid.is_some_and(|pid| self.owners.contains(&pid))
     }
+}
+
+/// What `app` is called and what sort it is, by its name and its program;
+/// `None` when it is off limits, or nothing says what it is.
+fn identify(app: &App) -> Option<(String, AppKind)> {
+    let programs = app.pid.map(rules::programs).unwrap_or_default();
+    let name = rules::called(&app.name, &programs)?;
+    let kind = rules::kind_of(&name, &programs)?;
+    Some((name, kind))
 }
 
 /// Where on the screen the middle of `control` is, for an app scaled up
