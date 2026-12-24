@@ -18,6 +18,10 @@ paths = ["crates/harlo-engine/**", "crates/harlo-server/**"]
 checks = ["lint:*", "unit:harlo-engine", "unit:harlo-server", "window:*"]
 
 [[rule]]
+paths = ["crates/harlo-desktop/**", "crates/harlo-desktop-wire/**"]
+checks = ["lint:*", "unit:harlo-desktop", "unit:harlo-desktop-wire", "unit:harlo-server", "unit:harlo"]
+
+[[rule]]
 paths = ["crates/harlo-video/**"]
 checks = ["lint:*", "unit:harlo-video", "unit:harlo"]
 

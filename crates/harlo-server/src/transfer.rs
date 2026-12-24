@@ -182,6 +182,7 @@ impl Server {
         }
         self.interrupt(id);
         self.stop_shells(id);
+        self.close_hidden_desktop(id);
         let scheduled = {
             let mut live = lock(&self.live);
             live.inbox

@@ -19,6 +19,7 @@ publish = false
 harlo-browser = { path = "crates/harlo-browser" }
 harlo-browser-wire = { path = "crates/harlo-browser-wire" }
 harlo-desktop = { path = "crates/harlo-desktop" }
+harlo-desktop-wire = { path = "crates/harlo-desktop-wire" }
 # Addresses and their sites (MIT/Apache; reqwest has it too).
 url = { version = "2.5.9", default-features = false }
 # Sockets that carry descriptors, memory files and file locks (MIT/Apache).
@@ -76,7 +77,7 @@ tree-sitter-java = "0.23.5"
 xa11y = { version = "=0.16.4", default-features = false }
 # The X11 desktop's windows for crates/harlo-desktop: which is in front, and
 # raising one (MIT or Apache-2.0). The version xa11y itself uses.
-x11rb = { version = "0.14.0", default-features = false }
+x11rb = { version = "0.14.0", default-features = false, features = ["res"] }
 # Our crates.
 harlo-client = { path = "crates/harlo-client" }
 harlo-core = { path = "crates/harlo-core" }

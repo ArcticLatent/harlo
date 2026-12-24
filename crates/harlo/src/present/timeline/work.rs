@@ -182,6 +182,7 @@ fn summed_up(work: &Work<'_>) -> (Icon, String) {
             "todowrite" | "todoread" | "todo" => (Icon::ListChecks, "updated", "the todos"),
             "skill" => (Icon::BookOpen, "loaded", "skill"),
             name if name.starts_with("harlo_desktop") => (Icon::Monitor, "used", "the desktop"),
+            "hidden_desktop" => (Icon::Monitor, "used", "a hidden desktop"),
             "write" | "edit" | "multiedit" | "notebookedit" | "apply_patch" | "patch" => {
                 (Icon::FileText, "edited", "file")
             }

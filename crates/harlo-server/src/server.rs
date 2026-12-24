@@ -279,6 +279,8 @@ pub struct Server {
     pub(crate) agents: Vec<harlo_engine::agents::Agent>,
     /// Keeps the secrets sessions meet out of what models are sent.
     pub(crate) secrets: Arc<harlo_engine::secrets::Vault>,
+    /// Sessions' hidden desktops.
+    pub(crate) hidden_desktops: crate::hidden_desktop::Desktops,
 }
 
 impl std::fmt::Debug for Server {
@@ -402,6 +404,7 @@ impl Server {
         }
         Self {
             secrets: Arc::new(harlo_engine::secrets::Vault::new(secret_salt(&store))),
+            hidden_desktops: Mutex::default(),
             store,
             memory_files,
             global: Mutex::new(global),
@@ -1602,6 +1605,15 @@ impl Server {
                 cap,
             )),
             sandbox: self.sandbox(&skills),
+            hidden_desktop: (cfg!(target_os = "linux") && folder.config.hidden_desktop).then(
+                || {
+                    Arc::new(crate::hidden_desktop::SessionDesktop {
+                        server: Arc::clone(self),
+                        session: session.id.clone(),
+                        cwd: PathBuf::from(&directory),
+                    }) as Arc<dyn harlo_engine::hidden_desktop::HiddenDesktop>
+                },
+            ),
             skills,
             todo: folder.config.todo,
             sealed: self.sealed.clone(),

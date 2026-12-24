@@ -37,6 +37,9 @@ const HIDE_SECRETS: &str = "hide_secrets";
 /// What a session may cost, in US dollars, before the server asks.
 const SPENDING_LIMIT: &str = "spending_limit";
 
+/// Whether agents may open apps on a desktop nobody sees.
+const HIDDEN_DESKTOP: &str = "hidden_desktop";
+
 /// The object holding the server's experimental switches.
 const EXPERIMENTAL: &str = "experimental";
 
@@ -258,6 +261,9 @@ pub struct SessionConfig {
     /// What a session may cost, in US dollars, before the person is asked
     /// whether it goes on; none unless set.
     pub spending_limit: Option<f64>,
+    /// Whether agents may open apps on a desktop of their own, which nobody
+    /// sees: off unless turned on.
+    pub hidden_desktop: bool,
 }
 
 impl SessionConfig {
@@ -280,6 +286,7 @@ impl SessionConfig {
         Ok(Self {
             hide_secrets: !is(HIDE_SECRETS, false),
             spending_limit,
+            hidden_desktop: is(HIDDEN_DESKTOP, true),
         })
     }
 
@@ -297,7 +304,9 @@ impl SessionConfig {
             folder,
             SPENDING_LIMIT,
             limit.map(|dollars| CstInputValue::Number(dollars.to_string())),
-        )
+        )?;
+        let apps = self.hidden_desktop.then_some(CstInputValue::from(true));
+        set(folder, HIDDEN_DESKTOP, apps)
     }
 
     /// Reads them as [`Self::read`] does, on a blocking thread.

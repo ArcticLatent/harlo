@@ -2936,12 +2936,23 @@ name = "harlo-desktop"
 version = "2.3.7"
 dependencies = [
  "base64 0.23.1",
+ "getrandom 0.4.3",
+ "harlo-desktop-wire",
  "png",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "x11rb 0.14.0",
  "xa11y",
  "zbus 6.5.0",
+]
+
+[[package]]
+name = "harlo-desktop-wire"
+version = "2.3.7"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3039,6 +3050,7 @@ dependencies = [
  "getrandom 0.4.3",
  "harlo-client",
  "harlo-core",
+ "harlo-desktop-wire",
  "harlo-engine",
  "harlo-git",
  "hex",

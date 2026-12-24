@@ -275,6 +275,10 @@ pub struct Config {
     /// How many US dollars a session may cost before the person is asked
     /// whether it goes on (`spending_limit`); none, and no one is.
     pub spending_limit: Option<f64>,
+    /// Whether agents have a hidden desktop to open and try apps on
+    /// (`hidden_desktop`, off unless turned on: its tool takes about 220
+    /// tokens of every request).
+    pub hidden_desktop: bool,
     /// Whether scripts may call the session's own tools: read, search,
     /// edit, write and run commands, each under the tool's own rules
     /// (`experimental.scriptTools`, off unless turned on: measured on
@@ -416,6 +420,7 @@ impl Config {
             spending_limit: value["spending_limit"]
                 .as_f64()
                 .filter(|limit| *limit > 0.0),
+            hidden_desktop: value["hidden_desktop"] == true,
             script_tools: value["experimental"]["scriptTools"] == true,
             progress_updates: value["experimental"]["progressUpdates"] == true,
             outline: value["experimental"]["outline"].as_bool().unwrap_or(true),

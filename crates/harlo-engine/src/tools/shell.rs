@@ -17,7 +17,7 @@
 // Rust guideline compliant 2026-10-09
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -117,6 +117,15 @@ pub struct Ran {
     pub ended: Ended,
 }
 
+/// What a command finds in its environment besides the host's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Surroundings {
+    /// Variables it is given.
+    pub set: BTreeMap<String, String>,
+    /// Variables of the host's it doesn't get.
+    pub unset: Vec<String>,
+}
+
 /// A command that was started, and may still be going.
 ///
 /// Dropping it kills the command.
@@ -139,8 +148,22 @@ impl Running {
     ///
     /// With why, when `bash` couldn't be started.
     pub fn start(command: &str, cwd: &Path, confined: Option<&Confined>) -> Result<Self, String> {
-        let mut child =
-            spawn(command, cwd, confined).map_err(|e| format!("Couldn't start bash: {e}"))?;
+        Self::start_among(&Surroundings::default(), command, cwd, confined)
+    }
+
+    /// [`Self::start`], with `surroundings` in the command's environment.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start`].
+    pub fn start_among(
+        surroundings: &Surroundings,
+        command: &str,
+        cwd: &Path,
+        confined: Option<&Confined>,
+    ) -> Result<Self, String> {
+        let mut child = spawn(command, cwd, confined, surroundings)
+            .map_err(|e| format!("Couldn't start bash: {e}"))?;
         let group = child.id().and_then(|id| i32::try_from(id).ok());
         let (out, err) = (Arc::default(), Arc::default());
         let (out_pipe, err_pipe) = (child.stdout.take(), child.stderr.take());
@@ -196,6 +219,12 @@ impl Running {
             self.end().await;
         }
         ended
+    }
+
+    /// How the command ended, once it has, without waiting for it.
+    pub fn ended(&mut self) -> Option<Ended> {
+        let status = self.child.try_wait().ok()??;
+        Some(Ended::Exited(status.code()))
     }
 
     /// Ends the command and everything it started: asks first, then kills.
@@ -263,7 +292,12 @@ pub async fn execute(
 /// A `confined` one is started by the sandbox's helper, which becomes
 /// `bash` once it has confined itself: the same process, in the same
 /// group.
-fn spawn(command: &str, cwd: &Path, confined: Option<&Confined>) -> std::io::Result<Child> {
+fn spawn(
+    command: &str,
+    cwd: &Path,
+    confined: Option<&Confined>,
+    surroundings: &Surroundings,
+) -> std::io::Result<Child> {
     let mut cmd = match confined.map(Confined::wrapper) {
         Some((helper, args)) => {
             let mut cmd = Command::new(helper);
@@ -292,6 +326,10 @@ fn spawn(command: &str, cwd: &Path, confined: Option<&Confined>) -> std::io::Res
     ] {
         cmd.env(key, value);
     }
+    for name in &surroundings.unset {
+        cmd.env_remove(name);
+    }
+    cmd.envs(&surroundings.set);
     cmd.spawn()
 }
 

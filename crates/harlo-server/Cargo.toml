@@ -27,6 +27,7 @@ reqwest = { workspace = true, features = ["rustls"] }
 dirs = { workspace = true }
 futures-util = { workspace = true }
 harlo-core = { workspace = true }
+harlo-desktop-wire = { workspace = true }
 harlo-engine = { workspace = true }
 harlo-git = { workspace = true }
 mime_guess = { workspace = true }

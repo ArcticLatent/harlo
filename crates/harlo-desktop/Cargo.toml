@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+harlo-desktop-wire = { workspace = true }
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std"] }
 
@@ -20,6 +21,9 @@ x11rb = { workspace = true }
 base64 = { workspace = true, features = ["std"] }
 # The desktop's accessibility switch, over D-Bus.
 zbus = { workspace = true }
+# A hidden desktop: its cookie, and its process group ended.
+getrandom = { workspace = true, features = ["std"] }
+rustix = { workspace = true, features = ["std", "process"] }
 
 [lints]
 workspace = true

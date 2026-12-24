@@ -359,6 +359,11 @@ pub enum Plan {
         /// Whether it asked to run outside the sandbox.
         outside: bool,
     },
+    /// Opens or uses an app on the session's hidden desktop.
+    HiddenDesktop {
+        /// What it asks for.
+        call: crate::hidden_desktop::Call,
+    },
 }
 
 /// A `glob` or `grep` call's plan, for `pattern`.
@@ -672,6 +677,9 @@ impl Plan {
             "execute" => Ok(Self::Execute {
                 code: text("code")?,
             }),
+            crate::hidden_desktop::TOOL => {
+                crate::hidden_desktop::parse(input).map(|call| Self::HiddenDesktop { call })
+            }
             other => Err(format!(
                 "There is no tool called `{other}`. The tools are read, write, edit, glob, grep and shell."
             )),
@@ -848,6 +856,11 @@ impl Plan {
                 resources: vec![command.clone()],
                 metadata: Map::new(),
             },
+            // (What opens an app is a command like any other.)
+            Self::HiddenDesktop { call } => match &call.act {
+                crate::hidden_desktop::Act::Open { command } => single("shell", command),
+                act => single(crate::hidden_desktop::TOOL, act.name()),
+            },
             Self::Execute { .. } => Permission {
                 action: "execute".into(),
                 resources: vec!["*".to_owned()],
@@ -891,7 +904,14 @@ impl Plan {
                 *skip = sealed.to_vec();
                 under(base)
             }
-            Self::Shell { command, .. } => sealed.iter().any(|s| names(command, s)),
+            Self::Shell { command, .. }
+            | Self::HiddenDesktop {
+                call:
+                    crate::hidden_desktop::Call {
+                        act: crate::hidden_desktop::Act::Open { command },
+                        ..
+                    },
+            } => sealed.iter().any(|s| names(command, s)),
             _ => false,
         };
         if refused {
@@ -1076,6 +1096,7 @@ impl Plan {
             Self::WebSearch { .. } => Err("No web search service is set up.".to_owned()),
             Self::Skill { id } => Err(format!("There's no skill {id}.")),
             Self::Subagent { .. } => Err("Subagents can't start here.".to_owned()),
+            Self::HiddenDesktop { .. } => Err("There's no hidden desktop here.".to_owned()),
             Self::TodoWrite { todos } => Ok(Output {
                 text: crate::todo::summary(&todos),
                 metadata: json!({ "todos": todos, "truncated": false })

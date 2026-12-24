@@ -196,6 +196,7 @@ fn tools_have_readable_labels_and_details() {
     assert_eq!(tool_label("shell"), "Bash");
     assert_eq!(tool_label("search_sessions"), "Search sessions");
     assert_eq!(tool_label("background_shell"), "Background shell");
+    assert_eq!(tool_label("hidden_desktop"), "Hidden desktop");
     // An outside tool says its server and its tool, apart.
     assert_eq!(tool_label("rates_convert"), "rates · convert");
     assert_eq!(
@@ -218,6 +219,19 @@ fn tools_have_readable_labels_and_details() {
         "ses_1"
     );
 
+    for (call, detail) in [
+        (
+            json!({ "action": "open", "command": "./app --new\n" }),
+            "open ./app --new",
+        ),
+        (json!({ "action": "click", "ref": 12 }), "click 12"),
+        (json!({ "action": "click", "x": 4, "y": 5 }), "click"),
+        (json!({ "action": "keys", "text": "ctrl+s" }), "keys ctrl+s"),
+        (json!({ "action": "scroll", "text": "up" }), "scroll up"),
+        (json!({ "action": "picture" }), "picture"),
+    ] {
+        assert_eq!(tool_detail("hidden_desktop", &call), detail);
+    }
     assert_eq!(
         tool_detail("grep", &json!({ "pattern": "fn main" })),
         "fn main"

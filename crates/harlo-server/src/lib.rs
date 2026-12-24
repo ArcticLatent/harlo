@@ -22,6 +22,7 @@ mod forms;
 mod fs;
 mod git;
 mod goals;
+mod hidden_desktop;
 mod local;
 mod mcp;
 mod mcp_auth;

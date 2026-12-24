@@ -126,6 +126,7 @@ fn turn(model: &Model, cwd: &Path, prompt: &str, careful: bool) -> Turn {
         compact_at: None,
         sealed: Vec::new(),
         sandbox: None,
+        hidden_desktop: None,
         skills: Vec::new(),
         todo: false,
         files: None,

@@ -1,13 +1,17 @@
-//! What the window and the desktop helper say to each other: one JSON
-//! message a line, an [`Ask`] from the window and a [`Tell`] in reply.
+//! The messages: one JSON message a line, an [`Ask`] to the desktop helper
+//! and a [`Tell`] in reply.
 
 // Rust guideline compliant 2026-10-09
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// A request from the window to the desktop helper.
+/// A request to the desktop helper.
+///
+/// On a hidden desktop every app is the agent's own, so there `allowed`
+/// holds nothing back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "snake_case")]
 pub enum Ask {
@@ -68,6 +72,48 @@ pub enum Ask {
         /// by spaces.
         keys: String,
     },
+    /// A picture of the whole screen. On a hidden desktop only, as are the
+    /// asks after it.
+    Screen,
+    /// A real click at a point of the screen, for an app that shows no
+    /// controls.
+    Point {
+        /// How far from the left, in pixels.
+        x: i32,
+        /// How far from the top, in pixels.
+        y: i32,
+    },
+    /// Real key presses into the window that has the keyboard.
+    Press {
+        /// The keys, as [`Ask::Keys`] takes them.
+        keys: String,
+    },
+    /// Text typed into the window that has the keyboard.
+    Write {
+        /// The text.
+        text: String,
+    },
+    /// A real turn of the mouse wheel.
+    Scroll {
+        /// The app, as [`AppInfo::name`] gives it.
+        app: String,
+        /// What the pointer is over.
+        over: Over,
+        /// Whether towards the start of what is scrolled, else its end.
+        up: bool,
+    },
+}
+
+/// What the pointer is over while the mouse wheel turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Over {
+    /// The control with this number in the app's last outline.
+    Control(u32),
+    /// The point this far from the left and the top of the screen.
+    Point(i32, i32),
+    /// The middle of the app's window.
+    Window,
 }
 
 /// What an agent can do to a control.
@@ -127,6 +173,16 @@ pub enum Tell {
         /// What went wrong, in a sentence for the agent.
         message: String,
     },
+    /// The reply to [`Ask::Point`], [`Ask::Press`] and [`Ask::Write`].
+    Done,
+    /// The first thing a hidden desktop's helper says, unasked: the desktop
+    /// is there.
+    Opened {
+        /// What a program to run on it has in its environment.
+        set: BTreeMap<String, String>,
+        /// What such a program must not have there.
+        unset: Vec<String>,
+    },
 }
 
 /// A running app with windows.
@@ -140,6 +196,15 @@ pub struct AppInfo {
     pub kind: AppKind,
     /// Its windows' titles.
     pub windows: Vec<String>,
+    /// Whether its controls can be read. Told of on a hidden desktop only:
+    /// elsewhere, an app that shows none isn't listed.
+    #[serde(default = "readable")]
+    pub readable: bool,
+}
+
+/// What an [`AppInfo`] that doesn't say is.
+fn readable() -> bool {
+    true
 }
 
 /// What sort of app an [`AppInfo`] is.
@@ -188,6 +253,9 @@ pub enum Refusal {
     /// Another window covers the app's, even after it was brought to the
     /// front, or the app's window doesn't have the keyboard.
     Covered,
+    /// The app is a terminal, which a hidden desktop doesn't use: commands
+    /// typed there would run past the rules that commands are held to.
+    Terminal,
 }
 
 impl fmt::Display for Refusal {
@@ -215,6 +283,7 @@ impl fmt::Display for Refusal {
                 "The app's window couldn't be brought to the front, so nothing was done. Ask \
                  the person to bring it to the front, or use read and act."
             }
+            Self::Terminal => "That is a terminal: run commands with your shell tool instead.",
         })
     }
 }
@@ -262,8 +331,14 @@ mod tests {
                     pid: Some(7),
                     kind: AppKind::Terminal,
                     windows: vec!["~".to_owned()],
+                    readable: true,
                 }],
             },
+            Tell::Opened {
+                set: BTreeMap::from([("DISPLAY".to_owned(), ":7".to_owned())]),
+                unset: vec!["WAYLAND_DISPLAY".to_owned()],
+            },
+            Tell::Done,
             Tell::Picture {
                 png: "iVBORw0KGgo=".to_owned(),
                 width: 640,

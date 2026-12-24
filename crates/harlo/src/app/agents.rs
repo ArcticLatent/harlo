@@ -38,6 +38,8 @@ pub enum ApprovalEvent {
     ToggleLimit,
     /// The amount, in US dollars, as typed.
     LimitTyped(String),
+    /// Let agents open apps on a hidden desktop, or stop to.
+    ToggleHiddenDesktop,
     /// Why what is set for every session couldn't be changed.
     SessionConfigUnset(String),
 }
@@ -124,6 +126,9 @@ impl App {
                         Some("The limit is an amount in dollars, such as 5 or 2.50.".to_owned());
                 }
             },
+            ApprovalEvent::ToggleHiddenDesktop => {
+                return self.set_for_sessions(|set| set.hidden_desktop = !set.hidden_desktop);
+            }
             ApprovalEvent::SessionConfigUnset(why) => page.session_config_error = Some(why),
             ApprovalEvent::Loaded(result) => {
                 page.list = match result {

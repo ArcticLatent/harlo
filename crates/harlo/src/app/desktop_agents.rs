@@ -81,7 +81,7 @@ pub enum DesktopEvent {
     /// The person pressed Stop for this session.
     Stop(String),
     /// What the desktop's accessibility service says, read again.
-    Checked(Access),
+    Checked(Access, Vec<String>),
     /// The person asked to turn the accessibility switch on.
     TurnOn,
     /// The switch was turned on, or why it wasn't.
@@ -138,8 +138,8 @@ impl Shared {
         first
     }
 
-    /// Forgets the apps of `session`, or of every session, and cuts off
-    /// what the helper does for it. What it does for another goes on.
+    /// Forgets the apps of `session`, or of every session, and ends the
+    /// helper. What it does for another session goes on.
     fn forget(&self, session: Option<&str>) {
         let mut grants = lock(&self.grants);
         match session {
@@ -149,11 +149,18 @@ impl Shared {
             }
             None => grants.clear(),
         }
+        let unused = grants.is_empty();
         drop(grants);
         // (Looked at after the apps are gone: a call that starts now sees
         // that it may not, and one that started before is this one.)
         let busy = lock(&self.serving).clone();
-        if session.is_none() || busy.as_deref() == session {
+        // (Between two calls it serves none, and is ended once no session may
+        // use it: another's would lose what was read for it.)
+        let ends = match &busy {
+            Some(busy) => session.is_none_or(|session| session == busy),
+            None => unused,
+        };
+        if ends {
             self.stop_helper();
         }
     }
@@ -240,10 +247,16 @@ impl Shared {
     }
 }
 
-/// The app `ask` is about, but for the list of them.
+/// The app `ask` is about; none for the list of them, and for what only a
+/// hidden desktop is asked.
 fn app_of(ask: &Ask) -> Option<&str> {
     match ask {
-        Ask::Apps => None,
+        Ask::Apps
+        | Ask::Screen
+        | Ask::Point { .. }
+        | Ask::Press { .. }
+        | Ask::Write { .. }
+        | Ask::Scroll { .. } => None,
         Ask::Read { app, .. }
         | Ask::Act { app, .. }
         | Ask::Picture { app, .. }
@@ -288,6 +301,8 @@ pub struct DesktopAgents {
     pub access: Option<Access>,
     /// Why turning its switch on failed, the last time.
     pub access_failed: Option<String>,
+    /// What this computer lacks for a hidden desktop, as last looked at.
+    pub hidden_lacks: Vec<String>,
 }
 
 impl DesktopAgents {
@@ -377,8 +392,9 @@ impl App {
                 self.forget_desktop(&session);
                 Task::none()
             }
-            DesktopEvent::Checked(access) => {
+            DesktopEvent::Checked(access, hidden_lacks) => {
                 self.desktop.access = Some(access);
+                self.desktop.hidden_lacks = hidden_lacks;
                 Task::none()
             }
             DesktopEvent::TurnOn => {
@@ -434,16 +450,18 @@ impl App {
     }
 }
 
-/// Reads the desktop's accessibility service off the window's thread.
+/// Reads the desktop's accessibility service, and what a hidden desktop
+/// lacks, off the window's thread.
 #[cfg(target_os = "linux")]
 pub(super) fn check_access() -> Task<Message> {
     Task::perform(
         async {
-            tokio::task::spawn_blocking(harlo_desktop::access)
+            let looked = || (harlo_desktop::access(), harlo_desktop::hidden_lacks());
+            tokio::task::spawn_blocking(looked)
                 .await
-                .unwrap_or(Access::Missing)
+                .unwrap_or_else(|_stopped| (Access::Missing, Vec::new()))
         },
-        |access| Message::Desktop(DesktopEvent::Checked(access)),
+        |(access, lacks)| Message::Desktop(DesktopEvent::Checked(access, lacks)),
     )
 }
 
@@ -699,7 +717,9 @@ fn told(app: &str, tell: Tell) -> ToolOutcome {
         }),
         Tell::Refused { refusal } => Err(refusal.to_string()),
         Tell::Failed { message } => Err(message),
-        Tell::Apps { .. } => Err("Harlo's desktop helper answered something else.".to_owned()),
+        Tell::Apps { .. } | Tell::Done | Tell::Opened { .. } => {
+            Err("Harlo's desktop helper answered something else.".to_owned())
+        }
     }
 }
 
@@ -914,12 +934,32 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_ends_the_helper_unless_another_session_uses_it() {
+        let shared = Shared::default();
+        let started = || {
+            let helper = Helper::spawn(std::process::Command::new("cat")).expect("cat starts");
+            *lock(&shared.stopper) = helper.stopper().ok();
+            *lock(&shared.helper) = Some((helper, 0));
+        };
+
+        started();
+        shared.grant("one", "gedit");
+        shared.grant("another", "gedit");
+        // (Between two calls, it serves none.)
+        shared.forget(Some("one"));
+        assert!(lock(&shared.helper).is_some());
+        shared.forget(Some("another"));
+        assert!(lock(&shared.helper).is_none());
+    }
+
+    #[test]
     fn a_terminal_is_asked_about_plainly() {
         let app = |kind| AppInfo {
             name: "kitty".to_owned(),
             pid: Some(7),
             kind,
             windows: Vec::new(),
+            readable: true,
         };
         assert!(question(&app(AppKind::Terminal)).contains("terminal"));
         assert!(!question(&app(AppKind::Ordinary)).contains("terminal"));
@@ -933,12 +973,14 @@ mod tests {
                 pid: Some(1),
                 kind: AppKind::Ordinary,
                 windows: vec!["notes.txt".to_owned()],
+                readable: true,
             },
             AppInfo {
                 name: "kitty".to_owned(),
                 pid: Some(2),
                 kind: AppKind::Terminal,
                 windows: Vec::new(),
+                readable: true,
             },
         ];
         let granted = BTreeSet::from(["gedit".to_owned()]);

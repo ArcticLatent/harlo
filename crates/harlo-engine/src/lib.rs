@@ -25,6 +25,7 @@ mod config;
 pub mod efforts;
 mod error;
 pub mod generate;
+pub mod hidden_desktop;
 mod id;
 pub mod instructions;
 pub mod jobs;

@@ -331,6 +331,7 @@ fn what_the_file_sets_for_every_session_is_read_and_written() {
     let defaults = SessionConfig {
         hide_secrets: true,
         spending_limit: None,
+        hidden_desktop: false,
     };
     assert_eq!(SessionConfig::read(folder).expect("no file yet"), defaults);
 
@@ -338,12 +339,14 @@ fn what_the_file_sets_for_every_session_is_read_and_written() {
     let changed = SessionConfig {
         hide_secrets: false,
         spending_limit: Some(2.5),
+        hidden_desktop: true,
     };
     changed.write(folder).expect("written");
     let text = read();
     assert!(
         text.contains("\"hide_secrets\": false")
             && text.contains("\"spending_limit\": 2.5")
+            && text.contains("\"hidden_desktop\": true")
             && text.contains("// mine"),
         "{text}"
     );
@@ -352,7 +355,7 @@ fn what_the_file_sets_for_every_session_is_read_and_written() {
     defaults.write(folder).expect("written");
     let text = read();
     assert!(
-        !text.contains("secrets") && !text.contains("limit"),
+        !text.contains("secrets") && !text.contains("limit") && !text.contains("desktop"),
         "{text}"
     );
 

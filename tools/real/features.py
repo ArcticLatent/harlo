@@ -64,6 +64,8 @@ Each case has a project and a session of its own:
     secrets     the agent uses a key it isn't shown, in a request and in a file, and the key is nowhere in what
                 the session's model wrote
     spending    a session at its spending limit asks: it goes on once told to, and stops when told to
+    hiddendesktop   the agent opens a window app on its hidden desktop, finds what's wrong with it, fixes it and
+                tries it again there, then scrolls a list in another (runs alone: --only hiddendesktop)
     ssh         the server is followed over SSH (a private sshd on a loopback port), and a session is run
                 through the tunnel (the ignored Rust test real_ssh)
 
@@ -2144,6 +2146,106 @@ def spending(c):
             json.dumps(new)[:300])
 
 
+# A window app whose "Take one away" does what "Add one" does, which the code hides better than the window.
+COUNTER = """import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+
+STEPS = {"Add one": 1, "Take one away": 1}
+
+
+class Counter(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Counter", default_width=320, default_height=200)
+        self.count = 0
+        self.shown = Gtk.Label(label="Count: 0")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.append(self.shown)
+        for name, step in STEPS.items():
+            button = Gtk.Button(label=name)
+            button.connect("clicked", self.on_clicked, step)
+            box.append(button)
+        self.set_child(box)
+
+    def on_clicked(self, _button, step):
+        self.count += step
+        self.shown.set_label(f"Count: {self.count}")
+
+
+app = Gtk.Application(application_id="run.harlo.Counter")
+app.connect("activate", lambda app: Counter(app).present())
+app.run(None)
+"""
+
+
+# A window that gives its word once its list is scrolled to the end.
+TERMS = """import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+
+
+def build(app):
+    rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    for number in range(60):
+        rows.append(Gtk.Label(label=f"Term {number + 1}"))
+    shown = Gtk.Label(label="Scroll to the end for the word")
+    scrolled = Gtk.ScrolledWindow(child=rows, vexpand=True)
+
+    def moved(at):
+        if at.get_value() + at.get_page_size() >= at.get_upper() - 1:
+            shown.set_label("The word is " + "".join(reversed("nretnal")))
+
+    scrolled.get_vadjustment().connect("value-changed", moved)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    box.append(shown)
+    box.append(scrolled)
+    Gtk.ApplicationWindow(application=app, title="Terms", default_width=320, default_height=400, child=box).present()
+
+
+app = Gtk.Application(application_id="run.harlo.Terms")
+app.connect("activate", build)
+app.run(None)
+"""
+
+
+def hiddendesktop(c):
+    """The agent tries a window app, repairs it, and tries it again; then it scrolls in another."""
+    if os.path.exists("/dev/uinput"):
+        c.run.check(f"{c.name}: runs alone, away from the input devices (--only hiddendesktop)", None)
+        return
+    (c.project / "counter.py").write_text(COUNTER)
+    c.configure(extra={"hidden_desktop": True})
+    new = c.turn("counter.py is a window app (run it with /usr/bin/python3 counter.py). Someone says one of its "
+                 "buttons does the wrong thing. Open it on your hidden desktop and press each button to see which. "
+                 "Then fix the code, open the app again there and make sure it's right. Close the desktop when "
+                 "you're done.")
+    calls = tool_parts(new, "hidden_desktop")
+    did = [(p["state"].get("input") or {}).get("action") for p in calls]
+    for part in calls:
+        state = part["state"]
+        answer = " ".join(b.get("text", "") for b in state.get("content") or []) or json.dumps(state.get("error"))
+        c.say(f"{json.dumps(state.get('input'))} -> {' '.join(answer.split())[:260]}")
+    c.say(said(new)[-300:])
+    c.check("it opened the app before and after the fix", did.count("open") >= 2, did)
+    c.check("it pressed the buttons", did.count("click") >= 3, did)
+    failed = [json.dumps(p["state"].get("error")) for p in calls if status(p) == "error"]
+    c.check("nothing it did there failed", not failed, failed)
+    fixed = (c.project / "counter.py").read_text()
+    c.check("the button is right now", bool(re.search(r"Take one away.{0,4}: *-1", fixed)), fixed[:300])
+    c.check("the desktop is closed", did and did[-1] == "close", did)
+
+    (c.project / "terms.py").write_text(TERMS)
+    new = c.turn("Open terms.py on your hidden desktop (/usr/bin/python3 terms.py) and scroll its list with the mouse "
+                 "wheel until the window shows a word. Don't read the code. Tell me the word, and close the desktop.")
+    calls = tool_parts(new, "hidden_desktop")
+    did = [(p["state"].get("input") or {}).get("action") for p in calls]
+    failed = [json.dumps(p["state"].get("error")) for p in calls if status(p) == "error"]
+    c.check("it scrolled to the end of a list", "scroll" in did and not failed, f"{did} {failed}")
+    c.check("it saw what showed there", "lantern" in said(new).lower(), said(new)[-300:])
+
+
 CASES = {"approvals": approvals, "question": question, "subagent": subagent, "compaction": compaction,
          "plan": plan, "stop": stop, "steer": steer, "undo": undo, "recall": recall, "skill": skill, "mcp": mcp,
          "webfetch": webfetch, "image": image, "aside": aside, "title": title, "schedule": schedule,
@@ -2154,7 +2256,7 @@ CASES = {"approvals": approvals, "question": question, "subagent": subagent, "co
          "bang": bang, "queue": queue,
          "everywhere": everywhere, "commit": commit, "mcpremote": mcpremote, "ssh": ssh, "mcpretry": mcpretry,
          "searchover": searchover, "usage": usage, "longoutput": longoutput, "brokenoff": brokenoff,
-         "secrets": secrets, "spending": spending}
+         "secrets": secrets, "spending": spending, "hiddendesktop": hiddendesktop}
 
 
 def main():
@@ -2167,6 +2269,8 @@ def main():
     unknown = [n for n in names if n not in CASES]
     if unknown:
         raise SystemExit(f"no such case: {', '.join(unknown)}; there are: {', '.join(CASES)}")
+    if names == ["hiddendesktop"]:
+        load("hidden_desktop", TOOLS / "hidden-desktop.py").inside()
     if not BASE.BENCH.SERVER.exists():
         raise SystemExit(f"no harlo-server at {BASE.BENCH.SERVER}: cargo build -p harlo-server")
     if Path(args.plan).resolve().is_relative_to(TOOLS.parent):

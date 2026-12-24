@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 
+use harlo::app::desktop_agents::DesktopEvent;
 use harlo::app::{Field, Load, Message, SheetEvent};
 use harlo_core::config::SessionConfig;
 use harlo_core::server::{
@@ -176,6 +177,7 @@ fn secrets_are_shown_and_spending_is_limited_in_harlos_config() {
         let wanted = SessionConfig {
             hide_secrets,
             spending_limit,
+            hidden_desktop: false,
         };
         let page = |ui: &Ui| ui.app().sheets.approvals.session_config == Load::Loaded(wanted);
         assert!(
@@ -220,6 +222,38 @@ fn secrets_are_shown_and_spending_is_limited_in_harlos_config() {
     becomes(&ui, true, None);
     let text = std::fs::read_to_string(folder.join("harlo.json")).expect("read");
     assert!(text.contains("\"fake\""), "the rest of the config stays");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_hidden_desktop_is_turned_on_in_harlos_config() {
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let (ui, folder) = agents_page(&sandbox);
+    ui.section("Desktop control");
+    let mut becomes = |ui: &Ui, on: bool| {
+        let page = |ui: &Ui| {
+            let read = &ui.app().sheets.approvals.session_config;
+            matches!(read, Load::Loaded(set) if set.hidden_desktop == on)
+        };
+        assert!(tasks.until(ui, WAIT, page), "{on}");
+        let set = SessionConfig::read(&folder).expect("read");
+        assert_eq!((set.hidden_desktop, set.hide_secrets), (on, true));
+    };
+    becomes(&ui, false);
+    switch(&ui, "Hidden desktop").invoke_accessible_default_action();
+    becomes(&ui, true);
+
+    // What it needs is said only while it is on.
+    let needs = "Install Xvfb (a package) for it.";
+    ui.send(Message::Desktop(DesktopEvent::Checked(
+        harlo_desktop::Access::On,
+        vec!["Xvfb (a package)".to_owned()],
+    )));
+    assert!(ui.shows(needs));
+    switch(&ui, "Hidden desktop").invoke_accessible_default_action();
+    becomes(&ui, false);
+    assert!(!ui.shows(needs));
 }
 
 #[test]

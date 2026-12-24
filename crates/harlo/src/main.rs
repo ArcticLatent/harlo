@@ -30,7 +30,7 @@ fn use_bundled_gstreamer() {
 fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     if std::env::args().nth(1).as_deref() == Some(harlo::options::DESKTOP_HELPER) {
-        return match harlo_desktop::serve_stdio() {
+        return match harlo_desktop::run(std::env::args_os().skip(2)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("harlo desktop-helper: {e}");

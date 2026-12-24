@@ -135,6 +135,11 @@ title = "Agents and remembered approvals, secrets kept from models, a session's 
 checks = ["unit:harlo:agents", "unit:harlo-server:hidden_secrets", "unit:harlo-server:spending"]
 
 [[item]]
+id = "desktop"
+title = "Desktop control, and apps opened on a hidden desktop (tools/hidden-desktop.py tries the real one)"
+checks = ["unit:harlo-desktop", "unit:harlo-desktop-wire", "unit:harlo-server:hidden_desktop"]
+
+[[item]]
 id = "mcp"
 title = "MCP servers: the catalog, one's own server, connect, turn off, remove, sign in with OAuth"
 checks = ["unit:harlo:mcp", "unit:harlo:mcp_sign_in", "unit:harlo-server:mcp", "unit:harlo-server:mcp_oauth"]

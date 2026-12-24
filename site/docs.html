@@ -428,6 +428,9 @@
 
 <section id="desktop-control">
 <h2>Desktop control</h2>
+<p>Agents can use the apps on your desktop, or open apps on a <a href="#hidden-desktop">hidden desktop</a> of their own.</p>
+
+<h3 id="your-desktop">Your desktop</h3>
 <p>Agents can use the other apps on your desktop: read their windows, press their buttons, fill in their fields and pick from their lists. On Linux so far; the Mac comes later.</p>
 <p>Turn on <span class="ui">Settings → Desktop control → Agents use desktop apps</span>. It’s off until you do, works for agents of this computer’s server, and costs more tokens. Agents then have the tools <code>apps</code>, <code>read</code> and <code>act</code>, and on X11 also <code>picture</code>, <code>click</code> and <code>keys</code>.</p>
 <ul>
@@ -455,6 +458,16 @@
   <li><b>On for GTK apps only.</b> GNOME’s apps show their controls, but apps on Qt (most of KDE’s), Chromium, Electron and Firefox wait to be asked. <span class="ui">Turn on</span> asks them all. It’s the switch screen readers use, and it stays on; apps already open see it when they start again.</li>
   <li><b>Not running.</b> Agents find no apps. Install <code>at-spi2-core</code> from your system’s packages, then sign out and in again.</li>
 </ul>
+
+<h3 id="hidden-desktop">A hidden desktop</h3>
+<p>To try an app it is working on, an agent can open it on a screen of its own that you don’t see. Your screen, mouse and keyboard stay yours. Turn on <span class="ui">Settings → Desktop control → Hidden desktop</span>; it applies to every session on this computer’s server, and costs more tokens. On Linux only.</p>
+<ul>
+  <li>Opening an app is running a command: your approvals and the sandbox hold for it as for any other. What the agent does in the app then isn’t asked about.</li>
+  <li>The agent reads the app’s controls, clicks, types, scrolls and takes pictures. An app that shows no controls is worked by the picture alone. Terminals can’t be used there.</li>
+  <li>Apps start with fresh settings and no sound, and can’t reach your desktop, its keyring or its other apps.</li>
+  <li>Each session has its own. It closes when the agent closes it, after ten minutes without use, or with the session.</li>
+</ul>
+<p>It needs three programs from your system’s packages: <code>Xvfb</code> (<code>xorg-server-xvfb</code> on Arch, <code>xvfb</code> on Debian and Ubuntu, <code>xorg-x11-server-Xvfb</code> on Fedora), <code>dbus-daemon</code> and <code>at-spi2-core</code>. Settings says which is missing.</p>
 </section>
 
 <section id="models">
@@ -512,6 +525,7 @@
   <tr><td>Edit</td><td>Writes new files and edits existing ones. Each change is shown as a diff in the conversation.</td></tr>
   <tr><td>Run commands</td><td>Runs shell commands in the sandbox, in the foreground or as background jobs that report back when they end.</td></tr>
   <tr><td>Use the web</td><td>Reads a page by its address and searches the web.</td></tr>
+  <tr><td>Try apps</td><td>Opens an app on a <a href="#hidden-desktop">hidden desktop</a>, once you turn that on, and reads, clicks and types there.</td></tr>
   <tr><td>Start subagents</td><td>Hands part of a task to a helper in a session of its own. The helper works in the background and reports back.</td></tr>
   <tr><td>Ask you</td><td>Asks a question with choices when it needs a decision.</td></tr>
   <tr><td>Remember</td><td>Keeps a decision as a note for later sessions, and searches earlier sessions.</td></tr>
@@ -670,7 +684,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td>Shortcuts</td><td>Every key, by where it works.</td></tr>
   <tr><td>Voice</td><td>The speech model, language and microphone for dictation.</td></tr>
   <tr><td>Browser</td><td><a href="#browser">The browser panel</a>, whether agents use it, and the browsing data it keeps.</td></tr>
-  <tr><td>Desktop control</td><td>Whether <a href="#desktop-control">agents use other apps</a>, and whether the desktop lets apps show their controls.</td></tr>
+  <tr><td>Desktop control</td><td>Whether <a href="#desktop-control">agents use other apps</a>, whether they open apps on a hidden desktop, and whether your desktop lets apps show their controls.</td></tr>
   <tr><td>About</td><td>The version, the source, release notes, and licences.</td></tr>
   <tr><td>Projects</td><td>Each project’s name, colour, icon and model; its worktrees; removing a project.</td></tr>
   <tr><td>Git</td><td>Your name and email, snapshots for undo, the model for commit messages, and sign-in to GitHub, GitLab and Forgejo.</td></tr>
@@ -767,6 +781,7 @@ what it is for, how it is used, and what to read next.</code></pre>
   <tr><td><code>sandbox</code></td><td><code>false</code> lets commands run unconfined. <code>writable</code> and <code>hidden</code> add folders.</td></tr>
   <tr><td><code>hide_secrets</code></td><td><code>false</code> lets models see <a href="#secrets">keys and passwords</a>. A project’s file can’t set this.</td></tr>
   <tr><td><code>spending_limit</code></td><td>What a session may cost, in US dollars, before <a href="#spending">it asks you</a>. A project’s file can’t set this.</td></tr>
+  <tr><td><code>hidden_desktop</code></td><td><code>true</code> lets agents open apps on a <a href="#hidden-desktop">hidden desktop</a>.</td></tr>
   <tr><td><code>snapshots</code></td><td><code>false</code> stops recording the files for undo.</td></tr>
   <tr><td><code>automations</code></td><td><code>false</code> turns schedules off.</td></tr>
   <tr><td><code>compaction</code></td><td><code>limit</code>: the context size, in tokens, at which a session is summarized.</td></tr>

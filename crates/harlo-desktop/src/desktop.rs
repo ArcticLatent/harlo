@@ -7,19 +7,32 @@ use std::collections::{HashMap, HashSet};
 use std::thread;
 use std::time::Duration;
 
+use harlo_desktop_wire::{Action, AppInfo, AppKind, Ask, Outline, Over, Refusal, Tell};
 use xa11y::{
-    App, AppExt as _, Capture, CaptureOptions, Element, ElementData, NodeIdentity, Point, Rect,
-    Role,
+    App, AppExt as _, Capture, CaptureOptions, Element, ElementData, Key, NodeIdentity, Point,
+    Rect, Role,
 };
 
 use crate::outline::{self, Control};
 use crate::rules;
 use crate::screen::{self, Screen};
-use crate::wire::{Action, AppInfo, AppKind, Ask, Outline, Refusal, Tell};
 
 /// How long an app has after an action before it is read again. Read at
 /// once, an app often still shows how it was.
 const SETTLE: Duration = Duration::from_millis(400);
+
+/// How far the mouse wheel turns for one ask, in notches: most of a window.
+const NOTCHES: i32 = 5;
+
+/// The name the one session of a hidden desktop goes by.
+const CHAT: &str = "";
+
+/// How often the apps are listed at most when a listing fails because one
+/// of them ended meanwhile.
+const LISTINGS: usize = 5;
+
+/// How long after such a listing the next one is.
+const LIST_AGAIN: Duration = Duration::from_millis(50);
 
 /// The most controls read of one app.
 const MOST_CONTROLS: usize = 1500;
@@ -58,6 +71,9 @@ struct Window {
 pub struct Desktop {
     /// The processes never read: Harlo's window and this helper.
     owners: Vec<u32>,
+    /// Whether this is a hidden desktop, where every app is one the agent
+    /// opened.
+    hidden: bool,
     /// The numbered controls of each app's last outline, numbers from 1,
     /// by the chat that read it and the app. Two chats that use one app
     /// each go by the outline they were shown.
@@ -69,6 +85,21 @@ impl Desktop {
     pub fn new(owners: impl IntoIterator<Item = u32>) -> Self {
         Self {
             owners: owners.into_iter().collect(),
+            hidden: false,
+            pins: HashMap::new(),
+        }
+    }
+
+    /// A hidden desktop, which holds only what an agent opened there.
+    ///
+    /// No app is off limits on it and password fields can be filled in, as
+    /// the forms being tested are. Terminals aren't used: a command goes
+    /// through the agent's own shell tool, by the rules for commands.
+    #[must_use]
+    pub fn hidden() -> Self {
+        Self {
+            owners: vec![std::process::id()],
+            hidden: true,
             pins: HashMap::new(),
         }
     }
@@ -98,20 +129,34 @@ impl Desktop {
                 allowed,
                 keys,
             } => self.keys(&chat, &app, &allowed, &keys),
+            Ask::Screen
+            | Ask::Point { .. }
+            | Ask::Press { .. }
+            | Ask::Write { .. }
+            | Ask::Scroll { .. }
+                if !self.hidden || !screen::here() =>
+            {
+                refused(Refusal::NotHere)
+            }
+            Ask::Screen => whole(),
+            Ask::Scroll { app, over, up } => self.scroll(&app, over, up),
+            Ask::Point { x, y } => point(Point::new(x, y)),
+            Ask::Press { keys } => press(&keys),
+            Ask::Write { text } => write(&text),
         }
     }
 
     /// The running apps with windows an agent could be allowed.
     fn apps(&self) -> Tell {
-        let apps = match App::list() {
+        let apps = match listed() {
             Ok(apps) => apps,
             Err(error) => return failed(&error),
         };
-        let apps = apps
+        let mut apps: Vec<AppInfo> = apps
             .into_iter()
             .filter(|app| !self.owned(app))
             .filter_map(|app| {
-                let (name, kind) = identify(&app)?;
+                let (name, kind) = self.identify(&app)?;
                 let windows = app.windows().ok()?;
                 if windows.is_empty() {
                     return None;
@@ -122,16 +167,49 @@ impl Desktop {
                     pid: app.pid,
                     kind,
                     windows,
+                    readable: true,
                 })
             })
             .collect();
+        if self.hidden {
+            match unread(&apps) {
+                Ok(unread) => apps.extend(unread),
+                Err(message) => return Tell::Failed { message },
+            }
+        }
         Tell::Apps { apps }
+    }
+
+    /// What `app` is called and what sort it is; `None` when it is off
+    /// limits, or nothing says what it is.
+    fn identify(&self, app: &App) -> Option<(String, AppKind)> {
+        let programs = app.pid.map(rules::programs).unwrap_or_default();
+        let name = rules::called(&app.name, &programs)?;
+        let kind = if self.hidden {
+            hidden_kind(&name, &programs)
+        } else {
+            rules::kind_of(&name, &programs)?
+        };
+        Some((name, kind))
+    }
+
+    /// Why `app` may not be used by this chat, if it may not.
+    fn gate(&self, app: &str, allowed: &[String]) -> Option<Refusal> {
+        if self.hidden {
+            rules::is_terminal(app, &[]).then_some(Refusal::Terminal)
+        } else if rules::kind(app).is_none() {
+            Some(Refusal::OffLimits)
+        } else if !allowed.iter().any(|allowed| allowed == app) {
+            Some(Refusal::NotAllowed)
+        } else {
+            None
+        }
     }
 
     /// The outline of `app`'s windows, its controls numbered afresh for
     /// `chat`.
     fn read(&mut self, chat: &str, app: &str, allowed: &[String]) -> Tell {
-        if let Some(refusal) = gate(app, allowed) {
+        if let Some(refusal) = self.gate(app, allowed) {
             return refused(refusal);
         }
         let running = match self.running(app) {
@@ -145,7 +223,7 @@ impl Desktop {
             match capture(running) {
                 Ok(capture) => {
                     short |= capture.truncated.any();
-                    gather(&capture, &mut controls, &mut pins);
+                    gather(&capture, self.hidden, &mut controls, &mut pins);
                 }
                 Err(error) => return failed(&error),
             }
@@ -174,15 +252,35 @@ impl Desktop {
         number: u32,
         action: &Action,
     ) -> Tell {
-        let element = match self.control(chat, app, allowed, number) {
-            Ok(found) => found.element,
+        let found = match self.control(chat, app, allowed, number) {
+            Ok(found) => found,
             Err(tell) => return tell,
         };
-        if let Err(error) = perform(&element, action) {
-            return failed(&error);
+        if let Err(error) = perform(&found.element, action) {
+            // A field that takes no text through accessibility takes keys.
+            let typed = match action {
+                Action::SetText(text) if self.hidden => self.type_over(app, &found, text),
+                _ => Err(failed(&error)),
+            };
+            if let Err(tell) = typed {
+                return tell;
+            }
         }
         thread::sleep(SETTLE);
         self.read(chat, app, allowed)
+    }
+
+    /// Types `text` over what is in the field `found` of `app`, as a person
+    /// would.
+    fn type_over(&self, app: &str, found: &Found, text: &str) -> Result<(), Tell> {
+        let point = self.aim(app, found)?;
+        let typed = xa11y::input_sim().and_then(|input| {
+            input.mouse().click(point)?;
+            let keyboard = input.keyboard();
+            keyboard.chord(Key::Char('a'), &[Key::Ctrl])?;
+            keyboard.type_text(text)
+        });
+        typed.map_err(|error| failed(&error))
     }
 
     /// Control `number` of the last outline of `app` that `chat` read, found
@@ -194,7 +292,7 @@ impl Desktop {
         allowed: &[String],
         number: u32,
     ) -> Result<Found, Tell> {
-        if let Some(refusal) = gate(app, allowed) {
+        if let Some(refusal) = self.gate(app, allowed) {
             return Err(refused(refusal));
         }
         let pin = number
@@ -205,7 +303,7 @@ impl Desktop {
             .ok_or_else(|| refused(Refusal::NoSuchControl))?;
         let found = self.find(app, &pin)?;
         let data = found.element.data();
-        if data.states.password {
+        if data.states.password && !self.hidden {
             return Err(refused(Refusal::Secret));
         }
         if !data.states.visible {
@@ -221,7 +319,7 @@ impl Desktop {
 
     /// A picture of `app`'s window, brought to the front first.
     fn picture(&self, app: &str, allowed: &[String]) -> Tell {
-        if let Some(refusal) = gate(app, allowed) {
+        if let Some(refusal) = self.gate(app, allowed) {
             return refused(refusal);
         }
         if !screen::here() {
@@ -247,7 +345,7 @@ impl Desktop {
     /// A real click on control `number` of the last outline of `app` that
     /// `chat` read, then the app read again.
     fn click(&mut self, chat: &str, app: &str, allowed: &[String], number: u32) -> Tell {
-        if let Some(refusal) = gate(app, allowed) {
+        if let Some(refusal) = self.gate(app, allowed) {
             return refused(refusal);
         }
         if !screen::here() {
@@ -257,27 +355,12 @@ impl Desktop {
             Ok(found) => found,
             Err(tell) => return tell,
         };
-        let Some(bounds) = found.element.data().bounds else {
-            return Tell::Failed {
-                message: "The app doesn't say where that control is: use act instead.".to_owned(),
-            };
-        };
-        let (screen, pid, place) = match self.front(app, found.window.title.as_deref()) {
-            Ok(front) => front,
+        let clicked = match self.aim(app, &found) {
+            Ok(point) => xa11y::input_sim().and_then(|input| input.mouse().click(point)),
+            // Out of sight, or its place isn't told: pressed all the same.
+            Err(_) if self.hidden => found.element.press(),
             Err(tell) => return tell,
         };
-        let point = on_screen(bounds, place, screen.scale(pid));
-        if !inside(point, place) {
-            return Tell::Failed {
-                message: "Harlo couldn't tell where that control is on the screen, so nothing \
-                          was clicked. Use act instead."
-                    .to_owned(),
-            };
-        }
-        if screen.owner_at(point) != Some(pid) {
-            return refused(Refusal::Covered);
-        }
-        let clicked = xa11y::input_sim().and_then(|input| input.mouse().click(point));
         if let Err(error) = clicked {
             return failed(&error);
         }
@@ -285,9 +368,62 @@ impl Desktop {
         self.read(chat, app, allowed)
     }
 
+    /// Turns the mouse wheel over a part of `app`, `up` or down.
+    fn scroll(&self, app: &str, over: Over, up: bool) -> Tell {
+        let at = match over {
+            Over::Point(x, y) => Ok(Point::new(x, y)),
+            Over::Control(number) => self
+                .control(CHAT, app, &[], number)
+                .and_then(|found| self.aim(app, &found)),
+            Over::Window => self.front(app, None).map(|(_, _, place)| middle(place)),
+        };
+        let at = match at {
+            Ok(at) => at,
+            Err(tell) => return tell,
+        };
+        let notches = if up { -NOTCHES } else { NOTCHES };
+        let turned = Screen::connect().and_then(|screen| {
+            if let Some(refusal) = terminal(screen.raise_at(at)?) {
+                return Ok(refused(refusal));
+            }
+            xa11y::input_sim()
+                .and_then(|input| {
+                    input
+                        .mouse()
+                        .scroll(at, xa11y::ScrollDelta::vertical(notches))
+                })
+                .map_err(|error| error.to_string())?;
+            Ok(Tell::Done)
+        });
+        settled(turned)
+    }
+
+    /// Where on the screen to click on `found`, a control of `app`, whose
+    /// window is brought to the front first.
+    fn aim(&self, app: &str, found: &Found) -> Result<Point, Tell> {
+        let Some(bounds) = found.element.data().bounds else {
+            return Err(Tell::Failed {
+                message: "The app doesn't say where that control is: use act instead.".to_owned(),
+            });
+        };
+        let (screen, pid, place) = self.front(app, found.window.title.as_deref())?;
+        let point = on_screen(bounds, place, screen.scale(pid));
+        if !screen::contains(place, point) || !screen.reaches(point) {
+            return Err(Tell::Failed {
+                message: "Harlo couldn't tell where that control is on the screen, so nothing \
+                          was clicked. Use act instead."
+                    .to_owned(),
+            });
+        }
+        if screen.owner_at(point) != Some(pid) {
+            return Err(refused(Refusal::Covered));
+        }
+        Ok(point)
+    }
+
     /// Real key presses into `app`'s window, then the app read again.
     fn keys(&mut self, chat: &str, app: &str, allowed: &[String], keys: &str) -> Tell {
-        if let Some(refusal) = gate(app, allowed) {
+        if let Some(refusal) = self.gate(app, allowed) {
             return refused(refusal);
         }
         if !screen::here() {
@@ -306,8 +442,8 @@ impl Desktop {
         }
         // Keys typed into a password field would fill in a password.
         match self.typing_secret(app) {
-            Ok(false) => {}
-            Ok(true) => return refused(Refusal::Secret),
+            Ok(secret) if !secret || self.hidden => {}
+            Ok(_) => return refused(Refusal::Secret),
             Err(tell) => return tell,
         }
         let input = match xa11y::input_sim() {
@@ -327,12 +463,7 @@ impl Desktop {
                     ),
                 };
             }
-            let pressed = if combo.held.is_empty() {
-                keyboard.press(combo.key)
-            } else {
-                keyboard.chord(combo.key, &combo.held)
-            };
-            if let Err(error) = pressed {
+            if let Err(error) = strike(&keyboard, combo) {
                 return failed(&error);
             }
         }
@@ -345,10 +476,11 @@ impl Desktop {
     fn front(&self, app: &str, title: Option<&str>) -> Result<(Screen, u32, Rect), Tell> {
         let screen = Screen::connect().map_err(|message| Tell::Failed { message })?;
         let mut last = None;
-        for running in self.running(app)? {
-            let Some(pid) = running.pid else {
-                continue;
-            };
+        let mut pids: Vec<u32> = self.running(app)?.iter().filter_map(|a| a.pid).collect();
+        // (Two programs of one name are one app here: the one whose window
+        // it is comes first, and else the one highest up.)
+        pids.sort_by_key(|&pid| screen.height_of(pid, title));
+        for pid in pids {
             match screen.raise(pid, title) {
                 Ok(place) => return Ok((screen, pid, place)),
                 Err(message) => last = Some(message),
@@ -415,11 +547,16 @@ impl Desktop {
             .map_err(|error| failed(&error))?
             .into_iter()
             .filter(|running| {
-                !self.owned(running) && identify(running).is_some_and(|(name, _)| name == app)
+                !self.owned(running) && self.identify(running).is_some_and(|(name, _)| name == app)
             })
             .collect();
         if running.is_empty() {
             return Err(refused(Refusal::NotRunning));
+        }
+        if self.hidden
+            && let Some(refusal) = running.iter().find_map(|app| terminal(app.pid))
+        {
+            return Err(refused(refusal));
         }
         Ok(running)
     }
@@ -430,13 +567,132 @@ impl Desktop {
     }
 }
 
-/// What `app` is called and what sort it is, by its name and its program;
-/// `None` when it is off limits, or nothing says what it is.
-fn identify(app: &App) -> Option<(String, AppKind)> {
-    let programs = app.pid.map(rules::programs).unwrap_or_default();
-    let name = rules::called(&app.name, &programs)?;
-    let kind = rules::kind_of(&name, &programs)?;
-    Some((name, kind))
+/// What sort of app one called `name` that runs as `programs` is on a hidden
+/// desktop.
+fn hidden_kind(name: &str, programs: &[String]) -> AppKind {
+    if rules::is_terminal(name, programs) {
+        AppKind::Terminal
+    } else {
+        AppKind::Ordinary
+    }
+}
+
+/// The apps with windows on a hidden desktop that aren't among `read`: they
+/// show no controls, or none yet.
+fn unread(read: &[AppInfo]) -> Result<Vec<AppInfo>, String> {
+    let screen = Screen::connect()?;
+    screen.fit_windows()?;
+    let mut found: Vec<AppInfo> = Vec::new();
+    for (pid, title) in screen.windows() {
+        if pid.is_some() && read.iter().any(|app| app.pid == pid) {
+            continue;
+        }
+        if let Some(app) = found.iter_mut().find(|app| pid.is_some() && app.pid == pid) {
+            app.windows.push(title);
+            continue;
+        }
+        let programs = pid.map(rules::programs).unwrap_or_default();
+        let name = programs.first().cloned().unwrap_or_else(|| title.clone());
+        found.push(AppInfo {
+            kind: hidden_kind(&name, &programs),
+            name,
+            pid,
+            windows: vec![title],
+            readable: false,
+        });
+    }
+    Ok(found)
+}
+
+/// Why nothing is done to the app of process `pid` on a hidden desktop, if
+/// nothing is: it is a terminal.
+fn terminal(pid: Option<u32>) -> Option<Refusal> {
+    let programs = pid.map(rules::programs).unwrap_or_default();
+    rules::is_terminal("", &programs).then_some(Refusal::Terminal)
+}
+
+/// A picture of the whole screen.
+fn whole() -> Tell {
+    let place = Screen::connect().and_then(|screen| {
+        screen
+            .whole()
+            .ok_or_else(|| "The X server has no screen.".to_owned())
+    });
+    match place.and_then(screen::picture) {
+        Ok((png, width, height)) => Tell::Picture { png, width, height },
+        Err(message) => Tell::Failed { message },
+    }
+}
+
+/// A real click at `point`, on the window there.
+fn point(point: Point) -> Tell {
+    let clicked = Screen::connect().and_then(|screen| {
+        if let Some(refusal) = terminal(screen.raise_at(point)?) {
+            return Ok(refused(refusal));
+        }
+        xa11y::input_sim()
+            .and_then(|input| input.mouse().click(point))
+            .map_err(|error| error.to_string())?;
+        Ok(Tell::Done)
+    });
+    settled(clicked)
+}
+
+/// Real key presses into the window that has the keyboard.
+fn press(keys: &str) -> Tell {
+    typed(|input| {
+        for combo in screen::combos(keys)? {
+            strike(&input.keyboard(), combo).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    })
+}
+
+/// `text` typed into the window that has the keyboard.
+fn write(text: &str) -> Tell {
+    typed(|input| {
+        input
+            .keyboard()
+            .type_text(text)
+            .map_err(|error| error.to_string())
+    })
+}
+
+/// What `f` types into the window that has the keyboard, unless that is a
+/// terminal or there is none.
+fn typed(f: impl FnOnce(&xa11y::InputSim) -> Result<(), String>) -> Tell {
+    let done = Screen::connect().and_then(|screen| {
+        let Some(pid) = screen.typing_into() else {
+            return Err("No window has the keyboard: click in one first.".to_owned());
+        };
+        if let Some(refusal) = terminal(Some(pid)) {
+            return Ok(refused(refusal));
+        }
+        let input = xa11y::input_sim().map_err(|error| error.to_string())?;
+        f(&input)?;
+        Ok(Tell::Done)
+    });
+    settled(done)
+}
+
+/// The reply `done` is, once the app had time to take it in.
+fn settled(done: Result<Tell, String>) -> Tell {
+    match done {
+        Ok(tell) => {
+            thread::sleep(SETTLE);
+            tell
+        }
+        Err(message) => Tell::Failed { message },
+    }
+}
+
+/// Presses `combo` once.
+fn strike(keyboard: &xa11y::Keyboard<'_>, combo: screen::Combo) -> xa11y::Result<()> {
+    if combo.held.is_empty() {
+        keyboard.press(combo.key)
+    } else {
+        keyboard.chord(combo.key, &combo.held)
+    }
 }
 
 /// Where on the screen the middle of `control` is, for an app scaled up
@@ -456,26 +712,6 @@ fn on_screen(control: Rect, place: Rect, scale: u32) -> Point {
     )
 }
 
-/// Whether `point` is inside `rect`.
-fn inside(point: Point, rect: Rect) -> bool {
-    let (x, y) = (i64::from(point.x), i64::from(point.y));
-    x >= i64::from(rect.x)
-        && y >= i64::from(rect.y)
-        && x < i64::from(rect.x) + i64::from(rect.width)
-        && y < i64::from(rect.y) + i64::from(rect.height)
-}
-
-/// Why `app` may not be used by this chat, if it may not.
-fn gate(app: &str, allowed: &[String]) -> Option<Refusal> {
-    if rules::kind(app).is_none() {
-        Some(Refusal::OffLimits)
-    } else if !allowed.iter().any(|allowed| allowed == app) {
-        Some(Refusal::NotAllowed)
-    } else {
-        None
-    }
-}
-
 /// Reads `app`'s windows, within the limits.
 fn capture(app: &App) -> xa11y::Result<Capture> {
     app.capture(
@@ -487,8 +723,9 @@ fn capture(app: &App) -> xa11y::Result<Capture> {
 }
 
 /// Adds `capture`'s shown controls to `controls`, numbering those an agent
-/// can act on and pinning them in `pins`.
-fn gather(capture: &Capture, controls: &mut Vec<Control>, pins: &mut Vec<Pin>) {
+/// can act on and pinning them in `pins`. Password fields are among those
+/// when it may `fill_secrets`; what is in them never shows.
+fn gather(capture: &Capture, fill_secrets: bool, controls: &mut Vec<Control>, pins: &mut Vec<Pin>) {
     let mut at: HashMap<usize, usize> = HashMap::new();
     let mut hidden: HashSet<usize> = HashSet::new();
     for node in &capture.nodes {
@@ -502,7 +739,7 @@ fn gather(capture: &Capture, controls: &mut Vec<Control>, pins: &mut Vec<Pin>) {
             continue;
         }
         let secret = data.states.password;
-        let acts = !secret
+        let acts = (!secret || fill_secrets)
             && data.states.enabled
             && !matches!(data.role, Role::Window | Role::Application)
             && (!data.actions.is_empty() || data.states.editable);
@@ -595,6 +832,30 @@ fn refused(refusal: Refusal) -> Tell {
     Tell::Refused { refusal }
 }
 
+/// The point in the middle of `place`.
+fn middle(place: Rect) -> Point {
+    let half = |long: u32| i32::try_from(long / 2).unwrap_or(i32::MAX);
+    Point::new(
+        place.x.saturating_add(half(place.width)),
+        place.y.saturating_add(half(place.height)),
+    )
+}
+
+/// The apps that tell of their controls.
+///
+/// # Errors
+///
+/// When the accessibility service can't be asked.
+pub(crate) fn listed() -> xa11y::Result<Vec<App>> {
+    for _ in 1..LISTINGS {
+        match App::list() {
+            Err(xa11y::Error::ElementStale { .. }) => std::thread::sleep(LIST_AGAIN),
+            done => return done,
+        }
+    }
+    App::list()
+}
+
 /// A failure of the system's as a reply; a control that went away is a
 /// stale one.
 fn failed(error: &xa11y::Error) -> Tell {
@@ -631,7 +892,7 @@ mod tests {
         // Really at 192..1088 across and 248..316 down.
         assert_eq!(on_screen(button, place, 2), Point::new(640, 282));
         assert_eq!(on_screen(button, place, 1), Point::new(400, 165));
-        assert!(inside(Point::new(640, 282), place));
-        assert!(!inside(Point::new(1200, 282), place));
+        assert!(screen::contains(place, Point::new(640, 282)));
+        assert!(!screen::contains(place, Point::new(1200, 282)));
     }
 }

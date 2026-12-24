@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use crate::wire::AppKind;
+use harlo_desktop_wire::AppKind;
 
 /// What some toolkits call an app that never said its name.
 const NAMELESS: &str = "unnamed";
@@ -69,16 +69,22 @@ const TERMINALS: &[&str] = &[
     "ghostty",
     "gnome-terminal",
     "gnome-terminal-server",
+    "guake",
     "kgx",
     "kitty",
     "konsole",
     "lxterminal",
     "mate-terminal",
+    "mlterm",
     "ptyxis",
     "qterminal",
     "rio",
+    "rxvt",
+    "sakura",
+    "st",
     "terminator",
     "terminology",
+    "tilda",
     "tilix",
     "urxvt",
     "wezterm",
@@ -165,6 +171,14 @@ pub(crate) fn kind_of(name: &str, programs: &[String]) -> Option<AppKind> {
             AppKind::Ordinary => so_far,
         })
     })
+}
+
+/// Whether an app called `name` that runs as `programs` is a terminal, off
+/// limits or not: what a hidden desktop goes by, where nothing else is.
+pub(crate) fn is_terminal(name: &str, programs: &[String]) -> bool {
+    core::iter::once(name)
+        .chain(programs.iter().map(String::as_str))
+        .any(|name| TERMINALS.contains(&name.trim().to_lowercase().as_str()))
 }
 
 #[cfg(test)]

@@ -29,6 +29,7 @@ use redact_secret::{BuiltInRegistry, DefaultPolicy, Finding};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
+use crate::hidden_desktop::Act;
 use crate::message::Message;
 use crate::tools::Plan;
 
@@ -473,6 +474,19 @@ impl Vault {
                     self.reveal(code, Place::Code).map(Cow::into_owned)
                 })?;
             }
+            Plan::HiddenDesktop { call } => match &mut call.act {
+                Act::Open { command } if command.contains(MARK) => {
+                    *command = self.knowing(history, || {
+                        self.reveal(command, Place::Code).map(Cow::into_owned)
+                    })?;
+                }
+                Act::Fill { text, .. } if text.contains(MARK) => {
+                    *text = self.knowing(history, || {
+                        self.reveal(text, Place::Text).map(Cow::into_owned)
+                    })?;
+                }
+                _ => {}
+            },
             Plan::External { input, .. } if has_word(input) => {
                 *input = self.knowing(history, || {
                     let mut revealed = input.clone();

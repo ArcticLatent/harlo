@@ -100,6 +100,8 @@ pub struct Turn {
     pub sealed: Vec<PathBuf>,
     /// The sandbox commands run in; none runs them unconfined.
     pub sandbox: Option<crate::sandbox::Sandbox>,
+    /// The session's hidden desktop; none offers no tool for it.
+    pub hidden_desktop: Option<std::sync::Arc<dyn crate::hidden_desktop::HiddenDesktop>>,
 }
 
 /// Something that happened during a turn.
@@ -473,6 +475,11 @@ fn all(turn: &Turn) -> Vec<Value> {
     }
     if turn.todo {
         definitions.push(crate::todo::definition());
+    }
+    // (Opening an app runs a command: an agent that may run none has no use
+    // for the desktop.)
+    if turn.hidden_desktop.is_some() && permitted(turn, "shell") {
+        definitions.push(crate::hidden_desktop::definition());
     }
     if turn.subagents.is_some() {
         let layers: Vec<(&str, &[Rule])> = turn
@@ -1590,6 +1597,9 @@ fn planned(turn: &Turn, name: &str, input: &Map<String, Value>) -> Result<Plan, 
         Ok(Plan::SearchSessions { .. }) if turn.memory.is_none() => {
             Err(fail(format!("There is no tool called `{name}`.")))
         }
+        Ok(Plan::HiddenDesktop { .. }) if turn.hidden_desktop.is_none() => {
+            Err(fail(format!("There is no tool called `{name}`.")))
+        }
         Ok(plan) => Ok(plan),
         Err(why) => Err(fail(why)),
     }
@@ -2206,6 +2216,18 @@ async fn run_plan(
                     .map(|id| in_background(&id));
             }
             Ok(run_shell(turn, &command, confined.as_ref(), timeout_ms, at, stop).await)
+        }
+        (Plan::HiddenDesktop { call }, _) => {
+            let Some(desktop) = &turn.hidden_desktop else {
+                return Err("There's no hidden desktop here.".to_owned());
+            };
+            let confined = match (&call.act, &turn.sandbox) {
+                (crate::hidden_desktop::Act::Open { command }, Some(sandbox)) => {
+                    Some(sandbox.confine(&turn.cwd, command))
+                }
+                _ => None,
+            };
+            desktop.run(call, confined, stop).await
         }
         (Plan::Skill { id }, _) => load_skill(turn, &id),
         (plan, _) => plan.run(&turn.cwd, stop).await,

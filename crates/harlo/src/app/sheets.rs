@@ -285,11 +285,14 @@ pub enum Setting {
     BrowserAgents,
     /// [`Preferences::desktop_agents`].
     DesktopAgents,
+    /// Whether agents may open apps on a hidden desktop: the server's
+    /// config, not a preference.
+    HiddenDesktop,
 }
 
 impl Setting {
     /// Every setting, in the order the UI numbers them.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::ReopenTabs,
         Self::Glass,
         Self::StartAtLogin,
@@ -325,6 +328,7 @@ impl Setting {
         Self::DesktopAgents,
         Self::HideSecrets,
         Self::SpendingLimit,
+        Self::HiddenDesktop,
     ];
 }
 
@@ -1136,7 +1140,10 @@ impl App {
             }
             Section::Tools => Task::batch([self.load_mcp(), self.load_setup()]),
             Section::Memory => self.load_memory(),
-            Section::Desktop => super::desktop_agents::check_access(),
+            Section::Desktop => Task::batch([
+                super::desktop_agents::check_access(),
+                self.load_session_config(),
+            ]),
             // The sound system's: for the name of its default microphone.
             Section::Voice => self.list_microphones(),
             Section::Appearance => {
@@ -1232,6 +1239,9 @@ impl App {
             }
             Setting::SpendingLimit => {
                 return self.approval_event(super::ApprovalEvent::ToggleLimit);
+            }
+            Setting::HiddenDesktop => {
+                return self.approval_event(super::ApprovalEvent::ToggleHiddenDesktop);
             }
             Setting::Experiment(experiment) => {
                 return self.experiment_event(super::ExperimentEvent::Toggle(experiment));
@@ -1382,6 +1392,7 @@ impl App {
             | Setting::Browser
             | Setting::BrowserAgents
             | Setting::DesktopAgents
+            | Setting::HiddenDesktop
             | Setting::CheckUpdates => {
                 return;
             }
@@ -1597,7 +1608,11 @@ impl App {
             Section::Memory => Task::batch([open, self.load_memory()]),
             Section::Schedules => Task::batch([open, self.load_schedule_telegram()]),
             Section::Messaging => Task::batch([open, self.load_telegram()]),
-            Section::Desktop => Task::batch([open, super::desktop_agents::check_access()]),
+            Section::Desktop => Task::batch([
+                open,
+                super::desktop_agents::check_access(),
+                self.load_session_config(),
+            ]),
             _ => open,
         }
     }

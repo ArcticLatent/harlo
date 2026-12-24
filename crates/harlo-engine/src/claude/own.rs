@@ -408,6 +408,7 @@ mod tests {
             compact_at: None,
             sealed: Vec::new(),
             sandbox: None,
+            hidden_desktop: None,
         }
     }
 

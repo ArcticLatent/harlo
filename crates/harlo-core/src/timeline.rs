@@ -677,6 +677,9 @@ pub fn last_model(messages: &[Message]) -> Option<&ModelRef> {
 /// The Code Mode tool, which runs a script that calls other tools.
 pub const SCRIPT: &str = "execute";
 
+/// The tool that opens and works apps on a desktop nobody sees.
+const HIDDEN_DESKTOP: &str = "hidden_desktop";
+
 /// A Code Mode call's script, from its arguments and the calls it made;
 /// `None` for other tools.
 fn script_of(name: &str, input: &Value, calls: &[ScriptCall]) -> Option<Box<Script>> {
@@ -1273,6 +1276,7 @@ pub fn tool_label(name: &str) -> String {
         "multiedit" | "notebookedit" => "Edit".to_owned(),
         "askuserquestion" => "Question".to_owned(),
         "background_shell" => "Background shell".to_owned(),
+        HIDDEN_DESKTOP => "Hidden desktop".to_owned(),
         SCRIPT => "Script".to_owned(),
         // A tool from outside (an MCP server's, a plugin's) is offered as
         // `<server>_<tool>`, or by Claude Code as `mcp__<server>__<tool>`:
@@ -1296,6 +1300,21 @@ fn outside_tool(name: &str) -> Option<(&str, &str)> {
         None => name.split_once('_')?,
     };
     (!server.is_empty() && !tool.is_empty()).then_some((server, tool))
+}
+
+/// What a call of the hidden desktop's tool does there, in a few words:
+/// `open zenity --info`, `click 12`, `keys ctrl+s`.
+fn on_hidden_desktop(input: &Value) -> String {
+    let field = |key: &str| input[key].as_str();
+    let action = field("action").unwrap_or_default();
+    let on = match action {
+        "open" => field("command").map(|command| first_line(command.trim()).to_owned()),
+        "keys" | "fill" | "scroll" => field("text").map(|text| first_line(text).to_owned()),
+        "click" => input["ref"].as_i64().map(|number| number.to_string()),
+        "read" => field("app").map(str::to_owned),
+        _ => None,
+    };
+    on.map_or_else(|| action.to_owned(), |on| format!("{action} {on}"))
 }
 
 /// The argument that says what a tool call did: its path, command, pattern or URL.
@@ -1323,6 +1342,7 @@ pub fn tool_detail(name: &str, input: &Value) -> String {
         "question" | "askuserquestion" => input["questions"][0]["question"].as_str(),
         // The script shows below; its row says what it's for, if it says.
         SCRIPT => return script_summary(field("code").unwrap_or_default()),
+        HIDDEN_DESKTOP => return on_hidden_desktop(input),
         _ => None,
     };
     if let Some(found) = found {

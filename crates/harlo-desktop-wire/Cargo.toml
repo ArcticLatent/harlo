@@ -1,0 +1,16 @@
+[package]
+name = "harlo-desktop-wire"
+description = "What Harlo and its desktop helper say to each other, and the handle on that process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["std", "derive"] }
+serde_json = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

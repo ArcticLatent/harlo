@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use x11rb::connection::Connection as _;
+use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, InputFocus,
     MapState, StackMode, Window,
@@ -188,6 +189,24 @@ impl Screen {
             .copied()
     }
 
+    /// How many windows are above process `pid`'s highest one.
+    ///
+    /// With a `title`, only its windows titled so count. The largest number
+    /// there is when it shows none.
+    pub(crate) fn height_of(&self, pid: u32, title: Option<&str>) -> usize {
+        self.children(self.root)
+            .into_iter()
+            .rev()
+            .filter(|&top| self.shown(top))
+            .position(|top| {
+                self.owned_under(top, Some(pid), FRAMES)
+                    .is_some_and(|(own, _)| {
+                        title.is_none_or(|title| self.title(own).as_deref() == Some(title))
+                    })
+            })
+            .unwrap_or(usize::MAX)
+    }
+
     /// The title `window` shows.
     fn title(&self, window: Window) -> Option<String> {
         let read = |property: u32, kind: u32| {
@@ -206,14 +225,7 @@ impl Screen {
     /// The process whose window is on top at `point`, if one says.
     pub(crate) fn owner_at(&self, point: Point) -> Option<u32> {
         let top = self.children(self.root).into_iter().rev().find(|&top| {
-            self.shown(top)
-                && self.place(top).is_some_and(|place| {
-                    let (x, y) = (i64::from(point.x), i64::from(point.y));
-                    x >= i64::from(place.x)
-                        && y >= i64::from(place.y)
-                        && x < i64::from(place.x) + i64::from(place.width)
-                        && y < i64::from(place.y) + i64::from(place.height)
-                })
+            self.shown(top) && self.place(top).is_some_and(|place| contains(place, point))
         })?;
         self.owned_under(top, None, FRAMES).map(|(_, pid)| pid)
     }
@@ -345,6 +357,144 @@ impl Screen {
         })
     }
 
+    /// Whether `point` is on the screen, where the pointer can go.
+    pub(crate) fn reaches(&self, point: Point) -> bool {
+        let spot = Rect {
+            x: point.x,
+            y: point.y,
+            width: 1,
+            height: 1,
+        };
+        self.on_screen(spot).is_some()
+    }
+
+    /// The apps' windows showing on a screen without a window manager, from
+    /// the top down: each with the process it is of and its title.
+    pub(crate) fn windows(&self) -> Vec<(Option<u32>, String)> {
+        self.unmanaged()
+            .map(|window| {
+                let title = self.title(window).unwrap_or_default();
+                (self.client_of(window), title)
+            })
+            .collect()
+    }
+
+    /// The apps' windows on a screen without a window manager, from the top
+    /// down.
+    ///
+    /// Menus and tooltips, which apps put up past any window manager, are
+    /// left out.
+    fn unmanaged(&self) -> impl Iterator<Item = Window> {
+        self.children(self.root)
+            .into_iter()
+            .rev()
+            .filter(|&window| {
+                self.conn
+                    .get_window_attributes(window)
+                    .ok()
+                    .and_then(|cookie| cookie.reply().ok())
+                    .is_some_and(|attributes| {
+                        attributes.map_state == MapState::VIEWABLE && !attributes.override_redirect
+                    })
+            })
+    }
+
+    /// Has every window fit a screen without a window manager, which would
+    /// have seen to that: none reaches past its edges, where nothing can be
+    /// clicked or seen.
+    pub(crate) fn fit_windows(&self) -> Result<(), String> {
+        let Some(screen) = self.conn.setup().roots.get(self.number) else {
+            return Ok(());
+        };
+        let room = (screen.width_in_pixels, screen.height_in_pixels);
+        for window in self.unmanaged() {
+            if let Some(place) = self.place(window)
+                && let Some(fitting) = fitted(place, room)
+            {
+                let there = ConfigureWindowAux::new()
+                    .x(fitting.x)
+                    .y(fitting.y)
+                    .width(fitting.width)
+                    .height(fitting.height);
+                self.conn
+                    .configure_window(window, &there)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        self.conn.flush().map_err(|error| error.to_string())
+    }
+
+    /// The process that made `window`, as the X server knows it: an app
+    /// can't say otherwise, and one that says nothing is known too.
+    fn client_of(&self, window: Window) -> Option<u32> {
+        let whose = ClientIdSpec {
+            client: window,
+            mask: ClientIdMask::LOCAL_CLIENT_PID,
+        };
+        let reply = self
+            .conn
+            .res_query_client_ids(&[whose])
+            .ok()?
+            .reply()
+            .ok()?;
+        reply.ids.first()?.value.first().copied()
+    }
+
+    /// The top-level window at `point`, on a screen without a window
+    /// manager.
+    fn window_at(&self, point: Point) -> Option<Window> {
+        self.children(self.root).into_iter().rev().find(|&window| {
+            self.shown(window)
+                && self
+                    .place(window)
+                    .is_some_and(|place| contains(place, point))
+        })
+    }
+
+    /// Brings the window at `point` to the front and gives it the keyboard,
+    /// on a screen without a window manager. Returns the process it is of,
+    /// when the X server knows.
+    pub(crate) fn raise_at(&self, point: Point) -> Result<Option<u32>, String> {
+        let window = self
+            .window_at(point)
+            .ok_or("There's no window at that point.")?;
+        let above = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+        self.conn
+            .configure_window(window, &above)
+            .map_err(|error| error.to_string())?;
+        self.conn
+            .set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME)
+            .map_err(|error| error.to_string())?;
+        self.conn.flush().map_err(|error| error.to_string())?;
+        Ok(self.client_of(window))
+    }
+
+    /// The process that gets the keys pressed now, on a screen without a
+    /// window manager; `None` when no window would get them.
+    ///
+    /// A window that has the keyboard gets them; until one does, the window
+    /// under the pointer.
+    pub(crate) fn typing_into(&self) -> Option<u32> {
+        let focus = self.conn.get_input_focus().ok()?.reply().ok()?.focus;
+        if focus != x11rb::NONE && focus != u32::from(InputFocus::POINTER_ROOT) {
+            return self.client_of(focus);
+        }
+        let pointer = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        let point = Point::new(i32::from(pointer.root_x), i32::from(pointer.root_y));
+        self.client_of(self.window_at(point)?)
+    }
+
+    /// The whole screen.
+    pub(crate) fn whole(&self) -> Option<Rect> {
+        let screen = self.conn.setup().roots.get(self.number)?;
+        Some(Rect {
+            x: 0,
+            y: 0,
+            width: u32::from(screen.width_in_pixels),
+            height: u32::from(screen.height_in_pixels),
+        })
+    }
+
     /// Whether a window manager runs.
     fn managed(&self) -> bool {
         self.conn
@@ -380,6 +530,35 @@ impl Screen {
         .into_iter()
         .all(|point| self.owner_at(point) == Some(pid))
     }
+}
+
+/// Where a window at `place` goes to be wholly on a screen of `room`, its
+/// width and height; `None` when it is.
+fn fitted(place: Rect, room: (u16, u16)) -> Option<Rect> {
+    // (A window stays as large as it is where there is room for it.)
+    let along = |at: i32, long: u32, room: u16| {
+        let long = long.min(u32::from(room));
+        let last = i32::from(room).saturating_sub_unsigned(long);
+        (at.clamp(0, last), long)
+    };
+    let (x, width) = along(place.x, place.width, room.0);
+    let (y, height) = along(place.y, place.height, room.1);
+    let fitting = Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    (fitting != place).then_some(fitting)
+}
+
+/// Whether `point` is inside `rect`.
+pub(crate) fn contains(rect: Rect, point: Point) -> bool {
+    let (x, y) = (i64::from(point.x), i64::from(point.y));
+    x >= i64::from(rect.x)
+        && y >= i64::from(rect.y)
+        && x < i64::from(rect.x) + i64::from(rect.width)
+        && y < i64::from(rect.y) + i64::from(rect.height)
 }
 
 /// The whole-number setting `name` in an XSETTINGS block.
@@ -518,6 +697,23 @@ fn named(name: &str) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_past_the_edges_is_brought_onto_the_screen() {
+        let place = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let room = (1280, 800);
+        assert_eq!(fitted(place(0, 0, 1280, 800), room), None);
+        assert_eq!(fitted(place(700, 400, 300, 200), room), None);
+        let larger = fitted(place(0, 0, 1588, 947), room);
+        assert_eq!(larger, Some(place(0, 0, 1280, 800)));
+        let outside = fitted(place(1200, -40, 300, 200), room);
+        assert_eq!(outside, Some(place(980, 0, 300, 200)));
+    }
 
     #[test]
     fn keys_are_read_as_people_write_them() {

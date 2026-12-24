@@ -1,5 +1,6 @@
 //! Settings → Desktop control's rows: whether agents use the desktop's
-//! apps, what they may and may not do, and the desktop Harlo runs on.
+//! apps, what they may and may not do, the desktop Harlo runs on, and
+//! whether agents open apps on a hidden one.
 
 // Rust guideline compliant 2026-10-09
 
@@ -7,7 +8,7 @@ use super::{heading, note, pair, switch};
 use harlo_desktop::Access;
 
 use crate::app::desktop_agents::{SUPPORTED, on_x11};
-use crate::app::{App, Setting};
+use crate::app::{App, Load, Setting};
 use crate::ui::SheetRow;
 use crate::window::TURN_ON_ACCESSIBILITY;
 
@@ -44,7 +45,38 @@ pub(super) fn desktop_rows(app: &App) -> Vec<SheetRow> {
         "Agents read apps and use their controls. Pictures, clicks and keys work on X11 only, \
          so far."
     }));
+    hidden_rows(app, &mut rows);
     rows
+}
+
+/// Whether agents open apps on a desktop of their own, where Harlo may
+/// change the server's config, and what that lacks here.
+fn hidden_rows(app: &App, rows: &mut Vec<SheetRow>) {
+    let page = &app.sheets.approvals;
+    let on = match &page.session_config {
+        _ if app.global_config().is_none() => return,
+        Load::Loaded(set) => set.hidden_desktop,
+        Load::Failed(why) => {
+            rows.push(pair("Hidden desktop", why, 2));
+            return;
+        }
+        Load::Idle | Load::Loading => return,
+    };
+    rows.push(heading("Away from your desktop"));
+    rows.push(switch(
+        Setting::HiddenDesktop,
+        "Hidden desktop",
+        "Agents try apps on a screen of their own, in every session of this server. Costs more \
+         tokens.",
+        on,
+    ));
+    if on && !app.desktop.hidden_lacks.is_empty() {
+        let lacks = app.desktop.hidden_lacks.join(", and ");
+        rows.push(note(&format!("Install {lacks} for it.")));
+    }
+    if let Some(why) = &page.session_config_error {
+        rows.push(pair("Not changed", why, 2));
+    }
 }
 
 /// Whether apps show their controls, and the button that has them all do.

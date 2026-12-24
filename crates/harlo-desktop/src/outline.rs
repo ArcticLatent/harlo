@@ -125,18 +125,26 @@ fn line(control: &Control, depth: usize) -> String {
     line
 }
 
-/// Whether `text` has anything but spaces.
+/// Whether `text` has anything but spaces and icons.
 fn filled(text: Option<&str>) -> bool {
-    text.is_some_and(|text| !text.trim().is_empty())
+    text.is_some_and(|text| text.chars().any(|c| !c.is_whitespace() && !is_icon(c)))
 }
 
-/// `text` on one line, at most [`LONGEST`] characters, quotes escaped.
+/// Whether `c` is a picture of an icon font: such fonts use the characters
+/// Unicode leaves to everyone, which say nothing without the font.
+fn is_icon(c: char) -> bool {
+    matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..)
+}
+
+/// `text` on one line without icons, at most [`LONGEST`] characters, quotes
+/// escaped.
 fn clip(text: &str) -> String {
     let flat: String = text
-        .trim()
         .chars()
+        .filter(|&c| !is_icon(c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
+    let flat = flat.trim();
     let mut short: String = flat.chars().take(LONGEST).collect();
     if short.len() < flat.len() {
         short.push('…');
@@ -191,6 +199,17 @@ mod tests {
              [2] button \"Press me\"\n  \
              static_text \"Clicked 0 times\"\n"
         );
+    }
+
+    #[test]
+    fn leaves_icons_out() {
+        let button = Control {
+            number: Some(1),
+            ..control(None, "button", "\u{f0415} Add")
+        };
+        let icon = control(Some(0), "unknown", "\u{e145}");
+        let (text, _) = write(&[button, icon]);
+        assert_eq!(text, "[1] button \"Add\"\n");
     }
 
     #[test]
