@@ -3,6 +3,7 @@
 
     tools/real/desktop-agent.py --plan DIR [--model openai/gpt-6.2-sol]
     tools/real/desktop-agent.py --claude sonnet
+    tools/real/desktop-agent.py --plan DIR --umbriel    on a headless Umbriel, not X
 
 It runs on the ChatGPT sign-in kept in the scratch folder DIR (made with
 `tools/bench/cold-cache.py --plan DIR --sign-in`; never the one Harlo itself
@@ -114,7 +115,11 @@ def probe_reads(h):
     """The probe app as Harlo's own helper reads it, apart from the agent."""
     gui = json.load(open(h.state_file))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "WAYLAND", "DBUS", "AT_SPI"))}
-    env.update(DISPLAY=gui["display"], DBUS_SESSION_BUS_ADDRESS=gui["bus"], XDG_SESSION_TYPE="x11",
+    wayland = getattr(h, "umbriel", None)
+    if wayland:
+        env["WAYLAND_DISPLAY"] = wayland.socket
+    env.update(DISPLAY=gui["display"], DBUS_SESSION_BUS_ADDRESS=gui["bus"],
+               XDG_SESSION_TYPE="wayland" if wayland else "x11",
                XA11Y_LINUX_INPUT_BACKEND="x11", XA11Y_LINUX_SCREENSHOT_BACKEND="x11")
     ask = json.dumps({"ask": "read", "app": agents.APP, "allowed": [agents.APP]}) + "\n"
     done = subprocess.run([agents.BINARY, "desktop-helper"], input=ask, capture_output=True,
@@ -181,15 +186,10 @@ def main():
     parser.add_argument("--plan")
     parser.add_argument("--claude", metavar="MODEL")
     parser.add_argument("--model", default="openai/gpt-6.2-sol")
+    parser.add_argument("--umbriel", action="store_true", help="on a headless Umbriel, not X")
     parser.add_argument("--out", default=f"{REPO}/target/desktop/real")
     args = parser.parse_args()
-    if not os.environ.get("HARLO_DESKTOP_SANDBOX"):
-        os.execvp("bwrap", ["bwrap", "--dev-bind", "/", "/", "--dev", "/dev",
-                            "--dev-bind-try", "/dev/dri", "/dev/dri", "--tmpfs", "/dev/input",
-                            "--setenv", "HARLO_DESKTOP_SANDBOX", "1",
-                            sys.executable, "-I", os.path.abspath(__file__), *sys.argv[1:]])
-    if os.path.exists("/dev/uinput"):
-        raise SystemExit("desktop-agent.py: /dev/uinput is reachable; refusing to run")
+    agents.sandboxed(__file__)
     os.makedirs(args.out, exist_ok=True)
     if args.claude:
         claude(args)
@@ -221,9 +221,8 @@ def main():
         })
         attach = {"dir": str(server.dir), "url": f"http://127.0.0.1:{server.port}",
                   "password": server.password, "project": str(project)}
-        h = agents.driver.Harlo("desktop-agent", args.out, size=(1500, 950), env={
-            "HARLO_GUI_BINARY": agents.BINARY, "HARLO_GUI_NOBUILD": "1",
-            "HARLO_GUI_ATTACH": json.dumps(attach)})
+        h = agents.window("desktop-agent", args.out, args.umbriel, {
+            "HARLO_GUI_NOBUILD": "1", "HARLO_GUI_ATTACH": json.dumps(attach)})
         h.start()
         started = agents.desktop(h)
         run(h, lambda what, value: print(f"{what}: {value}", flush=True))
@@ -252,8 +251,7 @@ def main():
 
 def claude(args):
     """The run on the real Claude Code, on a sandbox server of its own."""
-    h = agents.driver.Harlo("desktop-agent", args.out, size=(1500, 950), env={
-        "HARLO_GUI_BINARY": agents.BINARY, "HARLO_GUI_NOBUILD": "1"})
+    h = agents.window("desktop-agent", args.out, args.umbriel, {"HARLO_GUI_NOBUILD": "1"})
     started = []
     try:
         h.start()

@@ -2,10 +2,11 @@
 # Runs a command on a private desktop with the probe app open, for
 # desktop-control tests:
 #
-#   tools/desktop/private.sh x11|wayland COMMAND [ARGS...]
+#   tools/desktop/private.sh x11|wayland|umbriel COMMAND [ARGS...]
 #
 # x11 is an Xvfb display; wayland is a headless GNOME Shell with a virtual
-# monitor. Either way the desktop has its own session bus, accessibility bus
+# monitor; umbriel is a headless Umbriel, a wlroots compositor. Either way
+# the desktop has its own session bus, accessibility bus
 # and scratch HOME, and the command sees PROBE_PID, the probe app's process.
 # On x11, HARLO_DESKTOP_WM names a window manager command to run too.
 #
@@ -14,13 +15,17 @@
 # this one.
 set -euo pipefail
 
-MODE=${1:?x11 or wayland}
+MODE=${1:?x11, wayland or umbriel}
 shift
 TOOLS=$(cd "$(dirname "$0")" && pwd)
 
 if [ -z "${HARLO_DESKTOP_SANDBOX:-}" ]; then
   # The GPU is kept: Xvfb crashes without it.
-  exec bwrap --dev-bind / / --dev /dev --dev-bind-try /dev/dri /dev/dri --tmpfs /dev/input \
+  GPU=(--dev-bind-try /dev/dri /dev/dri)
+  for device in /dev/nvidia*; do
+    [ -e "$device" ] && GPU+=(--dev-bind "$device" "$device")
+  done
+  exec bwrap --dev-bind / / --dev /dev "${GPU[@]}" --tmpfs /dev/input \
     --setenv HARLO_DESKTOP_SANDBOX 1 bash "$0" "$MODE" "$@"
 fi
 if [ -e /dev/uinput ]; then
@@ -41,7 +46,7 @@ export HOME=$SCRATCH XDG_CONFIG_HOME=$SCRATCH/config XDG_DATA_HOME=$SCRATCH/data
   GDK_DEBUG=no-portals GSETTINGS_BACKEND=keyfile NO_AT_BRIDGE=0 \
   XA11Y_LINUX_INPUT_BACKEND=x11 XA11Y_LINUX_SCREENSHOT_BACKEND=x11
 unset XAUTHORITY DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS AT_SPI_BUS_ADDRESS \
-  GNOME_SETUP_DISPLAY XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_DESKTOP
+  UMBRIEL_SOCKET GNOME_SETUP_DISPLAY XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_SESSION_DESKTOP
 
 case "$MODE" in
   x11)
@@ -50,18 +55,26 @@ case "$MODE" in
   wayland)
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME DESKTOP_SESSION=gnome
     ;;
+  umbriel)
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=umbriel DESKTOP_SESSION=umbriel \
+      WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
+    ;;
   *)
-    echo "private.sh: x11 or wayland, not $MODE" >&2
+    echo "private.sh: x11, wayland or umbriel, not $MODE" >&2
     exit 2
     ;;
 esac
 
-export TOOLS MODE
+# Fedora and Arch keep it in different folders.
+for REGISTRY in /usr/libexec/at-spi2-registryd /usr/lib/at-spi2-registryd; do
+  [ -x "$REGISTRY" ] && break
+done
+export TOOLS MODE REGISTRY
 dbus-run-session -- bash -c '
   set -u
   python3 -I "$TOOLS/a11y_bus.py" >/dev/null 2>&1 &
   sleep 1
-  /usr/libexec/at-spi2-registryd >/dev/null 2>&1 &
+  "$REGISTRY" >/dev/null 2>&1 &
   if [ "$MODE" = x11 ]; then
     Xvfb :79 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
     export DISPLAY=:79
@@ -70,6 +83,22 @@ dbus-run-session -- bash -c '
       $HARLO_DESKTOP_WM >"$HOME/wm.log" 2>&1 &
       sleep 1
     fi
+  elif [ "$MODE" = umbriel ]; then
+    # A config of its own: a real one would start programs.
+    : >"$HOME/umbriel.toml"
+    umbriel -c "$HOME/umbriel.toml" >"$HOME/shell.log" 2>&1 &
+    for _ in $(seq 1 50); do
+      SOCKET=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name "wayland-*" -printf "%f\n" | head -1)
+      [ -n "$SOCKET" ] && break
+      sleep 0.2
+    done
+    if [ -z "$SOCKET" ]; then
+      echo "private.sh: umbriel did not start:" >&2
+      tail -20 "$HOME/shell.log" >&2
+      exit 1
+    fi
+    export WAYLAND_DISPLAY=$SOCKET UMBRIEL_SOCKET=$XDG_RUNTIME_DIR/umbriel-$SOCKET.sock GDK_BACKEND=wayland
+    sleep 1
   else
     gnome-shell --headless --wayland --no-x11 --wayland-display=wl-hd \
       --virtual-monitor 1280x800 >"$HOME/shell.log" 2>&1 &

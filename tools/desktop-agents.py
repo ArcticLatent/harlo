@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drives an agent using another app on the desktop, in the real window.
 
-    tools/desktop-agents.py [--out DIR]
+    tools/desktop-agents.py [--umbriel] [--out DIR]
 
 Harlo runs through tools/gui-drive.py on an invisible X display with a
 private session bus and a scratch home, against a sandbox server whose
@@ -13,6 +13,10 @@ app of its own; nothing of the user's desktop is reached.
 It runs inside bwrap with no /dev/input, so nothing it starts could send
 input to the real desktop, and refuses to run if /dev/uinput is reachable.
 
+With --umbriel, Harlo and the test app are Wayland windows on a headless
+Umbriel (tools/desktop/umbriel.py) instead, where agents get no pictures,
+clicks or keys.
+
 It needs the window built with Slint's MCP server:
 SLINT_EMIT_DEBUG_INFO=1 cargo build -p harlo --features slint/mcp
 --target-dir target/mcp, and the server: cargo build -p harlo-server.
@@ -21,6 +25,7 @@ Each check prints as it passes; one that fails ends the run.
 """
 
 import argparse
+import glob
 import json
 import os
 import re
@@ -30,14 +35,68 @@ import time
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.dont_write_bytecode = True
-sys.path[:0] = [os.path.join(REPO, "tools", "verify"), os.path.join(REPO, "tools", "verify", "scenarios")]
+sys.path[:0] = [os.path.join(REPO, "tools", "desktop"), os.path.join(REPO, "tools", "verify"), os.path.join(REPO, "tools", "verify", "scenarios")]
 import driver  # noqa: E402
+from umbriel import Umbriel  # noqa: E402
 from _common import close_sheet, open_project_session, settings  # noqa: E402
 
 BINARY = f"{REPO}/target/mcp/debug/harlo"
 TOOLS = f"{REPO}/tools/desktop"
 ALLOW, REFUSE = "Allow for this chat", "Don't allow"
 APP = "python3"
+
+
+KEYS = {"Escape": "\u001b", "Return": "\n", "Tab": "\t"}
+
+
+class WaylandHarlo(driver.Harlo):
+    """A Harlo window on a headless Umbriel: its keys go through Slint's test
+    server, as there is no X display to send them on."""
+
+    def __init__(self, name, shots_dir, env=None):
+        self.umbriel = Umbriel()
+        super().__init__(name, shots_dir, size=(1500, 950), env={
+            **(env or {}), "HARLO_GUI_WAYLAND": self.umbriel.socket, "HARLO_GUI_DISPLAY": ":none"})
+
+    def key(self, *combos):
+        for combo in combos:
+            self.call("dispatch_key_event", text=KEYS[combo])
+        self.settle()
+
+    def measure(self):
+        """Takes the size the compositor gave the window."""
+        size = self.call("get_window_properties")["size"]
+        self.size = (round(size["width"]), round(size["height"]))
+
+    def start(self):
+        super().start()
+        self.measure()
+        return self
+
+    def stop(self):
+        super().stop()
+        self.umbriel.stop()
+
+
+def window(name, out, umbriel, env=None):
+    """A Harlo window on a private X display, or on a headless Umbriel."""
+    env = {"HARLO_GUI_BINARY": BINARY, **(env or {})}
+    if umbriel:
+        return WaylandHarlo(name, out, env=env)
+    return driver.Harlo(name, out, size=(1500, 950), env=env)
+
+
+def sandboxed(script):
+    """Runs `script` again inside bwrap, without /dev/input or /dev/uinput."""
+    if os.environ.get("HARLO_DESKTOP_SANDBOX"):
+        if os.path.exists("/dev/uinput"):
+            raise SystemExit(f"{os.path.basename(script)}: /dev/uinput is reachable; refusing to run")
+        return
+    gpu = [arg for device in ("/dev/dri", *glob.glob("/dev/nvidia*"))
+           for arg in ("--dev-bind-try", device, device)]
+    os.execvp("bwrap", ["bwrap", "--dev-bind", "/", "/", "--dev", "/dev", *gpu, "--tmpfs", "/dev/input",
+                        "--setenv", "HARLO_DESKTOP_SANDBOX", "1",
+                        sys.executable, "-I", os.path.abspath(script), *sys.argv[1:]])
 
 
 def ok(what):
@@ -139,16 +198,24 @@ def desktop(h):
     env.update(HOME=home, DISPLAY=gui["display"], DBUS_SESSION_BUS_ADDRESS=gui["bus"],
                XDG_RUNTIME_DIR=gui["gui_root"], XDG_SESSION_TYPE="x11", GDK_BACKEND="x11",
                GDK_DEBUG="no-portals", GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
+    if isinstance(h, WaylandHarlo):
+        env.pop("DISPLAY")
+        env.update(WAYLAND_DISPLAY=h.umbriel.socket, XDG_SESSION_TYPE="wayland", GDK_BACKEND="wayland")
     log = open(os.path.join(gui["gui_root"], "probe.log"), "w")
     started = [subprocess.Popen([sys.executable, "-I", f"{TOOLS}/a11y_bus.py"],
                                 env=env | {"HARLO_A11Y_ENABLED": "0"},
                                 stdout=subprocess.DEVNULL, stderr=log)]
     time.sleep(1)
-    started.append(subprocess.Popen(["/usr/libexec/at-spi2-registryd"], env=env, stdout=log, stderr=log))
+    # Fedora and Arch keep it in different folders.
+    registry = next(p for p in ("/usr/libexec/at-spi2-registryd", "/usr/lib/at-spi2-registryd")
+                    if os.path.exists(p))
+    started.append(subprocess.Popen([registry], env=env, stdout=log, stderr=log))
     time.sleep(0.5)
     started.append(subprocess.Popen([sys.executable, "-I", f"{TOOLS}/probe_app.py"], env=env,
                                     stdout=log, stderr=log))
     time.sleep(2)
+    if isinstance(h, WaylandHarlo):
+        h.measure()
     return started
 
 
@@ -209,17 +276,23 @@ def run(h, out):
     must(nothing, "No control has that number")
     ok("a password field can't be acted on, nor a number read never gave")
 
-    picture = agent.call("picture", app=APP)
-    must(picture, "window as it shows", "pixels")
-    h.settle(0.5)
-    h.shot("picture")
-    read = agent.call("read", app=APP)
-    must(agent.call("click", app=APP, ref=ref(read, '"Press me"')), "Clicked 2 times")
-    agent.call("click", app=APP, ref=ref(read, 'text_field "Name"'))
-    must(agent.call("keys", app=APP, keys="ctrl+a b y e"), "Typed: bye")
-    agent.call("keys", app=APP, keys="tab")
-    must(agent.call("keys", app=APP, keys="x"), "password field")
-    ok("on X11 the agent sees the window, clicks and types, never into the password")
+    if isinstance(h, WaylandHarlo):
+        for tool in ("picture", "click", "keys"):
+            mustnt(agent.call(tool, app=APP, ref=press, keys="x"), "pixels", "Clicked 2 times", "Typed: x")
+        must(agent.call("read", app=APP), "Clicked 1 times", "Typed: hello")
+        ok("on Wayland the agent has no pictures, clicks or keys, and nothing reached the app")
+    else:
+        picture = agent.call("picture", app=APP)
+        must(picture, "window as it shows", "pixels")
+        h.settle(0.5)
+        h.shot("picture")
+        read = agent.call("read", app=APP)
+        must(agent.call("click", app=APP, ref=ref(read, '"Press me"')), "Clicked 2 times")
+        agent.call("click", app=APP, ref=ref(read, 'text_field "Name"'))
+        must(agent.call("keys", app=APP, keys="ctrl+a b y e"), "Typed: bye")
+        agent.call("keys", app=APP, keys="tab")
+        must(agent.call("keys", app=APP, keys="x"), "password field")
+        ok("on X11 the agent sees the window, clicks and types, never into the password")
 
     # What the helper costs: its memory after all that, and its processor
     # time while nobody asks it anything.
@@ -239,7 +312,7 @@ def run(h, out):
     ok("the helper is small and quiet while idle")
 
     # A run that keeps reading, so its line shows above the message box.
-    agent.start(f"for (let i = 0; i < 200; i++) await tools.harlo_desktop.read({{ app: '{APP}' }}); "
+    agent.start(f"for (let i = 0; i < 20000; i++) await tools.harlo_desktop.read({{ app: '{APP}' }}); "
                 "return 'all read'")
     h.wait(f"The agent is using {APP}", role=None, timeout=20)
     h.settle(0.5)
@@ -271,17 +344,11 @@ def run(h, out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", default=f"{REPO}/target/desktop/shots")
+    parser.add_argument("--umbriel", action="store_true", help="on a headless Umbriel, not X")
     args = parser.parse_args()
-    if not os.environ.get("HARLO_DESKTOP_SANDBOX"):
-        os.execvp("bwrap", ["bwrap", "--dev-bind", "/", "/", "--dev", "/dev",
-                            "--dev-bind-try", "/dev/dri", "/dev/dri", "--tmpfs", "/dev/input",
-                            "--setenv", "HARLO_DESKTOP_SANDBOX", "1",
-                            sys.executable, "-I", os.path.abspath(__file__), *sys.argv[1:]])
-    if os.path.exists("/dev/uinput"):
-        raise SystemExit("desktop-agents.py: /dev/uinput is reachable; refusing to run")
+    sandboxed(__file__)
     os.makedirs(args.out, exist_ok=True)
-    h = driver.Harlo("desktop-agents", args.out, size=(1500, 950), env={
-        "HARLO_GUI_BINARY": BINARY})
+    h = window("desktop-agents", args.out, args.umbriel)
     started = []
     try:
         h.start()
