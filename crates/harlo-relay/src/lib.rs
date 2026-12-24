@@ -23,8 +23,9 @@
 //!
 //! It's meant to be shared (one relay for everyone's harlo), so it limits
 //! what anyone can take: connections per IP address, harlos in all, phones
-//! per harlo, bytes per second per connection, quiet connections, and
-//! notifications a minute (per phone and per address).
+//! per harlo, bytes per second per connection, what waits in memory for one
+//! that's slow to take it, quiet connections, and notifications a minute (per
+//! phone and per address).
 //!
 //! Run it behind something that adds HTTPS (Caddy, a Cloudflare Tunnel,
 //! Tailscale Funnel):
@@ -36,7 +37,7 @@
 // Rust guideline compliant 2026-10-09
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -52,7 +53,7 @@ use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 /// The relay id for a host secret.
 #[must_use]
@@ -68,7 +69,8 @@ pub struct Limits {
     pub hosts: usize,
     /// Phones one harlo may have connected at once.
     pub phones_per_host: usize,
-    /// Connections (harlos and phones) from one IP address at once.
+    /// Connections (harlos and phones) from one IP address at once (of
+    /// IPv6, from one network of a /64: a device has all of its addresses).
     pub per_ip: usize,
     /// The largest frame passed on.
     pub frame: usize,
@@ -76,6 +78,13 @@ pub struct Limits {
     /// faster senders are slowed down, not cut off.
     pub rate: usize,
     pub burst: usize,
+    /// The most bytes that wait for one connection to take them, and for all
+    /// of them together. Who sends more waits until there's room.
+    pub waiting: usize,
+    pub waiting_in_all: usize,
+    /// How long that room may take: a connection that takes nothing for this
+    /// long is closed, so it doesn't hold up what's for the others.
+    pub patience: Duration,
     /// A connection that sends nothing (not even a ping) for this long is
     /// closed. harlo pings every 25 s, the phone app every 30 s.
     pub idle: Duration,
@@ -92,7 +101,10 @@ impl Default for Limits {
             per_ip: 64,
             frame: 4 << 20,
             rate: 1 << 20,
-            burst: 16 << 20,
+            burst: 8 << 20,
+            waiting: 8 << 20,
+            waiting_in_all: 96 << 20,
+            patience: Duration::from_secs(60),
             idle: Duration::from_secs(120),
             pushes_per_phone: 30,
             pushes_per_ip: 300,
@@ -124,6 +136,79 @@ impl std::fmt::Debug for Push {
     }
 }
 
+/// The buffers of one connection's socket. The library's own are 128 KiB
+/// each, for every connection, however quiet: a few thousand would take all
+/// the memory there is.
+const BUFFER: usize = 8 * 1024;
+
+/// How long a connection has to take its end.
+const CLOSING: Duration = Duration::from_secs(3);
+
+/// What [`Queue`] counts bytes in.
+const ROOM_UNIT: usize = 1024;
+
+/// Room for `bytes`, in units.
+fn units(bytes: usize) -> u32 {
+    u32::try_from(bytes.div_ceil(ROOM_UNIT).max(1)).unwrap_or(u32::MAX)
+}
+
+/// A frame on its way to a connection, with the room it takes until it's
+/// sent.
+struct Piece {
+    text: String,
+    room: Option<[OwnedSemaphorePermit; 2]>,
+}
+
+/// Where a connection's frames wait for it.
+#[derive(Clone)]
+struct Queue {
+    frames: mpsc::Sender<Piece>,
+    /// The room left for this connection, and for all of them.
+    own: Arc<Semaphore>,
+    shared: Arc<Semaphore>,
+    /// The most one frame can take of its own room: a longer one takes all.
+    most: u32,
+    patience: Duration,
+}
+
+impl Queue {
+    /// Puts `text` in the queue once there's room; `false` when the
+    /// connection is gone or takes too long.
+    async fn send(&self, text: String) -> bool {
+        let size = units(text.len()).min(self.most);
+        let waited = tokio::time::timeout(self.patience, async {
+            let own = Arc::clone(&self.own).acquire_many_owned(size).await.ok()?;
+            let shared = Arc::clone(&self.shared).acquire_many_owned(size);
+            let room = Some([own, shared.await.ok()?]);
+            self.frames.send(Piece { text, room }).await.ok()
+        });
+        matches!(waited.await, Ok(Some(())))
+    }
+
+    /// Puts a few words of the relay's own in the queue; `false` when it's
+    /// full.
+    fn tell(&self, words: &Value) -> bool {
+        let text = words.to_string();
+        self.frames.try_send(Piece { text, room: None }).is_ok()
+    }
+}
+
+/// Sends a connection what waits for it, until it's gone or takes nothing for
+/// `patience`.
+async fn pass_on(
+    waiting: &mut mpsc::Receiver<Piece>,
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    patience: Duration,
+) {
+    while let Some(Piece { text, room }) = waiting.recv().await {
+        let sent = tokio::time::timeout(patience, sink.send(Message::Text(text.into())));
+        if !matches!(sent.await, Ok(Ok(()))) {
+            return;
+        }
+        drop(room);
+    }
+}
+
 /// A connected harlo: where to send it frames, and its phones.
 struct Host {
     /// Which connection of this id it is (a newer one replaces it).
@@ -132,8 +217,8 @@ struct Host {
         clippy::struct_field_names,
         reason = "frames to the host, beside frames to its phones"
     )]
-    to_host: mpsc::Sender<String>,
-    phones: HashMap<u64, mpsc::Sender<String>>,
+    to_host: Queue,
+    phones: HashMap<u64, Queue>,
     next_phone: u64,
 }
 
@@ -144,17 +229,36 @@ struct Relay {
     per_ip: Mutex<HashMap<IpAddr, usize>>,
     /// Notifications this minute: per phone token, per address.
     pushes: Mutex<(Instant, HashMap<String, u32>)>,
+    /// The room for frames waiting, in all.
+    room: Arc<Semaphore>,
 }
 
-impl Default for Relay {
-    fn default() -> Self {
+impl Relay {
+    fn new(config: Config) -> Self {
         Self {
-            config: Config::default(),
+            room: Arc::new(Semaphore::new(units(config.limits.waiting_in_all) as usize)),
+            config,
             hosts: Mutex::default(),
             generations: AtomicU64::default(),
             per_ip: Mutex::default(),
             pushes: Mutex::new((Instant::now(), HashMap::new())),
         }
+    }
+
+    /// Where a new connection's frames wait, and where it gets them.
+    fn queue(&self) -> (Queue, mpsc::Receiver<Piece>) {
+        let limits = &self.config.limits;
+        let (frames, waiting) = mpsc::channel(256);
+        // (One that can't have a whole frame waiting would never get it.)
+        let most = units(limits.waiting.min(limits.waiting_in_all));
+        let queue = Queue {
+            frames,
+            own: Arc::new(Semaphore::new(most as usize)),
+            shared: Arc::clone(&self.room),
+            most,
+            patience: limits.patience,
+        };
+        (queue, waiting)
     }
 }
 
@@ -213,7 +317,19 @@ impl FromRequestParts<Arc<Relay>> for ClientIp {
             .trust_forwarded
             .then(|| forwarded_ip(&parts.headers))
             .flatten();
-        std::future::ready(Ok(ClientIp(forwarded.or(peer))))
+        std::future::ready(Ok(ClientIp(forwarded.or(peer).map(counted))))
+    }
+}
+
+/// The address `ip` is counted as: of IPv6, its network's, since whoever has
+/// one address there has 2^64 of them.
+fn counted(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let [a, b, c, d, ..] = v6.segments();
+            Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0).into()
+        }
+        v4 @ IpAddr::V4(_) => v4,
     }
 }
 
@@ -374,15 +490,19 @@ fn busy() -> Response {
     (StatusCode::TOO_MANY_REQUESTS, "too many connections").into_response()
 }
 
+/// `ws` with the relay's own limits on what it holds.
+fn sized(ws: WebSocketUpgrade, relay: &Relay) -> WebSocketUpgrade {
+    ws.max_message_size(relay.config.limits.frame)
+        .read_buffer_size(BUFFER)
+        .write_buffer_size(BUFFER)
+}
+
 pub fn router() -> Router {
     router_with(Config::default())
 }
 
 pub fn router_with(config: Config) -> Router {
-    let relay = Arc::new(Relay {
-        config,
-        ..Default::default()
-    });
+    let relay = Arc::new(Relay::new(config));
     Router::new()
         .route("/", get(|| async { asset("text/html; charset=utf-8", PAGE) }))
         // The privacy policy and help with the app: on harlo's website now
@@ -397,12 +517,12 @@ pub fn router_with(config: Config) -> Router {
         }))
         .route("/host", get(|ws: WebSocketUpgrade, ClientIp(ip): ClientIp, State(relay): State<Arc<Relay>>| async move {
             let Some(slot) = relay.take_slot(ip) else { return busy() };
-            ws.max_message_size(relay.config.limits.frame).on_upgrade(move |socket| host(socket, relay, slot))
+            sized(ws, &relay).on_upgrade(move |socket| host(socket, relay, slot))
         }))
         .route("/ws", get(|ws: WebSocketUpgrade, ClientIp(ip): ClientIp, Query(q): Query<HashMap<String, String>>, State(relay): State<Arc<Relay>>| async move {
             let Some(slot) = relay.take_slot(ip) else { return busy() };
             let id = q.get("id").cloned().unwrap_or_default();
-            ws.max_message_size(relay.config.limits.frame).on_upgrade(move |socket| phone(socket, relay, id, slot))
+            sized(ws, &relay).on_upgrade(move |socket| phone(socket, relay, id, slot))
         }))
         .with_state(relay)
 }
@@ -454,7 +574,7 @@ async fn host(socket: WebSocket, relay: Arc<Relay>, _slot: IpSlot) {
     }
     let id = relay_id(secret);
     let generation = relay.generations.fetch_add(1, Ordering::Relaxed);
-    let (to_host, mut from_relay) = mpsc::channel::<String>(256);
+    let (to_host, mut from_relay) = relay.queue();
     let admitted = {
         let mut hosts = relay.hosts.lock().unwrap();
         let full = hosts.len() >= limits.hosts && !hosts.contains_key(&id);
@@ -481,18 +601,13 @@ async fn host(socket: WebSocket, relay: Arc<Relay>, _slot: IpSlot) {
         return;
     }
     if send_json(&mut sink, json!({ "type": "hosting", "id": id })).await {
-        let writer = async {
-            while let Some(t) = from_relay.recv().await {
-                if sink.send(Message::Text(t.into())).await.is_err() {
-                    break;
-                }
-            }
-        };
+        let writer = pass_on(&mut from_relay, &mut sink, limits.patience);
         let reader = async {
             let mut budget = Budget::new(&limits);
             while let Some(text) = next_text(&mut stream, limits.idle).await {
                 budget.spend(text.len()).await;
-                let v: Value = serde_json::from_str(&text).unwrap_or_default();
+                let mut v: Value = serde_json::from_str(&text).unwrap_or_default();
+                drop(text);
                 let c = v["c"].as_u64().unwrap_or(0);
                 // Who to give it to, without holding the lock while waiting.
                 let target = {
@@ -509,8 +624,17 @@ async fn host(socket: WebSocket, relay: Arc<Relay>, _slot: IpSlot) {
                         _ => None,
                     }
                 };
-                if let (Some(tx), Some(d)) = (target, v["d"].as_str()) {
-                    let _ = tx.send(d.to_owned()).await;
+                if let (Some(queue), Value::String(d)) = (target, v["d"].take())
+                    && !queue.send(d).await
+                {
+                    // It's gone, or takes nothing: the others don't wait for
+                    // it any longer.
+                    let mut hosts = relay.hosts.lock().unwrap();
+                    if let Some(h) = hosts.get_mut(&id).filter(|h| h.generation == generation)
+                        && h.phones.remove(&c).is_some()
+                    {
+                        h.to_host.tell(&json!({ "type": "close", "c": c }));
+                    }
                 }
             }
         };
@@ -529,18 +653,19 @@ async fn host(socket: WebSocket, relay: Arc<Relay>, _slot: IpSlot) {
 async fn phone(socket: WebSocket, relay: Arc<Relay>, id: String, _slot: IpSlot) {
     let limits = relay.config.limits.clone();
     let (mut sink, mut stream) = socket.split();
-    let (to_phone, mut for_phone) = mpsc::channel::<String>(256);
+    let (to_phone, mut for_phone) = relay.queue();
     let joined = {
         let mut hosts = relay.hosts.lock().unwrap();
         match hosts.get_mut(&id) {
             Some(h) if h.phones.len() < limits.phones_per_host => {
                 let c = h.next_phone;
                 h.next_phone += 1;
-                h.phones.insert(c, to_phone);
-                let _ = h
-                    .to_host
-                    .try_send(json!({ "type": "open", "c": c }).to_string());
-                Ok((c, h.to_host.clone(), h.generation))
+                if h.to_host.tell(&json!({ "type": "open", "c": c })) {
+                    h.phones.insert(c, to_phone);
+                    Ok((c, h.to_host.clone(), h.generation))
+                } else {
+                    Err((4429, "this harlo is too busy right now"))
+                }
             }
             Some(_) => Err((4429, "too many phones connected to this harlo")),
             None => Err((4404, "harlo isn't connected to this relay right now")),
@@ -559,22 +684,15 @@ async fn phone(socket: WebSocket, relay: Arc<Relay>, id: String, _slot: IpSlot) 
         }
     };
     let writer = async {
-        while let Some(t) = for_phone.recv().await {
-            if sink.send(Message::Text(t.into())).await.is_err() {
-                break;
-            }
-        }
-        let _ = sink.close().await;
+        pass_on(&mut for_phone, &mut sink, limits.patience).await;
+        let _ = tokio::time::timeout(CLOSING, sink.close()).await;
     };
     let reader = async {
         let mut budget = Budget::new(&limits);
         while let Some(text) = next_text(&mut stream, limits.idle).await {
             budget.spend(text.len()).await;
-            if to_host
-                .send(json!({ "type": "data", "c": c, "d": text }).to_string())
-                .await
-                .is_err()
-            {
+            let frame = json!({ "type": "data", "c": c, "d": text }).to_string();
+            if !to_host.send(frame).await {
                 break;
             }
         }
@@ -587,9 +705,7 @@ async fn phone(socket: WebSocket, relay: Arc<Relay>, id: String, _slot: IpSlot) 
     if let Some(h) = hosts.get_mut(&id).filter(|h| h.generation == generation)
         && h.phones.remove(&c).is_some()
     {
-        let _ = h
-            .to_host
-            .try_send(json!({ "type": "close", "c": c }).to_string());
+        h.to_host.tell(&json!({ "type": "close", "c": c }));
     }
 }
 
@@ -822,6 +938,97 @@ mod tests {
         let (_, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/host"))
             .await
             .unwrap();
+    }
+
+    /// A socket as harlo, on `relay` with the secret `secret`.
+    async fn hosting(
+        relay: SocketAddr,
+        secret: &str,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
+        let (mut host, _) = tokio_tungstenite::connect_async(format!("ws://{relay}/host"))
+            .await
+            .unwrap();
+        let hello = json!({ "type": "host", "secret": secret }).to_string();
+        host.send(M::Text(hello.into())).await.unwrap();
+        assert_eq!(text(&mut host).await["type"], "hosting");
+        host
+    }
+
+    /// A phone that takes nothing has only so much waiting for it, and is let
+    /// go, so that the other phones of its harlo get theirs.
+    #[tokio::test]
+    async fn a_phone_that_takes_nothing_doesnt_hold_up_the_others() {
+        const PIECE: usize = 1 << 20;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let config = Config {
+            limits: Limits {
+                waiting: 2 * PIECE,
+                rate: 1 << 30,
+                burst: 1 << 30,
+                patience: Duration::from_millis(500),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        tokio::spawn(serve(l, config, std::future::pending()));
+        let secret = "s".repeat(43);
+        let mut host = hosting(addr, &secret).await;
+        let url = format!("ws://{addr}/ws?id={}", relay_id(&secret));
+        let (stuck, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        assert_eq!(text(&mut host).await["c"], 1);
+        let (mut quick, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        assert_eq!(text(&mut host).await["c"], 2);
+
+        // More than the sockets themselves hold.
+        let much = "x".repeat(PIECE);
+        for _ in 0..30 {
+            let frame = json!({ "type": "data", "c": 1, "d": much }).to_string();
+            host.send(M::Text(frame.into())).await.unwrap();
+        }
+        let frame = json!({ "type": "data", "c": 2, "d": "{\"hi\":1}" }).to_string();
+        host.send(M::Text(frame.into())).await.unwrap();
+        assert_eq!(text(&mut quick).await, json!({ "hi": 1 }));
+        // harlo hears that the other one is gone.
+        assert_eq!(text(&mut host).await, json!({ "type": "close", "c": 1 }));
+        drop(stuck);
+    }
+
+    /// All the queues share one room, and give it back as frames go out.
+    #[tokio::test]
+    async fn what_waits_in_all_is_bounded() {
+        let relay = Relay::new(Config {
+            limits: Limits {
+                waiting: 8 << 10,
+                waiting_in_all: 10 << 10,
+                patience: Duration::from_millis(100),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let ((one, mut takes), (other, _untaken)) = (relay.queue(), relay.queue());
+        // (Longer than its room: it takes all of it.)
+        assert!(one.send("x".repeat(9 << 10)).await);
+        assert!(!one.send("more".to_owned()).await, "its own room is full");
+        assert!(other.send("x".repeat(2 << 10)).await);
+        assert!(!other.send("more".to_owned()).await, "the shared one is");
+        assert!(
+            other.tell(&json!({ "type": "close" })),
+            "the relay's own words go"
+        );
+        drop(takes.recv().await);
+        assert!(one.send("more".to_owned()).await && other.send("more".to_owned()).await);
+    }
+
+    #[test]
+    fn an_ipv6_network_counts_as_one_address() {
+        let as_counted = |ip: &str| counted(ip.parse().unwrap()).to_string();
+        assert_eq!(as_counted("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::");
+        assert_eq!(as_counted("2001:db8:1:2::9"), "2001:db8:1:2::");
+        assert_eq!(as_counted("2001:db8:1:3::9"), "2001:db8:1:3::");
+        assert_eq!(as_counted("::ffff:203.0.113.7"), "203.0.113.7");
+        assert_eq!(as_counted("203.0.113.7"), "203.0.113.7");
     }
 
     #[test]
