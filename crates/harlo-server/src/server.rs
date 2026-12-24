@@ -2533,6 +2533,8 @@ fn title_of(text: &str) -> String {
 const BASE_PROMPT: &str = "You are a coding agent.\n\
     Use the tools to read and change files and to run commands. Paths are relative to the \
     project's folder.\n\
+    Each step sends the whole conversation again: make calls that don't depend on each \
+    other's results, such as edits to several files, together in one step.\n\
     Change only what the task needs. When you're done, say briefly what you did.";
 
 /// A config file's text as JSON (comments allowed).

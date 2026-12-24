@@ -134,6 +134,14 @@ fn input(at: Signer<'_>, history: &[Message]) -> Vec<Value> {
 /// Others that speak Responses may refuse a field they don't know.
 const KEYED: &str = "openai";
 
+/// The header that names a conversation to `OpenAI`.
+///
+/// The body's `prompt_cache_key` alone isn't enough: paid by a `ChatGPT`
+/// plan, `gpt-6.2-sol` read the cache in 13 of 70 requests that could have
+/// used it, and in 66 of 69 with this header as well (measured 2026-12-24,
+/// `tools/bench/HISTORY.md`). The rest were charged whole.
+const SESSION: &str = "session-id";
+
 /// The system prompt, and where a request carries it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum System<'a> {
@@ -235,6 +243,20 @@ pub(crate) fn request(
         fields.extend(extra.clone());
     }
     body
+}
+
+/// Names the conversation in `headers` as `body` names it for the cache.
+///
+/// A body without a `prompt_cache_key` adds nothing, and a header the
+/// configuration sets under the same name stays as it is.
+pub(crate) fn name_session(body: &Value, headers: &mut Vec<(String, String)>) {
+    if let Some(session) = body["prompt_cache_key"].as_str()
+        && !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(SESSION))
+    {
+        headers.push((SESSION.to_owned(), session.to_owned()));
+    }
 }
 
 /// Usage as Responses reports it: input without the parts read from the
@@ -472,6 +494,32 @@ mod tests {
         };
         let body = request(other, System::Instructions(""), &history, &[], &Map::new());
         assert!(body.get("prompt_cache_key").is_none());
+    }
+
+    #[test]
+    fn a_header_names_the_conversation_as_the_body_does() {
+        let named = |body: &Value, set: &[(&str, &str)]| {
+            let mut headers: Vec<_> = set
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect();
+            name_session(body, &mut headers);
+            headers
+        };
+        let header = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+
+        let body = json!({ "prompt_cache_key": "msg_first" });
+        assert_eq!(
+            named(&body, &[("X-Team", "a")]),
+            [header("X-Team", "a"), header("session-id", "msg_first")]
+        );
+        // The person's own setting wins, however it's written.
+        assert_eq!(
+            named(&body, &[("Session-ID", "mine")]),
+            [header("Session-ID", "mine")]
+        );
+        // A conversation with no name, and other providers', get none.
+        assert_eq!(named(&json!({}), &[]), Vec::new());
     }
 
     #[test]

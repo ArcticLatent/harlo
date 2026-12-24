@@ -313,7 +313,8 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         with open(LOG, "a") as f:
             f.write(json.dumps({"path": self.path, "body": body, "t": time.time(),
-                                "beta": self.headers.get("anthropic-beta")}) + "\n")
+                                "beta": self.headers.get("anthropic-beta"),
+                                "session": self.headers.get("session-id")}) + "\n")
         path = self.path.rstrip("/")
         wire = next((w for w in ("chat/completions", "messages", "responses") if path.endswith("/" + w)), None)
         if wire is None:

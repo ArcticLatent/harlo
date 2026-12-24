@@ -10,8 +10,8 @@ mod support;
 use harlo_client::{Delivery, EventKind, Message, ModelRef, Part, Prompt, ToolStatus};
 use support::{Sandbox, until};
 
-/// Adds providers `fake-messages` and `fake-responses`, the scripted model
-/// behind the two APIs, to the sandbox's config.
+/// Adds providers `fake-messages`, `fake-responses` and `openai`, the
+/// scripted model behind the two APIs, to the sandbox's config.
 fn add_wires(root: &std::path::Path) {
     let file = root.join("config/harlo/harlo.json");
     let mut config: serde_json::Value =
@@ -20,6 +20,7 @@ fn add_wires(root: &std::path::Path) {
     for (id, package) in [
         ("fake-messages", "@ai-sdk/anthropic"),
         ("fake-responses", "@ai-sdk/openai"),
+        ("openai", "@ai-sdk/openai"),
     ] {
         let mut provider = fake.clone();
         provider["package"] = serde_json::json!(package);
@@ -177,4 +178,66 @@ async fn both_apis_carry_reasoning_calls_and_answers() {
             "{provider} sends its reasoning back: {after_call}"
         );
     }
+}
+
+/// `OpenAI` finds a conversation's cached start only when each of its
+/// requests names it, in the body and in a header alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_step_names_its_conversation_to_openai_and_to_no_other() {
+    let sandbox = Sandbox::start().await;
+    let project = sandbox.project();
+    let root = project.parent().expect("root").to_path_buf();
+    add_wires(&root);
+    let client = sandbox.client();
+    let mut names = Vec::new();
+    for provider in ["openai", "openai", "fake-responses"] {
+        let session = client
+            .create_session(project.to_str().expect("utf-8"))
+            .await
+            .expect("session");
+        let model = ModelRef {
+            provider_id: provider.into(),
+            id: "fake-coder".into(),
+            variant: None,
+        };
+        client.set_model(&session.id, &model).await.expect("model");
+        let mut events = client.events().await.expect("events");
+        let ask = r#"tool read {"path":"a.txt"} ;; tool read {"path":"a.txt"} ;; say read it"#;
+        client
+            .prompt(&session.id, &Prompt::new(ask, Delivery::Steer))
+            .await
+            .expect("prompt");
+        until(&mut events, |kind| match kind {
+            EventKind::Done { session_id, .. } if session_id == session.id => Some(()),
+            _ => None,
+        })
+        .await;
+
+        let log_file = root.join("model.jsonl");
+        let log = std::fs::read_to_string(&log_file).expect("log");
+        std::fs::remove_file(&log_file).expect("an empty log for the next session");
+        // The steps offer tools; the request for the session's title doesn't.
+        let steps: Vec<(serde_json::Value, serde_json::Value)> = log
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|r| r["body"]["tools"].is_array())
+            .map(|r| (r["session"].clone(), r["body"]["prompt_cache_key"].clone()))
+            .collect();
+        assert_eq!(steps.len(), 3, "{provider}: {steps:?}");
+        assert!(
+            steps.iter().all(|s| *s == steps[0]),
+            "{provider}: {steps:?}"
+        );
+        names.push(steps[0].clone());
+    }
+    let [first, second, elsewhere] = &*names else {
+        panic!("three sessions: {names:?}");
+    };
+    assert!(first.0.is_string(), "{first:?}");
+    assert_eq!(first.0, first.1, "the header says what the body says");
+    assert_ne!(first.0, second.0, "each conversation has a name of its own");
+    assert_eq!(
+        *elsewhere,
+        (serde_json::Value::Null, serde_json::Value::Null)
+    );
 }

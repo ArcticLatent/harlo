@@ -166,11 +166,15 @@ fn experimental_features_follow_the_servers_defaults_until_set() {
 
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let folder = scratch.path();
-    // Outlines and agent-marked conventions are on when nothing says
-    // otherwise.
+    // Outlines, cached instructions and agent-marked conventions are on
+    // when nothing says otherwise.
     assert_eq!(
         config::experiments(folder).expect("no file yet"),
-        [Experiment::Outline, Experiment::RankedNotes]
+        [
+            Experiment::Outline,
+            Experiment::CachedInstructions,
+            Experiment::RankedNotes
+        ]
     );
     let before = "{\n  // mine\n  \"model\": \"a/one\"\n}\n";
     fs::write(folder.join("harlo.json"), before).expect("a file");
@@ -186,7 +190,11 @@ fn experimental_features_follow_the_servers_defaults_until_set() {
     );
     assert_eq!(
         config::experiments(folder).expect("read"),
-        [Experiment::Todo, Experiment::RankedNotes]
+        [
+            Experiment::Todo,
+            Experiment::CachedInstructions,
+            Experiment::RankedNotes
+        ]
     );
 
     // A default takes its setting away, and the empty object with the last.

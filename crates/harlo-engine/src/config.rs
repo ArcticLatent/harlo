@@ -257,7 +257,9 @@ pub struct Config {
     pub subagent_model: Option<ModelRef>,
     /// Whether the system prompt opens the conversation on models that
     /// charge a request's own instructions whole every time
-    /// (`experimental.cachedInstructions`, off unless turned on).
+    /// (`experimental.cachedInstructions`, on unless turned off: with a
+    /// project guide of 4,600 bytes it saved about 1,270 tokens at full
+    /// price in every request after a session's first).
     pub cached_instructions: bool,
     /// Whether scripts may call the session's own tools: read, search,
     /// edit, write and run commands, each under the tool's own rules
@@ -387,7 +389,7 @@ impl Config {
         let permissions = crate::rules::rules_in(&value["permissions"]);
         let cached_instructions = value["experimental"]["cachedInstructions"]
             .as_bool()
-            .unwrap_or(false);
+            .unwrap_or(true);
         let mut providers: Vec<ProviderSpec> = providers;
         for provider in &mut providers {
             provider.system_first = cached_instructions;
@@ -858,14 +860,15 @@ mod tests {
         assert_eq!(none, Config::from_value(&Value::Null, None));
         assert!(none.outline && !none.script_tools && none.model.is_none());
         assert!(!none.recent_sessions && !none.recall && none.ranked_notes);
+        assert!(none.cached_instructions);
         let changed = Config::parse(
             r#"{ "experimental": { "outline": false, "scriptTools": true, "recentSessions": true,
-                 "recall": true, "rankedNotes": false } }"#,
+                 "recall": true, "rankedNotes": false, "cachedInstructions": false } }"#,
             None,
         )
         .expect("parsed");
         assert!(!changed.outline && changed.script_tools && changed.recent_sessions);
-        assert!(changed.recall && !changed.ranked_notes);
+        assert!(changed.recall && !changed.ranked_notes && !changed.cached_instructions);
     }
 
     #[test]

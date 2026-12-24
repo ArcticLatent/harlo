@@ -13,6 +13,7 @@ use i_slint_backend_testing::AccessibleRole;
 
 use harlo::app::{Load, Message};
 use harlo::model::Picker;
+use harlo_core::config::Experiment;
 use harlo_core::server::{Connected, Update};
 use server::{Sandbox, WAIT};
 use support::tasks::Tasks;
@@ -141,9 +142,16 @@ fn another_servers_default_model_is_only_shown() {
     assert!(ui.find("Change").is_empty(), "nothing to change here");
 }
 
+/// The experimental features the server has on when the config says nothing.
+const SERVER_DEFAULTS: [Experiment; 3] = [
+    Experiment::Outline,
+    Experiment::CachedInstructions,
+    Experiment::RankedNotes,
+];
+
 #[test]
 fn settings_experimental_turns_the_servers_features_on_and_off_in_harlos_config() {
-    use harlo_core::config::{self, Experiment};
+    use harlo_core::config;
 
     let mut tasks = Tasks::new();
     let sandbox = tasks.block_on(Sandbox::start());
@@ -175,10 +183,11 @@ fn settings_experimental_turns_the_servers_features_on_and_off_in_harlos_config(
         tasks.until(&ui, WAIT, |ui| ui.shows("Todo list")),
         "the features, once the config is read"
     );
-    // The server's defaults: outlines and agent-marked conventions.
+    // The server's defaults: outlines, cached instructions and
+    // agent-marked conventions.
     assert_eq!(
         ui.app().sheets.experiments.on,
-        Load::Loaded(vec![Experiment::Outline, Experiment::RankedNotes])
+        Load::Loaded(SERVER_DEFAULTS.to_vec())
     );
     for name in [
         "File outlines",
@@ -221,7 +230,11 @@ fn settings_experimental_turns_the_servers_features_on_and_off_in_harlos_config(
     );
     assert_eq!(
         config::experiments(&folder).expect("read"),
-        [Experiment::Todo, Experiment::RankedNotes]
+        [
+            Experiment::Todo,
+            Experiment::CachedInstructions,
+            Experiment::RankedNotes
+        ]
     );
 
     // Back to the defaults, the settings go.

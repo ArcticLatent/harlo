@@ -83,7 +83,7 @@ pub(crate) fn prepare(
     tools: &[Value],
 ) -> (Endpoint, Value) {
     let spec = provider.models.iter().find(|m| m.id == model.model);
-    let (extra, headers) = spec
+    let (extra, mut headers) = spec
         .map(|m| m.request_extras(model.variant.as_deref()))
         .unwrap_or_default();
     let output = spec.and_then(|m| m.output);
@@ -96,7 +96,9 @@ pub(crate) fn prepare(
         Wire::Messages => crate::messages::request(at, output, system, history, tools, &extra),
         Wire::Responses => {
             let system = crate::responses::System::of(system, at, provider.system_first);
-            crate::responses::request(at, system, history, tools, &extra)
+            let body = crate::responses::request(at, system, history, tools, &extra);
+            crate::responses::name_session(&body, &mut headers);
+            body
         }
         Wire::Unsupported(_) => Value::Null,
     };
