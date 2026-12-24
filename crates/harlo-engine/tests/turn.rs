@@ -116,6 +116,7 @@ fn turn(model: &Model, cwd: &Path, prompt: &str, careful: bool) -> Turn {
             }],
             wire: harlo_engine::catalog::Wire::Chat,
             system_first: false,
+            secrets: None,
         },
         system: "You are a coding agent.".into(),
         rules,

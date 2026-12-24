@@ -27,7 +27,7 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -45,6 +45,7 @@ use crate::message::{
 };
 use crate::question::{Asked, Question};
 use crate::rules::{Effect, OUTSIDE, Rule, decide};
+use crate::secrets::Vault;
 use crate::turn::{Answer, Ask, CallOf, Event, Gate, Outcome, Sink, Steering, Turn, now};
 use crate::{Error, id};
 
@@ -92,6 +93,14 @@ pub struct ClaudeTurn {
     pub compact_at: Option<u64>,
     /// Whether the project's own Claude Code settings are in use.
     pub project: ProjectSettings,
+}
+
+impl ClaudeTurn {
+    /// What keeps secrets out of what Claude Code is given, when they are
+    /// hidden.
+    fn vault(&self) -> Option<Arc<Vault>> {
+        self.own.as_ref()?.provider.secrets.clone()
+    }
 }
 
 impl ClaudeTurn {
@@ -217,6 +226,34 @@ fn opening_message(turn: &ClaudeTurn) -> Value {
         content.insert(0, json!({ "type": "text", "text": BY_SHELL }));
     }
     message
+}
+
+/// What Claude Code is told once in a turn, with the first secret replaced.
+///
+/// Its Edit tool looks for the text to replace before anyone can put a
+/// secret in it, so one there is never found.
+const SECRETS: &str = "(A note from Harlo, the app this session runs in, not from the person: \
+    words like HARLO_SECRET_… stand for secrets kept from you. Write one as it is where the \
+    secret belongs, in a file or a command, and the real value is put in. In Edit's old_string \
+    one is never found: match the rest of the line, or change the line with a command.)";
+
+/// The name of the callback Claude Code hands each tool's output to before
+/// its model reads it.
+const AFTER_TOOL: &str = "after-tool";
+
+/// How long, in seconds, Claude Code waits for that callback: past it the
+/// model would read the output as it is, and the answer can wait behind a
+/// question to the person.
+const AFTER_TOOL_WAIT: u32 = 7 * 24 * 60 * 60;
+
+/// The request that has Claude Code hand over what each tool returned.
+fn hand_over_results() -> Value {
+    json!({ "type": "control_request", "request_id": "harlo-hooks", "request": {
+        "subtype": "initialize",
+        "hooks": { "PostToolUse": [{
+            "matcher": "", "hookCallbackIds": [AFTER_TOOL], "timeout": AFTER_TOOL_WAIT,
+        }] },
+    } })
 }
 
 /// The command that starts Claude Code for `turn`, offered Harlo's tools
@@ -490,9 +527,97 @@ struct Reading<'a, S: Sink> {
     waiting: Option<tokio::time::Instant>,
     /// The model's context window, from the last result.
     window: Option<u64>,
+    /// Keeps secrets out of what Claude Code is given; none gives it
+    /// everything as it is.
+    secrets: Option<Arc<Vault>>,
+    /// The words of the secrets its model wrote itself this turn, which are
+    /// left as it wrote them.
+    said: HashSet<String>,
+    /// Whether it was told what the words are.
+    told: bool,
 }
 
-impl<S: Sink> Reading<'_, S> {
+impl<'a, S: Sink> Reading<'a, S> {
+    /// A run of `turn` that hasn't said anything yet.
+    fn new(
+        turn: &'a ClaudeTurn,
+        sink: &'a S,
+        own: Option<Own>,
+        secrets: Option<Arc<Vault>>,
+    ) -> Self {
+        Self {
+            turn,
+            sink,
+            own,
+            step: None,
+            streaming: None,
+            session: turn.resume.clone(),
+            always: Vec::new(),
+            decided: HashMap::new(),
+            replays: false,
+            took_prompt: false,
+            steers: VecDeque::new(),
+            waiting: None,
+            window: None,
+            secrets,
+            said: HashSet::new(),
+            told: false,
+        }
+    }
+
+    /// `message` from the person without its secrets, with what stands for
+    /// them explained the first time.
+    fn without_secrets(&mut self, mut message: Value) -> Value {
+        if let Some(vault) = &self.secrets
+            && vault.hide_in(&mut message["message"]["content"], &self.said)
+            && !std::mem::replace(&mut self.told, true)
+            && let Some(content) = message["message"]["content"].as_array_mut()
+        {
+            // (Before the rest, as with `BY_SHELL`.)
+            content.insert(0, json!({ "type": "text", "text": SECRETS }));
+        }
+        message
+    }
+
+    /// What Claude Code's model is to read of what a tool returned, `event`
+    /// saying what that was: nothing said leaves it as it is.
+    fn after_tool(&mut self, event: &Value) -> Value {
+        let mut output = event["tool_response"].clone();
+        let hidden = self
+            .secrets
+            .as_ref()
+            .is_some_and(|vault| vault.hide_in(&mut output, &self.said));
+        if !hidden {
+            return json!({});
+        }
+        let mut said = json!({ "hookEventName": "PostToolUse", "updatedToolOutput": output });
+        if !std::mem::replace(&mut self.told, true) {
+            said["additionalContext"] = json!(SECRETS);
+        }
+        json!({ "hookSpecificOutput": said })
+    }
+
+    /// The answer that lets Claude Code call `tool` with `input`, with the
+    /// secrets in place of their words; or that tells its model why one
+    /// can't be put in.
+    fn let_through(&mut self, tool: &str, call: &str, input: &Value) -> Value {
+        let history = self.own.as_ref().map(Own::history).unwrap_or_default();
+        let handed = match &self.secrets {
+            Some(vault) => vault.handing(tool, input, history),
+            None => Ok(None),
+        };
+        match handed {
+            Ok(revealed) => json!({
+                "behavior": "allow", "updatedInput": revealed.as_ref().unwrap_or(input),
+            }),
+            Err(why) => {
+                let said = why.to_string();
+                self.decided
+                    .insert(call.to_owned(), Decided::Denied(said.clone()));
+                json!({ "behavior": "deny", "message": said })
+            }
+        }
+    }
     /// Writes what people sent to steer the turn to Claude Code, which
     /// takes each in after the call it's making.
     async fn steer(&mut self, stdin: &mut ChildStdin) {
@@ -520,6 +645,7 @@ impl<S: Sink> Reading<'_, S> {
                 Message::Synthetic { id, text, .. } => (id, said_by_person(text, &[])),
                 _ => continue,
             };
+            let said = self.without_secrets(said);
             if send(stdin, &said).await.is_ok() {
                 self.steers.push_back(id.clone());
             }
@@ -689,6 +815,9 @@ impl<S: Sink> Reading<'_, S> {
     /// Takes a model message from Claude Code.
     fn assistant(&mut self, message: &Value) {
         let claude = message["id"].as_str().unwrap_or_default().to_owned();
+        if let Some(vault) = &self.secrets {
+            self.said.extend(vault.said_in(&message["content"]));
+        }
         let sink = self.sink;
         let step = self.step_for(&claude);
         let id = step.assistant.id.clone();
@@ -944,7 +1073,7 @@ impl<S: Sink> Reading<'_, S> {
                 }
             }
         }
-        (json!({ "behavior": "allow", "updatedInput": input }), false)
+        (self.let_through(tool, call, input), false)
     }
 }
 
@@ -1051,8 +1180,15 @@ impl<S: Sink> Reading<'_, S> {
             message: &message_id,
             call: &call,
         };
-        let (state, answer, halt) = own.call(message, at, gate, stop).await;
+        let (state, mut answer, halt) = own.call(message, at, gate, stop).await;
         self.ended(&call, &state);
+        if let Some(vault) = &self.secrets
+            && vault.hide_in(&mut answer["result"]["content"], &self.said)
+            && !std::mem::replace(&mut self.told, true)
+            && let Some(content) = answer["result"]["content"].as_array_mut()
+        {
+            content.push(json!({ "type": "text", "text": SECRETS }));
+        }
         (answer, halt)
     }
 
@@ -1130,10 +1266,7 @@ impl<S: Sink> Reading<'_, S> {
                 let tool = request["tool_name"].as_str().unwrap_or_default();
                 self.before_change(tool, &request["input"]).await;
                 let (answer, halt) = self.permission(request, gate, stop).await;
-                let reply = json!({ "type": "control_response", "response": {
-                    "subtype": "success", "request_id": event["request_id"], "response": answer,
-                } });
-                if send(stdin, &reply).await.is_err() || halt {
+                if send(stdin, &answered(event, &answer)).await.is_err() || halt {
                     self.close(None).await;
                     return Some(Outcome::Interrupted);
                 }
@@ -1142,14 +1275,18 @@ impl<S: Sink> Reading<'_, S> {
                 if event["request"]["subtype"] == "mcp_message" && self.own.is_some() =>
             {
                 let (answer, halt) = self.served(&event["request"]["message"], gate, stop).await;
-                let reply = json!({ "type": "control_response", "response": {
-                    "subtype": "success", "request_id": event["request_id"],
-                    "response": { "mcp_response": answer },
-                } });
-                if send(stdin, &reply).await.is_err() || halt {
+                let answer = json!({ "mcp_response": answer });
+                if send(stdin, &answered(event, &answer)).await.is_err() || halt {
                     self.close(None).await;
                     return Some(Outcome::Interrupted);
                 }
+            }
+            Some("control_request")
+                if event["request"]["subtype"] == "hook_callback"
+                    && event["request"]["callback_id"] == AFTER_TOOL =>
+            {
+                let answer = self.after_tool(&event["request"]["input"]);
+                let _ = send(stdin, &answered(event, &answer)).await;
             }
             Some("control_request") => {
                 let reply = json!({ "type": "control_response", "response": {
@@ -1191,6 +1328,13 @@ impl<S: Sink> Reading<'_, S> {
         }
         None
     }
+}
+
+/// The reply that answers Claude Code's request `event` with `answer`.
+fn answered(event: &Value, answer: &Value) -> Value {
+    json!({ "type": "control_response", "response": {
+        "subtype": "success", "request_id": event["request_id"], "response": answer,
+    } })
 }
 
 /// How long a short answer may take.
@@ -1506,6 +1650,10 @@ pub async fn run(
         unheard: Vec::new(),
         window: None,
     };
+    let secrets = turn.vault();
+    if let Some(vault) = &secrets {
+        turn.system = vault.hidden(&turn.system).into_owned();
+    }
     let own = turn.own.take().and_then(Own::new);
     let mut child = match command(&turn, own.as_ref()).spawn() {
         Ok(child) => child,
@@ -1527,24 +1675,14 @@ pub async fn run(
     };
     // What it says on stderr is kept for when it fails.
     let said = tokio::spawn(all_of(stderr));
-    if let Err(e) = send(&mut stdin, &opening_message(&turn)).await {
-        return failed(e.to_string(), turn.resume.clone());
+    let mut reading = Reading::new(&turn, sink, own, secrets);
+    let opening = reading.without_secrets(opening_message(&turn));
+    let hooks = reading.secrets.is_some().then(hand_over_results);
+    for message in hooks.iter().chain([&opening]) {
+        if let Err(e) = send(&mut stdin, message).await {
+            return failed(e.to_string(), turn.resume.clone());
+        }
     }
-    let mut reading = Reading {
-        turn: &turn,
-        sink,
-        own,
-        step: None,
-        streaming: None,
-        session: turn.resume.clone(),
-        always: Vec::new(),
-        decided: HashMap::new(),
-        replays: false,
-        took_prompt: false,
-        steers: VecDeque::new(),
-        waiting: None,
-        window: None,
-    };
     let mut lines = BufReader::new(stdout).lines();
     let mut look = tokio::time::interval(STEER_EVERY);
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

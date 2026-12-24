@@ -31,6 +31,9 @@ const SANDBOX: &str = "sandbox";
 /// Whether the sandbox is on, inside an object under [`SANDBOX`].
 const ENABLED: &str = "enabled";
 
+/// Whether keys and passwords are kept from models.
+const HIDE_SECRETS: &str = "hide_secrets";
+
 /// The object holding the server's experimental switches.
 const EXPERIMENTAL: &str = "experimental";
 
@@ -241,6 +244,65 @@ pub fn set_sandbox(folder: &Path, on: bool) -> Result<(), Error> {
 /// cancelled.
 pub async fn set_sandbox_later(folder: PathBuf, on: bool) -> Result<(), Error> {
     later(folder, move |folder| set_sandbox(folder, on)).await
+}
+
+/// What the global file sets for every session of the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionConfig {
+    /// Whether keys and passwords are kept from models: on unless turned
+    /// off.
+    pub hide_secrets: bool,
+}
+
+impl SessionConfig {
+    /// Reads them from the global file in `folder`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file exists but can't be read or isn't valid JSONC.
+    pub fn read(folder: &Path) -> Result<Self, Error> {
+        let root = parse(&file(folder))?.and_then(|root| root.object_value());
+        let value = |key: &str| root.as_ref()?.get(key)?.value();
+        let is = |key: &str, wanted: bool| {
+            value(key)
+                .and_then(|v| v.as_boolean_lit())
+                .is_some_and(|v| v.value() == wanted)
+        };
+        Ok(Self {
+            hide_secrets: !is(HIDE_SECRETS, false),
+        })
+    }
+
+    /// Writes them to the global file in `folder`, each as its default does
+    /// by leaving it out.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`set_model`] does.
+    pub fn write(self, folder: &Path) -> Result<(), Error> {
+        let shown = (!self.hide_secrets).then_some(CstInputValue::from(false));
+        set(folder, HIDE_SECRETS, shown)
+    }
+
+    /// Reads them as [`Self::read`] does, on a blocking thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::read`], or an error when the thread is
+    /// cancelled.
+    pub async fn read_later(folder: PathBuf) -> Result<Self, Error> {
+        later(folder, Self::read).await
+    }
+
+    /// Writes them as [`Self::write`] does, on a blocking thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::write`], or an error when the thread is
+    /// cancelled.
+    pub async fn write_later(self, folder: PathBuf) -> Result<(), Error> {
+        later(folder, move |folder| self.write(folder)).await
+    }
 }
 
 /// Whether the server runs automations (Harlo's schedules): the top-level
@@ -753,10 +815,10 @@ fn set_at(folder: &Path, keys: &[&str], value: Option<CstInputValue>) -> Result<
 }
 
 /// Runs `change` on the global file in `folder` on a blocking thread.
-async fn later(
+async fn later<T: Send + 'static>(
     folder: PathBuf,
-    change: impl FnOnce(&Path) -> Result<(), Error> + Send + 'static,
-) -> Result<(), Error> {
+    change: impl FnOnce(&Path) -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
     let path = file(&folder);
     tokio::task::spawn_blocking(move || change(&folder))
         .await

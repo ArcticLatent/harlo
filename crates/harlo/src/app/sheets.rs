@@ -270,6 +270,9 @@ pub enum Setting {
     /// Whether agents' commands run in the server's sandbox: its config,
     /// not a preference.
     Sandbox,
+    /// Whether the server keeps keys and passwords from models: its config,
+    /// not a preference.
+    HideSecrets,
     /// Whether an experimental feature of the server is on: its config, not
     /// a preference.
     Experiment(Experiment),
@@ -283,7 +286,7 @@ pub enum Setting {
 
 impl Setting {
     /// Every setting, in the order the UI numbers them.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::ReopenTabs,
         Self::Glass,
         Self::StartAtLogin,
@@ -317,6 +320,7 @@ impl Setting {
         Self::Browser,
         Self::BrowserAgents,
         Self::DesktopAgents,
+        Self::HideSecrets,
     ];
 }
 
@@ -1216,6 +1220,9 @@ impl App {
             Setting::Sandbox => {
                 return self.approval_event(super::ApprovalEvent::ToggleSandbox);
             }
+            Setting::HideSecrets => {
+                return self.approval_event(super::ApprovalEvent::ToggleSecrets);
+            }
             Setting::Experiment(experiment) => {
                 return self.experiment_event(super::ExperimentEvent::Toggle(experiment));
             }
@@ -1356,6 +1363,7 @@ impl App {
             | Setting::ProjectNotes
             | Setting::ShownProjectNotes
             | Setting::Sandbox
+            | Setting::HideSecrets
             | Setting::Experiment(_)
             | Setting::Browser
             | Setting::BrowserAgents

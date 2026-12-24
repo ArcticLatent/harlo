@@ -790,6 +790,7 @@ impl Server {
                     models,
                     wire: harlo_engine::catalog::Wire::Chat,
                     system_first: false,
+                    secrets: None,
                 })
             })
             .collect()

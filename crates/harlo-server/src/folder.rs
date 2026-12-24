@@ -118,6 +118,27 @@ pub(crate) fn project_root(directory: &Path) -> Option<PathBuf> {
 }
 
 impl Server {
+    /// Has the requests to `config`'s providers leave secrets out, where it
+    /// says to.
+    pub(crate) fn keep_secrets(&self, config: &mut Config) {
+        let vault = config
+            .hide_secrets
+            .then(|| std::sync::Arc::clone(&self.secrets));
+        for provider in &mut config.providers {
+            provider.secrets.clone_from(&vault);
+        }
+    }
+
+    /// `text` for a program that asks a model itself, without its secrets
+    /// unless the person's configuration shows them.
+    pub(crate) fn without_secrets<'t>(&self, text: &'t str) -> std::borrow::Cow<'t, str> {
+        if self.global().0.hide_secrets {
+            self.secrets.hidden(text)
+        } else {
+            text.into()
+        }
+    }
+
     /// The agents that aren't a project's: the plugins', then the person's.
     fn own_agents(&self, plugins: &[Loaded], config: &Config) -> Vec<(String, Value)> {
         let brought = plugins
@@ -200,6 +221,10 @@ impl Server {
         for provider in &mut config.providers {
             provider.system_first = config.cached_instructions;
         }
+        // (What is sent of the person's secrets is theirs to say, never a
+        // project's.)
+        config.hide_secrets = global.hide_secrets;
+        self.keep_secrets(&mut config);
         // What the plugins in use bring: their MCP servers, unless the
         // config names one the same, and their agents.
         let plugins = self.plugins_in_use();

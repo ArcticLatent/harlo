@@ -219,6 +219,9 @@ pub struct ProviderSpec {
     /// provider's cache keeps it, on models that would otherwise charge
     /// it whole with every request (`experimental.cachedInstructions`).
     pub system_first: bool,
+    /// What keeps secrets out of the requests sent to it; none sends them
+    /// as they are (`hide_secrets`).
+    pub secrets: Option<std::sync::Arc<crate::secrets::Vault>>,
 }
 
 /// What the configuration says of the sandbox agents' commands run in
@@ -261,6 +264,9 @@ pub struct Config {
     /// project guide of 4,600 bytes it saved about 1,270 tokens at full
     /// price in every request after a session's first).
     pub cached_instructions: bool,
+    /// Whether keys, passwords and tokens are kept from models
+    /// (`hide_secrets`, on unless turned off).
+    pub hide_secrets: bool,
     /// Whether scripts may call the session's own tools: read, search,
     /// edit, write and run commands, each under the tool's own rules
     /// (`experimental.scriptTools`, off unless turned on: measured on
@@ -398,6 +404,7 @@ impl Config {
             source,
             providers,
             cached_instructions,
+            hide_secrets: value["hide_secrets"].as_bool().unwrap_or(true),
             script_tools: value["experimental"]["scriptTools"] == true,
             progress_updates: value["experimental"]["progressUpdates"] == true,
             outline: value["experimental"]["outline"].as_bool().unwrap_or(true),
@@ -716,6 +723,7 @@ fn provider(id: &str, p: &Value) -> Option<ProviderSpec> {
         models,
         wire: crate::catalog::Wire::of_package(package),
         system_first: false,
+        secrets: None,
     })
 }
 

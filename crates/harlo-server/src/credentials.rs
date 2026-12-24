@@ -611,6 +611,7 @@ impl Server {
         let (mut global, _) = self.global();
         let (signed_in, _) = self.signed_in(&global.providers);
         global.providers.extend(signed_in);
+        self.keep_secrets(&mut global);
         global
     }
 }

@@ -210,6 +210,11 @@ semver = { version = "1.0.28", default-features = false, features = ["std"] }
 tempfile = { version = "3.27.0", default-features = false }
 sha2 = { version = "0.11.1", default-features = false }
 hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
+# Finds keys, tokens and passwords in text before a model sees it (MIT). A
+# beta with a small, closed core and no I/O; its version is pinned exactly.
+redact-secret = "=0.1.0-beta.15"
+# Finds many secrets in a request at once (MIT/Unlicense); regex builds it already.
+aho-corasick = { version = "1.1.5", default-features = false, features = ["std", "perf-literal"] }
 async-trait = "0.1.92"
 llmfit-core = { version = "1.1.20", default-features = false }
 # What a running process is (its program, its start, whether it ended) on

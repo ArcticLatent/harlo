@@ -1,12 +1,12 @@
 //! Settings → Agents: The server's agents, whether their commands run in
-//! its sandbox, and the approvals it saved when someone chose "Allow
-//! always".
+//! its sandbox, what it keeps from models, and the approvals it saved when
+//! someone chose "Allow always".
 
 // Rust guideline compliant 2026-10-09
 
 use std::path::Path;
 
-use harlo_core::config;
+use harlo_core::config::{self, SessionConfig};
 use harlo_core::server::SavedApproval;
 
 use crate::task::Task;
@@ -29,6 +29,13 @@ pub enum ApprovalEvent {
     ToggleSandbox,
     /// The sandbox was turned on or off, or why it couldn't be.
     SandboxSet(Result<bool, String>),
+    /// What the server's config sets for every session, as read from it or
+    /// just written there.
+    SessionConfig(Result<SessionConfig, String>),
+    /// Keep keys and passwords from models, or stop to.
+    ToggleSecrets,
+    /// Why what is set for every session couldn't be changed.
+    SessionConfigUnset(String),
 }
 
 /// The saved approvals Settings → Agents shows.
@@ -44,6 +51,10 @@ pub struct Approvals {
     pub sandbox: Load<bool>,
     /// Why the sandbox couldn't be turned on or off.
     pub sandbox_error: Option<String>,
+    /// What the server's config sets for every session, once read.
+    pub session_config: Load<SessionConfig>,
+    /// Why that couldn't be changed.
+    pub session_config_error: Option<String>,
 }
 
 impl App {
@@ -74,6 +85,16 @@ impl App {
             }
             ApprovalEvent::SandboxSet(Ok(on)) => page.sandbox = Load::Loaded(on),
             ApprovalEvent::SandboxSet(Err(why)) => page.sandbox_error = Some(why),
+            ApprovalEvent::SessionConfig(read) => {
+                page.session_config = match read {
+                    Ok(set) => Load::Loaded(set),
+                    Err(why) => Load::Failed(why),
+                };
+            }
+            ApprovalEvent::ToggleSecrets => {
+                return self.set_for_sessions(|set| set.hide_secrets = !set.hide_secrets);
+            }
+            ApprovalEvent::SessionConfigUnset(why) => page.session_config_error = Some(why),
             ApprovalEvent::Loaded(result) => {
                 page.list = match result {
                     Ok(mut list) => {
@@ -121,7 +142,7 @@ impl App {
     /// Lists the saved approvals again, and reads the server's sandbox
     /// setting where Harlo may change it.
     pub(super) fn load_approvals(&mut self) -> Task<Message> {
-        let sandbox = self.load_sandbox();
+        let sandbox = Task::batch([self.load_sandbox(), self.load_session_config()]);
         let Some(client) = self.client.clone() else {
             self.sheets.approvals.list = Load::Idle;
             return sandbox;
@@ -153,6 +174,42 @@ impl App {
             },
             |read| approval_message(ApprovalEvent::Sandbox(read)),
         )
+    }
+
+    /// Reads what the config of the server on this computer sets for every
+    /// session.
+    pub(super) fn load_session_config(&mut self) -> Task<Message> {
+        self.sheets.approvals.session_config_error = None;
+        let Some(folder) = self.global_config().map(Path::to_path_buf) else {
+            self.sheets.approvals.session_config = Load::Idle;
+            return Task::none();
+        };
+        Task::perform(SessionConfig::read_later(folder), |read| {
+            approval_message(ApprovalEvent::SessionConfig(
+                read.map_err(|e| e.to_string()),
+            ))
+        })
+    }
+
+    /// Changes what the config of the server on this computer sets for
+    /// every session.
+    fn set_for_sessions(&mut self, change: impl FnOnce(&mut SessionConfig)) -> Task<Message> {
+        let folder = self.global_config().map(Path::to_path_buf);
+        let page = &mut self.sheets.approvals;
+        let (Load::Loaded(set), Some(folder)) = (&page.session_config, folder) else {
+            return Task::none();
+        };
+        let mut set = *set;
+        change(&mut set);
+        page.session_config_error = None;
+        Task::perform(set.write_later(folder), move |result| {
+            approval_message(match result {
+                Ok(()) => ApprovalEvent::SessionConfig(Ok(set)),
+                Err(e) => {
+                    ApprovalEvent::SessionConfigUnset(format!("Couldn't change harlo.json: {e}"))
+                }
+            })
+        })
     }
 
     /// The name of the project with server ID `id`, as the sidebar shows

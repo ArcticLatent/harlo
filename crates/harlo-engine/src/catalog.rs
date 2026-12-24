@@ -199,6 +199,7 @@ impl Entry {
             models: self.models.clone(),
             wire: self.wire.clone(),
             system_first: false,
+            secrets: None,
         })
     }
 }

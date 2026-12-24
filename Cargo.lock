@@ -2948,6 +2948,7 @@ dependencies = [
 name = "harlo-engine"
 version = "2.3.7"
 dependencies = [
+ "aho-corasick",
  "base64 0.23.1",
  "futures-util",
  "getrandom 0.4.3",
@@ -2961,11 +2962,13 @@ dependencies = [
  "landlock",
  "libc",
  "markup5ever_rcdom",
+ "redact-secret",
  "regex",
  "reqwest",
  "rquickjs",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "shell-words",
  "similar",
  "sse-stream 0.3.0",
@@ -6158,6 +6161,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "redact-secret"
+version = "0.1.0-beta.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41d4dfd613c394c0b106cb0b102aa3c570d9c49cacdf2fe298a54eef457cb8a0"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8421,9 +8433,9 @@ checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
 
 [[package]]
 name = "unicode-normalization"
-version = "0.1.26"
+version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+checksum = "5fd4f6878c9cb28d874b009da9e8d183b5abc80117c40bbd187a1fde336be6e8"
 dependencies = [
  "tinyvec",
 ]

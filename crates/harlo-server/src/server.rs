@@ -274,6 +274,8 @@ pub struct Server {
     pub(crate) local: crate::local::Local,
     /// The agents sessions run as.
     pub(crate) agents: Vec<harlo_engine::agents::Agent>,
+    /// Keeps the secrets sessions meet out of what models are sent.
+    pub(crate) secrets: Arc<harlo_engine::secrets::Vault>,
 }
 
 impl std::fmt::Debug for Server {
@@ -324,6 +326,25 @@ impl From<rusqlite::Error> for Refusal {
     fn from(e: rusqlite::Error) -> Self {
         Self::Store(e.to_string())
     }
+}
+
+/// What the words standing for secrets depend on, made on the first start
+/// and kept: a session's words stay the same over a restart.
+fn secret_salt(store: &Store) -> Vec<u8> {
+    /// The setting it's kept as.
+    const KEY: &str = "secrets.salt";
+    let kept = store.setting(KEY).ok().flatten();
+    if let Some(salt) = kept.and_then(|text| hex::decode(text).ok()) {
+        return salt;
+    }
+    let mut salt = vec![0; 16];
+    if let Err(error) = getrandom::fill(&mut salt) {
+        tracing::error!(name: "secrets.salt.unmade", %error, "no randomness for the words of secrets");
+    }
+    if let Err(error) = store.put_setting(KEY, &hex::encode(&salt)) {
+        tracing::warn!(name: "secrets.salt.unkept", %error, "secrets get other words after a restart");
+    }
+    salt
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -377,6 +398,7 @@ impl Server {
             }
         }
         Self {
+            secrets: Arc::new(harlo_engine::secrets::Vault::new(secret_salt(&store))),
             store,
             memory_files,
             global: Mutex::new(global),
@@ -1156,6 +1178,7 @@ impl Server {
         // A session on Claude Code is named by Claude Code: its models
         // answer nowhere else.
         let asked = if model.provider == harlo_engine::claude::PROVIDER {
+            let prompt = self.without_secrets(&prompt);
             harlo_engine::claude::answer(&crate::claude::program(), system, &prompt).await
         } else {
             let Some((provider, _)) = folder.config.resolve(&model) else {

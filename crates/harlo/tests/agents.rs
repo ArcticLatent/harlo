@@ -1,8 +1,8 @@
 //! Settings → Agents against a private `harlo-server` with scratch
 //! `HOME`/`XDG_*` folders: the project's agents, and an approval saved with
 //! "Allow always" listed with its project and removed, and the sandbox for
-//! agents' commands turned off in the scratch config. Never the shared
-//! service.
+//! agents' commands turned off in the scratch config, as what it sets for
+//! every session is. Never the shared service.
 
 // Rust guideline compliant 2026-10-09
 
@@ -10,17 +10,19 @@
 mod server;
 mod support;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use i_slint_backend_testing::AccessibleRole;
+use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 
 use harlo::app::{Load, Message};
+use harlo_core::config::SessionConfig;
 use harlo_core::server::{
     Connected, Delivery, Effect, Location, PermissionReply, Prompt, Rule, Update, load,
 };
 use server::{Sandbox, WAIT, wait_for, wait_idle};
 use support::tasks::Tasks;
-use support::{demo, ui};
+use support::{Ui, demo, ui};
 
 /// A subagent the project defines in a Markdown file, with its own model.
 const REVIEWER: &str = "---\ndescription: Reviews what changed\nmode: subagent\n\
@@ -129,13 +131,11 @@ fn agents_and_saved_approvals_are_shown_and_an_approval_removed() {
     assert!(matches!(ui.app().sheets.approvals.list, Load::Idle));
 }
 
-#[test]
-fn the_sandbox_for_agents_commands_is_turned_off_in_harlos_config() {
-    let mut tasks = Tasks::new();
-    let sandbox = tasks.block_on(Sandbox::start());
+/// Settings → Agents in a window on `sandbox`, whose own config it may
+/// change, never the real one.
+fn agents_page(sandbox: &Sandbox) -> (Ui, PathBuf) {
     let folder = sandbox.root().join("config/harlo");
     let mut app = demo::new_app();
-    // The sandbox's own config, never the real one.
     app.config_folder = Some(folder.clone());
     let _ = app.update(Message::Tick(demo::now()));
     let _ = app.update(Message::Server(Update::Connected(Arc::new(Connected {
@@ -150,6 +150,52 @@ fn the_sandbox_for_agents_commands_is_turned_off_in_harlos_config() {
     let ui = ui(app);
     ui.press("Settings");
     ui.section("Agents");
+    (ui, folder)
+}
+
+/// The switch called `name`, scrolled to from the top of the page.
+fn switch(ui: &Ui, name: &str) -> ElementHandle {
+    ui.scroll_page(40);
+    for _ in 0..40 {
+        let mut found = ui.find(name).into_iter();
+        if let Some(switch) = found.find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
+        {
+            return switch;
+        }
+        ui.scroll_page(-1);
+    }
+    panic!("no switch {name}");
+}
+
+#[test]
+fn secrets_are_shown_to_models_in_harlos_config() {
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let (ui, folder) = agents_page(&sandbox);
+    let mut becomes = |ui: &Ui, hide_secrets| {
+        let wanted = SessionConfig { hide_secrets };
+        let page = |ui: &Ui| ui.app().sheets.approvals.session_config == Load::Loaded(wanted);
+        assert!(
+            tasks.until(ui, WAIT, page),
+            "{wanted:?}, not {:?}",
+            ui.app().sheets.approvals
+        );
+        assert_eq!(SessionConfig::read(&folder).expect("read"), wanted);
+    };
+    becomes(&ui, true);
+    switch(&ui, "Hide secrets").invoke_accessible_default_action();
+    becomes(&ui, false);
+    switch(&ui, "Hide secrets").invoke_accessible_default_action();
+    becomes(&ui, true);
+    let text = std::fs::read_to_string(folder.join("harlo.json")).expect("read");
+    assert!(text.contains("\"fake\""), "the rest of the config stays");
+}
+
+#[test]
+fn the_sandbox_for_agents_commands_is_turned_off_in_harlos_config() {
+    let mut tasks = Tasks::new();
+    let sandbox = tasks.block_on(Sandbox::start());
+    let (ui, folder) = agents_page(&sandbox);
     assert!(
         tasks.until(&ui, WAIT, |ui| matches!(
             ui.app().sheets.approvals.sandbox,

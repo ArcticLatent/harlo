@@ -1,9 +1,10 @@
 //! Settings → Agents' rows: The server's agents in the open project, the
-//! sandbox their commands run in, and the approvals it saved when someone
-//! chose "Always allow".
+//! sandbox their commands run in, what is kept from models, and the
+//! approvals it saved when someone chose "Always allow".
 
 // Rust guideline compliant 2026-10-09
 
+use harlo_core::claude::INTEGRATION;
 use harlo_core::server::{Agent, Catalog};
 use lucide_icons::Icon;
 
@@ -20,7 +21,7 @@ pub(super) fn agent_rows(app: &App, under: Option<Under>) -> Vec<SheetRow> {
         approvals(app, &mut rows);
         return rows;
     }
-    rows.push(note("Permissions apply to every session on this server."));
+    rows.push(note("These apply to every session on this server."));
     agents(app, &mut rows);
     commands(app, &mut rows);
     let saved = match &app.sheets.approvals.list {
@@ -51,6 +52,39 @@ fn commands(app: &App, rows: &mut Vec<SheetRow>) {
         Load::Idle | Load::Loading => rows.push(pair("Sandbox", "Checking…", 3)),
     }
     if let Some(why) = &page.sandbox_error {
+        rows.push(pair("Not changed", why, 2));
+    }
+    safeguards(app, rows);
+}
+
+/// What's kept from models, where Harlo may change the server's config.
+fn safeguards(app: &App, rows: &mut Vec<SheetRow>) {
+    let page = &app.sheets.approvals;
+    let set = match &page.session_config {
+        _ if app.global_config().is_none() => return,
+        Load::Loaded(set) => set,
+        Load::Failed(why) => {
+            rows.push(pair("Hide secrets", why, 2));
+            return;
+        }
+        Load::Idle | Load::Loading => return,
+    };
+    // (Claude Code reads what a failed command printed by itself.)
+    let claude = app.catalog().is_some_and(|catalog| {
+        let mut models = catalog.models.iter();
+        models.any(|model| model.provider_id == INTEGRATION)
+    });
+    rows.push(switch(
+        Setting::HideSecrets,
+        "Hide secrets",
+        if claude {
+            "Keeps keys and passwords from models. Claude still sees those a failed command prints."
+        } else {
+            "Keeps keys and passwords from models. Files and commands still get the real ones."
+        },
+        set.hide_secrets,
+    ));
+    if let Some(why) = &page.session_config_error {
         rows.push(pair("Not changed", why, 2));
     }
 }

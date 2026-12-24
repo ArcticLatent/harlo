@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::message::{ErrorInfo, ToolState};
+use crate::message::{ErrorInfo, Message, ToolState};
 use crate::turn::{CallOf, Gate, Turn, call_outside, offered, permitted};
 
 /// The name Claude Code knows the server of Harlo's tools by.
@@ -148,6 +148,11 @@ impl Own {
             tools.push(background());
         }
         (!tools.is_empty()).then_some(Self { turn, tools })
+    }
+
+    /// The session's conversation.
+    pub(super) fn history(&self) -> &[Message] {
+        &self.turn.history
     }
 
     /// Whether the tool named `tool` is offered.
@@ -374,6 +379,7 @@ mod tests {
                 models: Vec::new(),
                 wire: crate::catalog::Wire::Chat,
                 system_first: false,
+                secrets: None,
             },
             system: String::new(),
             rules: Vec::new(),

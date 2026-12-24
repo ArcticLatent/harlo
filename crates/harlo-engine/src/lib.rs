@@ -36,6 +36,7 @@ mod responses;
 mod rules;
 pub mod sandbox;
 mod script_tools;
+pub mod secrets;
 pub mod skills;
 pub mod snapshot;
 pub mod stale;

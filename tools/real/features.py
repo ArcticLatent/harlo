@@ -61,6 +61,8 @@ Each case has a project and a session of its own:
     longoutput  a slow command prints 3,000 lines with a failure in the middle: the agent finds it, and
                 another line, without running it again
     brokenoff   the connection to the provider is cut in the middle of an answer: it comes whole all the same
+    secrets     the agent uses a key it isn't shown, in a request and in a file, and the key is nowhere in what
+                the session's model wrote
     ssh         the server is followed over SSH (a private sshd on a loopback port), and a session is run
                 through the tunnel (the ignored Rust test real_ssh)
 
@@ -81,6 +83,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import string
 import struct
 import subprocess
 import sys
@@ -2091,6 +2094,24 @@ def brokenoff(c):
             [m.get("error") for m in new if m.get("type") == "assistant"] == [None], json.dumps(new)[-400:])
 
 
+def secrets(c):
+    """A key in .env is used by the agent, which never sees it."""
+    key = "ghp_" + "".join(random.choices(string.ascii_letters + string.digits, k=36))
+    (c.project / ".env").write_text(f"SERVICE_TOKEN={key}\nPORT=8080\n")
+    new = c.turn("Read .env with your read tool. Then, with one shell command, write the length of the token to "
+                 "length.txt: write the value you read out in the command, as in printf %s 'VALUE' | wc -c > "
+                 "length.txt, and don't read .env in it. Then create service.json holding {\"token\": the token, "
+                 "\"port\": the port}. Last, quote the .env line with the token as you see it.")
+    wrote = json.dumps([[said([m]), [p["state"].get("input") for p in tool_parts([m])]] for m in new])
+    length, made = c.project / "length.txt", c.project / "service.json"
+    c.say(said(new)[:300])
+    c.check("a command got the real key", length.exists() and length.read_text().strip() == "40",
+            length.read_text() if length.exists() else "no length.txt")
+    c.check("a file got the real key", made.exists() and json.loads(made.read_text()).get("token") == key,
+            made.exists())
+    c.check("the model never wrote the key itself", key not in wrote and "HARLO_SECRET_" in wrote, wrote[:300])
+
+
 CASES = {"approvals": approvals, "question": question, "subagent": subagent, "compaction": compaction,
          "plan": plan, "stop": stop, "steer": steer, "undo": undo, "recall": recall, "skill": skill, "mcp": mcp,
          "webfetch": webfetch, "image": image, "aside": aside, "title": title, "schedule": schedule,
@@ -2100,7 +2121,8 @@ CASES = {"approvals": approvals, "question": question, "subagent": subagent, "co
          "model": model, "custom": custom, "switches": switches, "outline": outline, "helpermodel": helpermodel,
          "bang": bang, "queue": queue,
          "everywhere": everywhere, "commit": commit, "mcpremote": mcpremote, "ssh": ssh, "mcpretry": mcpretry,
-         "searchover": searchover, "usage": usage, "longoutput": longoutput, "brokenoff": brokenoff}
+         "searchover": searchover, "usage": usage, "longoutput": longoutput, "brokenoff": brokenoff,
+         "secrets": secrets}
 
 
 def main():

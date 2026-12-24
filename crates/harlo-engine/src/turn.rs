@@ -1518,7 +1518,14 @@ async fn run_external(
 /// there is no such tool here or its input is wrong.
 fn planned(turn: &Turn, name: &str, input: &Map<String, Value>) -> Result<Plan, Called> {
     let fail = |why: String| Called::Ran(failed(input.clone(), "tool", why), Vec::new());
-    match plan_for(turn, name, input) {
+    // (The call is shown as the model wrote it, secrets left out.)
+    let revealed = match &turn.provider.secrets {
+        Some(vault) => vault
+            .planning(name, input, &turn.history)
+            .map_err(|refusal| fail(refusal.to_string()))?,
+        None => std::borrow::Cow::Borrowed(input),
+    };
+    match plan_for(turn, name, &revealed) {
         // Not offered, so not done: a model that guesses the argument gets
         // the file.
         Ok(mut plan @ Plan::Read { outline: true, .. }) if !turn.outline => {
@@ -1721,11 +1728,13 @@ async fn finish(
     // A script's calls are decided by the rules one by one, the turn's
     // own tools and those of a server or a plugin alike: they may ask,
     // and may change the rules, as the model's own calls do.
-    let called = if let Plan::Execute { code } = &plan {
-        let at = CallOf { message, call };
-        run_script(turn, code, input, at, gate, stop).await
-    } else {
-        ran(input, run_noted(turn, plan, message, call, stop).await)
+    let called = match revealed(turn, plan) {
+        Err(why) => ran(input, Err(why)),
+        Ok(Plan::Execute { code }) => {
+            let at = CallOf { message, call };
+            run_script(turn, &code, input, at, gate, stop).await
+        }
+        Ok(plan) => ran(input, run_noted(turn, plan, message, call, stop).await),
     };
     // What was allowed for this call's script lasts as long as it.
     let scoped = script_layer(call);
@@ -1827,6 +1836,17 @@ async fn permit(
     }
 }
 
+/// `plan`, allowed to run, with the secrets its words stand for; the error
+/// is what the model is told when one can't be put in.
+fn revealed(turn: &Turn, plan: Plan) -> Result<Plan, String> {
+    match &turn.provider.secrets {
+        Some(vault) => vault
+            .running(plan, &turn.history)
+            .map_err(|refusal| refusal.to_string()),
+        None => Ok(plan),
+    }
+}
+
 /// Runs a checked call, noting what a read saw or a write left.
 async fn run_noted(
     turn: &Turn,
@@ -1835,6 +1855,7 @@ async fn run_noted(
     call: &str,
     stop: &CancellationToken,
 ) -> Result<tools::Output, String> {
+    let plan = revealed(turn, plan)?;
     let touched = touched(&plan);
     let result = run_plan(turn, plan, message, call, stop).await;
     if let (Ok(_), Some(ledger), Some((path, wrote))) = (&result, &turn.files, touched)

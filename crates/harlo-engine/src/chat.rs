@@ -74,7 +74,8 @@ pub struct Endpoint {
 }
 
 /// The request for `model` of `provider` after `history`, with `system` as
-/// its instructions and `tools` offered: where it goes and its body.
+/// its instructions and `tools` offered: where it goes and its body, with
+/// the secrets in it replaced where the provider keeps them out.
 pub(crate) fn prepare(
     provider: &ProviderSpec,
     model: &ModelRef,
@@ -91,7 +92,7 @@ pub(crate) fn prepare(
         provider: &provider.id,
         model: &model.model,
     };
-    let body = match &provider.wire {
+    let mut body = match &provider.wire {
         Wire::Chat => request(&model.model, system, history, tools, &extra),
         Wire::Messages => crate::messages::request(at, output, system, history, tools, &extra),
         Wire::Responses => {
@@ -102,6 +103,9 @@ pub(crate) fn prepare(
         }
         Wire::Unsupported(_) => Value::Null,
     };
+    if let Some(vault) = &provider.secrets {
+        vault.hide(&mut body);
+    }
     let endpoint = Endpoint {
         base_url: provider.base_url.clone(),
         api_key: provider.api_key.clone(),
