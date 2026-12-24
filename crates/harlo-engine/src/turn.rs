@@ -105,8 +105,8 @@ pub struct Turn {
 /// Something that happened during a turn.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// The model's server failed before replying; the step asks again at
-    /// `at`.
+    /// The model's server failed, or its reply broke off; the step asks
+    /// again at `at`.
     RetryScheduled {
         /// The step's message ID.
         message: String,
@@ -151,6 +151,10 @@ pub enum Event {
         time: i64,
     },
     /// The model's first token came.
+    ///
+    /// A reply asked for again after it broke off starts over here: what
+    /// the step reported of the one before, its text, its reasoning and its
+    /// calls, no longer counts. Until then it is all there is of a reply.
     FirstToken {
         /// The step's message ID.
         message: String,
@@ -503,6 +507,8 @@ pub async fn run(
     let mut room = Room::default();
     // Whether the model's server refused the last step as too long.
     let mut overflowed = false;
+    // How many replies in a row were cut off at the length limit.
+    let mut cuts = 0;
     for _ in 0..MAX_STEPS {
         if stop.is_cancelled() {
             return Outcome::Interrupted;
@@ -550,13 +556,22 @@ pub async fn run(
             Err(e) => return Outcome::Failed(e),
         };
         room.stepped();
+        cuts = if is_cut(&assistant) { cuts + 1 } else { 0 };
         let found = instructions_met(&turn, &assistant);
         turn.history.push(Message::Assistant(Box::new(assistant)));
         note_instructions(&mut turn, found, sink);
         match go_on {
+            Next::Halt => return Outcome::Interrupted,
+            _ if cuts > CARRIED_ON => {
+                return Outcome::Failed(Error::provider(format!(
+                    "The model's reply was cut off at its length limit {cuts} times in a row, \
+                     so the answer isn't whole."
+                )));
+            }
+            // Half an answer isn't the answer: the model goes on with it.
+            Next::Done if cuts > 0 => add_note(&mut turn, GO_ON.to_owned(), None, sink),
             Next::Model => {}
             Next::Done => return Outcome::Succeeded,
-            Next::Halt => return Outcome::Interrupted,
         }
     }
     Outcome::Failed(Error::provider(format!(
@@ -567,18 +582,45 @@ pub async fn run(
 /// Adds the instruction files `found` to the conversation, telling `sink`.
 fn note_instructions(turn: &mut Turn, found: Vec<(PathBuf, String)>, sink: &impl Sink) {
     for (path, text) in found {
-        let message = Message::Synthetic {
-            id: id::ascending_id("msg"),
-            time: Created { created: now() },
-            text: format!("Instructions from: {}\n{}", path.display(), text.trim_end()),
-            description: None,
-            metadata: Some(json!({ "instruction": { "paths": [path] } })),
-        };
-        sink.emit(Event::Noted {
-            message: Box::new(message.clone()),
-        });
-        turn.history.push(message);
+        let text = format!("Instructions from: {}\n{}", path.display(), text.trim_end());
+        let metadata = json!({ "instruction": { "paths": [path] } });
+        add_note(turn, text, Some(metadata), sink);
     }
+}
+
+/// Adds words of the engine's own, for the model alone, to the
+/// conversation, telling `sink`.
+fn add_note(turn: &mut Turn, text: String, metadata: Option<Value>, sink: &impl Sink) {
+    let message = Message::Synthetic {
+        id: id::ascending_id("msg"),
+        time: Created { created: now() },
+        text,
+        description: None,
+        metadata,
+    };
+    sink.emit(Event::Noted {
+        message: Box::new(message.clone()),
+    });
+    turn.history.push(message);
+}
+
+/// How many times in a row the model is asked to go on with a reply that
+/// was cut off at its length limit.
+///
+/// Three replies' worth is longer than an answer gets. More would pay for
+/// a model that repeats itself without end.
+const CARRIED_ON: usize = 2;
+
+/// Tells the model that its reply was cut off, and to go on with it.
+const GO_ON: &str = "<system-update>\nYour last reply was cut off: it reached the most you can \
+    write at once. Go on from where it stopped, without repeating what's there.\n</system-update>";
+
+/// The stored finish of a reply cut off at the model's length limit.
+const CUT: &str = "length";
+
+/// Whether `step`'s reply was cut off at the model's length limit.
+fn is_cut(step: &Assistant) -> bool {
+    step.finish.as_deref() == Some(CUT)
 }
 
 /// The instruction files of the folders that `step`'s reads went into,
@@ -692,6 +734,11 @@ const BAD_ARGUMENTS: usize = 300;
 
 /// How many times a step asks the model before its failure stands.
 const ATTEMPTS: u32 = 8;
+/// How many times a step asks again after a reply that broke off.
+///
+/// Fewer than [`ATTEMPTS`]: what came of such a reply is paid for, and a
+/// server or a proxy that ends every long reply would end each one.
+const BREAKS: u32 = 3;
 /// The longest wait between attempts.
 const MAX_WAIT: Duration = Duration::from_secs(30);
 
@@ -754,7 +801,10 @@ impl Turn {
 
 /// Streams the reply to `body` for step `message`, asking again after a
 /// failure that may pass; notes when the first token came.
-async fn stream_retrying(
+///
+/// A reply that breaks off is asked for again from its start. None of it
+/// was acted on: a reply's calls run once all of it is there.
+pub(crate) async fn stream_retrying(
     turn: &Turn,
     mut endpoint: Endpoint,
     body: &Value,
@@ -764,24 +814,31 @@ async fn stream_retrying(
     first_token: &mut Option<i64>,
 ) -> Result<chat::Reply, Error> {
     let mut attempt = 1;
+    let mut breaks = 0;
     let mut recovered = false;
     loop {
         turn.authorize(&mut endpoint, stop).await?;
+        let mut began = false;
         let got = {
             let mut on = |piece: Piece| {
                 if piece == Piece::FirstToken {
+                    began = true;
                     *first_token = Some(now());
                 }
                 sink.emit(translate(message, piece));
             };
             chat::stream(&endpoint, body, stop, &mut on).await
         };
-        // Only a request that failed before any of the reply came is asked
-        // again, so nothing shown is shown twice.
         let error = match got {
-            Err(e) if first_token.is_none() && attempt < ATTEMPTS => e,
+            Err(e) if attempt < ATTEMPTS => e,
             other => return other,
         };
+        if began || error.broke_off() {
+            breaks += 1;
+            if breaks > BREAKS || !error.is_retryable() {
+                return Err(error);
+            }
+        }
         let reason = if error.is_retryable() {
             error.to_string()
         } else if !recovered
@@ -810,6 +867,13 @@ async fn stream_retrying(
             () = tokio::time::sleep(wait) => {}
         }
     }
+}
+
+/// Takes nothing in: for a reply no one follows as it comes.
+pub(crate) struct Unwatched;
+
+impl Sink for Unwatched {
+    fn emit(&self, _: Event) {}
 }
 
 /// Streams the model's reply into a new step; returns it with the places
@@ -922,10 +986,15 @@ async fn ask_model(
     Ok((assistant, calls))
 }
 
+/// What the model is told of a call its length limit cut off.
+const CUT_CALL: &str = "Not run: your reply reached the most you can write at once before this \
+    call was whole. Do it in smaller parts, such as a file in several edits.";
+
 /// Puts a reply's blocks into the step and reports its calls; returns the
 /// calls' places in its content.
 fn fill(assistant: &mut Assistant, blocks: Vec<Block>, sink: &impl Sink) -> Vec<usize> {
     let message = assistant.id.clone();
+    let cut = is_cut(assistant);
     let mut calls = Vec::new();
     for block in blocks {
         match block {
@@ -939,11 +1008,14 @@ fn fill(assistant: &mut Assistant, blocks: Vec<Block>, sink: &impl Sink) -> Vec<
                 arguments,
             } => {
                 calls.push(assistant.content.len());
-                let parsed = serde_json::from_str::<Value>(if arguments.trim().is_empty() {
-                    "{}"
-                } else {
-                    &arguments
-                });
+                // (No arguments at all mean a call that takes none, unless
+                // the reply was cut off before they came.)
+                let parsed =
+                    serde_json::from_str::<Value>(if arguments.trim().is_empty() && !cut {
+                        "{}"
+                    } else {
+                        &arguments
+                    });
                 let (input, state) = match parsed {
                     Ok(Value::Object(input)) => (
                         input.clone(),
@@ -952,6 +1024,7 @@ fn fill(assistant: &mut Assistant, blocks: Vec<Block>, sink: &impl Sink) -> Vec<
                             metadata: Map::new(),
                         },
                     ),
+                    _ if cut => (Map::new(), failed(Map::new(), "tool", CUT_CALL.to_owned())),
                     _ => (
                         Map::new(),
                         failed(
@@ -2092,7 +2165,7 @@ fn finish_name(raw: Option<&str>) -> &'static str {
     match raw {
         Some("stop") => "stop",
         Some("tool_calls" | "function_call") => "tool-calls",
-        Some("length") => "length",
+        Some("length") => CUT,
         Some("content_filter") => "content-filter",
         _ => "unknown",
     }

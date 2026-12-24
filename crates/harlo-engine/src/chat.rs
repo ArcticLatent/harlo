@@ -424,12 +424,12 @@ pub(crate) async fn stream(
             n = tokio::time::timeout(IDLE, events.next()) => n,
         };
         let Ok(next) = next else {
-            return Err(Error::provider(
+            return Err(Error::broken(
                 "The model's server sent nothing for five minutes during the reply.",
             ));
         };
         let Some(item) = next else { break };
-        let sse = item.map_err(|e| Error::provider(format!("The reply's stream broke: {e}")))?;
+        let sse = item.map_err(|e| Error::broken(format!("The reply's stream broke: {e}")))?;
         let Some(data) = sse.data else { continue };
         if data.trim() == "[DONE]" {
             said = true;
@@ -458,7 +458,7 @@ pub(crate) async fn stream(
     // it had come. Half an answer, or a call with half its arguments, isn't
     // the model's reply. (Some servers give the reason and no last word.)
     if !said && reply.finish.is_none() {
-        return Err(Error::provider(
+        return Err(Error::broken(
             "The reply's stream ended before the model had finished.",
         ));
     }

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{aside, pictures};
 use crate::server::{ShellRun, ShellStatus};
-use crate::timeline::{Change, Compaction, Entry, Live, Script};
+use crate::timeline::{Change, Compaction, Entry, Live, Script, is_of_reply};
 use crate::workspace::{About, EventKind, Message, ToolStatus};
 
 /// Rows a phone gets of a session: the latest ones. A long session's whole
@@ -109,6 +109,9 @@ impl Rows {
                 Change::Remove(key) => {
                     self.brought.remove(key);
                 }
+                Change::Restart(message) => {
+                    self.brought.retain(|key, _| !is_of_reply(key, message));
+                }
                 Change::Reload => {}
             }
             match change {
@@ -133,6 +136,13 @@ impl Rows {
                 Change::Remove(key) => {
                     if let Some(&at) = self.index.get(&key) {
                         self.entries.remove(at);
+                        self.reindex();
+                    }
+                }
+                Change::Restart(message) => {
+                    let before = self.entries.len();
+                    self.entries.retain(|e| !is_of_reply(e.key(), &message));
+                    if self.entries.len() != before {
                         self.reindex();
                     }
                 }
@@ -652,6 +662,35 @@ mod tests {
         let asked = rows.mark();
         rows.reload(&[message("msg_1", "One.")], asked, false);
         assert_eq!(texts(&rows), ["One."]);
+    }
+
+    #[test]
+    fn a_reply_that_starts_over_replaces_what_came_of_it_before() {
+        let says = |ordinal: i64, delta: &str| EventKind::TextDelta {
+            session_id: "ses".into(),
+            message_id: "msg_2".into(),
+            ordinal,
+            delta: delta.into(),
+        };
+        let mut rows = super::Rows::from_messages(&[Message::Assistant {
+            id: "msg_1".into(),
+            agent: "build".into(),
+            parts: vec![Part::Text("Before.".into())],
+            files: Vec::new(),
+            model: None,
+        }]);
+        for event in [
+            says(0, "Half a"),
+            says(1, "And mo"),
+            EventKind::FirstToken {
+                session_id: "ses".into(),
+                message_id: "msg_2".into(),
+            },
+            says(0, "All of it."),
+        ] {
+            assert!(!rows.apply(&event, 1.0));
+        }
+        assert_eq!(texts(&rows), ["Before.", "All of it."]);
     }
 
     #[test]

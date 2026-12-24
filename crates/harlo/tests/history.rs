@@ -78,6 +78,38 @@ fn ran(id: &str) -> EventKind {
     }
 }
 
+/// The reply of a step that is asked for again takes the place of the one
+/// that broke off; the rows around it stay.
+#[test]
+fn a_reply_that_starts_over_takes_its_first_rows_away() {
+    let mut timeline = Timeline::new("ses");
+    timeline.set_end(questions(1, 2).into());
+    let says = |ordinal, delta: &str| EventKind::TextDelta {
+        session_id: "ses".into(),
+        message_id: "msg_a2".into(),
+        ordinal,
+        delta: delta.into(),
+    };
+    let _ = timeline.apply(&says(0, "Half of"), 1.0);
+    let _ = timeline.apply(&says(1, "it"), 1.0);
+    assert_eq!(keys(&timeline).len(), 4);
+    let began = EventKind::FirstToken {
+        session_id: "ses".into(),
+        message_id: "msg_a2".into(),
+    };
+    assert!(!timeline.apply(&began, 2.0), "no reload needed");
+    let _ = timeline.apply(&says(0, "All of it"), 2.0);
+    assert_eq!(
+        keys(&timeline),
+        ["msg_p1", "msg_a1/text/0", "msg_a2/text/0"]
+    );
+    let last = timeline.entries().last();
+    assert!(
+        matches!(last, Some(Entry::Answer { text, .. }) if text == "All of it"),
+        "{last:?}"
+    );
+}
+
 #[test]
 fn a_history_read_before_a_command_ended_keeps_the_commands_row() {
     let mut timeline = Timeline::new("ses");

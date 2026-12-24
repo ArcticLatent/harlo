@@ -1032,3 +1032,41 @@ rows are the entries above. All runs passed every check.
   text has to be written to it. The rest of the $0.14 is fewer requests: 24, 24, 16 and 17. Why there were fewer isn't
   known; part of it may be luck.
 - Against Claude Code alone 9% less, as far apart by luck 23% of the time. Against Harlo at first 19% less: 3% by luck.
+
+## 2026-12-24 15:10 · harbor · long command output shown whole up to 32 KB, then as before with the rest saved · openai/gpt-6.2-sol
+
+`tools/bench/harbor/run.py --agents harlo --experimental cachedInstructions=true`, four runs of each of two versions, on
+revision 870185e with changes (uncommitted). Before, an output over 600 lines or 16 KB lost its middle for good. Both
+versions save the whole output to a file the agent can read, and keep the lines around a failure. The first showed
+outputs of up to 1,000 lines or 32 KB whole; the second, which is in Harlo from here, cuts at 600 lines or 16 KB as
+before. Both also ask again for a reply that breaks off and go on after one cut at its length limit; neither came up in
+these runs. "Before" is the 13:12 entry's "calls together". All runs passed every check.
+
+| agent | runs | requests | input, all | from cache | input at full price | output | time | $ (lowest to highest) |
+|---|---|---|---|---|---|---|---|---|
+| Harlo, whole up to 32 KB | 4 | 24 | 663,224 | 625,508 (94%) | 37,716 | 9,482 | 4.8 min | 0.233 (0.185 to 0.296) |
+| Harlo, cut at 16 KB and saved | 4 | 22 | 518,154 | 484,208 (93%) | 33,946 | 8,674 | 4.6 min | 0.203 (0.181 to 0.230) |
+| Harlo, before | 8 | 23 | 520,581 | 486,495 (93%) | 34,086 | 8,670 | 4.8 min | 0.204 (0.149 to 0.272) |
+
+- The larger size was meant to save the reads that follow a cut: in this day's earlier runs 69% of 35 cut outputs had
+  some of their lines read again within three calls. But those were 57 lines of 442 on average, and only about 44 of the
+  174 lost. The runs that showed them whole cost 14% more, a gap that luck gives 27% of the time, so it was taken out.
+- With the smaller size this task costs what it did. Its four cut outputs were all parts of source files, and the agents
+  read those again from the files, never from the saved copy. Saving pays where a command would have to run again, which
+  the next entry measures.
+
+## 2026-12-24 15:28 · tools/real/features.py --only longoutput · a failure in 3,000 lines of output · openai/gpt-6.1-sol
+
+A command prints 3,000 lines over five seconds, with one failure in the middle; the agent is asked which check failed, and
+how long another one took. Three runs with revision 870185e and three with the second version above, in turn.
+
+| Harlo | right answers | times the command ran | steps | input at full price | from cache | output |
+|---|---|---|---|---|---|---|
+| before | 3/3 | 2, 2, 2 | 3.3 | 8,223 | 12,034 | 248 |
+| cut at 16 KB and saved | 3/3 | 1, 1, 1 | 3 | 5,793 | 7,453 | 184 |
+
+- Before, the agent ran the command a second time, into a file of its own, to find what the cut had lost. Now the failure
+  is in what it sees, and it looks the other line up in the saved file: 30% less input at full price, and one run of the
+  command instead of two.
+- Seven earlier runs aren't counted: the results could be worked out from the script itself, and five of them started it
+  in the background, where the case doesn't wait for the answer. The case was changed so that neither happens.

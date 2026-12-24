@@ -58,6 +58,9 @@ Each case has a project and a session of its own:
     searchover  the search service the config names is limited, and the search goes to another
     usage       after a turn on the plan, the server tells the usage meter the plan is signed in, where its
                 limits show, and that no limit was reached
+    longoutput  a slow command prints 3,000 lines with a failure in the middle: the agent finds it, and
+                another line, without running it again
+    brokenoff   the connection to the provider is cut in the middle of an answer: it comes whole all the same
     ssh         the server is followed over SSH (a private sshd on a loopback port), and a session is run
                 through the tunnel (the ignored Rust test real_ssh)
 
@@ -73,11 +76,16 @@ import datetime
 import importlib.util
 import json
 import os
+import random
+import re
 import shutil
+import socket
 import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import traceback
 import urllib.error
@@ -159,9 +167,12 @@ class Case:
         self.asks = []
         # What asks is allowed once, but nothing is read or searched outside the project: those tools
         # aren't held by the sandbox, and the real home isn't the model's to look through.
+        # (Long outputs the server saved are: it allows its folder for them, unless a rule asks about all.)
         # A project's own settings are the test's own: they are allowed for good.
+        saved = f"{Path(tempfile.gettempdir()).resolve()}/harlo-web-{os.getuid()}/"
         self.policy = lambda asked: (("reject", "Stay inside the project folder.")
                                      if asked.get("action") == "external_directory"
+                                     and not all(r.startswith(saved) for r in asked.get("resources") or [""])
                                      else ("always", None) if asked.get("action") == "project_config"
                                      else ("once", None))
         self.project = run.project({"stats.py": BASE.STATS, "test_stats.py": BASE.STATS_TESTS})
@@ -1961,6 +1972,125 @@ def usage(c):
     c.say(f"usage: {json.dumps(mine)}")
 
 
+CHECKS = '''import sys, time, zlib
+with open("runs.txt", "a") as f:
+    f.write("run\\n")
+for n, line in enumerate(zlib.decompress(open("checks.dat", "rb").read()).decode().splitlines()):
+    print(line)
+    if n % 300 == 0:
+        sys.stdout.flush(); time.sleep(0.5)
+sys.exit(1)
+'''
+
+
+def longoutput(c):
+    # What the checks say is nowhere to be read but in their output.
+    failed, asked, due = random.randint(1500, 1800), random.randint(1000, 1300), random.randint(20, 29)
+    took = {n: random.randint(1, 899) / 100 for n in range(1, 3001)}
+    lines = [f"check {n} {'rounds_totals' if n % 2 else 'keeps_order'} ... ok ({took[n]:.2f} s)" for n in took]
+    lines[failed - 1] = (f"check {failed} parses_leap_days ... FAILED\n    expected {due} days, got {due - 1}\n"
+                         f"    at calendar/leap.py:{failed - 1400}")
+    (c.project / "checks.py").write_text(CHECKS)
+    (c.project / "checks.dat").write_bytes(zlib.compress("\n".join([*lines, "2999 passed, 1 did not"]).encode()))
+    new = c.turn("Run `python3 checks.py` and wait for it. Which check failed, what did it expect and get, and in "
+                 f"which file and line? And how many seconds did check {asked} take?")
+    answer = said(new)
+    c.say("calls: " + json.dumps([[p.get("name"), json.dumps(p.get("state", {}).get("input"))[:160]] for p in tool_parts(new)]))
+    tokens = [m.get("tokens", {}) for m in new if m.get("type") == "assistant"]
+    runs = (c.project / "runs.txt").read_text().count("run")
+    c.say(f"steps: {len(tokens)}; input {sum(t.get('input', 0) for t in tokens)}, "
+          f"from cache {sum(t.get('cache', {}).get('read', 0) for t in tokens)}, "
+          f"output {sum(t.get('output', 0) for t in tokens)}; the command ran {runs} times")
+    c.check("the failure in the middle of a long output is found",
+            all(str(w) in answer for w in (failed, due, "leap.py", failed - 1400)), f"{failed}, {due}: {answer[:300]}")
+    c.check("and a line that was left out", f"{took[asked]:.2f}".rstrip("0") in answer, f"{took[asked]}: {answer[:300]}")
+    c.check("with the command run once", runs == 1, f"run {runs} times")
+
+
+class Line:
+    """A proxy on a loopback port that the server reaches its providers through, and that can be cut."""
+
+    def __init__(self):
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self.listener.getsockname()[1]}"
+        self.open, self.made = set(), 0
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            client, _ = self.listener.accept()
+            threading.Thread(target=self.tunnel, args=(client,), daemon=True).start()
+
+    def tunnel(self, client):
+        asked = b""
+        while b"\r\n\r\n" not in asked:
+            more = client.recv(4096)
+            if not more:
+                return
+            asked += more
+        host, _, port = asked.split()[1].decode().rpartition(":")
+        try:
+            there = socket.create_connection((host, int(port)), timeout=20)
+        except OSError:
+            client.close()
+            return
+        there.settimeout(None)
+        client.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+        self.made += 1
+        pair = (client, there)
+        self.open.add(pair)
+        back = threading.Thread(target=self.copy, args=(there, client), daemon=True)
+        back.start()
+        self.copy(client, there)
+        back.join()
+        self.open.discard(pair)
+
+    @staticmethod
+    def copy(source, to):
+        try:
+            while data := source.recv(65536):
+                to.sendall(data)
+        except OSError:
+            pass
+        for end in (source, to):
+            try:
+                end.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def cut(self):
+        """Resets every connection, as a network that drops does; how many there were."""
+        pairs = list(self.open)
+        for pair in pairs:
+            for end in pair:
+                end.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                end.shutdown(socket.SHUT_RDWR)
+        return len(pairs)
+
+
+def brokenoff(c):
+    before = c.messages()
+    idles = sum(1 for m in before if m.get("type") == "idle")
+    c.send("Without using any tools, write a numbered list of exactly 60 facts about rivers, one plain sentence "
+           "each, one per line. After the last one write a line that says THE END.")
+    partial, deadline = "", time.monotonic() + 180
+    while time.monotonic() < deadline and len(partial) < 1500:
+        partial = said(c.messages()[len(before):])
+        time.sleep(0.2)
+    lines, cut = c.run.line.made, c.run.line.cut()
+    new = c.wait(idles)[len(before):]
+    answer = said(new)
+    numbers = [int(n) for n in re.findall(r"^\s*(\d+)[.)]", answer, re.M)]
+    c.say(f"cut {cut} of {lines} connections after {len(partial)} characters; connections made in all: "
+          f"{c.run.line.made}; the answer has {len(answer)} characters and starts: {answer[:120]!r}")
+    c.check("the connection was cut in the middle of the answer", cut > 0 and 0 < len(partial) < len(answer),
+            f"cut {cut}, {len(partial)} of {len(answer)} characters")
+    c.check("the answer came whole, once", numbers == list(range(1, 61)) and answer.count("THE END") == 1,
+            f"{numbers[:5]}…{numbers[-5:]}, {len(numbers)} numbers: {answer[-200:]}")
+    c.check("on one step, ended without an error",
+            [m.get("error") for m in new if m.get("type") == "assistant"] == [None], json.dumps(new)[-400:])
+
+
 CASES = {"approvals": approvals, "question": question, "subagent": subagent, "compaction": compaction,
          "plan": plan, "stop": stop, "steer": steer, "undo": undo, "recall": recall, "skill": skill, "mcp": mcp,
          "webfetch": webfetch, "image": image, "aside": aside, "title": title, "schedule": schedule,
@@ -1970,7 +2100,7 @@ CASES = {"approvals": approvals, "question": question, "subagent": subagent, "co
          "model": model, "custom": custom, "switches": switches, "outline": outline, "helpermodel": helpermodel,
          "bang": bang, "queue": queue,
          "everywhere": everywhere, "commit": commit, "mcpremote": mcpremote, "ssh": ssh, "mcpretry": mcpretry,
-         "searchover": searchover, "usage": usage}
+         "searchover": searchover, "usage": usage, "longoutput": longoutput, "brokenoff": brokenoff}
 
 
 def main():
@@ -1989,7 +2119,9 @@ def main():
         raise SystemExit("--plan DIR holds a sign-in: keep it outside the repository")
 
     began = time.monotonic()
-    run = BASE.Run(args.plan, args.model)
+    line = Line() if "brokenoff" in names else None
+    run = BASE.Run(args.plan, args.model, env={"HTTPS_PROXY": line.url} if line else None)
+    run.line = line
     run.extra, run.after = [], []
     try:
         run.call("PUT", "/harlo/memory", {"enabled": False})

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use harlo_engine::jobs::{self, Adopted, Asked, Jobs};
 use harlo_engine::sandbox::Confined;
-use harlo_engine::tools::shell::{Ended, Ran, Running, capped, execute};
+use harlo_engine::tools::shell::{Ended, Ran, Running, execute, fitted};
 use harlo_engine::{Created, Message, ShellOutput, ShellRun, ShellTime, ascending_id, now};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -246,7 +246,7 @@ impl Server {
         };
         // What the model reads of it is cut as any command's output is: a
         // long build's result would otherwise weigh on every later step.
-        let output = capped(&output);
+        let output = fitted(&output, &harlo_engine::web::saved_pages());
         let info = {
             let mut live = lock(&self.live);
             live.shells.remove(id);

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use harlo_core::diff;
 use harlo_core::server::View;
-use harlo_core::timeline::{Change, Entry, Live, Script, summarize};
+use harlo_core::timeline::{Change, Entry, Live, Script, is_of_reply, summarize};
 use harlo_core::workspace::{About, EventKind, ToolStatus};
 
 /// The server's name for the tool that runs a command.
@@ -538,6 +538,15 @@ impl Timeline {
                     if let Some(&at) = self.index.get(&key) {
                         self.rows.remove(at);
                         self.reindex();
+                    }
+                }
+                Change::Restart(message) => {
+                    let before = self.rows.len();
+                    self.rows
+                        .retain(|row| !is_of_reply(row.entry.key(), &message));
+                    if self.rows.len() != before {
+                        self.reindex();
+                        structure = true;
                     }
                 }
                 Change::Reload => reload = true,

@@ -2221,6 +2221,9 @@ impl Hooks {
                 return;
             }
             Event::FirstToken { .. } => {
+                // What came of a reply that broke off before this one is
+                // kept until here, in case none follows it.
+                s.parts.clear();
                 if let Some(step) = s.step.as_mut() {
                     step.time.first_token = Some(now());
                 }

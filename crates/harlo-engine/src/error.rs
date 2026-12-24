@@ -17,6 +17,8 @@ pub struct Error {
     status: Option<u16>,
     /// Whether asking again may work.
     retryable: bool,
+    /// Whether the reply had begun, or was awaited, when the stream gave out.
+    broke_off: bool,
     /// An HTTP 400 with no explanation or actionable validation detail.
     pub(crate) opaque_bad_request: bool,
     pub(crate) request_id: Option<String>,
@@ -59,6 +61,7 @@ impl Error {
             message: message.into(),
             status: None,
             retryable: false,
+            broke_off: false,
             opaque_bad_request: false,
             request_id: None,
             wait: None,
@@ -87,6 +90,15 @@ impl Error {
         Self {
             retryable: true,
             ..Self::new(Kind::Provider, message)
+        }
+    }
+
+    /// The reply's stream gave out before the reply was whole: asking
+    /// again may work.
+    pub(crate) fn broken(message: impl Into<String>) -> Self {
+        Self {
+            broke_off: true,
+            ..Self::passing(message)
         }
     }
 
@@ -123,6 +135,11 @@ impl Error {
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         self.retryable
+    }
+
+    /// Whether the reply's stream gave out before the reply was whole.
+    pub(crate) fn broke_off(&self) -> bool {
+        self.broke_off
     }
 
     /// How long the model's server asked to wait before asking again.

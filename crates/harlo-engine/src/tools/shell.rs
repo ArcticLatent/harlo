@@ -3,10 +3,10 @@
 //! The command runs in its own process group, so stopping it ends
 //! everything it started. An agent's command is started confined, in the
 //! sandbox ([`crate::sandbox`]); a person's own isn't. Pagers and editors are turned off so nothing
-//! waits for a person. Long output keeps its start and end, while it is
-//! read as well as when it is shown: a command that prints without end
-//! takes a fixed amount of memory. What a command printed before it was
-//! stopped or ran out of time is kept.
+//! waits for a person. Output is read into a fixed amount of memory, its
+//! start and end when it is longer, so a command may print without end.
+//! The model is shown a long output cut, and where it is saved. What a
+//! command printed before it was stopped or ran out of time is kept.
 //!
 //! A command is a [`Running`] from its start to its end. [`execute`] waits
 //! for one and ends it at its time limit; `run_within` hands one still
@@ -19,11 +19,13 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
@@ -36,7 +38,43 @@ use crate::sandbox::Confined;
 /// Lines the model sees of a long output.
 const MAX_LINES: usize = 600;
 /// Bytes the model sees of a long output.
+///
+/// Agents ask again for about a quarter of what a cut lost. Showing
+/// outputs of up to twice this size whole didn't pay (measured 2026-12-24,
+/// `tools/bench/HISTORY.md`).
 const MAX_BYTES: usize = 16 * 1024;
+/// Lines shown before one that says something failed: a test's own line
+/// stands above what was wrong with it.
+const BEFORE: usize = 2;
+/// Lines shown after one that says something failed: compilers point at
+/// the place, and quote it, below.
+const AFTER: usize = 5;
+
+/// What marks a line that says something failed, as compilers, test
+/// runners and package managers word it.
+///
+/// Counts such as "0 failed" and code that only handles errors don't
+/// match: the word has to start the line, end in a colon or be shouted.
+static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)
+        ^\s* (?i: error | fatal | panic | failed | failure ) \b
+        | \b (?i: error | fatal | failed | failure ) :\s
+        | \b (?: FAILED | FAIL | ERR! ) (?: \s | $ )
+        | \b panicked\ at \b
+        | ^ \w* (?: Error | Exception ) (?: : | $ )
+        | ^ E \s{3}
+        | ^ not\ ok \b
+        | \*\*\* .* \b Error \s \d",
+    )
+    .expect("a fixed pattern")
+});
+
+/// What the names of saved outputs start with.
+const SAVED: &str = "output";
+/// How long a saved output is kept: a day's work may come back to it, and
+/// the temporary folder can be in memory.
+const SAVED_FOR: Duration = Duration::from_hours(24);
 /// Characters the model sees of one long line: enough for any line of
 /// code, a fraction of a minified file's or a data dump's.
 const MAX_LINE: usize = 2_000;
@@ -402,8 +440,9 @@ pub(crate) fn latest(text: &str) -> String {
 fn shown(ran: &Ran, timeout_ms: u64) -> Output {
     // What it printed is shown however it ended: a build that ran out of
     // time got somewhere first.
+    let output = || fitted(&ran.output, &crate::web::saved_pages());
     let printed = |ending: String| {
-        let mut shown = capped(&ran.output);
+        let mut shown = output();
         if !shown.is_empty() {
             shown.push('\n');
         }
@@ -412,7 +451,7 @@ fn shown(ran: &Ran, timeout_ms: u64) -> Output {
     };
     match &ran.ended {
         Ended::Exited(code) => {
-            let mut shown = capped(&ran.output);
+            let mut shown = output();
             if shown.is_empty() {
                 shown.push_str("(no output)");
             }
@@ -483,42 +522,123 @@ pub(super) fn short_line(line: &str) -> Cow<'_, str> {
     ))
 }
 
-/// `text` as a model reads a command's output: within the line and byte
-/// caps, keeping its start and end; long lines are cut short first.
+/// `text` as a model reads a command's output.
+///
+/// One too long to be read whole is cut to its start, its end and what
+/// says that something failed in between, and saved under `spill`, so the
+/// rest of it can be read without running the command again. Long lines
+/// are cut short in either case.
 #[must_use]
-pub fn capped(text: &str) -> String {
+pub fn fitted(text: &str, spill: &Path) -> String {
     let lines: Vec<Cow<'_, str>> = text.lines().map(short_line).collect();
-    let bytes: usize = lines.iter().map(|l| l.len() + 1).sum();
-    if lines.len() <= MAX_LINES && bytes <= MAX_BYTES {
+    if lines.len() <= MAX_LINES && bytes(&lines) <= MAX_BYTES {
         return lines.join("\n").trim_end().to_owned();
     }
-    let half_lines = MAX_LINES / 2;
-    let half_bytes = MAX_BYTES / 2;
-    let mut head = String::new();
-    let mut first = 0;
-    for line in lines.iter().take(half_lines) {
-        if head.len() + line.len() + 1 > half_bytes {
-            break;
+    let mut shown = String::new();
+    let mut next = 0;
+    for part in kept(&lines) {
+        if part.start > next {
+            let _ = writeln!(
+                shown,
+                "… ({} lines left out: {} to {}) …",
+                part.start - next,
+                next + 1,
+                part.start
+            );
         }
-        head.push_str(line);
-        head.push('\n');
-        first += 1;
-    }
-    let mut tail: Vec<&str> = Vec::new();
-    let mut size = 0;
-    for line in lines[first..].iter().rev().take(half_lines) {
-        if size + line.len() + 1 > half_bytes {
-            break;
+        next = part.end;
+        for line in &lines[part] {
+            shown.push_str(line);
+            shown.push('\n');
         }
-        size += line.len() + 1;
-        tail.push(line);
     }
-    tail.reverse();
-    let left_out = lines.len() - first - tail.len();
-    if left_out == 0 {
-        return format!("{head}{}", tail.join("\n"));
+    let _ = match save(text, spill) {
+        Some(path) => write!(
+            shown,
+            "(Cut: {} lines, saved in {}. Read what you need there instead of running it again.)",
+            lines.len(),
+            path.display()
+        ),
+        None => write!(shown, "(Cut: it has {} lines.)", lines.len()),
+    };
+    shown
+}
+
+/// How many bytes `lines` take, with their line ends.
+fn bytes(lines: &[Cow<'_, str>]) -> usize {
+    lines.iter().map(|line| line.len() + 1).sum()
+}
+
+/// What of a long output's `lines` is shown, in order: its start, its end
+/// and, when it has them, the lines between that say something failed,
+/// each with those around it.
+fn kept(lines: &[Cow<'_, str>]) -> Vec<Range<usize>> {
+    let (start, end) = edges(lines, MAX_BYTES / 2, MAX_BYTES / 2);
+    if !lines[start..end].iter().any(|line| FAILURE.is_match(line)) {
+        return vec![0..start, end..lines.len()];
     }
-    format!("{head}… ({left_out} lines left out) …\n{}", tail.join("\n"))
+    // The start says least about a failure, so it makes the most room.
+    let (start, end) = edges(lines, MAX_BYTES / 4, MAX_BYTES * 3 / 8);
+    let mut failures = Vec::new();
+    let mut room = MAX_BYTES * 3 / 8;
+    let mut shown = start;
+    for at in (start..end).filter(|at| FAILURE.is_match(&lines[*at])) {
+        let part = at.saturating_sub(BEFORE).max(shown)..(at + 1 + AFTER).min(end);
+        let size = bytes(lines.get(part.clone()).unwrap_or_default());
+        if part.is_empty() || size > room {
+            continue;
+        }
+        room -= size;
+        shown = part.end;
+        failures.push(part);
+    }
+    std::iter::once(0..start)
+        .chain(failures)
+        .chain(std::iter::once(end..lines.len()))
+        .collect()
+}
+
+/// How many of `lines` fit in `head` bytes from the start, and where the
+/// ones that fit in `tail` bytes to the end begin; half of [`MAX_LINES`]
+/// each at most.
+fn edges(lines: &[Cow<'_, str>], head: usize, tail: usize) -> (usize, usize) {
+    fn fit<'a>(lines: impl Iterator<Item = &'a Cow<'a, str>>, mut room: usize) -> usize {
+        lines
+            .take(MAX_LINES / 2)
+            .take_while(|line| {
+                let left = room.checked_sub(line.len() + 1);
+                room = left.unwrap_or(0);
+                left.is_some()
+            })
+            .count()
+    }
+    let start = fit(lines.iter(), head);
+    let end = fit(lines[start..].iter().rev(), tail);
+    (start, lines.len() - end)
+}
+
+/// Saves a long output under `spill`; where it went, if it could be.
+fn save(text: &str, spill: &Path) -> Option<PathBuf> {
+    crate::web::private_folder(spill).ok()?;
+    forget_old(spill);
+    let path = spill.join(format!("{}.txt", crate::id::ascending_id(SAVED)));
+    std::fs::write(&path, text).ok()?;
+    Some(path)
+}
+
+/// Removes the outputs saved under `spill` longer than [`SAVED_FOR`] ago.
+fn forget_old(spill: &Path) {
+    let Ok(files) = std::fs::read_dir(spill) else {
+        return;
+    };
+    for file in files.flatten() {
+        let ours = file.file_name().to_string_lossy().starts_with(SAVED);
+        let old = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
+        if ours && old().is_some_and(|age| age > SAVED_FOR) {
+            // (One that can't be removed only takes up room.)
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
 }
 
 fn said(text: String, code: Option<i32>) -> Output {
@@ -604,12 +724,10 @@ mod tests {
         assert!(ran.output.ends_with("2600000\nthe end\n"));
         assert!(ran.output.contains(" bytes left out) …\n"));
 
-        let shown = run(command, dir.path(), None, 60_000, &stop).await.text;
-        assert!(shown.len() <= MAX_BYTES + 100, "{}", shown.len());
-        assert!(
-            shown.starts_with("1\n") && shown.ends_with("the end"),
-            "{shown}"
-        );
+        let shown = fitted(&ran.output, &dir.path().join("saved"));
+        assert!(shown.len() <= MAX_BYTES + 300, "{}", shown.len());
+        assert!(shown.starts_with("1\n"), "{shown}");
+        assert!(shown.contains("\nthe end\n(Cut: "), "{shown}");
     }
 
     #[test]
@@ -633,7 +751,7 @@ mod tests {
     #[test]
     fn one_very_long_line_is_cut_not_dropped() {
         let line = "x".repeat(50_000);
-        let shown = capped(&format!("before\n{line}\nafter\n"));
+        let shown = fitted(&format!("before\n{line}\nafter\n"), Path::new("/nowhere"));
         assert!(shown.starts_with("before\nxxx"), "{}", &shown[..40]);
         assert!(shown.contains("… (48000 more characters on this line)"));
         assert!(shown.ends_with("\nafter"));
@@ -641,18 +759,109 @@ mod tests {
         assert_eq!(short_line("short"), "short");
     }
 
+    /// `count` numbered lines of 40 bytes, line `at` replaced by `with`.
+    fn log(count: usize, at: usize, with: &str) -> String {
+        (1..=count)
+            .map(|i| {
+                if i == at {
+                    format!("{with}\n")
+                } else {
+                    format!("{:<39}\n", format!("line {i}"))
+                }
+            })
+            .collect()
+    }
+
+    /// The path a cut output names.
+    fn saved_in(shown: &str) -> PathBuf {
+        let (_, rest) = shown.split_once(" lines, saved in ").expect("a path");
+        PathBuf::from(rest.split_once(". Read").expect("its end").0)
+    }
+
     #[test]
-    fn long_output_keeps_its_start_and_end() {
-        let text: String = (0..2000)
-            .map(|i| format!("line {i}\n"))
-            .collect::<Vec<_>>()
-            .concat();
-        let shown = capped(&text);
-        assert!(
-            shown.starts_with("line 0\n") && shown.ends_with("line 1999"),
-            "{shown}"
+    fn a_long_output_is_cut_and_saved_whole() {
+        let spill = tempfile::tempdir().expect("scratch");
+        let text = log(2000, 0, "");
+        let shown = fitted(&text, spill.path());
+        assert!(shown.starts_with("line 1 "), "{shown}");
+        assert!(shown.contains("\nline 2000 "), "{shown}");
+        assert!(shown.len() <= MAX_BYTES + 300, "{}", shown.len());
+        assert_eq!(
+            std::fs::read_to_string(saved_in(&shown)).expect("saved"),
+            text
         );
-        assert!(shown.contains("lines left out"));
-        assert!(shown.len() <= MAX_BYTES + 100);
+        // The gap says which lines to read there.
+        let (before, gap) = shown.split_once(" lines left out: ").expect("a gap");
+        let (from, to) = gap
+            .split_once(") …")
+            .expect("its end")
+            .0
+            .split_once(" to ")
+            .expect("lines");
+        let (from, to): (usize, usize) = (from.parse().expect("from"), to.parse().expect("to"));
+        assert!(
+            before.ends_with(&format!("… ({}", to - from + 1)),
+            "{before}"
+        );
+        assert!(before.contains(&format!("line {} ", from - 1)));
+        assert!(!before.contains(&format!("line {from} ")));
+        assert!(gap.contains(&format!("line {} ", to + 1)));
+    }
+
+    #[test]
+    fn an_output_within_the_cap_is_shown_as_it_is() {
+        let text = log(400, 200, "error: it failed");
+        assert_eq!(fitted(&text, Path::new("/nowhere")), text.trim_end());
+    }
+
+    #[test]
+    fn a_long_output_shows_the_failure_in_its_middle() {
+        let spill = tempfile::tempdir().expect("scratch");
+        for failure in [
+            "error[E0308]: mismatched types",
+            "src/main.c:3:5: error: expected ';'",
+            "test parses_dates ... FAILED",
+            "E   assert 3 == 4",
+            "ValueError: no such day",
+            "make: *** [Makefile:12: all] Error 2",
+            "thread 'main' panicked at src/lib.rs:4:5:",
+        ] {
+            let shown = fitted(&log(3000, 1500, failure), spill.path());
+            for line in ["line 1498 ", failure, "line 1505 ", "line 3000 "] {
+                assert!(shown.contains(line), "{failure}: no {line}");
+            }
+            assert!(!shown.contains("line 1520 "), "{failure}");
+            assert!(shown.len() <= MAX_BYTES + 400, "{}", shown.len());
+        }
+        for fine in [
+            "test result: ok. 12 passed; 0 failed; 0 ignored",
+            "        except ValueError as error:",
+            "   Compiling thiserror v2.0.17",
+            "0 errors, 2 warnings",
+        ] {
+            assert!(!FAILURE.is_match(fine), "{fine}");
+        }
+    }
+
+    #[test]
+    fn many_failures_stay_within_the_cap() {
+        let text = "error: this one again, in words of some length\n".repeat(20_000);
+        let shown = fitted(&text, Path::new("/proc/nowhere"));
+        assert!(shown.len() <= MAX_BYTES + 400, "{}", shown.len());
+        assert!(shown.ends_with("(Cut: it has 20000 lines.)"), "{shown}");
+    }
+
+    #[test]
+    fn saved_outputs_are_forgotten_after_a_while_and_other_files_stay() {
+        let spill = tempfile::tempdir().expect("scratch");
+        let days_ago = std::time::SystemTime::now() - 3 * SAVED_FOR;
+        for name in ["output_old.txt", "web_old-page.md"] {
+            let file = std::fs::File::create(spill.path().join(name)).expect("a file");
+            file.set_modified(days_ago).expect("its time");
+        }
+        let fresh = saved_in(&fitted(&log(2000, 0, ""), spill.path()));
+        assert!(fresh.exists());
+        assert!(!spill.path().join("output_old.txt").exists());
+        assert!(spill.path().join("web_old-page.md").exists());
     }
 }

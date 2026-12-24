@@ -827,31 +827,166 @@ async fn a_step_refused_as_too_long_is_summarized_and_asked_again() {
     );
 }
 
+/// Runs a turn for `script` in a new project; the outcome, what it
+/// reported, and the folder it ran in.
+async fn ran(script: &str) -> (Outcome, Events, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("dir");
+    let model = Model::start(dir.path());
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).expect("project");
+    let events = Events::default();
+    let person = Person {
+        answer: Answer::Once,
+        asked: Mutex::default(),
+    };
+    let turn = turn(&model, &project, script, false);
+    let outcome = run(turn, &events, &person, &CancellationToken::new()).await;
+    (outcome, events, dir)
+}
+
+/// The steps the turn ended, in order.
+fn steps(events: &Events) -> Vec<harlo_engine::Assistant> {
+    let events = events.0.lock().expect("events");
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::StepEnded { step } => Some((**step).clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What `step` said.
+fn said(step: &harlo_engine::Assistant) -> String {
+    step.content
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A stream that ends with no word that the reply is over was cut off: what
-/// came of it isn't the answer, and a call in it isn't run.
+/// came of it isn't the answer, and a call in it isn't run. The model is
+/// asked again, but not without end.
 #[tokio::test]
-async fn a_reply_that_stops_short_fails_the_turn() {
-    for script in [
-        "say Half an ans | short",
-        r#"tool write {"path":"made.txt","content":"half"} | short"#,
-    ] {
-        let dir = tempfile::tempdir().expect("dir");
-        let model = Model::start(dir.path());
-        let project = dir.path().join("project");
-        std::fs::create_dir(&project).expect("project");
-        let events = Events::default();
-        let person = Person {
-            answer: Answer::Once,
-            asked: Mutex::default(),
-        };
-        let turn = turn(&model, &project, script, false);
-        let outcome = run(turn, &events, &person, &CancellationToken::new()).await;
+async fn a_reply_that_stops_short_each_time_fails_the_turn() {
+    let (text, call) = tokio::join!(
+        ran("say Half an ans | short"),
+        ran(r#"tool write {"path":"made.txt","content":"half"} | short"#),
+    );
+    for (outcome, events, dir) in [text, call] {
         let Outcome::Failed(why) = outcome else {
-            panic!("{script}: {outcome:?}");
+            panic!("{outcome:?}");
         };
         assert!(why.to_string().contains("before the model had finished"));
-        assert!(!project.join("made.txt").exists());
+        assert!(!dir.path().join("project/made.txt").exists());
+        assert_eq!(requests(dir.path()).len(), 4, "asked again three times");
+        assert_eq!(steps(&events).len(), 1, "on the same step");
     }
+}
+
+/// A reply whose connection drops is asked for again from its start: only
+/// the whole one counts, and its call runs once.
+#[tokio::test]
+async fn a_reply_that_breaks_off_is_asked_for_again() {
+    let script = r#"say Writing it. | tool write {"path":"made.txt","content":"whole"} | cut 1 ;; say Made it."#;
+    let (outcome, events, dir) = ran(script).await;
+    assert!(matches!(outcome, Outcome::Succeeded), "{outcome:?}");
+    assert_eq!(requests(dir.path()).len(), 3, "the retry and the next step");
+    let steps = steps(&events);
+    assert_eq!(
+        steps.iter().map(said).collect::<Vec<_>>(),
+        ["Writing it.", "Made it."]
+    );
+    assert_eq!(steps[0].content.len(), 2, "one call: {steps:?}");
+    let made = std::fs::read_to_string(dir.path().join("project/made.txt"));
+    assert_eq!(made.expect("made.txt"), "whole");
+    let retries: Vec<String> = events
+        .0
+        .lock()
+        .expect("events")
+        .iter()
+        .filter_map(|e| match e {
+            Event::RetryScheduled { error, .. } => Some(error.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retries.len(), 1);
+    assert!(retries[0].contains("stream broke"), "{retries:?}");
+}
+
+/// Half an answer isn't passed off as the answer: the model is asked to go
+/// on with it, and what it had written stays.
+#[tokio::test]
+async fn an_answer_cut_off_at_the_length_limit_goes_on() {
+    let (outcome, events, dir) = ran("say The first half | full").await;
+    assert!(matches!(outcome, Outcome::Succeeded), "{outcome:?}");
+    let steps = steps(&events);
+    // ("ok." is what the scripted model says to words that are no script.)
+    assert_eq!(
+        steps.iter().map(said).collect::<Vec<_>>(),
+        ["The first half", "ok."]
+    );
+    assert_eq!(steps[0].finish.as_deref(), Some("length"));
+    let sent = requests(dir.path());
+    let messages = sent[1]["messages"].as_array().expect("messages");
+    let [.., half, note] = messages.as_slice() else {
+        panic!("{messages:?}")
+    };
+    assert_eq!(half["content"], "The first half");
+    assert!(
+        note["content"].to_string().contains("was cut off"),
+        "{note}"
+    );
+    // The note is kept with the conversation, so later requests match it.
+    let noted = events.0.lock().expect("events").iter().any(
+        |e| matches!(e, Event::Noted { message } if matches!(&**message, Message::Synthetic { text, .. } if text.contains("was cut off"))),
+    );
+    assert!(noted);
+}
+
+/// A call its reply's length limit cut off isn't run, even one that would
+/// be read as a call without arguments, and the model is told why.
+#[tokio::test]
+async fn a_call_cut_off_at_the_length_limit_is_not_run() {
+    let script = r#"tool write {"path":"made.txt","content":"ha | full ;; say Smaller then."#;
+    let (outcome, events, dir) = ran(script).await;
+    assert!(matches!(outcome, Outcome::Succeeded), "{outcome:?}");
+    assert!(!dir.path().join("project/made.txt").exists());
+    let results = tool_results(&events);
+    let [ToolState::Error { error, .. }] = results.as_slice() else {
+        panic!("{results:?}")
+    };
+    assert!(error.message.contains("in smaller parts"), "{error:?}");
+}
+
+/// A model that never comes to an end is stopped, and the person told.
+#[tokio::test]
+async fn an_answer_cut_off_again_and_again_fails_the_turn() {
+    let dir = tempfile::tempdir().expect("dir");
+    let model = Model::start(dir.path());
+    // Every reply is cut off, to the note that asks to go on as well.
+    let endless = serde_json::json!({ "<cut off>": "say On and on | full" });
+    std::fs::write(dir.path().join("scripts.json"), endless.to_string()).expect("scripts");
+    let events = Events::default();
+    let person = Person {
+        answer: Answer::Once,
+        asked: Mutex::default(),
+    };
+    let turn = turn(&model, dir.path(), "say On and on | full", false);
+    let outcome = run(turn, &events, &person, &CancellationToken::new()).await;
+    let Outcome::Failed(why) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(
+        why.to_string()
+            .contains("cut off at its length limit 3 times")
+    );
+    assert_eq!(requests(dir.path()).len(), 3);
+    // What it wrote is there to read.
+    assert!(steps(&events).iter().all(|step| said(step) == "On and on"));
 }
 
 #[tokio::test]

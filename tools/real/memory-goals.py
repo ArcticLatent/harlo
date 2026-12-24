@@ -108,8 +108,9 @@ if __name__ == "__main__":
 class Run:
     """One run: the server, what was checked, and what is left to remove."""
 
-    def __init__(self, plan, model):
+    def __init__(self, plan, model, env=None):
         self.plan = Path(plan)
+        self.env = env
         self.model = model
         self.server = None
         self.checks = []
@@ -120,7 +121,7 @@ class Run:
         self.start()
 
     def start(self):
-        self.server = BENCH.Server(keep=self.plan)
+        self.server = BENCH.Server(keep=self.plan, env=self.env)
         self.configure()
 
     def configure(self):

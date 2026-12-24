@@ -103,7 +103,7 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "shell",
-            "description": "Runs a shell command in the project's folder, without a terminal or input. Long output keeps its start and end.",
+            "description": "Runs a shell command in the project's folder, without a terminal or input. Long output is cut, and saved whole for you to read.",
             "parameters": { "type": "object", "properties": {
                 "command": { "type": "string" },
                 "description": { "type": "string", "description": "What the command does, in a few words." },

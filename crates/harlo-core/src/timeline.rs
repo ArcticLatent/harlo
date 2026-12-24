@@ -627,6 +627,17 @@ pub fn tool_key(message: &str, call: &str) -> String {
     format!("{message}/tool/{call}")
 }
 
+/// Whether the row `key` shows part of what the model replied in the step
+/// `message`: its text, a thought or a call.
+#[must_use]
+pub fn is_of_reply(key: &str, message: &str) -> bool {
+    key.strip_prefix(message).is_some_and(|rest| {
+        ["/text/", "/thought/", "/tool/"]
+            .iter()
+            .any(|kind| rest.starts_with(kind))
+    })
+}
+
 fn tool(message: &str, call: &ToolCall) -> Entry {
     if call.name == SUBAGENT {
         return subagent(
@@ -806,6 +817,9 @@ pub enum Change {
     },
     /// Remove the temporary row with this key, if still shown.
     Remove(String),
+    /// The reply of the step with this ID starts over: remove the rows of
+    /// what came of it before ([`is_of_reply`]).
+    Restart(String),
     /// The stream and the rows may disagree: reload the history.
     Reload,
 }
@@ -962,6 +976,12 @@ impl Live {
                     .is_some()
                     .then(|| Change::Remove(item_id.clone()));
                 old.into_iter().chain([shown]).collect()
+            }
+            // A reply that broke off is asked for again, on the same step.
+            EventKind::FirstToken { message_id, .. } => {
+                self.tools
+                    .retain(|_, open| !is_of_reply(&open.key, message_id));
+                vec![Change::Restart(message_id.clone())]
             }
             EventKind::TextDelta {
                 message_id,

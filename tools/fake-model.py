@@ -26,6 +26,11 @@ by " | " and run in order:
     pace <ms>             delay between streamed chunks from here on
     cut                   the connection breaks off there, mid-reply, as a
                           network that drops does (chat completions only)
+    cut <n>               the same for the step's first n requests, then the
+                          rest of the step
+    cut <n> <code> <text>  the same, then an HTTP error for later requests
+    full                  the reply ends there, cut off at its length limit
+                          (chat completions only)
     short                 the reply ends there with nothing more: no reason,
                           no closing word (chat completions only)
     fail <code> <text>    an HTTP error with that status and message instead;
@@ -52,7 +57,8 @@ A goal's reviewer (/goal) gets the verdict kept in scripts.json under
 verdict after another, its last entry from then on. The agent's first prompt
 for a goal runs the script kept under "<goal>", when there is one; a
 round the reviewer sends it back for runs "<round>", and a goal taken up
-again runs "<resume>".
+again runs "<resume>". A reply cut off at its length limit goes on with
+"<cut off>", or "ok.".
 
 When the steps run out, the reply is "done.". A message without a
 script gets "ok.". A request to summarize the conversation (compaction)
@@ -92,6 +98,9 @@ HARLO_REVIEWER = "Review the session's goal now, as its reviewer rather than its
 GOAL_START = "This session now has a goal."
 GOAL_ROUND = "The reviewer says the goal isn't met yet"
 GOAL_RESUME = "Pick the goal up again where it stopped."
+
+# How the server asks for the rest of a reply cut off at its length limit.
+CUT_OFF = "<system-update>\nYour last reply was cut off"
 
 # The verdict a goal's reviewer gives unless scripts.json keeps another.
 MET = '{"verdict":"done","reason":"The work is done and shown."}'
@@ -202,7 +211,8 @@ def plan(messages):
     if script.startswith(ASIDE_PREAMBLE):
         script = script.partition("\n\n")[2].strip()
     known_scripts = stored_scripts()
-    for start, key in ((GOAL_START, "<goal>"), (GOAL_ROUND, "<round>"), (GOAL_RESUME, "<resume>")):
+    for start, key in ((GOAL_START, "<goal>"), (GOAL_ROUND, "<round>"), (GOAL_RESUME, "<resume>"),
+                       (CUT_OFF, "<cut off>")):
         if script.startswith(start) and key in known_scripts:
             script = key
     if script in known_scripts:
@@ -217,7 +227,7 @@ def plan(messages):
     ):
         return [("say", SUMMARY)]
     steps = [s.strip() for s in script.split(";;") if s.strip()]
-    known = ("think ", "say ", "tool ", "long ", "pace ", "fail ", "flaky ", "cut", "short", "nonotes")
+    known = ("think ", "say ", "tool ", "long ", "pace ", "fail ", "flaky ", "cut", "full", "short", "nonotes")
     if not steps or not any(steps[0].startswith(k) for k in known):
         return [("say", "ok.")]
     done = sum(1 for m in messages[last_user + 1 :] if m.get("role") == "tool")
@@ -283,7 +293,8 @@ def pieces(text, size=24):
     return [text[i : i + size] for i in range(0, len(text), size)] or [""]
 
 
-# How many requests each flaky step has had, by its request's last message.
+# How many requests each step that fails at first has had, by its request's
+# last message.
 FLAKY = {}
 # How many verdicts of a goal's reviewer were given from a list.
 VERDICTS = {"reviewed": 0}
@@ -336,6 +347,14 @@ class Handler(BaseHTTPRequestHandler):
             if FLAKY[key] <= int(times):
                 failed = error
             parts = [(w, r) for w, r in parts if w != "flaky"]
+        cut = next((rest for word, rest in parts if word == "cut" and rest), None)
+        if cut is not None:
+            times, _, error = cut.partition(" ")
+            key = json.dumps(messages[-1:], sort_keys=True) + str(len(messages))
+            FLAKY[key] = FLAKY.get(key, 0) + 1
+            if FLAKY[key] > int(times):
+                failed = error or failed
+                parts = [(w, r) for w, r in parts if w != "cut"]
         if any(word == "nonotes" for word, _ in parts):
             thinking = body.get("thinking")
             if isinstance(thinking, dict) and thinking.get("display") == "updates":
@@ -412,6 +431,12 @@ class Handler(BaseHTTPRequestHandler):
                         self.send(chunk({"content": p}), pace)
                 elif word == "cut":
                     self.cut()
+                    return
+                elif word == "full":
+                    self.send(chunk(finish="length"))
+                    self.send(chunk(usage=chat_usage()))
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
                     return
                 elif word == "short":
                     self.wfile.flush()

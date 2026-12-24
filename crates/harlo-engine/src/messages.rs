@@ -285,7 +285,7 @@ pub(crate) fn take(
                     match why {
                         "end_turn" | "stop_sequence" => "stop",
                         "tool_use" => "tool_calls",
-                        "max_tokens" => "length",
+                        "max_tokens" | "model_context_window_exceeded" => "length",
                         other => other,
                     }
                     .to_owned(),

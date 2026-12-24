@@ -221,13 +221,6 @@ async fn check_turn(case: Rejection) {
     .await
     .expect("turn finished");
     task.abort();
-    let retries: Vec<_> = server
-        .store
-        .events_after(0)
-        .expect("events")
-        .into_iter()
-        .filter(|event| event.body["type"] == "session.retry.scheduled")
-        .collect();
     let sent = lock(&requests);
     assert!(
         sent[1].1["input"]
@@ -247,23 +240,52 @@ async fn check_turn(case: Rejection) {
     );
     assert_eq!(sent[0].0, "Bearer first");
     assert_eq!(sent[1].0, "Bearer second");
-    if matches!(case, Rejection::Rotate | Rejection::Once) {
+    if matches!(
+        case,
+        Rejection::Rotate | Rejection::Once | Rejection::Partial
+    ) {
         assert_eq!(result, ("succeeded", None));
     } else {
         assert_eq!(result.0, "failed");
-        if !matches!(case, Rejection::Partial) {
-            assert!(
-                result
-                    .1
-                    .expect("reason")
-                    .contains("req_0123456789abcdef0123456789abcdef")
-            );
-        }
+        assert!(
+            result
+                .1
+                .expect("reason")
+                .contains("req_0123456789abcdef0123456789abcdef")
+        );
     }
+    check_requests(case, &server, &session.id, &sent);
+}
+
+/// Checks how often the model was asked, and with what, once the turn of
+/// `session` is over.
+fn check_requests(
+    case: Rejection,
+    server: &Server,
+    session: &str,
+    sent: &[(axum::http::HeaderValue, Value)],
+) {
+    let retries: Vec<_> = server
+        .store
+        .events_after(0)
+        .expect("events")
+        .into_iter()
+        .filter(|event| event.body["type"] == "session.retry.scheduled")
+        .collect();
     match case {
-        Rejection::Invalid | Rejection::Unauthorized | Rejection::Partial => {
+        Rejection::Invalid | Rejection::Unauthorized => {
             assert_eq!(sent.len(), 2);
             assert_eq!(retries.len(), 0);
+        }
+        Rejection::Partial => {
+            assert_eq!(sent.len(), 3);
+            assert_eq!(retries.len(), 1);
+            assert_eq!(sent[1].1, sent[2].1, "the same request");
+            // Nothing of the reply that failed is left beside the whole one.
+            let last = server.store.last_message(session).expect("messages");
+            let said = serde_json::to_string(&last).expect("json");
+            assert!(said.contains("Recovered"), "{said}");
+            assert!(!said.contains("Already started"), "{said}");
         }
         Rejection::Rotate | Rejection::Once | Rejection::Persistent => {
             assert_eq!(sent.len(), 3);
@@ -298,8 +320,12 @@ async fn an_opaque_bad_request_after_a_tool_gets_one_retry_not_a_second_command(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn validation_errors_unchanged_unauthorized_and_partial_replies_are_not_retried() {
+async fn validation_errors_and_an_unchanged_unauthorized_are_not_retried() {
     check_turn(Rejection::Invalid).await;
     check_turn(Rejection::Unauthorized).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_that_fails_midway_is_asked_for_again_without_its_command() {
     check_turn(Rejection::Partial).await;
 }

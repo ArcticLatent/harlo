@@ -122,6 +122,11 @@ async fn a_command_that_outruns_its_time_carries_on_in_the_background() {
         "{result}"
     );
     assert!(!result.contains("\\n1500\\n"), "{result}");
+    // All of it is saved, for the agent to read the rest there.
+    let (_, saved) = result.split_once(" lines, saved in ").expect("where it is");
+    let saved = saved.split_once(". Read").expect("the path's end").0;
+    let whole = std::fs::read_to_string(saved).expect("the saved output");
+    assert!(whole.contains("\n1500\n"), "{saved}");
     let jobs = client.jobs(id).await.expect("jobs");
     let [job] = jobs.as_slice() else {
         panic!("one job: {jobs:?}")

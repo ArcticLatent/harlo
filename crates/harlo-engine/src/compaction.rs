@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::chat::{self, Block};
 use crate::config::{ModelRef, ModelSpec};
 use crate::message::{Created, ErrorInfo, Message, Part, Tokens, ToolState};
-use crate::turn::{Event, Sink, Turn, now};
+use crate::turn::{Event, Sink, Turn, Unwatched, now, stream_retrying};
 
 /// The context size, in tokens, a session is summarized at when the
 /// configuration names none.
@@ -447,12 +447,9 @@ pub(crate) async fn compact_with(
         skills: Vec::new(),
         files: Vec::new(),
     });
-    let (mut to, body) = chat::prepare(provider, model, &turn.system, &asked, tools);
+    let (to, body) = chat::prepare(provider, model, &turn.system, &asked, tools);
     done.model = Some(model.clone());
-    let result = match turn.authorize(&mut to, stop).await {
-        Ok(_) => chat::stream(&to, &body, stop, &mut |_| {}).await,
-        Err(error) => Err(error),
-    };
+    let result = stream_retrying(turn, to, &body, &done.id, &Unwatched, stop, &mut None).await;
     match result {
         Ok(reply) => {
             let summary: String = reply

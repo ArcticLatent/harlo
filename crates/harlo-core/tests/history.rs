@@ -9,7 +9,7 @@
 mod support;
 
 use harlo_core::server::{Delivery, Prompt};
-use harlo_core::timeline::{Change, Entry, Live, entries};
+use harlo_core::timeline::{Change, Entry, Live, entries, is_of_reply};
 use harlo_core::workspace::{EventKind, ToolStatus};
 use support::{Sandbox, wait_for, wait_idle};
 
@@ -79,6 +79,7 @@ fn apply(rows: &mut Vec<Entry>, changes: Vec<Change>) -> usize {
                 None => rows.push(Entry::Answer { key, text: delta }),
             },
             Change::Remove(key) => rows.retain(|row| row.key() != key),
+            Change::Restart(message) => rows.retain(|row| !is_of_reply(row.key(), &message)),
             Change::Reload => reloads += 1,
         }
     }
@@ -106,8 +107,9 @@ fn without_times(rows: &[Entry]) -> Vec<Entry> {
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn streamed_rows_match_the_stored_history() {
+/// Runs `script`, building rows from its events alone; checks that they
+/// are those of the stored history, and returns them.
+async fn streamed(script: &str) -> Vec<Entry> {
     let sandbox = Sandbox::start().await;
     let client = sandbox.client();
     let session = client
@@ -115,7 +117,6 @@ async fn streamed_rows_match_the_stored_history() {
         .await
         .expect("a new session");
     let mut events = client.events().await.expect("the event stream");
-    let script = r#"think Checking **the files** first | say Let me look. | tool glob {"pattern":"*.txt"} ;; pace 20 | say Found `a.txt` and **b.txt**, which is everything."#;
     client
         .prompt(&session.id, &Prompt::new(script, Delivery::Queue))
         .await
@@ -146,6 +147,13 @@ async fn streamed_rows_match_the_stored_history() {
     assert_eq!(reloads, 1, "only the run's end asks for a reload");
     let stored = entries(&client.messages(&session.id).await.expect("the history"));
     assert_eq!(without_times(&rows), without_times(&stored));
+    rows
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streamed_rows_match_the_stored_history() {
+    let script = r#"think Checking **the files** first | say Let me look. | tool glob {"pattern":"*.txt"} ;; pace 20 | say Found `a.txt` and **b.txt**, which is everything."#;
+    let rows = streamed(script).await;
     assert!(
         rows.iter().any(|row| matches!(
             row,
@@ -156,5 +164,29 @@ async fn streamed_rows_match_the_stored_history() {
             }
         )),
         "the streamed tool row has its time: {rows:#?}"
+    );
+}
+
+/// A reply that broke off leaves nothing behind once the next one begins:
+/// no text twice, no call that never ran, no notice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_asked_for_again_replaces_the_one_that_broke_off() {
+    let script =
+        r#"think Hm. | say Let me look. | tool glob {"pattern":"*.txt"} | cut 1 ;; say Found it."#;
+    let rows = streamed(script).await;
+    let kinds: Vec<&str> = rows
+        .iter()
+        .map(|row| match row {
+            Entry::Prompt { .. } => "prompt",
+            Entry::Thought { .. } => "thought",
+            Entry::Answer { .. } => "answer",
+            Entry::Tool { .. } => "tool",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["prompt", "thought", "answer", "tool", "answer"],
+        "{rows:#?}"
     );
 }

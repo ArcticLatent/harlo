@@ -170,3 +170,50 @@ async fn a_gateway_timeout_keeps_its_diagnostics_and_replies_on_the_same_step() 
     assert_eq!(outcome, "succeeded");
     assert_eq!(support::turn_requests(sandbox.dir.path()).len(), 2);
 }
+
+/// A connection that drops in the middle of an answer costs the reader
+/// nothing: the answer is asked for again, and stored once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_breaks_off_is_asked_for_again_and_stored_once() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let session = client
+        .create_session(sandbox.project().to_str().expect("utf-8"))
+        .await
+        .expect("session");
+    let mut events = client.events().await.expect("events");
+    let script = "think Looking. | say The whole answer. | cut 1 | say And its end.";
+    client
+        .prompt(&session.id, &Prompt::new(script, Delivery::Steer))
+        .await
+        .expect("prompt");
+    // Both replies begin on the same step.
+    let mut began = Vec::new();
+    let outcome = loop {
+        let next = until(&mut events, |kind| match kind {
+            EventKind::FirstToken { message_id, .. } => Some(Ok(message_id)),
+            EventKind::Done { outcome, .. } => Some(Err(outcome)),
+            _ => None,
+        })
+        .await;
+        match next {
+            Ok(message) => began.push(message),
+            Err(outcome) => break outcome,
+        }
+    };
+    assert_eq!(outcome, "succeeded");
+    assert_eq!(began.len(), 2, "{began:?}");
+    assert_eq!(began[0], began[1]);
+    let stored = client.messages(&session.id).await.expect("messages");
+    let parts: Vec<_> = stored
+        .iter()
+        .filter_map(|message| match message {
+            harlo_client::Message::Assistant { parts, .. } => Some(parts.as_slice()),
+            _ => None,
+        })
+        .collect();
+    let [[_thought, harlo_client::Part::Text(text)]] = parts.as_slice() else {
+        panic!("one step with a thought and an answer: {parts:?}")
+    };
+    assert_eq!(text, "The whole answer.And its end.");
+}

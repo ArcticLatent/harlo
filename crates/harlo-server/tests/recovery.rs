@@ -169,13 +169,15 @@ async fn a_reply_that_breaks_off_keeps_what_it_had_streamed() {
     const SAID: &str = "Kept so far, every word of it, though the line dropped.";
     let sandbox = Sandbox::start().await;
     let id = session(&sandbox).await;
-    prompt(&sandbox, &id, &format!("pace 20 | say {SAID} | cut")).await;
+    // It is asked for again, and that is refused: no other reply came.
+    let script = format!("pace 20 | say {SAID} | cut 1 400 No more of this");
+    prompt(&sandbox, &id, &script).await;
 
     // The step failed, and says why, under the text its reader saw.
     let step = reply(&sandbox, &id, |step| step["error"].is_object()).await;
     assert_eq!(step["error"]["type"], "provider", "{step}");
     let why = step["error"]["message"].as_str().unwrap_or_default();
-    assert!(why.contains("stream broke"), "{step}");
+    assert!(why.contains("No more of this"), "{step}");
     assert_eq!(text(&step), SAID, "{step}");
 
     // The session goes on from there.
