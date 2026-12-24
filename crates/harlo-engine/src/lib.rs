@@ -63,4 +63,6 @@ pub use rules::{
     REMEMBER_USER, Rule, SEARCH_EVERYWHERE, agent_rules, decide, outside_rules, rules_in,
     unattended,
 };
-pub use turn::{Access, Answer, Ask, Event, Gate, Outcome, Sink, Steering, Turn, now, run};
+pub use turn::{
+    Access, Answer, Ask, Event, Gate, Outcome, Sink, Spending, Steering, Turn, now, run,
+};

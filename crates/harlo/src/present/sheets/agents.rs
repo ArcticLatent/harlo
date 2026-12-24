@@ -1,6 +1,6 @@
 //! Settings → Agents' rows: The server's agents in the open project, the
-//! sandbox their commands run in, what is kept from models, and the
-//! approvals it saved when someone chose "Always allow".
+//! sandbox their commands run in, what is kept from models, what a session
+//! may cost, and the approvals it saved when someone chose "Always allow".
 
 // Rust guideline compliant 2026-10-09
 
@@ -8,8 +8,8 @@ use harlo_core::claude::INTEGRATION;
 use harlo_core::server::{Agent, Catalog};
 use lucide_icons::Icon;
 
-use super::{heading, int, note, opens_under, pair, switch};
-use crate::app::{App, Load, Setting, Status, Under};
+use super::{field, heading, int, note, opens_under, pair, switch};
+use crate::app::{App, Field, Load, Setting, Status, Under};
 use crate::present::glyph;
 use crate::ui::SheetRow;
 use crate::window;
@@ -57,14 +57,15 @@ fn commands(app: &App, rows: &mut Vec<SheetRow>) {
     safeguards(app, rows);
 }
 
-/// What's kept from models, where Harlo may change the server's config.
+/// What's kept from models and what a session may cost, where Harlo may
+/// change the server's config.
 fn safeguards(app: &App, rows: &mut Vec<SheetRow>) {
     let page = &app.sheets.approvals;
     let set = match &page.session_config {
         _ if app.global_config().is_none() => return,
         Load::Loaded(set) => set,
         Load::Failed(why) => {
-            rows.push(pair("Hide secrets", why, 2));
+            rows.push(pair("Secrets and spending", why, 2));
             return;
         }
         Load::Idle | Load::Loading => return,
@@ -84,6 +85,21 @@ fn safeguards(app: &App, rows: &mut Vec<SheetRow>) {
         },
         set.hide_secrets,
     ));
+    rows.push(heading("Spending"));
+    rows.push(switch(
+        Setting::SpendingLimit,
+        "Spending limit",
+        "A session asks you before it costs more. Plans count at API prices.",
+        set.spending_limit.is_some(),
+    ));
+    if let Some(limit) = set.spending_limit {
+        rows.push(field(
+            Field::SpendingLimit,
+            "Dollars per session",
+            &limit.to_string(),
+            "5",
+        ));
+    }
     if let Some(why) = &page.session_config_error {
         rows.push(pair("Not changed", why, 2));
     }

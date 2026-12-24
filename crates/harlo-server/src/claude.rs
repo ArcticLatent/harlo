@@ -187,6 +187,16 @@ impl Server {
         })
     }
 
+    /// Claude's models as their maker sells them, with their prices.
+    ///
+    /// A session under a Claude plan is counted at these too, as one under
+    /// a `ChatGPT` plan is at its maker's.
+    fn claude_prices(&self) -> Vec<ModelSpec> {
+        let catalog = self.catalog();
+        let sold = catalog.entries.iter().find(|entry| entry.id == "anthropic");
+        sold.map(|entry| entry.models.clone()).unwrap_or_default()
+    }
+
     /// Asks Claude Code for its models again, when Claude Agent is
     /// connected.
     pub fn refresh_claude(self: &Arc<Self>) {
@@ -403,6 +413,7 @@ impl Server {
             system,
             project,
             compact_at: self.compaction_window(PROVIDER, &model),
+            prices: self.claude_prices(),
             own: Some(own),
         };
         let hooks = crate::server::Hooks::new(self, &session.id, &session.location.directory);

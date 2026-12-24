@@ -95,7 +95,50 @@ fn answers_of(form: &Value, answer: &Map<String, Value>) -> Result<Vec<Vec<Strin
         .collect()
 }
 
+/// What a question of the server's own is about, and the names its form
+/// gives it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct About<'a> {
+    /// The kind of form, for clients that show some their own way.
+    pub kind: &'a str,
+    /// The form's title.
+    pub title: &'a str,
+    /// The field the answer is under.
+    pub key: &'a str,
+}
+
 impl Server {
+    /// Asks a question of the server's own in session and directory `place`,
+    /// with `options` (value, label, what more it says) to choose from.
+    ///
+    /// Waits for the value chosen; `None` when nobody chose: the form was
+    /// dismissed, or the session is unattended or stopped.
+    pub(crate) async fn ask_one(
+        &self,
+        place: (&str, &str),
+        about: About<'_>,
+        question: &str,
+        options: &[(&str, &str, Option<&str>)],
+    ) -> Option<String> {
+        let (session, directory) = place;
+        let id = harlo_engine::ascending_id("frm");
+        let options: Vec<Value> = options
+            .iter()
+            .map(|(value, label, description)| {
+                json!({ "value": value, "label": label, "description": description })
+            })
+            .collect();
+        let form = json!({
+            "id": id, "sessionID": session, "title": about.title,
+            "metadata": { "kind": about.kind },
+            "fields": [{ "key": about.key, "description": question, "required": true,
+                         "type": "string", "options": options, "custom": false }],
+        });
+        let answered = self.ask_form(session, directory, &id, form)?;
+        let answers = answered.await.ok().flatten()?;
+        answers.into_iter().flatten().next()
+    }
+
     /// Registers `asked` with session `session`'s run and announces it;
     /// the receiver gets the answers. `None` when the run has ended.
     pub(crate) fn ask_questions(

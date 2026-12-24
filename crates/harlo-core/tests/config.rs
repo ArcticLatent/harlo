@@ -328,24 +328,36 @@ fn what_the_file_sets_for_every_session_is_read_and_written() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let folder = scratch.path();
     let read = || fs::read_to_string(folder.join("harlo.json")).expect("read");
-    let defaults = SessionConfig { hide_secrets: true };
+    let defaults = SessionConfig {
+        hide_secrets: true,
+        spending_limit: None,
+    };
     assert_eq!(SessionConfig::read(folder).expect("no file yet"), defaults);
 
     fs::write(folder.join("harlo.json"), "{\n  // mine\n}\n").expect("a file");
     let changed = SessionConfig {
         hide_secrets: false,
+        spending_limit: Some(2.5),
     };
     changed.write(folder).expect("written");
     let text = read();
     assert!(
-        text.contains("\"hide_secrets\": false") && text.contains("// mine"),
+        text.contains("\"hide_secrets\": false")
+            && text.contains("\"spending_limit\": 2.5")
+            && text.contains("// mine"),
         "{text}"
     );
     assert_eq!(SessionConfig::read(folder).expect("read"), changed);
 
     defaults.write(folder).expect("written");
     let text = read();
-    assert!(!text.contains("secrets"), "{text}");
+    assert!(
+        !text.contains("secrets") && !text.contains("limit"),
+        "{text}"
+    );
+
+    fs::write(folder.join("harlo.json"), r#"{ "spending_limit": 0 }"#).expect("a file");
+    assert_eq!(SessionConfig::read(folder).expect("read"), defaults);
 }
 
 #[test]

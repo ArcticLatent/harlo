@@ -38,7 +38,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::ModelRef;
+use crate::config::{ModelRef, ModelSpec};
 use crate::message::Message;
 use crate::message::{
     Assistant, Cache, ErrorInfo, Part, Snapshot, StepTime, Tokens, ToolState, ToolTime,
@@ -93,6 +93,9 @@ pub struct ClaudeTurn {
     pub compact_at: Option<u64>,
     /// Whether the project's own Claude Code settings are in use.
     pub project: ProjectSettings,
+    /// The models whose prices are known, by the names Claude Code gives
+    /// them in its messages; a step on any other counts as free.
+    pub prices: Vec<ModelSpec>,
 }
 
 impl ClaudeTurn {
@@ -477,6 +480,55 @@ struct Step {
     start: Option<String>,
     /// The files its calls were let write, relative to the folder.
     files: Vec<String>,
+    /// The model that answered, by the name its maker gives it.
+    model: String,
+    /// The tokens written to the cache to be kept an hour.
+    kept_long: u64,
+}
+
+impl Step {
+    /// Takes in what Claude Code's `message` says the step used, and what
+    /// that costs at `prices`.
+    fn count(&mut self, message: &Value, prices: &[ModelSpec]) {
+        let usage = &message["usage"];
+        let number = |k: &str| usage[k].as_u64().unwrap_or(0);
+        self.assistant.tokens = Tokens {
+            input: number("input_tokens"),
+            output: number("output_tokens"),
+            reasoning: 0,
+            cache: Cache {
+                read: number("cache_read_input_tokens"),
+                write: number("cache_creation_input_tokens"),
+            },
+        };
+        message["model"]
+            .as_str()
+            .unwrap_or_default()
+            .clone_into(&mut self.model);
+        self.kept_long = usage["cache_creation"]["ephemeral_1h_input_tokens"]
+            .as_u64()
+            .unwrap_or(0);
+        self.assistant.cost = cost(prices, &self.model, &self.assistant.tokens, self.kept_long);
+    }
+}
+
+/// What a step of `model` that used `tokens` costs at `prices`, `kept_long`
+/// of those it wrote to the cache kept there an hour; nothing when its
+/// price isn't known.
+fn cost(prices: &[ModelSpec], model: &str, tokens: &Tokens, kept_long: u64) -> f64 {
+    let spec = prices.iter().find(|spec| spec.id == model);
+    let Some(price) = spec.and_then(|spec| spec.price_for(tokens)) else {
+        return 0.0;
+    };
+    // (A price list has what a cache entry of five minutes costs; one of an
+    // hour costs twice what the input does.)
+    let long = Tokens {
+        input: kept_long.saturating_mul(2),
+        ..Tokens::default()
+    };
+    let mut rest = *tokens;
+    rest.cache.write = rest.cache.write.saturating_sub(kept_long);
+    price.of(&rest) + price.of(&long)
 }
 
 /// Whether Claude Code's tool `tool` leaves the folder's files as they
@@ -691,6 +743,8 @@ impl<'a, S: Sink> Reading<'a, S> {
                 claude: claude.to_owned(),
                 start: None,
                 files: Vec::new(),
+                model: String::new(),
+                kept_long: 0,
             }
         })
     }
@@ -801,11 +855,17 @@ impl<'a, S: Sink> Reading<'a, S> {
                     .filter(|s| Some(s.claude.as_str()) == streaming)
                     && let Some(output) = usage["output_tokens"].as_u64()
                 {
-                    step.assistant.tokens.output = output;
-                    step.assistant.tokens.reasoning =
-                        usage["output_tokens_details"]["thinking_tokens"]
-                            .as_u64()
-                            .unwrap_or(0);
+                    let assistant = &mut step.assistant;
+                    assistant.tokens.output = output;
+                    assistant.tokens.reasoning = usage["output_tokens_details"]["thinking_tokens"]
+                        .as_u64()
+                        .unwrap_or(0);
+                    assistant.cost = cost(
+                        &self.turn.prices,
+                        &step.model,
+                        &assistant.tokens,
+                        step.kept_long,
+                    );
                 }
             }
             _ => {}
@@ -818,21 +878,11 @@ impl<'a, S: Sink> Reading<'a, S> {
         if let Some(vault) = &self.secrets {
             self.said.extend(vault.said_in(&message["content"]));
         }
-        let sink = self.sink;
+        let (sink, prices) = (self.sink, &self.turn.prices);
         let step = self.step_for(&claude);
         let id = step.assistant.id.clone();
-        let usage = &message["usage"];
-        if usage.is_object() {
-            let number = |k: &str| usage[k].as_u64().unwrap_or(0);
-            step.assistant.tokens = Tokens {
-                input: number("input_tokens"),
-                output: number("output_tokens"),
-                reasoning: 0,
-                cache: Cache {
-                    read: number("cache_read_input_tokens"),
-                    write: number("cache_creation_input_tokens"),
-                },
-            };
+        if message["usage"].is_object() {
+            step.count(message, prices);
         }
         for block in message["content"].as_array().into_iter().flatten() {
             let at = step.assistant.content.len();
@@ -1263,6 +1313,15 @@ impl<S: Sink> Reading<'_, S> {
             Some("user") => self.results(&event["message"]),
             Some("control_request") if event["request"]["subtype"] == "can_use_tool" => {
                 let request = &event["request"];
+                // (A call is where Claude Code can be held: it makes its
+                // next request once this one ran.)
+                if let Some(ended) = crate::turn::out_of_money(gate, stop).await {
+                    let answer = json!({ "behavior": "deny", "interrupt": true,
+                        "message": "The session is at its spending limit." });
+                    let _ = send(stdin, &answered(event, &answer)).await;
+                    self.close(None).await;
+                    return Some(ended);
+                }
                 let tool = request["tool_name"].as_str().unwrap_or_default();
                 self.before_change(tool, &request["input"]).await;
                 let (answer, halt) = self.permission(request, gate, stop).await;
@@ -1643,13 +1702,17 @@ pub async fn run(
     gate: &impl Gate,
     stop: &CancellationToken,
 ) -> Ran {
-    let failed = |why: String, session| Ran {
-        outcome: Outcome::Failed(Error::provider(why)),
+    let unstarted = |outcome, session| Ran {
+        outcome,
         session,
         took_prompt: false,
         unheard: Vec::new(),
         window: None,
     };
+    let failed = |why: String, session| unstarted(Outcome::Failed(Error::provider(why)), session);
+    if let Some(ended) = crate::turn::out_of_money(gate, stop).await {
+        return unstarted(ended, turn.resume.clone());
+    }
     let secrets = turn.vault();
     if let Some(vault) = &secrets {
         turn.system = vault.hidden(&turn.system).into_owned();
@@ -1892,6 +1955,42 @@ pub async fn models(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_step_costs_what_its_model_does_and_an_hours_cache_twice_the_input() {
+        let price = |from, input, cache_write| crate::config::Price {
+            from,
+            input,
+            output: 25.0,
+            cache_read: 0.5,
+            cache_write,
+        };
+        let prices = [ModelSpec {
+            id: "claude-opus".to_owned(),
+            prices: vec![price(None, 5.0, 6.25), price(Some(200_000), 10.0, 12.5)],
+            ..ModelSpec::default()
+        }];
+        let used = |write| Tokens {
+            input: 1_000,
+            output: 2_000,
+            reasoning: 0,
+            cache: Cache {
+                read: 100_000,
+                write,
+            },
+        };
+        // In millionths of a dollar: 5,000 in, 50,000 out, 50,000 read.
+        let about = |dollars: f64, millionths: f64| (dollars * 1e6 - millionths).abs() < 1.0;
+        let hour = cost(&prices, "claude-opus", &used(10_000), 10_000);
+        assert!(about(hour, 105_000.0 + 100_000.0), "{hour}");
+        let minutes = cost(&prices, "claude-opus", &used(10_000), 0);
+        assert!(about(minutes, 105_000.0 + 62_500.0), "{minutes}");
+        // A long context has prices of its own, for all of it.
+        let long = cost(&prices, "claude-opus", &used(100_000), 100_000);
+        assert!(about(long, 10_000.0 + 100_000.0 + 2_000_000.0), "{long}");
+        let unknown = cost(&prices, "claude-else", &used(10_000), 0);
+        assert!(about(unknown, 0.0), "{unknown}");
+    }
+
     /// A chat answer goes to Claude Code on the model asked, with the
     /// instructions given, no tools and no session kept; the prompt goes
     /// in on its input.
@@ -2078,6 +2177,7 @@ mod tests {
             system: "Review, don't change.".into(),
             own: None,
             compact_at: None,
+            prices: Vec::new(),
             project: ProjectSettings::Used,
         };
         let command = command(&turn, None);

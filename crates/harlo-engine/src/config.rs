@@ -170,12 +170,17 @@ impl ModelSpec {
     /// context (all its input), or nothing when no prices are known.
     #[must_use]
     pub fn cost(&self, tokens: &crate::message::Tokens) -> f64 {
+        self.price_for(tokens).map_or(0.0, |p| p.of(tokens))
+    }
+
+    /// The prices for a step that used `tokens`: those for its context, all
+    /// its input.
+    pub(crate) fn price_for(&self, tokens: &crate::message::Tokens) -> Option<&Price> {
         let context = tokens.input + tokens.cache.read + tokens.cache.write;
         self.prices
             .iter()
             .filter(|p| p.from.is_none_or(|from| context > from))
             .max_by_key(|p| p.from.unwrap_or(0))
-            .map_or(0.0, |p| p.of(tokens))
     }
 
     /// What a request with `variant` adds: the model's body and headers,
@@ -267,6 +272,9 @@ pub struct Config {
     /// Whether keys, passwords and tokens are kept from models
     /// (`hide_secrets`, on unless turned off).
     pub hide_secrets: bool,
+    /// How many US dollars a session may cost before the person is asked
+    /// whether it goes on (`spending_limit`); none, and no one is.
+    pub spending_limit: Option<f64>,
     /// Whether scripts may call the session's own tools: read, search,
     /// edit, write and run commands, each under the tool's own rules
     /// (`experimental.scriptTools`, off unless turned on: measured on
@@ -405,6 +413,9 @@ impl Config {
             providers,
             cached_instructions,
             hide_secrets: value["hide_secrets"].as_bool().unwrap_or(true),
+            spending_limit: value["spending_limit"]
+                .as_f64()
+                .filter(|limit| *limit > 0.0),
             script_tools: value["experimental"]["scriptTools"] == true,
             progress_updates: value["experimental"]["progressUpdates"] == true,
             outline: value["experimental"]["outline"].as_bool().unwrap_or(true),

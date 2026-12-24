@@ -273,6 +273,9 @@ pub enum Setting {
     /// Whether the server keeps keys and passwords from models: its config,
     /// not a preference.
     HideSecrets,
+    /// Whether a session asks before it costs more than an amount: the
+    /// server's config, not a preference.
+    SpendingLimit,
     /// Whether an experimental feature of the server is on: its config, not
     /// a preference.
     Experiment(Experiment),
@@ -286,7 +289,7 @@ pub enum Setting {
 
 impl Setting {
     /// Every setting, in the order the UI numbers them.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::ReopenTabs,
         Self::Glass,
         Self::StartAtLogin,
@@ -321,6 +324,7 @@ impl Setting {
         Self::BrowserAgents,
         Self::DesktopAgents,
         Self::HideSecrets,
+        Self::SpendingLimit,
     ];
 }
 
@@ -388,11 +392,13 @@ pub enum Field {
     TaskInput(u8),
     /// What the chosen engine's models are searched for.
     LocalSearch,
+    /// What a session may cost, in US dollars, before it asks.
+    SpendingLimit,
 }
 
 impl Field {
     /// Every field, in the order the UI numbers them.
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 59] = [
         Self::Identity(Identity::Name),
         Self::Identity(Identity::Email),
         Self::QuietFrom,
@@ -451,6 +457,7 @@ impl Field {
         Self::ScheduleTelegramChat,
         Self::ScheduleTelegramLabel,
         Self::ScheduleTelegramUrl,
+        Self::SpendingLimit,
     ];
 }
 
@@ -1223,6 +1230,9 @@ impl App {
             Setting::HideSecrets => {
                 return self.approval_event(super::ApprovalEvent::ToggleSecrets);
             }
+            Setting::SpendingLimit => {
+                return self.approval_event(super::ApprovalEvent::ToggleLimit);
+            }
             Setting::Experiment(experiment) => {
                 return self.experiment_event(super::ExperimentEvent::Toggle(experiment));
             }
@@ -1301,6 +1311,9 @@ impl App {
                 Task::none()
             }
             Field::LocalSearch => self.local_event(super::LocalEvent::Search(value.to_owned())),
+            Field::SpendingLimit => {
+                self.approval_event(super::ApprovalEvent::LimitTyped(value.to_owned()))
+            }
             Field::QuietFrom | Field::QuietTo | Field::Title(_) | Field::Message(_) => {
                 self.set_notice_text(field, value)
             }
@@ -1364,6 +1377,7 @@ impl App {
             | Setting::ShownProjectNotes
             | Setting::Sandbox
             | Setting::HideSecrets
+            | Setting::SpendingLimit
             | Setting::Experiment(_)
             | Setting::Browser
             | Setting::BrowserAgents
@@ -1425,7 +1439,8 @@ impl App {
             | Field::PluginSource
             | Field::PluginSetting(_)
             | Field::TaskInput(_)
-            | Field::LocalSearch => {
+            | Field::LocalSearch
+            | Field::SpendingLimit => {
                 return Task::none();
             }
         }

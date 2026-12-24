@@ -16,7 +16,7 @@ use harlo_engine::instructions::Instruction;
 use harlo_engine::question::Asked;
 use harlo_engine::{
     Answer, Ask, Assistant, Config, Created, Effect, ErrorInfo, Event, Gate, Message, Outcome,
-    Part, Rule, Sink, StepTime, ToolState, Turn, ascending_id, descending_id, now,
+    Part, Rule, Sink, Spending, StepTime, ToolState, Turn, ascending_id, descending_id, now,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
@@ -132,6 +132,9 @@ pub(crate) struct Live {
     pub(crate) project_memory_changes: HashMap<String, u64>,
     /// What is known of the providers' use.
     pub(crate) usage: crate::usage::Usage,
+    /// Where sessions stand at their spending limit, by the session that
+    /// began the work.
+    pub(crate) spending: HashMap<String, crate::spending::AtLimit>,
     /// The parts of sessions' system prompts that are held still, by
     /// session.
     steady: HashMap<String, Steady>,
@@ -1321,6 +1324,12 @@ impl Server {
                 })
                 .collect();
             let prompted = delivered.iter().any(|(m, _)| wakes(m));
+            if delivered
+                .iter()
+                .any(|(m, _)| matches!(m, Message::User { .. }))
+            {
+                self.ask_again_at_limit(&id);
+            }
             let mut ended = ("succeeded", None);
             for pending in asked {
                 ended = self.run_compaction(&session, pending, &stop).await;
@@ -2483,6 +2492,10 @@ impl Gate for Hooks {
             .ask_questions(&self.session, &self.directory, &asked);
         // (A run that ended, or a server going down, dismisses them.)
         async move { rx?.await.ok().flatten() }
+    }
+
+    fn may_spend(&self) -> impl Future<Output = Spending> + Send {
+        self.server.may_spend(&self.session, &self.directory)
     }
 }
 

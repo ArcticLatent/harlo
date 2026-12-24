@@ -63,6 +63,7 @@ Each case has a project and a session of its own:
     brokenoff   the connection to the provider is cut in the middle of an answer: it comes whole all the same
     secrets     the agent uses a key it isn't shown, in a request and in a file, and the key is nowhere in what
                 the session's model wrote
+    spending    a session at its spending limit asks: it goes on once told to, and stops when told to
     ssh         the server is followed over SSH (a private sshd on a loopback port), and a session is run
                 through the tunnel (the ignored Rust test real_ssh)
 
@@ -2112,6 +2113,37 @@ def secrets(c):
     c.check("the model never wrote the key itself", key not in wrote and "HARLO_SECRET_" in wrote, wrote[:300])
 
 
+def spending(c):
+    """A session at its limit asks before its next request."""
+    forms = f"/api/session/{c.session}/form"
+    asked = []
+
+    def answer(with_):
+        for form in c.run.call("GET", forms)["data"]:
+            asked.append(form["fields"][0]["description"])
+            c.run.call("POST", f"{forms}/{form['id']}/reply", {"answer": {"spending": with_}})
+
+    def turn(text, with_):
+        before = c.messages()
+        c.send(text)
+        done = c.wait(sum(1 for m in before if m.get("type") == "idle"), meanwhile=lambda: answer(with_))
+        return done[len(before):]
+
+    c.configure(extra={"spending_limit": 0.001})
+    new = turn("Run `echo one` with your shell tool, then `echo two` in a call after it, then say FINISHED.", "go-on")
+    c.say(f"asked: {asked}")
+    c.check("it asks, saying what it cost and the limit", asked and "has cost $" in asked[0], asked)
+    c.check("told to go on, it finishes", "FINISHED" in said(new), said(new)[-200:])
+    # (Allowed more until now, it asks once that is spent.)
+    del asked[:]
+    for _ in range(6):
+        new = turn("Say AGAIN.", "stop")
+        if asked:
+            break
+    c.check("told to stop, it makes no request", asked and not said(new) and new[-1].get("outcome") == "interrupted",
+            json.dumps(new)[:300])
+
+
 CASES = {"approvals": approvals, "question": question, "subagent": subagent, "compaction": compaction,
          "plan": plan, "stop": stop, "steer": steer, "undo": undo, "recall": recall, "skill": skill, "mcp": mcp,
          "webfetch": webfetch, "image": image, "aside": aside, "title": title, "schedule": schedule,
@@ -2122,7 +2154,7 @@ CASES = {"approvals": approvals, "question": question, "subagent": subagent, "co
          "bang": bang, "queue": queue,
          "everywhere": everywhere, "commit": commit, "mcpremote": mcpremote, "ssh": ssh, "mcpretry": mcpretry,
          "searchover": searchover, "usage": usage, "longoutput": longoutput, "brokenoff": brokenoff,
-         "secrets": secrets}
+         "secrets": secrets, "spending": spending}
 
 
 def main():

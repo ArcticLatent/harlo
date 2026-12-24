@@ -711,6 +711,22 @@ impl Store {
         Ok(out)
     }
 
+    /// What each session has cost in US dollars, with the session that
+    /// handed it its work: `(ID, parent, cost)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the read fails.
+    pub(crate) fn costs(&self) -> Result<Vec<(String, Option<String>, f64)>, Error> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare(
+            "SELECT id, json_extract(info, '$.parentID'), \
+                 coalesce(json_extract(info, '$.cost'), 0.0) FROM session",
+        )?;
+        let costs = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        costs.collect()
+    }
+
     /// Whether this store knows a session for the given project.
     pub(crate) fn has_project(&self, project: &str) -> Result<bool, Error> {
         self.reader().query_row(
@@ -740,7 +756,7 @@ impl Store {
         all.execute("DELETE FROM session WHERE id = ?1", [id])?;
         // Remove its goal, checkpoint and any legacy review cursors.
         all.execute(
-            "DELETE FROM setting WHERE key IN ('goal/' || ?1, 'proposals/' || ?1, 'imported/' || ?1)",
+            "DELETE FROM setting WHERE key IN ('goal/' || ?1, 'proposals/' || ?1, 'imported/' || ?1, 'spending/' || ?1)",
             [id],
         )?;
         all.commit()?;

@@ -34,6 +34,9 @@ const ENABLED: &str = "enabled";
 /// Whether keys and passwords are kept from models.
 const HIDE_SECRETS: &str = "hide_secrets";
 
+/// What a session may cost, in US dollars, before the server asks.
+const SPENDING_LIMIT: &str = "spending_limit";
+
 /// The object holding the server's experimental switches.
 const EXPERIMENTAL: &str = "experimental";
 
@@ -247,11 +250,14 @@ pub async fn set_sandbox_later(folder: PathBuf, on: bool) -> Result<(), Error> {
 }
 
 /// What the global file sets for every session of the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SessionConfig {
     /// Whether keys and passwords are kept from models: on unless turned
     /// off.
     pub hide_secrets: bool,
+    /// What a session may cost, in US dollars, before the person is asked
+    /// whether it goes on; none unless set.
+    pub spending_limit: Option<f64>,
 }
 
 impl SessionConfig {
@@ -268,8 +274,12 @@ impl SessionConfig {
                 .and_then(|v| v.as_boolean_lit())
                 .is_some_and(|v| v.value() == wanted)
         };
+        let spending_limit = value(SPENDING_LIMIT)
+            .and_then(|v| v.as_number_lit()?.to_string().parse().ok())
+            .filter(|dollars| *dollars > 0.0);
         Ok(Self {
             hide_secrets: !is(HIDE_SECRETS, false),
+            spending_limit,
         })
     }
 
@@ -281,7 +291,13 @@ impl SessionConfig {
     /// Fails as [`set_model`] does.
     pub fn write(self, folder: &Path) -> Result<(), Error> {
         let shown = (!self.hide_secrets).then_some(CstInputValue::from(false));
-        set(folder, HIDE_SECRETS, shown)
+        set(folder, HIDE_SECRETS, shown)?;
+        let limit = self.spending_limit;
+        set(
+            folder,
+            SPENDING_LIMIT,
+            limit.map(|dollars| CstInputValue::Number(dollars.to_string())),
+        )
     }
 
     /// Reads them as [`Self::read`] does, on a blocking thread.

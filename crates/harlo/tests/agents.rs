@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 
-use harlo::app::{Load, Message};
+use harlo::app::{Field, Load, Message, SheetEvent};
 use harlo_core::config::SessionConfig;
 use harlo_core::server::{
     Connected, Delivery, Effect, Location, PermissionReply, Prompt, Rule, Update, load,
@@ -168,12 +168,15 @@ fn switch(ui: &Ui, name: &str) -> ElementHandle {
 }
 
 #[test]
-fn secrets_are_shown_to_models_in_harlos_config() {
+fn secrets_are_shown_and_spending_is_limited_in_harlos_config() {
     let mut tasks = Tasks::new();
     let sandbox = tasks.block_on(Sandbox::start());
     let (ui, folder) = agents_page(&sandbox);
-    let mut becomes = |ui: &Ui, hide_secrets| {
-        let wanted = SessionConfig { hide_secrets };
+    let mut becomes = |ui: &Ui, hide_secrets, spending_limit| {
+        let wanted = SessionConfig {
+            hide_secrets,
+            spending_limit,
+        };
         let page = |ui: &Ui| ui.app().sheets.approvals.session_config == Load::Loaded(wanted);
         assert!(
             tasks.until(ui, WAIT, page),
@@ -182,11 +185,39 @@ fn secrets_are_shown_to_models_in_harlos_config() {
         );
         assert_eq!(SessionConfig::read(&folder).expect("read"), wanted);
     };
-    becomes(&ui, true);
+    becomes(&ui, true, None);
+    ui.scroll_page(-40);
+    assert!(!ui.shows("Dollars per session"), "no limit, no amount");
+
     switch(&ui, "Hide secrets").invoke_accessible_default_action();
-    becomes(&ui, false);
+    becomes(&ui, false, None);
+    switch(&ui, "Spending limit").invoke_accessible_default_action();
+    becomes(&ui, false, Some(5.0));
+    ui.scroll_page(-40);
+    assert!(ui.shows("Dollars per session"));
+
+    let type_in = |amount: &str| {
+        ui.send(Message::Sheet(SheetEvent::Text(
+            Field::SpendingLimit,
+            amount.to_owned(),
+        )));
+    };
+    ui.enter("Dollars per session", "$2.50");
+    becomes(&ui, false, Some(2.5));
+    for wrong in ["a lot", "0", "-3", "inf"] {
+        type_in(wrong);
+        let said = ui.app().sheets.approvals.session_config_error.clone();
+        assert!(
+            said.is_some_and(|why| why.contains("such as 5 or 2.50")),
+            "{wrong}"
+        );
+    }
+    becomes(&ui, false, Some(2.5));
+
+    switch(&ui, "Spending limit").invoke_accessible_default_action();
+    becomes(&ui, false, None);
     switch(&ui, "Hide secrets").invoke_accessible_default_action();
-    becomes(&ui, true);
+    becomes(&ui, true, None);
     let text = std::fs::read_to_string(folder.join("harlo.json")).expect("read");
     assert!(text.contains("\"fake\""), "the rest of the config stays");
 }

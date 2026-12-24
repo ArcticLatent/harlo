@@ -131,8 +131,8 @@ checks = ["unit:harlo:providers", "unit:harlo-client:integrations"]
 
 [[item]]
 id = "agents"
-title = "Agents and remembered approvals, secrets kept from models"
-checks = ["unit:harlo:agents", "unit:harlo-server:hidden_secrets"]
+title = "Agents and remembered approvals, secrets kept from models, a session's spending limit"
+checks = ["unit:harlo:agents", "unit:harlo-server:hidden_secrets", "unit:harlo-server:spending"]
 
 [[item]]
 id = "mcp"

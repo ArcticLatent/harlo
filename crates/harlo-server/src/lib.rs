@@ -36,6 +36,7 @@ mod search;
 mod server;
 pub mod service;
 mod shell;
+mod spending;
 mod stale;
 mod stats;
 mod store;

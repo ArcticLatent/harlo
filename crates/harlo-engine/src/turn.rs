@@ -308,6 +308,29 @@ pub trait Steering: Send + Sync + std::fmt::Debug {
     fn take(&self) -> Vec<Message>;
 }
 
+/// Whether a turn may go on spending.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spending {
+    /// It may.
+    Allowed,
+    /// The session is at its limit, and a person chose to stop there.
+    Stopped,
+    /// The session is at its limit and nobody could be asked: why the turn
+    /// ends, for a person.
+    Refused(String),
+}
+
+impl Spending {
+    /// How a turn that may not go on ends; `None` when it may.
+    pub(crate) fn ends(self) -> Option<Outcome> {
+        match self {
+            Self::Allowed => None,
+            Self::Stopped => Some(Outcome::Interrupted),
+            Self::Refused(why) => Some(Outcome::Failed(Error::provider(why))),
+        }
+    }
+}
+
 /// Where a turn asks a person: for permission, and the agent's questions.
 pub trait Gate: Send + Sync {
     /// Waits for a person's answer to `ask`.
@@ -316,6 +339,22 @@ pub trait Gate: Send + Sync {
     /// Waits for a person's answers to the agent's questions: one list per
     /// question, or `None` when they dismissed them.
     fn question(&self, asked: Asked) -> impl Future<Output = Option<Vec<Vec<String>>>> + Send;
+
+    /// Whether the turn may make another request of its model, after asking
+    /// a person where the session is at its spending limit.
+    ///
+    /// Without a limit, which is how a gate has it unless it says
+    /// otherwise, it always may.
+    fn may_spend(&self) -> impl Future<Output = Spending> + Send {
+        std::future::ready(Spending::Allowed)
+    }
+}
+
+/// How the turn ends when `gate` lets it spend no more, or `stop` came
+/// while it asked; `None` lets it go on.
+pub(crate) async fn out_of_money(gate: &impl Gate, stop: &CancellationToken) -> Option<Outcome> {
+    let answer = stop.run_until_cancelled(gate.may_spend()).await;
+    answer.unwrap_or(Spending::Stopped).ends()
 }
 
 /// How a turn ended.
@@ -512,6 +551,9 @@ pub async fn run(
     for _ in 0..MAX_STEPS {
         if stop.is_cancelled() {
             return Outcome::Interrupted;
+        }
+        if let Some(ended) = out_of_money(gate, stop).await {
+            return ended;
         }
         // Between steps is a safe point: what steers the turn joins it here.
         if let Some(steering) = &turn.steering {

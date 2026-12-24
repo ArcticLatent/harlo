@@ -31,6 +31,7 @@ use harlo_engine::web::{SERVICES, Search, Searcher};
 use serde_json::{Value, json};
 
 use crate::credentials::{CLAUDE_AGENT, from_env};
+use crate::forms::About;
 use crate::server::{Server, lock};
 
 /// The setting that keeps the person's answer.
@@ -281,7 +282,7 @@ impl Server {
         let names: Vec<&str> = SERVICES.iter().map(|(_, name, _)| *name).collect();
         let through = format!("Searches go through {}.", names.join(", "));
         let first = self
-            .ask_one(
+            .ask_search(
                 session,
                 directory,
                 "Web Search",
@@ -309,7 +310,7 @@ impl Server {
                     .map(|(id, name)| (id.as_str(), name.as_str(), None))
                     .collect();
                 let id = self
-                    .ask_one(
+                    .ask_search(
                         session,
                         directory,
                         "Choose a web search provider",
@@ -327,9 +328,9 @@ impl Server {
         Ok(choice)
     }
 
-    /// Asks one question with `options` (value, label, what more it says)
-    /// in a form titled `title`, and waits for the value chosen.
-    async fn ask_one(
+    /// Asks a question about web search, as [`Self::ask_one`] does, and
+    /// waits for the value chosen.
+    async fn ask_search(
         &self,
         session: &str,
         directory: &str,
@@ -338,30 +339,17 @@ impl Server {
         question: &str,
         options: &[(&str, &str, Option<&str>)],
     ) -> Result<String, String> {
-        let id = harlo_engine::ascending_id("frm");
-        let options: Vec<Value> = options
-            .iter()
-            .map(|(value, label, description)| {
-                json!({ "value": value, "label": label, "description": description })
-            })
-            .collect();
-        let form = json!({
-            "id": id, "sessionID": session, "title": title,
-            "metadata": { "kind": "websearch.provider" },
-            "fields": [{ "key": key, "description": question, "required": true,
-                         "type": "string", "options": options, "custom": false }],
-        });
-        let answer = self
-            .ask_form(session, directory, &id, form)
-            .ok_or_else(|| "The session stopped.".to_owned())?
+        let about = About {
+            kind: "websearch.provider",
+            title,
+            key,
+        };
+        self.ask_one((session, directory), about, question, options)
             .await
-            .ok()
-            .flatten()
-            .ok_or_else(|| "No one answered the question about web search: it was dismissed, or the session runs unattended.".to_owned())?;
-        answer
-            .into_iter()
-            .next()
-            .and_then(|values| values.into_iter().next())
-            .ok_or_else(|| "The user didn't answer the question about web search.".to_owned())
+            .ok_or_else(|| {
+                "No one answered the question about web search: it was dismissed, or the session \
+                 runs unattended."
+                    .to_owned()
+            })
     }
 }

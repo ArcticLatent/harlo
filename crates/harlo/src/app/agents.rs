@@ -1,6 +1,6 @@
 //! Settings → Agents: The server's agents, whether their commands run in
-//! its sandbox, what it keeps from models, and the approvals it saved when
-//! someone chose "Allow always".
+//! its sandbox, what it keeps from models, what a session may cost, and
+//! the approvals it saved when someone chose "Allow always".
 
 // Rust guideline compliant 2026-10-09
 
@@ -34,8 +34,21 @@ pub enum ApprovalEvent {
     SessionConfig(Result<SessionConfig, String>),
     /// Keep keys and passwords from models, or stop to.
     ToggleSecrets,
+    /// Have sessions ask before they cost more than an amount, or stop to.
+    ToggleLimit,
+    /// The amount, in US dollars, as typed.
+    LimitTyped(String),
     /// Why what is set for every session couldn't be changed.
     SessionConfigUnset(String),
+}
+
+/// What a session may cost, in US dollars, when the limit is turned on.
+const FIRST_LIMIT: f64 = 5.0;
+
+/// The amount in US dollars that `typed` says; none when it isn't one.
+fn dollars(typed: &str) -> Option<f64> {
+    let amount: f64 = typed.trim().trim_matches('$').trim().parse().ok()?;
+    (amount > 0.0 && amount.is_finite()).then_some(amount)
 }
 
 /// The saved approvals Settings → Agents shows.
@@ -94,6 +107,23 @@ impl App {
             ApprovalEvent::ToggleSecrets => {
                 return self.set_for_sessions(|set| set.hide_secrets = !set.hide_secrets);
             }
+            ApprovalEvent::ToggleLimit => {
+                return self.set_for_sessions(|set| {
+                    set.spending_limit = match set.spending_limit {
+                        Some(_) => None,
+                        None => Some(FIRST_LIMIT),
+                    };
+                });
+            }
+            ApprovalEvent::LimitTyped(typed) => match dollars(&typed) {
+                Some(amount) => {
+                    return self.set_for_sessions(|set| set.spending_limit = Some(amount));
+                }
+                None => {
+                    page.session_config_error =
+                        Some("The limit is an amount in dollars, such as 5 or 2.50.".to_owned());
+                }
+            },
             ApprovalEvent::SessionConfigUnset(why) => page.session_config_error = Some(why),
             ApprovalEvent::Loaded(result) => {
                 page.list = match result {
