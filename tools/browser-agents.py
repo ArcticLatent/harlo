@@ -72,12 +72,15 @@ class Site(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        path = self.path.split("?")[0]
+        path, _, query = self.path.partition("?")
         page = {
             "/": SHOP.replace("OTHER", self.other),
             "/about": "<!doctype html><title>About</title><h1>About us</h1><button onclick=\"document.title='bought'\">Buy</button>",
             "/pay": "<!doctype html><title>Pay here</title><h1>Pay 5</h1>",
             "/framed": "<!doctype html><title>x</title><p>words of the frame</p>",
+            # A frame of what the address names, and one with a card's field.
+            "/within": f"<!doctype html><title>Checkout</title><h1>Pay</h1><iframe src='{query}'></iframe>",
+            "/card": f"<!doctype html><title>x</title><input value=Ada><input name=cardnumber value='{query}'>",
         }.get(path)
         body = (page or "no").encode()
         self.send_response(200 if page else 404)
@@ -393,6 +396,15 @@ def run(h, shop, pay, claude=False):
     picture = agent.run("await tools.harlo_browser.click({ ref: %d }); "
                         "return await tools.harlo_browser.picture()" % ref(read, "Show password"))
     must(picture, "as typed")
+    # A frame of the page's own site, though another port's; one that Chromium
+    # runs apart, as another site's; and one inside that.
+    apart = pay.replace("127.0.0.1", "localhost")
+    for frame in (f"{pay}/card?", f"{apart}/card?", f"{apart}/within?{pay}/card?"):
+        must(agent.call("open", url=f"{shop}/within?{frame}4242"), "Checkout")
+        must(agent.call("picture"), "as typed")
+        must(agent.call("open", url=f"{shop}/within?{frame}"), "Checkout")
+        must(agent.call("picture"), "The page as it shows", "image/png")
+    ok("no picture is taken of a card's number, in a frame of another site either")
     must(agent.call("open", url=f"{shop}/about"), "About")
     picture = agent.call("picture")
     must(picture, "The page as it shows", "image/png")

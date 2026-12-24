@@ -50,6 +50,10 @@ const LOOK: Duration = Duration::from_millis(400);
 /// them counts as one.
 const FIELDS: usize = 200;
 
+/// The most frames that are looked at for secrets. A page with more has no
+/// picture taken of it.
+const FRAMES: usize = 100;
+
 /// What's said of a field only the person fills in.
 const SECRET: &str = "That field is for a password, a sign-in code or a card number, which only the \
     person fills in. Ask them to do it in Harlo's browser panel, then go on.";
@@ -163,6 +167,11 @@ pub(crate) struct Desk {
     tabs: Mutex<HashMap<Tab, (Known, Registration)>>,
     /// The tabs where one acts right now.
     acting: Mutex<HashSet<Tab>>,
+    /// The calls going on, and whether the person stopped each.
+    under_way: Mutex<HashMap<u64, bool>>,
+    /// The tabs whose frames are looked at right now, with what reaches the
+    /// frames that Chromium runs apart from their page, as other sites' are.
+    apart: Mutex<HashMap<Tab, Vec<String>>>,
     /// The tabs the person points at.
     pub(crate) pointing: Mutex<HashMap<Tab, crate::point::Watch>>,
 }
@@ -173,9 +182,25 @@ impl Desk {
         self.calls.fetch_add(1, Ordering::Relaxed) + 1
     }
 
+    /// Hands `answer` to whoever waits for the step numbered `id`.
+    fn answer(&self, id: c_int, answer: Result<Value, String>) {
+        let asked = held(&self.waiting).remove(&id);
+        if let Some(asked) = asked {
+            // Fails only when nobody waits any more.
+            let _ = asked.send(answer);
+        }
+    }
+
     /// Whether an agent acts on `tab` right now.
     pub(crate) fn acts(&self, tab: Tab) -> bool {
         held(&self.acting).contains(&tab)
+    }
+
+    /// Ends `call`, if it's going on, before its next step.
+    pub(crate) fn halt(&self, call: u64) {
+        if let Some(halted) = held(&self.under_way).get_mut(&call) {
+            *halted = true;
+        }
     }
 
     /// `tab` closed.
@@ -200,25 +225,60 @@ wrap_task! {
 }
 
 wrap_dev_tools_message_observer! {
-    struct Answers { browsing: Arc<Browsing> }
+    struct Answers { browsing: Arc<Browsing>, tab: Tab }
     impl DevToolsMessageObserver {
+        // What frames apart from their page say comes only here. All else
+        // goes on to the method below.
+        fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>)
+            -> c_int {
+            let desk = &self.browsing.desk;
+            let mut apart = held(&desk.apart);
+            let Some(found) = apart.get_mut(&self.tab) else {
+                return 0;
+            };
+            let told: Value = message
+                .and_then(|message| serde_json::from_slice(message).ok())
+                .unwrap_or_default();
+            if told["method"] == "Target.attachedToTarget" {
+                let session = told["params"]["sessionId"].as_str();
+                found.extend(session.map(str::to_owned));
+                return 1;
+            }
+            drop(apart);
+            let id = told["id"].as_i64().and_then(|id| c_int::try_from(id).ok());
+            let (Some(id), true) = (id, told["sessionId"].is_string()) else {
+                return 0;
+            };
+            desk.answer(id, match told.get("error") {
+                Some(error) => Err(reason(error)),
+                None => Ok(told["result"].clone()),
+            });
+            1
+        }
+
         fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, id: c_int,
             success: c_int, result: Option<&[u8]>) {
-            let asked = held(&self.browsing.desk.waiting).remove(&id);
-            if let Some(asked) = asked {
-                let value: Value = result
-                    .and_then(|result| serde_json::from_slice(result).ok())
-                    .unwrap_or_default();
-                let answer = if success != 0 {
-                    Ok(value)
-                } else {
-                    Err(value["message"].as_str().unwrap_or("The page didn't answer").to_owned())
-                };
-                // Fails only when nobody waits any more.
-                let _ = asked.send(answer);
-            }
+            let value: Value = result
+                .and_then(|result| serde_json::from_slice(result).ok())
+                .unwrap_or_default();
+            let answer = if success != 0 { Ok(value) } else { Err(reason(&value)) };
+            self.browsing.desk.answer(id, answer);
         }
     }
+}
+
+/// Why a step failed, by the browser's `error`.
+fn reason(error: &Value) -> String {
+    let message = error["message"].as_str();
+    message.unwrap_or("The page didn't answer").to_owned()
+}
+
+/// The ids of all frames in `tree`, as `Page.getFrameTree` gives it.
+fn frames_in(tree: &Value) -> Vec<&str> {
+    let mut found: Vec<&str> = tree["frame"]["id"].as_str().into_iter().collect();
+    let inside = tree["childFrames"].as_array();
+    found.extend(inside.into_iter().flatten().flat_map(frames_in));
+    found
 }
 
 /// Does `act` to `tab` on a thread of its own, and tells the window how it
@@ -228,10 +288,15 @@ pub(crate) fn start(browsing: &Arc<Browsing>, call: u64, tab: Tab, sites: Vec<St
         browsing: Arc::clone(browsing),
         tab,
         sites: Some(sites),
+        call: Some(call),
     };
     held(&browsing.desk.acting).insert(tab);
+    held(&browsing.desk.under_way).insert(call, false);
     std::thread::spawn(move || {
         let outcome = hand.act(&act).unwrap_or_else(|outcome| outcome);
+        // From here on nothing is done to the page but to leave it as the
+        // person has it, also after a Stop.
+        held(&hand.browsing.desk.under_way).remove(&call);
         hand.rest();
         held(&hand.browsing.desk.acting).remove(&tab);
         let told = serde_json::to_string(&outcome)
@@ -256,14 +321,28 @@ pub(crate) struct Hand {
     pub(crate) tab: Tab,
     /// The sites an agent may use; none for the person, who may all.
     pub(crate) sites: Option<Vec<String>>,
+    /// The agent's call it does; none for the person's.
+    pub(crate) call: Option<u64>,
 }
 
 impl Hand {
-    /// Does `job` on the browser's thread and waits for it.
+    /// Whether the person stopped the call this does.
+    fn halted(&self) -> bool {
+        self.call.is_some_and(|call| {
+            let under_way = held(&self.browsing.desk.under_way);
+            under_way.get(&call).copied().unwrap_or(false)
+        })
+    }
+
+    /// Does `job` on the browser's thread and waits for it. All that is
+    /// done to a page goes through here, so a stopped call ends here.
     fn ui<T: Send + 'static>(
         &self,
         job: impl FnOnce(&Arc<Browsing>) -> T + Send + 'static,
     ) -> Step<T> {
+        if self.halted() {
+            return failed("The person stopped this.");
+        }
         let (say, said) = channel();
         let job: Job = Arc::new(Mutex::new(Some(Box::new(move |browsing| {
             // Fails only when nobody waits any more.
@@ -292,21 +371,33 @@ impl Hand {
     ///
     /// `method` is always one of this file's: nothing of an agent's gets
     /// here but as a value in `params`.
+    pub(crate) fn step(&self, method: &'static str, params: Value) -> Step<Value> {
+        self.step_in(None, method, params)
+    }
+
+    /// Takes one step in `frame`, one of [`Desk::apart`], or in the page.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "the steps write their values in place"
     )]
-    pub(crate) fn step(&self, method: &'static str, params: Value) -> Step<Value> {
+    fn step_in(&self, frame: Option<&str>, method: &'static str, params: Value) -> Step<Value> {
         let desk = &self.browsing.desk;
         let id = desk.number();
         let (say, said) = channel();
         held(&desk.waiting).insert(id, say);
-        let message = json!({ "id": id, "method": method, "params": params }).to_string();
+        let mut message = json!({ "id": id, "method": method, "params": params });
+        if let Some(frame) = frame {
+            message["sessionId"] = frame.into();
+        }
+        let message = message.to_string();
         let sent = self.host(move |_, host| host.send_dev_tools_message(Some(message.as_bytes())));
         let begun = Instant::now();
         let answer = loop {
             if !matches!(sent, Ok(1)) {
                 break failed("The page didn't answer.");
+            }
+            if self.halted() {
+                break failed("The person stopped this.");
             }
             match said.recv_timeout(AGAIN) {
                 Ok(Ok(value)) => break Ok(value),
@@ -342,7 +433,7 @@ impl Hand {
         let tab = self.tab;
         self.host(move |browsing, host| {
             if !held(&browsing.desk.tabs).contains_key(&tab) {
-                let mut answers = Answers::new(Arc::clone(browsing));
+                let mut answers = Answers::new(Arc::clone(browsing), tab);
                 if let Some(listening) = host.add_dev_tools_message_observer(Some(&mut answers)) {
                     held(&browsing.desk.tabs).insert(tab, (Known::default(), listening));
                 }
@@ -376,7 +467,7 @@ impl Hand {
     /// Waits until the page has loaded, or asks something.
     fn settle(&self, most: Duration) {
         let begun = Instant::now();
-        while begun.elapsed() < most && self.asks().is_none() {
+        while begun.elapsed() < most && self.asks().is_none() && !self.halted() {
             match self.browsing.standing(self.tab) {
                 Some(page)
                     if page.loading || (page.address.is_empty() && page.failed.is_none()) =>
@@ -467,7 +558,7 @@ impl Hand {
         for (at, field) in fields(&nodes).into_iter().enumerate() {
             let before = self.known(load, |known| known.secrets.contains(&field.node));
             let (secret, covered) = if at < FIELDS {
-                self.field(field.node)?
+                self.field(None, field.node)?
             } else {
                 (true, true)
             };
@@ -480,9 +571,101 @@ impl Hand {
         Ok((nodes, seen))
     }
 
-    /// Whether field `node` holds a secret, and shows it as dots.
-    fn field(&self, node: i64) -> Step<(bool, bool)> {
-        let told = self.step("DOM.describeNode", json!({ "backendNodeId": node }))?;
+    /// Whether the page shows a secret as typed. Its frames count too, as
+    /// a picture shows them: a shop's card fields are often another site's.
+    ///
+    /// Frames that can't be looked at fail this: what they show isn't known.
+    pub(crate) fn shows_secret(&self, load: &Load) -> Step<bool> {
+        if self.scan(load)?.1 {
+            return Ok(true);
+        }
+        let mut shown = self.frames_show(load);
+        // One that went or loaded meanwhile is there, or not, the next time.
+        if shown.is_err() {
+            shown = self.frames_show(load);
+        }
+        if shown.is_err() && !self.halted() {
+            self.no_question()?;
+            return failed(
+                "A frame on the page couldn't be checked for passwords and card numbers, so no \
+                 picture was taken. Try again in a moment, or read the page instead.",
+            );
+        }
+        shown
+    }
+
+    fn frames_show(&self, load: &Load) -> Step<bool> {
+        let desk = &self.browsing.desk;
+        // The browser tells of a frame once, so one that's reachable already
+        // would go unseen.
+        self.reach_frames(None, false)?;
+        held(&desk.apart).insert(self.tab, Vec::new());
+        let shown = self.any_frame_shows(load);
+        held(&desk.apart).remove(&self.tab);
+        // It fails only when the tab is gone, or the call was stopped: then
+        // the frames stay reachable, to nobody, until the next picture.
+        let _ = self.reach_frames(None, false);
+        shown
+    }
+
+    fn any_frame_shows(&self, load: &Load) -> Step<bool> {
+        let mut looked = 0;
+        // The page first, then each frame that runs apart from it, which can
+        // hold more such frames.
+        let mut apart: Option<String> = None;
+        for next in 0.. {
+            let within = apart.as_deref();
+            self.reach_frames(within, true)?;
+            let tree = self.step_in(within, "Page.getFrameTree", json!({}))?;
+            for frame in frames_in(&tree["frameTree"]) {
+                if frame == load.frame {
+                    continue; // the page itself, looked at already
+                }
+                looked += 1;
+                if looked > FRAMES || self.frame_shows(within, frame)? {
+                    return Ok(true);
+                }
+            }
+            apart = (held(&self.browsing.desk.apart).get(&self.tab))
+                .and_then(|found| found.get(next).cloned());
+            if apart.is_none() {
+                break;
+            }
+        }
+        Ok(false)
+    }
+
+    /// Makes the frames apart from `within`, or from the page, reachable or
+    /// not. The browser tells of each before it answers.
+    fn reach_frames(&self, within: Option<&str>, reach: bool) -> Step<()> {
+        let mut how = json!({
+            "autoAttach": reach, "waitForDebuggerOnStart": false, "flatten": true,
+        });
+        if reach {
+            how["filter"] = json!([{ "type": "iframe" }]);
+        }
+        self.step_in(within, "Target.setAutoAttach", how).map(drop)
+    }
+
+    /// Whether `frame` shows a secret as typed.
+    fn frame_shows(&self, within: Option<&str>, frame: &str) -> Step<bool> {
+        let of = json!({ "frameId": frame });
+        let tree = self.step_in(within, "Accessibility.getFullAXTree", of)?;
+        let nodes = tree["nodes"].as_array().map_or(&[][..], Vec::as_slice);
+        let filled = fields(nodes).into_iter().filter(|field| field.filled);
+        for (at, field) in filled.enumerate() {
+            if at >= FIELDS || matches!(self.field(within, field.node)?, (true, false)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether field `node`, of the page or a frame apart from it, holds a
+    /// secret, and shows it as dots.
+    fn field(&self, within: Option<&str>, node: i64) -> Step<(bool, bool)> {
+        let of = json!({ "backendNodeId": node });
+        let told = self.step_in(within, "DOM.describeNode", of)?;
         // Names and values take turns.
         let words: Vec<&str> = told["node"]["attributes"]
             .as_array()
@@ -560,7 +743,10 @@ impl Hand {
         if *act == Act::Settle {
             // Also the first act of a tab that's only being opened.
             let begun = Instant::now();
-            while self.browsing.standing(self.tab).is_none() && begun.elapsed() < STEP {
+            while self.browsing.standing(self.tab).is_none()
+                && begun.elapsed() < STEP
+                && !self.halted()
+            {
                 std::thread::sleep(AGAIN);
             }
             std::thread::sleep(START);
@@ -622,9 +808,9 @@ impl Hand {
 
     fn picture(&self) -> Step<Outcome> {
         let load = self.load()?;
-        if self.scan(&load)?.1 {
+        if self.shows_secret(&load)? {
             return failed(
-                "A password or code shows on the page as typed, so no picture was taken. \
+                "A password, code or card number shows on the page as typed, so no picture was taken. \
                  Read the page instead.",
             );
         }
@@ -665,7 +851,7 @@ impl Hand {
     fn fill(&self, node: i64, text: &str) -> Step<Outcome> {
         let load = self.load()?;
         let node = self.named(&load, node)?;
-        if self.known(&load, |known| known.secrets.contains(&node)) || self.field(node)?.0 {
+        if self.known(&load, |known| known.secrets.contains(&node)) || self.field(None, node)?.0 {
             return failed(SECRET);
         }
         let ready = self.run(&load, Some(node), FILL, &[json!(text)])?;

@@ -103,6 +103,27 @@ pub struct Field {
     pub filled: bool,
 }
 
+/// What a secret's field has in its name, without spaces and signs.
+const SECRET_NAMES: [&str; 14] = [
+    "password",
+    "passwd",
+    "passphrase",
+    "passcode",
+    "cardnumber",
+    "cardnum",
+    "creditcard",
+    "debitcard",
+    "ccnum",
+    "cardcvc",
+    "cardcvv",
+    "securitycode",
+    "onetimecode",
+    "verificationcode",
+];
+
+/// The words that name one by themselves.
+const SECRET_WORDS: [&str; 7] = ["cvc", "cvv", "cvv2", "cvc2", "csc", "otp", "totp"];
+
 /// A page as text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Outline {
@@ -146,12 +167,24 @@ pub fn is_secret(attribute: impl Fn(&str) -> Option<String>) -> bool {
     }
     ["name", "id", "aria-label", "placeholder"]
         .iter()
-        .map(|name| lower(name))
-        .any(|called| {
-            called.contains("password")
-                || called.contains("passwd")
-                || called.contains("passphrase")
-        })
+        .filter_map(|name| attribute(name))
+        .any(|called| names_secret(&called))
+}
+
+/// Whether a field called `name` is for a secret, however it's written:
+/// `cardNumber`, `card_number` and `Card number` are the same.
+fn names_secret(name: &str) -> bool {
+    let letters: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if SECRET_NAMES.iter().any(|secret| letters.contains(secret)) {
+        return true;
+    }
+    // Short ones count only alone: "otp" is also in "hotpink".
+    name.split(|c: char| !c.is_alphanumeric())
+        .any(|word| SECRET_WORDS.iter().any(|w| word.eq_ignore_ascii_case(w)))
 }
 
 /// The address `address`, without the secrets it carries: the values of
@@ -513,7 +546,17 @@ mod tests {
         assert!(field(&[("autocomplete", "section-a one-time-code")]));
         assert!(field(&[("autocomplete", "new-password")]));
         assert!(field(&[("autocomplete", "cc-number")]));
+        assert!(field(&[("name", "cardNumber")]));
+        assert!(field(&[("placeholder", "Card number")]));
+        assert!(field(&[("id", "cc-num")]));
+        assert!(field(&[("aria-label", "Security code (CVC)")]));
+        assert!(field(&[("name", "user[otp]")]));
         assert!(!field(&[("type", "email"), ("autocomplete", "username")]));
+        assert!(!field(&[("name", "hotpink"), ("placeholder", "Postcode")]));
+        assert!(!field(&[
+            ("name", "discount_code"),
+            ("aria-label", "Card title")
+        ]));
         assert!(!field(&[]));
     }
 

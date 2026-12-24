@@ -609,6 +609,7 @@ impl Browsing {
                 sites,
                 act,
             } => crate::agent::start(self, *call, *tab, sites.clone(), act.clone()),
+            Ask::Halt(call) => self.desk.halt(*call),
         }
     }
 

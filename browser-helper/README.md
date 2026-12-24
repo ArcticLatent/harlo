@@ -105,8 +105,8 @@ what they ask, in these bounds:
 - Only fixed steps: no script of the agent's runs in a page, and no debugging
   port is open.
 - Fields for passwords, one-time codes and cards aren't read or filled in, and
-  there's no picture of a page that shows one as typed. Addresses lose what
-  looks like a token.
+  there's no picture of a page that shows one as typed, in a frame of another
+  site either. Addresses lose what looks like a token.
 - A file dialog that an agent's click opens is dismissed.
 - Frames of other sites aren't read, though a picture shows them.
 - A click can lead to another site, which then loads. It's read and used only

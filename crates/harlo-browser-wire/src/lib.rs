@@ -226,6 +226,9 @@ pub enum Ask {
         /// What to do.
         act: Act,
     },
+    /// Ends what [`Ask::Act`] with this number does, before its next step.
+    /// Nobody waits for its [`Tell::Acted`] any more.
+    Halt(u64),
     /// Closes the browser and ends the helper.
     Quit,
 }

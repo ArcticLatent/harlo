@@ -17,9 +17,16 @@ use serde::de::DeserializeOwned;
 
 use crate::{Frame, Tell};
 
-/// The most a message holds. A page names itself, so its title and address
-/// are cut well below this before they're sent.
+/// The most a message holds by itself; a longer one goes along in a
+/// descriptor, as a text does.
 const PACKET: usize = 64 * 1024;
+
+/// What's sent for a message that goes along. No message reads like it.
+const LONG: &[u8] = b"#";
+
+/// The most that goes along with a message: its own words, when they're too
+/// long for it, and a frame's buffer or a text.
+const MOST_ALONG: usize = 2;
 
 /// The longest text taken from the other side: far more than anyone copies
 /// or pastes, and little enough to hold in memory.
@@ -82,7 +89,7 @@ pub fn send(to: impl AsFd, message: &impl Serialize) -> io::Result<()> {
 /// Returns an error when the other end is gone, or the system has no memory
 /// for the text.
 pub fn send_with(to: impl AsFd, message: &impl Serialize, text: &str) -> io::Result<()> {
-    let text = attach(text)?;
+    let text = attach(text.as_bytes())?;
     pass(to, message, Some(text.as_fd()))
 }
 
@@ -99,13 +106,17 @@ pub fn lend(to: impl AsFd, frame: Frame, buffer: Buffer<'_>) -> io::Result<()> {
 /// Sends `message`, with `buffer` if it has one.
 fn pass(to: impl AsFd, message: &impl Serialize, buffer: Option<BorrowedFd<'_>>) -> io::Result<()> {
     let bytes = serde_json::to_vec(message)?;
-    let fds: Vec<BorrowedFd<'_>> = buffer.into_iter().collect();
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let long = (bytes.len() > PACKET).then(|| attach(&bytes)).transpose()?;
+    let bytes = if long.is_some() { LONG } else { &bytes };
+    let fds: Vec<BorrowedFd<'_>> = (long.as_ref().map(OwnedFd::as_fd).into_iter())
+        .chain(buffer)
+        .collect();
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST_ALONG))];
     let mut control = SendAncillaryBuffer::new(&mut space);
     if !fds.is_empty() {
         control.push(SendAncillaryMessage::ScmRights(&fds));
     }
-    let slices = [IoSlice::new(&bytes)];
+    let slices = [IoSlice::new(bytes)];
     rustix::io::retry_on_intr(|| sendmsg(&to, &slices, &mut control, SendFlags::NOSIGNAL))?;
     Ok(())
 }
@@ -117,7 +128,7 @@ fn pass(to: impl AsFd, message: &impl Serialize, buffer: Option<BorrowedFd<'_>>)
 /// Returns an error for a message that isn't one of `T`'s.
 pub fn receive<T: DeserializeOwned>(from: impl AsFd) -> io::Result<Option<(T, Option<Along>)>> {
     let mut bytes = vec![0; PACKET];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST_ALONG))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let got = loop {
         match recvmsg(
@@ -140,18 +151,29 @@ pub fn receive<T: DeserializeOwned>(from: impl AsFd) -> io::Result<Option<(T, Op
     {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "cut short"));
     }
-    let buffer = control.drain().find_map(|message| match message {
-        RecvAncillaryMessage::ScmRights(mut fds) => fds.next(),
-        _ => None,
-    });
-    Ok(Some((serde_json::from_slice(&bytes[..got.bytes])?, buffer)))
+    let mut along = control
+        .drain()
+        .filter_map(|message| match message {
+            RecvAncillaryMessage::ScmRights(fds) => Some(fds),
+            _ => None,
+        })
+        .flatten();
+    let bytes = &bytes[..got.bytes];
+    if bytes == LONG {
+        let long = along
+            .next()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a message is missing"))?;
+        let message = serde_json::from_str(&attached(long)?)?;
+        return Ok(Some((message, along.next())));
+    }
+    Ok(Some((serde_json::from_slice(bytes)?, along.next())))
 }
 
 /// `text` in a descriptor, to send along.
-fn attach(text: &str) -> io::Result<OwnedFd> {
+fn attach(text: &[u8]) -> io::Result<OwnedFd> {
     let memory = rustix::fs::memfd_create("harlo-text", rustix::fs::MemfdFlags::CLOEXEC)?;
     let mut file = File::from(memory);
-    file.write_all(text.as_bytes())?;
+    file.write_all(text)?;
     file.rewind()?;
     Ok(file.into())
 }
@@ -175,7 +197,29 @@ pub fn attached(memory: Along) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Ask;
+    use crate::{Ask, Question};
+
+    #[test]
+    fn a_message_of_any_length_arrives_with_what_goes_along() {
+        let (here, there) = pair().expect("sockets");
+        // As a page can ask with, thousands of lines long.
+        let long = Tell::Question {
+            tab: 1,
+            kind: Question::Alert,
+            text: "\u{1}é\n".repeat(40_000),
+            default: String::new(),
+        };
+        send(&here, &long).expect("send");
+        send_with(&here, &long, "copied").expect("send");
+        send(&here, &Tell::Ready).expect("send");
+        let (tell, along) = receive::<Tell>(&there).expect("receive").expect("one");
+        assert!(tell == long && along.is_none());
+        let (tell, along) = receive::<Tell>(&there).expect("receive").expect("one");
+        assert_eq!(tell, long);
+        assert_eq!(attached(along.expect("text")).expect("read"), "copied");
+        let (tell, along) = receive::<Tell>(&there).expect("receive").expect("one");
+        assert!(tell == Tell::Ready && along.is_none());
+    }
 
     #[test]
     fn a_text_goes_along_and_the_end_is_seen() {

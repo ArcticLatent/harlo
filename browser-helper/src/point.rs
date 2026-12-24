@@ -197,6 +197,7 @@ fn person(browsing: &Arc<Browsing>, tab: Tab) -> Hand {
         browsing: Arc::clone(browsing),
         tab,
         sites: None,
+        call: None,
     }
 }
 
@@ -232,8 +233,9 @@ impl Hand {
                 *value = plain_address(value);
             }
         }
-        // A view that shows a password or a code stays here.
-        let view = if self.scan(&load)?.1 {
+        // A view that shows a password, a code or a card's number stays here,
+        // as does one with a frame that couldn't be checked for them.
+        let view = if self.shows_secret(&load).unwrap_or(true) {
             None
         } else {
             let taken = self.step("Page.captureScreenshot", json!({ "format": "png" }))?;
