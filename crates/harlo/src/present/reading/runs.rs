@@ -91,7 +91,7 @@ fn inline(source: Source<'_>, tone: Color, t: &Tokens) -> ReadingCell {
         _ => {}
     };
     let plain = match source {
-        Source::Words(source) => markdown::plain_with(source, visit),
+        Source::Words(source) => markdown::lines_with(source, visit),
         Source::Line(source) => markdown::plain_line_with(source, visit),
     };
     // Trim the same whitespace as the accessibility label.

@@ -1129,9 +1129,9 @@ fn block_row(
     };
     // What assistive technology reads out, as the text reads on screen.
     row.label = match block {
-        Block::Text(source) | Block::Quote(source) => markdown::plain(source).trim().into(),
+        Block::Text(source) | Block::Quote(source) => markdown::lines(source).trim().into(),
         Block::List(items) => (items.iter())
-            .map(|item| format!("{} {}", item.marker, markdown::plain(&item.text).trim()))
+            .map(|item| format!("{} {}", item.marker, markdown::lines(&item.text).trim()))
             .collect::<Vec<_>>()
             .join("\n")
             .into(),

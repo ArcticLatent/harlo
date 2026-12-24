@@ -329,12 +329,24 @@ fn finish(
 /// paragraphs, headings, lists and code, with the markup gone.
 #[must_use]
 pub fn plain(markdown: &str) -> String {
-    plain_with(markdown, |_, _| {})
+    words(
+        Parser::new_ext(markdown, OPTIONS),
+        Breaks::Joined,
+        |_, _| {},
+    )
 }
 
-/// Reports the UTF-8 output offset before each Markdown event.
-pub(crate) fn plain_with(markdown: &str, visit: impl FnMut(&Event<'_>, usize)) -> String {
-    words(Parser::new_ext(markdown, OPTIONS), visit)
+/// `markdown` as [`plain`] text that keeps its line breaks and paragraphs.
+///
+/// A line that only wraps in the source still joins the next.
+#[must_use]
+pub fn lines(markdown: &str) -> String {
+    lines_with(markdown, |_, _| {})
+}
+
+/// [`lines`], reporting the output offset before each Markdown event.
+pub(crate) fn lines_with(markdown: &str, visit: impl FnMut(&Event<'_>, usize)) -> String {
+    words(Parser::new_ext(markdown, OPTIONS), Breaks::Kept, visit)
 }
 
 /// One line of inline Markdown, such as a heading's or a table cell's, as
@@ -361,15 +373,35 @@ pub(crate) fn plain_line_with(source: &str, visit: impl FnMut(&Event<'_>, usize)
         }
         event => event,
     });
-    words(events, visit)
+    words(events, Breaks::Joined, visit)
 }
 
 /// Stands before a line so that nothing in it starts a block.
 const GUARD: char = '\u{a0}';
 
+/// What becomes of the line breaks written on purpose, and of the ends of
+/// blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Breaks {
+    /// Spaces, so all of it is one line.
+    Joined,
+    /// New lines, with an empty one after a paragraph.
+    Kept,
+}
+
+/// Ends `out`'s last line, unless `out` is empty or ends with `end` already.
+fn end_with(out: &mut String, end: &str) {
+    if !out.is_empty() {
+        while !out.ends_with(end) {
+            out.push('\n');
+        }
+    }
+}
+
 /// The words of `events`, and `visit` told of each with the length so far.
 fn words<'a>(
     events: impl Iterator<Item = Event<'a>>,
+    breaks: Breaks,
     mut visit: impl FnMut(&Event<'_>, usize),
 ) -> String {
     let mut out = String::new();
@@ -377,7 +409,22 @@ fn words<'a>(
         visit(&event, out.len());
         match event {
             Event::Text(text) | Event::Code(text) => out.push_str(&text),
-            Event::InlineHtml(tag) if is_break(&tag) => out.push(' '),
+            Event::HardBreak if breaks == Breaks::Kept => out.push('\n'),
+            Event::InlineHtml(tag) if is_break(&tag) => out.push(match breaks {
+                Breaks::Joined => ' ',
+                Breaks::Kept => '\n',
+            }),
+            // A list may start right after a paragraph's words, or an item's.
+            Event::End(TagEnd::Item) | Event::Start(Tag::List(_)) if breaks == Breaks::Kept => {
+                end_with(&mut out, "\n");
+            }
+            Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::CodeBlock
+                | TagEnd::List(_)
+                | TagEnd::BlockQuote(_),
+            ) if breaks == Breaks::Kept => end_with(&mut out, "\n\n"),
             // Breaks, and the ends of blocks, so words don't run together.
             Event::SoftBreak
             | Event::HardBreak
@@ -465,6 +512,8 @@ fn list_items(source: &str) -> Vec<ListItem> {
     let mut lists: Vec<Option<u64>> = Vec::new();
     // The open items: their place in `items`, and where their words start.
     let mut open: Vec<(usize, usize)> = Vec::new();
+    // Where the source breaks a line on purpose or starts a paragraph.
+    let mut breaks: Vec<(usize, ItemBreak)> = Vec::new();
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
         match event {
@@ -473,7 +522,7 @@ fn list_items(source: &str) -> Vec<ListItem> {
                 if let Some(&(at, from)) = open.last()
                     && items[at].text.is_empty()
                 {
-                    items[at].text = item_text(&source[from..range.start]);
+                    items[at].text = item_text(source, from..range.start, &breaks);
                 }
                 lists.push(first);
             }
@@ -499,6 +548,8 @@ fn list_items(source: &str) -> Vec<ListItem> {
                 let words = after_marker(&source[range.clone()]);
                 open.push((items.len() - 1, range.end - words.len()));
             }
+            Event::HardBreak => breaks.push((range.start, ItemBreak::Line)),
+            Event::Start(Tag::Paragraph) => breaks.push((range.start, ItemBreak::Paragraph)),
             // A task's box stands where its bullet would.
             Event::TaskListMarker(done) => {
                 if let Some((at, from)) = open.last_mut() {
@@ -511,7 +562,7 @@ fn list_items(source: &str) -> Vec<ListItem> {
                 if let Some((at, from)) = open.pop()
                     && items[at].text.is_empty()
                 {
-                    items[at].text = item_text(&source[from..range.end]);
+                    items[at].text = item_text(source, from..range.end, &breaks);
                 }
             }
             _ => {}
@@ -533,14 +584,46 @@ fn after_marker(source: &str) -> &str {
     })
 }
 
-/// An item's words, from its source without the marker: its lines joined.
-fn item_text(source: &str) -> String {
-    source
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+/// A break in an item's words that isn't only its source wrapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemBreak {
+    Line,
+    Paragraph,
+}
+
+/// An item's words, from their place in `source`: its lines joined, but for
+/// the `breaks` among them.
+///
+/// Only breaks the parser found count. Any other line, such as a fence's,
+/// could start a block once it stands at the head of one.
+fn item_text(source: &str, place: Range<usize>, breaks: &[(usize, ItemBreak)]) -> String {
+    let mut out = String::new();
+    // Where the last line with words on it starts.
+    let mut before = place.start;
+    let mut at = place.start;
+    for line in source[place].split_inclusive('\n') {
+        let starts = at + (line.len() - line.trim_start().len());
+        at += line.len();
+        let words = line.trim();
+        if words.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            let kind = (breaks.iter().rev())
+                .find(|(place, _)| (before + 1..=starts).contains(place))
+                .map(|(_, kind)| kind);
+            out.push_str(match kind {
+                // The backslash that breaks the line is still there.
+                Some(ItemBreak::Line) if out.ends_with('\\') => "\n",
+                Some(ItemBreak::Line) => "  \n",
+                Some(ItemBreak::Paragraph) => "\n\n",
+                None => " ",
+            });
+        }
+        out.push_str(words);
+        before = starts;
+    }
+    out
 }
 
 /// Table rows as lines of text, each column padded to its widest cell, as
@@ -1245,6 +1328,40 @@ mod tests {
                 (0, "4.".to_owned(), "Tag".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn a_break_written_on_purpose_stays_and_a_wrapped_line_does_not() {
+        let quote = |source: &str| match blocks(source).as_slice() {
+            [Block::Quote(text)] => lines(text).trim().to_owned(),
+            other => panic!("not one quote: {other:?}"),
+        };
+        assert_eq!(quote("> Clicked  \n> **Typed**: hi"), "Clicked\nTyped: hi");
+        assert_eq!(quote("> Clicked\\\n> Typed"), "Clicked\nTyped");
+        assert_eq!(quote("> Clicked\n> Typed"), "Clicked Typed");
+        assert_eq!(quote("> One\n>\n> Two"), "One\n\nTwo");
+        assert_eq!(quote("> Steps:\n> - a\n> - b"), "Steps:\n\na\nb");
+        assert_eq!(lines("a<br>b").trim(), "a\nb");
+        // A notification is one run of words.
+        assert_eq!(plain("a  \nb\n\nc").trim(), "a b c");
+    }
+
+    #[test]
+    fn a_list_items_breaks_and_paragraphs_stay() {
+        let words = |source: &str| match blocks(source).as_slice() {
+            [Block::List(items)] => (items.iter())
+                .map(|item| lines(&item.text).trim().to_owned())
+                .collect::<Vec<_>>(),
+            other => panic!("not one list: {other:?}"),
+        };
+        assert_eq!(words("- a  \n  b\n- c\n  d"), ["a\nb", "c d"]);
+        assert_eq!(words("- a\\\n  b"), ["a\nb"]);
+        assert_eq!(words("1. a\n\n   b\n   c\n2. d"), ["a\n\nb c", "d"]);
+        assert_eq!(words("- a  \n  b\n  - c  \n    d"), ["a\nb", "c\nd"]);
+        // Code in an item keeps its words, its fence closed or not.
+        for source in ["- a\n\n  ~~~sh\n  ls\n  ~~~", "- a\n\n  ```sh\n  ls"] {
+            assert!(words(source)[0].contains("ls"), "{source}");
+        }
     }
 
     #[test]
