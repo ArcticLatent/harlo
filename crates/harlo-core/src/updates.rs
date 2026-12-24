@@ -6,7 +6,7 @@
 //! (`packaging/release-manifests.sh`) and `macos-release.json`
 //! (`packaging/macos/release-manifest.sh`): the packages with their SHA-256
 //! sums, signed. Harlo trusts a manifest only when its signature checks out
-//! against the key built in ([`harlo_update_signing`]), and a download only
+//! against a key built in ([`harlo_update_signing`]), and a download only
 //! when its sum matches the manifest's.
 
 // Rust guideline compliant 2026-10-09
@@ -68,16 +68,16 @@ impl Release {
     /// Harlo's, or it names another repository or a tag that isn't its
     /// version's.
     pub fn verified(json: &str) -> Result<Self, String> {
-        Self::verified_by(json, &harlo_update_signing::harlo_public_key())
+        Self::verified_by(json, &harlo_update_signing::harlo_public_keys())
     }
 
     /// As [`Release::verified`], with the signature checked against
-    /// `public_key` (base64) instead of Harlo's key.
+    /// `public_keys` (base64), any of them, instead of Harlo's.
     ///
     /// # Errors
     ///
     /// As [`Release::verified`].
-    pub fn verified_by(json: &str, public_key: &str) -> Result<Self, String> {
+    pub fn verified_by<K: AsRef<str>>(json: &str, public_keys: &[K]) -> Result<Self, String> {
         let v: serde_json::Value = serde_json::from_str(json)
             .map_err(|e| format!("The release manifest isn't JSON: {e}"))?;
         let text = |key: &str| {
@@ -109,7 +109,7 @@ impl Release {
             .as_str()
             .ok_or("The release manifest isn't signed.")?;
         let payload = harlo_update_signing::signing_payload(&version, &tag, &repository, &assets);
-        harlo_update_signing::verify(&payload, signature, public_key)
+        harlo_update_signing::verify_any(&payload, signature, public_keys)
             .map_err(|e| format!("The release manifest's signature isn't Harlo's: {e}"))?;
         if repository != REPOSITORY || tag != format!("v{version}") {
             return Err(format!(
@@ -188,17 +188,17 @@ fn overridden(var: &str) -> Option<String> {
 /// [`Release::verified`]).
 pub async fn latest() -> Result<Release, String> {
     let url = overridden(MANIFEST_VAR).unwrap_or_else(|| MANIFEST.to_owned());
-    latest_at(&url, &harlo_update_signing::harlo_public_key()).await
+    latest_at(&url, &harlo_update_signing::harlo_public_keys()).await
 }
 
 /// The release whose manifest is at `url`, its signature checked against
-/// `public_key` (base64).
+/// `public_keys` (base64), any of them.
 ///
 /// # Errors
 ///
 /// As [`latest`].
-pub async fn latest_at(url: &str, public_key: &str) -> Result<Release, String> {
-    Release::verified_by(&text(url, "release manifest").await?, public_key)
+pub async fn latest_at<K: AsRef<str>>(url: &str, public_keys: &[K]) -> Result<Release, String> {
+    Release::verified_by(&text(url, "release manifest").await?, public_keys)
 }
 
 /// What's new since `current`, up to `latest`: CHANGELOG.md at that
@@ -226,12 +226,6 @@ pub async fn changes_at(url: &str, current: &str, latest: &str) -> Result<String
         current,
         latest,
     ))
-}
-
-/// The page listing every release.
-#[must_use]
-pub fn releases_url() -> String {
-    format!("https://github.com/{REPOSITORY}/releases")
 }
 
 /// The CHANGELOG.md sections newer than `current`, up to `latest`, as

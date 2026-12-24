@@ -57,7 +57,7 @@ fn assets(version: &str, base: &str, appimage_sum: &str) -> Vec<Asset> {
 fn only_harlos_signed_manifests_are_trusted() {
     let list = assets("2.1.0", "https://x", "CD12");
     let good = manifest("2.1.0", "ArcticLatent/harlo", &KEY, &list);
-    let release = Release::verified_by(&good, &public()).expect("trusted");
+    let release = Release::verified_by(&good, &[public()]).expect("trusted");
     assert_eq!(release.version, "2.1.0");
     let pick = |kind| release.asset(&kind).map(|a| a.name.clone());
     assert_eq!(
@@ -79,19 +79,19 @@ fn only_harlos_signed_manifests_are_trusted() {
     // Another key, a change after signing, no signature, another project:
     // all refused.
     let other = manifest("2.1.0", "ArcticLatent/harlo", &[6; 32], &list);
-    Release::verified_by(&other, &public()).expect_err("another key");
+    Release::verified_by(&other, &[public()]).expect_err("another key");
     let changed = good.replace(
         "https://x/harlo-2.1.0-x86_64.AppImage",
         "https://evil/harlo",
     );
-    Release::verified_by(&changed, &public()).expect_err("changed");
+    Release::verified_by(&changed, &[public()]).expect_err("changed");
     let mut unsigned: serde_json::Value = serde_json::from_str(&good).expect("JSON");
     if let Some(fields) = unsigned.as_object_mut() {
         fields.remove("signature");
     }
-    Release::verified_by(&unsigned.to_string(), &public()).expect_err("unsigned");
+    Release::verified_by(&unsigned.to_string(), &[public()]).expect_err("unsigned");
     let elsewhere = manifest("2.1.0", "someone/else", &KEY, &list);
-    Release::verified_by(&elsewhere, &public()).expect_err("someone else's");
+    Release::verified_by(&elsewhere, &[public()]).expect_err("someone else's");
     // Harlo's own key trusts none of the test's.
     Release::verified(&good).expect_err("Harlo's key");
 }
@@ -137,7 +137,7 @@ async fn an_appimage_updates_from_a_signed_release() {
         ],
     );
 
-    let release = updates::latest_at(&format!("{at}/linux-release.json"), &public())
+    let release = updates::latest_at(&format!("{at}/linux-release.json"), &[public()])
         .await
         .expect("the release");
     assert!(updates::newer(&release.version, "2.0.0"));
@@ -146,7 +146,7 @@ async fn an_appimage_updates_from_a_signed_release() {
         .expect("the notes");
     assert_eq!(notes, "• Faster.");
     // A wrong address for the manifest says so.
-    updates::latest_at(&format!("{at}/missing.json"), &public())
+    updates::latest_at(&format!("{at}/missing.json"), &[public()])
         .await
         .expect_err("no manifest there");
 
@@ -281,7 +281,7 @@ fn a_released_mac_app_is_updated_and_one_built_here_is_not() {
                 download_url: "https://example.invalid/Harlo-1.2.0-arm64.dmg".into(),
             }],
         ),
-        &public(),
+        &[public()],
     )
     .expect("a signed manifest");
     let kind = InstallKind::MacApp(released);

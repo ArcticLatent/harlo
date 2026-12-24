@@ -21,14 +21,17 @@ use std::fmt;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 
-/// The public half of the release-signing key.
+/// The public halves of the release-signing keys Harlo accepts.
 ///
-/// The private half is the `HARLO_UPDATE_SIGNING_KEY` secret, given to the signing step alone and
-/// never committed. To change the key: make a new pair
-/// (`manifest-signer keygen`), ship a harlo with the new public key here,
-/// and only then sign releases with the new private key (harlos still on
-/// the old key can't take updates signed with the new one).
-pub const PUBLIC_KEY_B64: &str = "88ss/kHgA3VDCaQ9VeOhPpLFf8fYpjtZ0cMo3rEtjow=";
+/// The first is the key releases are signed with now: the release workflow
+/// checks a manifest against it alone. Its private half is the
+/// `HARLO_UPDATE_SIGNING_KEY` secret, given to the signing step alone and
+/// never committed.
+///
+/// A second one is there only while the key is being replaced
+/// (`docs/releasing.md`): the installed Harlos have to know the new key
+/// before anything is signed with it.
+pub const PUBLIC_KEYS_B64: [&str; 1] = ["88ss/kHgA3VDCaQ9VeOhPpLFf8fYpjtZ0cMo3rEtjow="];
 
 /// What a manifest signature covers, so it can't stand for anything else.
 const DOMAIN: &[u8] = b"harlo-linux-release-manifest\x00v1\x00";
@@ -171,26 +174,39 @@ pub fn verify(
         .map_err(|e| VerifyError::new(Kind::Mismatch, Some(&e)))
 }
 
-/// Harlo's public key (base64), or `HARLO_UPDATE_PUBLIC_KEY` when set.
+/// Checks a signature as [`verify`] does, with any of `public_keys_b64`.
+///
+/// # Errors
+///
+/// As [`verify`] with the first key, when none of them made the signature.
+pub fn verify_any<K: AsRef<str>>(
+    payload: &[u8],
+    signature_b64: &str,
+    public_keys_b64: &[K],
+) -> Result<(), VerifyError> {
+    let mut first = None;
+    for key in public_keys_b64 {
+        match verify(payload, signature_b64, key.as_ref()) {
+            Ok(()) => return Ok(()),
+            Err(why) => first = first.or(Some(why)),
+        }
+    }
+    Err(first.unwrap_or_else(|| VerifyError::new(Kind::Mismatch, Some(&"no key to check it with"))))
+}
+
+/// Harlo's public keys (base64), or `HARLO_UPDATE_PUBLIC_KEY` when set.
 ///
 /// Tests sign with a throwaway key; whoever can set harlo's environment
 /// can already point it at another manifest.
 #[must_use]
-pub fn harlo_public_key() -> String {
+pub fn harlo_public_keys() -> Vec<String> {
     std::env::var("HARLO_UPDATE_PUBLIC_KEY")
         .ok()
         .filter(|k| !k.trim().is_empty())
-        .unwrap_or_else(|| PUBLIC_KEY_B64.to_owned())
-}
-
-/// [`verify`] with [`harlo_public_key`].
-///
-/// # Errors
-///
-/// As [`verify`]: when the key or signature can't be read, or the
-/// signature doesn't match `payload`.
-pub fn verify_with_harlo_key(payload: &[u8], signature_b64: &str) -> Result<(), VerifyError> {
-    verify(payload, signature_b64, &harlo_public_key())
+        .map_or_else(
+            || PUBLIC_KEYS_B64.iter().map(ToString::to_string).collect(),
+            |key| vec![key],
+        )
 }
 
 #[cfg(test)]
@@ -268,8 +284,24 @@ mod tests {
         );
     }
 
+    /// While the key is replaced, Harlo takes releases signed with either.
     #[test]
-    fn the_built_in_key_is_a_key() {
-        public_key(PUBLIC_KEY_B64).expect("PUBLIC_KEY_B64 is a valid Ed25519 public key");
+    fn any_of_the_keys_will_do() {
+        let payload = signing_payload("1", "v1", "r", &[]);
+        let (sig, public) = signed(&payload);
+        let other = SigningKey::from_bytes(&[9u8; 32]).verifying_key();
+        let other = STANDARD.encode(other.to_bytes());
+        verify_any(&payload, &sig, &[&other, &public]).unwrap();
+        verify_any(&payload, &sig, &[&public, &other]).unwrap();
+        let e = verify_any(&payload, &sig, &[&other]).unwrap_err();
+        assert!(e.is_mismatch(), "{e}");
+        assert!(verify_any::<&str>(&payload, &sig, &[]).is_err());
+    }
+
+    #[test]
+    fn the_built_in_keys_are_keys() {
+        for key in PUBLIC_KEYS_B64 {
+            public_key(key).expect("a valid Ed25519 public key");
+        }
     }
 }

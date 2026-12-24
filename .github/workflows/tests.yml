@@ -1,8 +1,10 @@
-# Harlo's tests on every push to main and every pull request: formatting,
+# Harlo's tests on every push to main, every pull request and every release
+# (release.yml waits for them): formatting,
 # clippy with warnings as errors, and every crate's tests (the app's drive
 # the real Slint window on Slint's testing backend, so no display is
 # needed; the server's run against a scripted model on loopback). A
-# separate job checks the dependencies: known vulnerabilities and unsound
+# separate job lints the browser panel's program, a workspace of its own, and
+# another checks the dependencies: known vulnerabilities and unsound
 # versions (cargo-audit) and unused ones (cargo-machete).
 name: tests
 
@@ -13,6 +15,7 @@ on:
   pull_request:
     paths-ignore: ["ios/**", "site/**", "**.md", "packaging/app-store/**", "tools/app-store.py", ".github/workflows/app-store.yml"]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -20,6 +23,11 @@ permissions:
 concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  # Pinned so a new clippy's lints arrive with a deliberate update, not with
+  # an unrelated push (release.yml builds with the same).
+  RUST_VERSION: "1.100.1"
 
 jobs:
   rust:
@@ -29,7 +37,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Tools
         run: |
           sudo apt-get update
@@ -39,13 +47,11 @@ jobs:
             libasound2-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base \
             gstreamer1.0-plugins-good gstreamer1.0-gl
-      # Pinned so a new clippy's lints arrive with a deliberate update, not
-      # with an unrelated push.
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: 1.100.1
+          toolchain: ${{ env.RUST_VERSION }}
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Formatting
         run: |
           cargo fmt --all --check
@@ -62,12 +68,40 @@ jobs:
           export HARLO_RELAY=http://127.0.0.1:9 HARLO_UPDATE_MANIFEST_URL=http://127.0.0.1:9 HARLO_UPDATE_CHANGELOG_URL=http://127.0.0.1:9
           cargo test --locked --workspace
 
+  # The browser panel's program is linked with Chromium's library, which its
+  # build downloads (about 330 MB).
+  browser-helper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/browser
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "browser-helper -> ../target/browser"
+      - name: clippy
+        env:
+          # (1.5 GB unpacked: not in the cached target.)
+          CEF_PATH: ${{ runner.temp }}/cef
+        run: cargo clippy --locked --manifest-path browser-helper/Cargo.toml --all-targets -- -D warnings
+
   dependencies:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-audit,cargo-machete
       # Unmaintained crates (all needed by other libraries, most by Slint) are

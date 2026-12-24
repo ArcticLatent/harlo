@@ -55,6 +55,12 @@ dirty="$(git status --porcelain | grep -vE ' (CHANGELOG\.md|Cargo\.toml|Cargo\.l
 ghgit fetch --quiet --tags "$REMOTE" main
 [[ "$(git rev-parse HEAD)" == "$(git rev-parse "$REMOTE/main")" ]] ||
   fail "this isn't $REMOTE/main (pull or push first)"
+# The release waits for the tests too, but a tag that fails there is in the
+# way: they have to have passed on main. (The newest run is the one that
+# counts: a push of only docs or the phone app starts none.)
+read -r tested ran < <(gh run list --repo "$REPO" --workflow tests.yml --branch main --limit 1 \
+  --json status,conclusion,url --jq '.[0] | "\(if .status == "completed" then .conclusion else .status end) \(.url)"')
+[[ "${tested:-}" == success ]] || fail "the tests on main haven't passed (${tested:-no run}): ${ran:-https://github.com/$REPO/actions}"
 if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
   fail "$TAG already exists; add a new section at the top of CHANGELOG.md"
 fi

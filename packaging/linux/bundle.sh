@@ -41,10 +41,21 @@ readelf -d "$LIBCEF" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' \
     exit 1
 }
 
+# fetch <name> <address> <SHA-256>: downloads a tool once. What a release is
+# packed with is the file named here, or nothing.
 fetch() {
-    [ -x "$TOOLS/$1" ] || { curl -fsSL -o "$TOOLS/$1" "$2"; chmod +x "$TOOLS/$1"; }
+    if ! echo "$3  $TOOLS/$1" | sha256sum --check --status 2>/dev/null; then
+        curl -fsSL -o "$TOOLS/$1" "$2"
+        echo "$3  $TOOLS/$1" | sha256sum --check
+    fi
+    chmod +x "$TOOLS/$1"
 }
-fetch appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+fetch appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
+    ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+# The start of every AppImage, which mounts the rest: appimagetool would
+# download the newest one there is.
+fetch runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
+    2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 
 APPDIR=$OUT/AppDir
 rm -rf "$APPDIR"
@@ -83,7 +94,7 @@ ln -sf usr/share/applications/harlo.desktop "$APPDIR/harlo.desktop"
 cp "$APPDIR/usr/share/icons/hicolor/256x256/apps/harlo.png" "$APPDIR/harlo.png"
 ln -sf harlo.png "$APPDIR/.DirIcon"
 # (How an AppImage is installed is read from $APPIMAGE, not a marker.)
-ARCH=x86_64 "$TOOLS/appimagetool" --no-appstream "$APPDIR" "$OUT/harlo-$VERSION-x86_64.AppImage"
+ARCH=x86_64 "$TOOLS/appimagetool" --no-appstream --runtime-file "$TOOLS/runtime" "$APPDIR" "$OUT/harlo-$VERSION-x86_64.AppImage"
 
 # The packages' tree: /opt/harlo (bin, share); nfpm adds /usr/bin/harlo,
 # the menu entry, the icons and how it was installed.

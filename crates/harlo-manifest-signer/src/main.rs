@@ -6,22 +6,24 @@
 //!   manifest-signer keygen
 //!       A new key pair, both halves in base64. Once: the private half
 //!       becomes the `HARLO_UPDATE_SIGNING_KEY` secret, the public half goes
-//!       in harlo-update-signing's `PUBLIC_KEY_B64`.
+//!       in harlo-update-signing's `PUBLIC_KEYS_B64` (docs/releasing.md has
+//!       the order to do it in).
 //!   manifest-signer public-key
 //!       The public half of `HARLO_UPDATE_SIGNING_KEY`.
 //!   manifest-signer sign <manifest>
 //!       Signs the manifest with `HARLO_UPDATE_SIGNING_KEY` and adds its
 //!       `signature`.
 //!   manifest-signer verify <manifest> [--public-key <base64>]
-//!       Checks its signature against harlo's key (or the one given); fails
-//!       otherwise, so a release signed with the wrong key stops there.
+//!       Checks its signature against the first of harlo's keys (or the one
+//!       given); fails otherwise, so a release signed with the wrong key stops
+//!       there.
 
 // Rust guideline compliant 2026-10-09
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use harlo_update_signing::{Asset, PUBLIC_KEY_B64, signing_payload, verify};
+use harlo_update_signing::{Asset, PUBLIC_KEYS_B64, signing_payload, verify};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -95,7 +97,7 @@ fn main() -> Result<()> {
                 STANDARD.encode(key.to_bytes())
             );
             println!(
-                "public (PUBLIC_KEY_B64): {}",
+                "public (for PUBLIC_KEYS_B64): {}",
                 STANDARD.encode(key.verifying_key().to_bytes())
             );
         }
@@ -115,7 +117,7 @@ fn main() -> Result<()> {
         }
         ["verify", path, rest @ ..] => {
             let public = match rest {
-                [] => PUBLIC_KEY_B64.to_owned(),
+                [] => PUBLIC_KEYS_B64[0].to_owned(),
                 ["--public-key", key] => (*key).to_owned(),
                 _ => bail!("usage: manifest-signer verify <manifest> [--public-key <base64>]"),
             };
