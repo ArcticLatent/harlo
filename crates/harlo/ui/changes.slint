@@ -233,7 +233,11 @@ component CommentField inherits Rectangle {
             min-height: 30px;
             placeholder: "Comment on this line";
             text-size: Size.small;
+            // (The rows are made again when the changes load.)
+            shown: root.entry.text;
+            subject: root.entry.key + " " + root.entry.at;
             init => { self.focus(); }
+            edited(text) => { Logic.change-comment-typed(text); }
             accepted => { Logic.change-comment-add(self.text); }
         }
         CardButton {
@@ -515,17 +519,8 @@ component Foot inherits VerticalLayout {
                 min-height: 30px;
                 placeholder: State.changes-foot.writing ? "Writing…" : "Commit message";
                 text-size: Size.label;
-                // Rust's message replaces the field's when it changes there,
-                // as when a commit uses it up.
-                property <string> from-app: State.commit-message;
-                changed from-app => {
-                    if self.text != self.from-app {
-                        self.text = self.from-app;
-                    }
-                }
-                init => {
-                    self.text = State.commit-message;
-                }
+                // (As when a commit uses it up, or another folder shows.)
+                shown: State.commit-message;
                 edited(text) => { Logic.commit-message-edited(text); }
                 accepted => {
                     if State.changes-foot.ready {

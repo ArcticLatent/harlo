@@ -426,14 +426,15 @@ export struct TimelineRow {
     glyph-color: color,
     /// A list's items.
     items: [ListEntry],
+    /// How many list levels in a block of an answer starts, such as code
+    /// inside a list's item.
+    nest: int,
     /// A table's lines, the heading first.
     table: [TableLine],
     /// Styled runs for the optional reader, one cell per paragraph, list item or table cell.
     reading: [ReadingCell],
     /// Tab-separated table cells for copying, instead of the padded accessibility label.
     tabular: string,
-    /// Whether it holds HTML, which only the native text shows as written.
-    html: bool,
     /// An answer block. Its zero-based position is in `file`.
     answer: bool,
     /// Whether a press on the row opens or closes what's under it, such as
@@ -515,7 +516,8 @@ export struct CardFile {
     added: int,
     removed: int,
     lines: [DiffLine],
-    /// "… 12 more lines", or empty.
+    /// The button for its other lines, such as "Show 12 more lines"; empty
+    /// when all show.
     more: string,
     warning: string,
 }
@@ -553,6 +555,8 @@ export struct ApprovalCard {
     count: int,
     /// The command or paths, when no files are shown.
     detail: string,
+    /// The button for `detail`'s other lines; empty when all show.
+    detail-more: string,
     /// Whether `detail` is a command to run.
     command: bool,
     files: [CardFile],
@@ -759,7 +763,8 @@ export struct ChangeRow {
     top: bool,
     bottom: bool,
     /// A diff line's place in its file's diff, which commenting on it
-    /// names; a comment's place in the list of comments.
+    /// names, as does the field for a comment on it; a comment's place in
+    /// the list of comments.
     at: int,
 }
 
@@ -1521,8 +1526,10 @@ export global State {
 /// What the window reports to Rust.
 export global Logic {
     callback resized(length, length);
-    /// A key press; returns whether it was a shortcut.
-    callback key(string, bool, bool, bool) -> bool;
+    /// A key press: its text, whether Control, Shift and Alt are held, and
+    /// whether the key repeats itself, held down. Returns whether it was a
+    /// shortcut.
+    callback key(string, bool, bool, bool, bool) -> bool;
 
     callback toggle-sidebar();
     /// Hold notifications to phones back, or let them go again.
@@ -1568,6 +1575,9 @@ export global Logic {
     callback settings-action(int, int);
     /// Save a row's text field, by its number.
     callback settings-text(int, string);
+    /// What a row's text field, by its number, holds so far: it's saved
+    /// when the field is left, which going to another page does too.
+    callback settings-typing(int, string);
     callback connect-telegram(string, string);
 
     callback manage-memory();
@@ -1677,6 +1687,8 @@ export global Logic {
     callback toggle-todo();
     callback add-todo();
     callback insert-note();
+    // Read a note again that couldn't be.
+    callback note-again();
     /// The Files panel: a folder opened or closed, a file opened, by path.
     callback file-toggle(string);
     callback file-open(string);
@@ -1705,6 +1717,7 @@ export global Logic {
     /// Comments on diff lines: open the field under a line (the file's key
     /// and the line's place), add, cancel, remove one, send all, drop all.
     callback change-comment(string, int);
+    callback change-comment-typed(string);
     callback change-comment-add(string);
     callback change-comment-cancel();
     callback change-comment-remove(int);
@@ -1757,8 +1770,9 @@ export global Logic {
     /// The composer's text changed or its cursor moved: the text, and the
     /// cursor's and the selection anchor's byte offsets.
     callback composer-edited(string, int, int);
-    /// A key press in the composer; returns whether it was taken.
-    callback composer-key(string, bool, bool, bool) -> bool;
+    /// A key press in the composer, as `key` has it; returns whether it was
+    /// taken.
+    callback composer-key(string, bool, bool, bool, bool) -> bool;
     callback composer-paste(string) -> bool;
     /// Row `index` of the `/` or `@` menu was clicked.
     callback composer-menu-pick(int);
@@ -1807,6 +1821,9 @@ export global Logic {
     callback undo-cancel(string);
     /// An approval's answer: 0 allow once, 1 allow always, 2 deny.
     callback approve(string, int);
+    /// Show all of a card's lines, or the first ones again: the approval's
+    /// ID, or the session's of an undo.
+    callback show-whole(string);
     callback refuse(string);
     callback refuse-reason(string);
     callback refuse-send();
@@ -1862,6 +1879,10 @@ export global Keyboard {
     /// The label of the button, row or switch that has the keyboard; empty
     /// while a text field, the terminal or nothing has it.
     in-out property <string> on;
+    /// Whether what opens may take the keyboard: no page lies over the
+    /// window, and it's on no button or row, in no terminal and in no page.
+    out property <bool> free: self.on == "" && !self.in-page && State.sheet == 0
+        && !(self.in-terminal && State.terminals-shown);
     /// F6 was pressed in a part of the window: which part (see `Region`),
     /// whether Shift was held, and a count that goes up each time.
     in-out property <int> from;
@@ -1917,9 +1938,14 @@ export struct ReadingStyle {
     /// words stand in from its edge.
     pad-x: length, pad-y: length, radius: length, indent: length,
 }
+/// Where a link's words are in a block, what they say and where it leads.
+export struct ReadingLink { left: length, top: length, width: length, height: length, words: string, address: string }
 /// A block's picture, see-through but for its words and lines. A table's
 /// header is left for the row to fill, so a selection goes between them.
-export struct ReadingImage { pixels: image, height: length, head-width: length, head-height: length }
+export struct ReadingImage {
+    pixels: image, height: length, head-width: length, head-height: length,
+    links: [ReadingLink],
+}
 export struct ReadingMark { left: length, top: length, width: length, height: length }
 
 /// The optional reader shares the timeline's existing virtual rows.

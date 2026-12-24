@@ -488,6 +488,12 @@ component ToolButton inherits Press {
     in property <bool> plain-count;
     in property <bool> pulse-count;
     // Use the same clock as the session dots. With motion off, hold the accent.
+    property <int> beat: root.pulse-count ? Motion.beat : -1;
+    changed beat => {
+        if self.beat >= 0 {
+            Motion.wanted = self.beat;
+        }
+    }
     private property <float> pulse: root.pulse-count && Motion.speed > 0
         ? 0.5 - 0.5 * cos(Motion.beat * Motion.beat-every / Motion.breath * 360deg) : 0;
     height: Bars.button;

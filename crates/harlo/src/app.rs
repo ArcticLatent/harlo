@@ -49,6 +49,7 @@ mod hosting;
 mod jobs;
 mod leaving;
 mod line_comments;
+mod links;
 mod local_models;
 mod mcp;
 mod memory;
@@ -85,6 +86,8 @@ pub use agents::{ApprovalEvent, Approvals};
 pub use appearance::{THEMES_FOLDER, ThemeFileEvent, ThemeFileNote};
 pub use arrange::{Document, Edge};
 pub use asides::{Answer, Aside, AsideEvent};
+pub use watched::Watched;
+
 pub use changes::{
     ChangedFile, Changes, Event as ChangesEvent, GitAction, List, Loaded as ChangesLoaded,
 };
@@ -143,6 +146,7 @@ pub use views::{
 };
 pub use voice::{DEFAULT_MICROPHONE, Listening, Voice, VoiceEvent, default_named, spoken};
 mod waiting;
+mod watched;
 pub(crate) use claude::{epoch_seconds, resets_in};
 pub(crate) use waiting::capitalized;
 
@@ -404,8 +408,8 @@ pub enum Message {
     PickLocation(Location),
     /// Open a session in a tab, or switch to its tab.
     OpenSession(String),
-    /// A notification about this session was clicked.
-    NoticeOpened(String),
+    /// A notification of a chat on that server was clicked.
+    NoticeOpened(Location, String),
     /// A notification was clicked for an exact scheduled prompt.
     ScheduledNoticeOpened(Location, String, String),
     /// Close a session's tab.
@@ -517,6 +521,8 @@ pub enum Message {
     SystemDark(bool),
     /// A fade ended; the window shows the rows once more, still.
     Settled,
+    /// The pause after typing in the composer is over: its text is saved.
+    DraftDue,
     /// The window was resized, to this width and height.
     Resized(f32, f32),
     /// Answer an approval request in the open session.
@@ -526,6 +532,9 @@ pub enum Message {
         /// Allow once, always, or refuse.
         reply: server::PermissionReply,
     },
+    /// Show all of a card's lines, or only the first again: an approval's
+    /// by its request ID, an undo's by its session's.
+    ShowWhole(String),
     /// Start refusing an approval request with a reason, by request ID.
     Refuse(String),
     /// The reason typed for refusing.
@@ -731,6 +740,10 @@ pub struct App {
     pub tray: bool,
     /// The composer's text.
     pub composer: TextBox,
+    /// The composer's text as saved for the next start.
+    saved_draft: String,
+    /// Whether it's about to be saved.
+    draft_due: bool,
     /// Why the last send failed, shown under the composer.
     pub send_error: Option<String>,
     /// The send on its way to the server, if any.
@@ -800,6 +813,8 @@ pub struct App {
     pub problems: HashMap<String, Vec<approvals::Problem>>,
     /// The approval being refused with a reason: its request ID and the reason so far.
     pub refusing: Option<(String, String)>,
+    /// The waiting card that shows all its lines: see [`Message::ShowWhole`].
+    pub whole_card: Option<String>,
     /// Approvals and questions whose answer is on its way, by ID.
     pub answering: HashSet<String>,
     /// How much the next new session may do without asking.
@@ -807,7 +822,7 @@ pub struct App {
     /// Undos staged from here, and requests about them on their way.
     pub(crate) undos: undo::Undos,
     /// The Changes panel's lists and git actions.
-    pub changes: Changes,
+    pub changes: Watched<Changes>,
     /// The Files panel's trees and the open files.
     pub fs: Files,
     /// The notes opened so far.
@@ -825,6 +840,9 @@ pub struct App {
     pub last_sound: Option<&'static str>,
     /// Where the layout is saved; `None` keeps it in memory only.
     store: Option<Store>,
+    /// What was saved, when it couldn't be read at the start: nothing is
+    /// saved there but the notes that can be read from it after all.
+    notes_only: Option<Store>,
     /// Harlo's own settings.
     pub preferences: Preferences,
     /// How the Claude subscription stands.
@@ -921,6 +939,8 @@ impl App {
             opens_pages: false,
             tray: false,
             composer: TextBox::new(),
+            saved_draft: String::new(),
+            draft_due: false,
             send_error: None,
             sending: None,
             outbox: sends::Outbox::default(),
@@ -954,10 +974,11 @@ impl App {
             drafts: HashMap::new(),
             problems: HashMap::new(),
             refusing: None,
+            whole_card: None,
             answering: HashSet::new(),
             new_shield: Shield::Agent,
             undos: undo::Undos::default(),
-            changes: Changes::default(),
+            changes: Watched::default(),
             fs: Files::default(),
             notes: Notes::default(),
             context: ContextView::default(),
@@ -966,6 +987,7 @@ impl App {
             last_notice: None,
             last_sound: None,
             store: None,
+            notes_only: None,
             other_tabs: layout.tabs.clone(),
             restore: None,
             preferences: Preferences::default(),
@@ -988,9 +1010,22 @@ impl App {
         app
     }
 
+    /// Keeps to `store` for the notes alone: the layout and the settings in
+    /// it couldn't be read, so none are saved over them.
+    #[must_use]
+    pub fn saving_notes_to(mut self, store: Store) -> Self {
+        self.notes_only = Some(store);
+        self
+    }
+
     /// Saves the layout to `store` after each change.
     #[must_use]
     pub fn saving_to(mut self, store: Store) -> Self {
+        // One that can't be read is left alone until something's written.
+        if let Ok(draft) = store.load_draft() {
+            self.composer.set(&draft);
+            self.saved_draft = draft;
+        }
         self.store = Some(store);
         self
     }
@@ -1122,6 +1157,7 @@ impl App {
             self.follow_phone(),
             self.follow_pictures(),
             self.follow_views(),
+            self.follow_draft(),
         ]);
         // While an edge is dragged, the layout is saved once, when it's let go.
         let layout = self.layout();
@@ -1260,6 +1296,7 @@ impl App {
             | Message::RefuseReason(_)
             | Message::RefuseSend
             | Message::RefuseCancel
+            | Message::ShowWhole(_)
             | Message::Answered(..)
             | Message::FormChoose { .. }
             | Message::FormType { .. }
@@ -1291,7 +1328,7 @@ impl App {
             Message::PickLocation(location) => return self.pick_location(location),
             Message::Go(go) => return self.go(go),
             message @ (Message::OpenSession(_)
-            | Message::NoticeOpened(_)
+            | Message::NoticeOpened(..)
             | Message::ScheduledNoticeOpened(..)
             | Message::CloseTab(_)
             | Message::CloseActiveTab
@@ -1299,6 +1336,7 @@ impl App {
             Message::PickFolder(folder) => self.new_folder = folder,
             Message::Send => return self.send(None),
             Message::ContinueRun => return self.continue_run(),
+            Message::DraftDue => return self.save_draft(),
             Message::Steer => return self.send(Some(Delivery::Steer)),
             Message::Timeline(id, event) => return self.timeline_event(id, event),
             Message::Server(update) => return self.server(update),
@@ -1616,6 +1654,12 @@ impl App {
                         reloads.push(self.load_schedules());
                         reloads.push(self.load_schedule_runs());
                     }
+                    if self.sheets.section == Section::Agents {
+                        reloads.push(self.load_approvals());
+                    }
+                    if matches!(self.sheets.section, Section::Mcp | Section::Tools) {
+                        reloads.push(self.load_mcp());
+                    }
                     if self.sheets.showing_messaging() {
                         reloads.push(self.load_telegram());
                     }
@@ -1784,7 +1828,7 @@ impl App {
     fn tab_action(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::OpenSession(id) => return self.open(id),
-            Message::NoticeOpened(id) => return self.notice_opened(id),
+            Message::NoticeOpened(location, id) => return self.notice_opened(&location, id),
             Message::ScheduledNoticeOpened(location, session, prompt) => {
                 if location == self.location {
                     return self.open_schedule_result(session, prompt);
@@ -1930,11 +1974,12 @@ impl App {
         self.invalidate_connection();
         self.per_session = PerSession::default();
         self.undos = undo::Undos::default();
-        self.changes = Changes::default();
+        *self.changes = Changes::default();
         self.send_error = None;
         self.drafts.clear();
         self.problems.clear();
         self.refusing = None;
+        self.whole_card = None;
         self.terminals.close_remote();
         self.detach_send();
         self.location = location;
@@ -1943,8 +1988,7 @@ impl App {
         self.forget_local();
         self.server_home = None;
         self.new_folder = None;
-        self.sheets.server_there = None;
-        self.sheets.schedules = Schedules::default();
+        self.sheets.leave_server();
         self.status = Status::Connecting { attempt: 1 };
         self.client = None;
         self.active = None;
@@ -2743,13 +2787,6 @@ impl App {
     #[must_use]
     pub fn session_folder(&self, id: &str) -> Option<String> {
         self.workspace.session(id).map(|s| s.directory.clone())
-    }
-
-    /// Returns the open session's title, or `None` when no session is open.
-    #[must_use]
-    pub fn active_title(&self) -> Option<String> {
-        let session = self.workspace.session(self.active.as_deref()?)?;
-        Some(session.title.clone().unwrap_or_default())
     }
 
     /// Returns how many rows a session's timeline has, if it's open.

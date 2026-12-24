@@ -1,7 +1,7 @@
 // The Notes panel: the current folder's note, how many of its todos are
 // open, and buttons to add a todo or put the note into the message.
 
-import { Theme, Size } from "theme.slint";
+import { Theme, Size, Space } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Requests, Keyboard } from "data.slint";
 import { Icon } from "widgets.slint";
@@ -131,10 +131,20 @@ export component NotesPanel inherits VerticalLayout {
         padding-left: 18px;
         padding-right: 18px;
         alignment: start;
+        spacing: Space.m;
         Text {
-            text: "Opening the note…";
+            text: State.notes-error == "" ? "Opening the note…" : State.notes-error;
+            wrap: word-wrap;
             font-size: Size.label;
-            color: Theme.text-base;
+            color: State.notes-error == "" ? Theme.text-base : Theme.icon-critical-base;
+        }
+        if State.notes-error != "": HorizontalLayout {
+            alignment: start;
+            CardButton {
+                height: Size.control;
+                text: "Try again";
+                clicked => { Logic.note-again(); }
+            }
         }
     }
     if State.notes-loaded: VerticalLayout {

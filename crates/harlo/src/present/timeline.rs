@@ -605,7 +605,6 @@ fn built(row: TimelineRow) -> Built {
     row.action.as_str().hash(&mut hasher);
     (
         row.answer,
-        row.html,
         row.folds,
         row.mono,
         row.counts,
@@ -1049,6 +1048,7 @@ fn margins(block: &Block) -> (f32, f32) {
         Block::Heading { .. } => (16.0, 6.0),
         Block::Table(_) => (16.0, 16.0),
         Block::Rule => (20.0, 20.0),
+        Block::Within { block, .. } => margins(block),
     }
 }
 
@@ -1078,6 +1078,11 @@ fn block_row(
 ) -> TimelineRow {
     let t = highlighter.tokens();
     let mut row = match block {
+        Block::Within { depth, block } => {
+            let mut row = block_row(key, index, block, gap, highlighter, reading);
+            row.nest = i32::from(*depth);
+            return row;
+        }
         Block::Text(source) => {
             let mut row = blank(Shape::Text, key, gap);
             row.text = styled(&markdown::transcript(t, source));
@@ -1138,17 +1143,10 @@ fn block_row(
         Block::Heading { text, .. } => markdown::plain_line(text).trim().into(),
         Block::Code { text, .. } => text.as_str().into(),
         Block::Table(rows) => markdown::aligned(rows).into(),
-        Block::Rule => "".into(),
+        // (A block inside another has its own row, made above.)
+        Block::Rule | Block::Within { .. } => "".into(),
     };
-    row.html = match block {
-        Block::Text(source) | Block::Quote(source) | Block::Heading { text: source, .. } => {
-            markdown::holds_html(source)
-        }
-        Block::List(items) => items.iter().any(|item| markdown::holds_html(&item.text)),
-        Block::Table(rows) => rows.iter().flatten().any(|cell| markdown::holds_html(cell)),
-        Block::Code { .. } | Block::Rule => false,
-    };
-    if reading && !row.html && row.label.len() <= super::reading::MAX_BYTES {
+    if reading && row.label.len() <= super::reading::MAX_BYTES {
         super::reading::prepare(&mut row, block, t);
     }
     row.answer = true;

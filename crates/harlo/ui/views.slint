@@ -361,7 +361,8 @@ export component ViewLine inherits VerticalLayout {
             text-size: Size.small;
             label: root.entry.text;
             placeholder: root.entry.badge;
-            text: root.entry.detail;
+            shown: root.entry.detail;
+            subject: root.key + " " + root.place + " " + root.line;
             edited(text) => { Logic.view-field(root.key, root.place, root.line, text); }
         }
     }

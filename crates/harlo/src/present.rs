@@ -491,8 +491,9 @@ impl Presenter {
         state.set_shield_label(shield_label.into());
         state.set_context_strip(panels::context_strip(app));
         // Pausing means something only once a phone can be told.
-        state.set_phone_paired(app.preferences.phone && !app.phone.devices.is_empty());
-        state.set_phone_paused(app.preferences.phone_paused);
+        let phone = app.phone_switches();
+        state.set_phone_paired(phone.on && !app.phone.devices.is_empty());
+        state.set_phone_paused(phone.paused);
         let broad = matches!(app.current_shield(), Shield::Trusted | Shield::Unattended);
         state.set_session_shield(if app.active.is_some() && broad {
             shield_label.into()
@@ -841,19 +842,6 @@ fn dialog_view(app: &App) -> DialogView {
     let Some(dialog) = &app.dialog else {
         return DialogView::default();
     };
-    let session_title = |id: &str| {
-        app.projects
-            .iter()
-            .flat_map(|p| {
-                p.sessions
-                    .iter()
-                    .chain(p.worktrees.iter().flat_map(|w| &w.sessions))
-            })
-            .find(|s| s.id == id)
-            .map(|s| s.title.clone())
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| "Untitled session".to_owned())
-    };
     let project_name = |folder: &str| {
         app.projects
             .iter()
@@ -911,7 +899,8 @@ fn dialog_view(app: &App) -> DialogView {
             },
         ),
         Asking::DeleteSession(id) => deleting(
-            session_title(id),
+            // (The sidebar may not list it: its project was taken out.)
+            app.document_title(&Document::Session(id.clone())),
             "Also delete it from the server",
             if dialog.for_good {
                 "It's deleted from the server for good, with its subagents' sessions."

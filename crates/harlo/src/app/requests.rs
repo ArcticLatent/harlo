@@ -205,13 +205,15 @@ impl App {
         self.requests.connection += 1;
         self.requests.pending.clear();
         self.sheets.telegram = super::telegram::Telegram::default();
+        // (Its answer no longer comes.)
+        self.sheets.approvals.busy = false;
         self.sheets.schedules.reading_runs = false;
         self.sheets.schedules.refresh_runs = false;
         self.sheets.schedules.telegram = super::schedules::Notices::default();
         if matches!(self.sheets.schedules.timing, super::Load::Loading) {
             self.sheets.schedules.timing = super::Load::Idle;
         }
-        self.browser.agents.withdraw();
+        self.browser.withdraw_agents();
         self.desktop.withdraw();
         for timeline in self.timelines.values_mut() {
             timeline.earlier_failed();

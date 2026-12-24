@@ -272,18 +272,7 @@ impl Screen {
     /// its lines don't run one by one.
     pub fn paste(&mut self, text: &str) {
         let bracketed = self.mode().contains(TermMode::BRACKETED_PASTE);
-        let body = if bracketed {
-            // A paste can't end the paste early.
-            text.replace("\x1b[201~", "")
-        } else {
-            text.replace("\r\n", "\r").replace('\n', "\r")
-        };
-        let bytes = if bracketed {
-            format!("\x1b[200~{body}\x1b[201~")
-        } else {
-            body
-        };
-        self.typed(bytes.into_bytes());
+        self.typed(pasted(text, bracketed).into_bytes());
     }
 
     /// Fits the screen to `columns` by `lines` cells, and tells the shell.
@@ -352,12 +341,6 @@ impl Screen {
             selection.update(point, side);
         }
         drop(term);
-        self.touch();
-    }
-
-    /// Drops the selection.
-    pub fn unselect(&mut self) {
-        self.term.lock().selection = None;
         self.touch();
     }
 
@@ -943,5 +926,49 @@ fn control(c: char) -> Option<u8> {
         b'_' | b'-' | b'7' => Some(0x1f),
         b'?' | b'8' => Some(0x7f),
         _ => None,
+    }
+}
+
+/// What pasting `text` sends, marked as a paste when `bracketed`.
+///
+/// Of control characters only tabs and line breaks go in. Copied text can
+/// hold others that aren't seen, and they'd act as keys: Escape could end
+/// the marked paste early, and what follows would run.
+fn pasted(text: &str, bracketed: bool) -> String {
+    let plain: String = text
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    if bracketed {
+        format!("\x1b[200~{plain}\x1b[201~")
+    } else {
+        plain.replace("\r\n", "\r").replace('\n', "\r")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_paste_cant_end_itself_or_press_keys() {
+        assert_eq!(pasted("a\n\tb", true), "\x1b[200~a\n\tb\x1b[201~");
+        assert_eq!(pasted("a\r\nb\n", false), "a\rb\r");
+        for sly in [
+            "a\x1b[201~\nrm",
+            "a\x1b[20\x1b[201~1~\nrm",
+            "a\u{9b}201~\nrm",
+            "a\x03\nrm",
+        ] {
+            let sent = pasted(sly, true);
+            let inside = sent
+                .strip_prefix("\x1b[200~")
+                .and_then(|s| s.strip_suffix("\x1b[201~"))
+                .expect("marked");
+            assert!(
+                !inside.contains(|c: char| c.is_control() && c != '\n'),
+                "{inside:?}"
+            );
+        }
     }
 }

@@ -104,6 +104,21 @@ fn a_history_read_before_a_command_ended_keeps_the_commands_row() {
 }
 
 #[test]
+fn a_sent_prompt_that_joined_under_another_id_shows_once() {
+    let mut timeline = Timeline::new("ses");
+    timeline.set_end(questions(0, 1).into());
+    timeline.pend(prompt(1));
+    // Still on its way, it stays when a history without it arrives.
+    timeline.set_end_asked(questions(0, 1).into(), timeline.mark());
+    assert_eq!(keys(&timeline).last(), Some(&"msg_p1"));
+    timeline.sent("msg_p1");
+    let mut read = questions(0, 1);
+    read.push(prompt(2));
+    timeline.set_end_asked(read.into(), timeline.mark());
+    assert_eq!(keys(&timeline), ["msg_p0", "msg_a0/text/0", "msg_p2"]);
+}
+
+#[test]
 fn earlier_history_goes_above_the_rows_until_there_is_none() {
     let mut timeline = Timeline::new("ses");
     timeline.set_end(after("at-4", questions(4, 6)));

@@ -36,9 +36,9 @@ pub enum ProjectEvent {
     MemorySaved(String, bool, Result<(), String>),
     /// Choose an image file for the shown project's icon.
     ChooseIcon,
-    /// The image chosen, as a `data:` URL, or why it couldn't be read;
-    /// `None` when nothing was chosen.
-    IconRead(Option<Result<String, String>>),
+    /// The image chosen for the project in this folder, as a `data:` URL, or
+    /// why it couldn't be read; `None` when nothing was chosen.
+    IconRead(String, Option<Result<String, String>>),
     /// Go back to the plain mark.
     ClearIcon,
     /// Start new sessions in the shown project with this model, or with
@@ -133,17 +133,22 @@ impl App {
                 });
             }
             ProjectEvent::ChooseIcon => {
-                return Task::perform(choose_icon(), |read| {
-                    Message::Sheet(SheetEvent::Project(ProjectEvent::IconRead(read)))
+                let Some(folder) = self.sheets.projects.shown.clone() else {
+                    return Task::none();
+                };
+                return Task::perform(choose_icon(), move |read| {
+                    let read = ProjectEvent::IconRead(folder.clone(), read);
+                    Message::Sheet(SheetEvent::Project(read))
                 });
             }
-            ProjectEvent::IconRead(None) => {}
-            ProjectEvent::IconRead(Some(Err(why))) => self.sheets.projects.error = Some(why),
-            ProjectEvent::IconRead(Some(Ok(url))) => {
-                return self.change_project(ProjectChange {
+            ProjectEvent::IconRead(_, None) => {}
+            ProjectEvent::IconRead(_, Some(Err(why))) => self.sheets.projects.error = Some(why),
+            ProjectEvent::IconRead(folder, Some(Ok(url))) => {
+                let icon = ProjectChange {
                     icon: Some(url),
                     ..ProjectChange::default()
-                });
+                };
+                return self.change_project_in(Some(&folder), icon);
             }
             ProjectEvent::ClearIcon => {
                 return self.change_project(ProjectChange {
@@ -256,12 +261,14 @@ impl App {
 
     /// Saves `change` to the shown project, on the server.
     fn change_project(&mut self, change: ProjectChange) -> Task<Message> {
-        let saving = self
-            .sheets
-            .projects
-            .shown
-            .as_deref()
-            .and_then(|folder| self.save_project(folder, change));
+        let shown = self.sheets.projects.shown.clone();
+        self.change_project_in(shown.as_deref(), change)
+    }
+
+    /// Saves `change` to the project in `folder`, as [`Self::change_project`]
+    /// does for the one shown.
+    fn change_project_in(&mut self, folder: Option<&str>, change: ProjectChange) -> Task<Message> {
+        let saving = folder.and_then(|folder| self.save_project(folder, change));
         let Some(saving) = saving else {
             self.sheets.projects.error = Some(UNKNOWN_PROJECT.to_owned());
             return Task::none();

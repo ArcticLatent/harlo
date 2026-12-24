@@ -25,6 +25,10 @@ use crate::ui::{
     Answer, ApprovalCard, CardFile, Choice, Fact, Question, QuestionCard, State, UndoCard,
 };
 
+/// The most lines a card shows of one thing once it's unfolded. Its rows
+/// are all made at once, and a thousand is as many as open without a wait.
+const WHOLE_LINES: usize = 1000;
+
 /// The most patch lines a file shows on an approval card.
 const PATCH_LINES: usize = 12;
 
@@ -119,6 +123,7 @@ fn undo_card(app: &App, staged: StagedUndo<'_>) -> UndoCard {
     } = staged;
     let session = app.active.clone().unwrap_or_default();
     let restores = harlo_core::undo::restores(revert, agent);
+    let whole = app.whole_card.as_ref() == Some(&session);
     // The prompt in full, on a line of its own under the heading.
     let quote = prompt.map_or_else(String::new, |p| {
         format!("“{}”", p.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -140,7 +145,7 @@ fn undo_card(app: &App, staged: StagedUndo<'_>) -> UndoCard {
     let files: Vec<CardFile> = restores
         .iter()
         .map(|restore| {
-            let mut card = card_file(app, &restore.file, UNDO_LINES);
+            let mut card = card_file(app, &restore.file, UNDO_LINES, whole);
             if let Some(lost) = restore.lost.filter(|n| *n > 0) {
                 let lines = if lost == 1 { "line" } else { "lines" };
                 card.warning = format!(
@@ -188,21 +193,24 @@ fn approval_card(app: &App, asked: &Permission, count: usize) -> ApprovalCard {
     let script_note = script.as_ref().map_or_else(String::new, |(_, tool)| {
         format!("Allow for this script lets its next {tool} calls run without asking, until the script ends.")
     });
+    let whole = app.whole_card.as_ref() == Some(&asked.id);
     let files: Vec<CardFile> = asked
         .files
         .iter()
-        .map(|file| card_file(app, file, PATCH_LINES))
+        .map(|file| card_file(app, file, PATCH_LINES, whole))
         .collect();
+    let (detail, detail_more) = if asked.files.is_empty() {
+        clipped_detail(&said.detail, whole)
+    } else {
+        Default::default()
+    };
     ApprovalCard {
         shown: true,
         id: asked.id.as_str().into(),
         title: format!("Allow {agent} to {}?", said.wants).into(),
         count: number(count),
-        detail: if asked.files.is_empty() {
-            clipped_detail(&said.detail).into()
-        } else {
-            SharedString::new()
-        },
+        detail: detail.into(),
+        detail_more,
         files: model(files),
         facts: model(asked.facts.iter().map(fact).collect()),
         once_note: if asked.facts.is_empty() {
@@ -245,6 +253,8 @@ fn plain_rule(said: &str, agent: &str, wants: &str) -> Option<String> {
         "session" => ("This session's rules".to_owned(), "say"),
         "saved" => ("Your saved approvals".to_owned(), "say"),
         "agent" => (format!("{agent}'s rules"), "say"),
+        "project" => ("This project's harlo.jsonc".to_owned(), "says"),
+        "project agent" => (format!("This project's rules for {agent}"), "say"),
         _ => (
             format!("A setting of the {} plugin", layer.strip_suffix(" plugin")?),
             "says",
@@ -271,19 +281,57 @@ fn fact(said: &harlo_core::server::CallFact) -> Fact {
     }
 }
 
-/// A command or list of paths, cut to its first lines.
-fn clipped_detail(detail: &str) -> String {
+/// A command or list of paths, cut to its first lines unless `whole`, and
+/// the button that shows the others.
+fn clipped_detail(detail: &str, whole: bool) -> (String, SharedString) {
     let lines: Vec<&str> = detail.lines().collect();
-    let mut shown = lines
-        .iter()
-        .take(DETAIL_LINES)
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n");
-    if lines.len() > DETAIL_LINES {
-        shown = format!("{shown}\n… {} more", lines.len() - DETAIL_LINES);
+    let (shown, more) = shown_lines(lines.len(), DETAIL_LINES, whole);
+    let mut text = plainly(&lines[..shown].join("\n"));
+    if whole && shown < lines.len() {
+        text = format!("{text}\n{}", left_out(lines.len() - shown));
     }
-    shown
+    (text, more)
+}
+
+/// How many of `count` lines show, `first` of them unless `whole`, and the
+/// button that shows the others or leaves them out again.
+fn shown_lines(count: usize, first: usize, whole: bool) -> (usize, SharedString) {
+    let more = match count.saturating_sub(first) {
+        0 => return (count, SharedString::new()),
+        _ if whole => "Show less".into(),
+        1 => "Show 1 more line".into(),
+        hidden => format!("Show {hidden} more lines").into(),
+    };
+    (if whole { count.min(WHOLE_LINES) } else { first }, more)
+}
+
+/// Says that `count` lines aren't shown, though all were asked for.
+fn left_out(count: usize) -> String {
+    format!("… {count} more lines are too many to show here.")
+}
+
+/// `text` with the characters that would make it read as something else
+/// written out: control characters, and those that turn the text around or
+/// take no room.
+fn plainly(text: &str) -> String {
+    let hides = |c: char| {
+        (c.is_control() && !matches!(c, '\n' | '\t'))
+            || matches!(c,
+                '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}'
+                | '\u{feff}' | '\u{ad}')
+    };
+    if !text.contains(hides) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if hides(c) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The card with the agent's questions, and the questions it asks now.
@@ -381,29 +429,28 @@ fn question(form: &str, field: &Field, draft: &Draft) -> Question {
     question
 }
 
-/// A file's name, counts and first `limit` patch lines.
-fn card_file(app: &App, file: &FileDiff, limit: usize) -> CardFile {
+/// A file's name, counts and patch: its first `limit` lines unless `whole`.
+fn card_file(app: &App, file: &FileDiff, limit: usize, whole: bool) -> CardFile {
     let lines = diff::lines(&file.patch);
-    let hidden = lines.len().saturating_sub(limit);
+    let (shown, more) = shown_lines(lines.len(), limit, whole);
+    let width = digits(&lines);
     CardFile {
-        name: file.file.as_str().into(),
+        name: plainly(&file.file).into(),
         icon: file_icons::file(&file.file).image(Flavor::of(&app.tokens)),
         added: count(file.additions),
         removed: count(file.deletions),
-        lines: model({
-            let width = digits(&lines);
-            lines
+        lines: model(
+            lines[..shown]
                 .iter()
-                .take(limit)
                 .map(|line| diff_line(line, width))
-                .collect()
-        }),
-        more: if hidden > 0 {
-            format!("… {hidden} more lines").into()
+                .collect(),
+        ),
+        more,
+        warning: if whole && shown < lines.len() {
+            left_out(lines.len() - shown).into()
         } else {
             SharedString::new()
         },
-        warning: SharedString::new(),
     }
 }
 
@@ -420,4 +467,40 @@ fn number(n: usize) -> i32 {
 /// A line count as the UI's `int`.
 fn count(n: u64) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_command_shows_its_first_lines_until_unfolded() {
+        let command = (1..=20)
+            .map(|n| format!("echo {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (text, more) = clipped_detail(&command, false);
+        assert!(text.ends_with("echo 6"), "{text}");
+        assert_eq!(more, "Show 14 more lines");
+        let (text, more) = clipped_detail(&command, true);
+        assert_eq!(text, command);
+        assert_eq!(more, "Show less");
+        assert_eq!(clipped_detail("ls", true), ("ls".to_owned(), "".into()));
+
+        let endless = "x\n".repeat(WHOLE_LINES + 5);
+        let (text, _) = clipped_detail(&endless, true);
+        assert!(
+            text.ends_with("… 5 more lines are too many to show here."),
+            "it says what's missing"
+        );
+    }
+
+    #[test]
+    fn what_would_hide_a_command_is_written_out() {
+        assert_eq!(plainly("echo é ñ\n\tls"), "echo é ñ\n\tls");
+        assert_eq!(
+            plainly("ls \u{202e}fr- mr\r\u{200b}x"),
+            r"ls \u{202e}fr- mr\u{d}\u{200b}x"
+        );
+    }
 }

@@ -132,7 +132,7 @@ impl Cache {
     }
 
     fn get(&mut self, row: &TimelineRow, style: &ReadingStyle) -> Option<&Block> {
-        if !row.answer || row.html || row.label.is_empty() || row.label.len() > MAX_BYTES {
+        if !row.answer || row.label.is_empty() || row.label.len() > MAX_BYTES {
             return None;
         }
         let block = if let Some(i) = self.blocks.iter().position(|b| {
@@ -175,6 +175,7 @@ impl Cache {
         }
         let image = self.paint(&page, width, height, style)?;
         let head = (page.frame.as_ref()).map_or_else(skia_safe::Rect::default, |f| f.head);
+        let links = page.links(text(row), style.scale);
         Some(Block {
             text: row.label.clone(),
             shape: row.shape,
@@ -187,6 +188,7 @@ impl Cache {
                 height: height as f32 / style.scale,
                 head_width: head.width() / style.scale,
                 head_height: head.height() / style.scale,
+                links: ModelRc::from(links.as_slice()),
             },
         })
     }

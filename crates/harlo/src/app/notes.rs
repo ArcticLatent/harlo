@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use harlo_core::layout::Store;
 use harlo_core::notes;
 
 use super::leaving::{AfterClose, Exit};
@@ -52,6 +53,8 @@ pub enum NotesEvent {
     AddTodo,
     /// Put the selection, or the whole note, into the message being written.
     Insert,
+    /// Read the note shown again, after it couldn't be.
+    Again,
 }
 
 /// A note's server (by its location label) and folder.
@@ -134,6 +137,12 @@ impl App {
         self.notes.by_key.get(&self.note_key())
     }
 
+    /// Where notes are kept, also when the settings beside them couldn't be
+    /// read: a note is read again before it's written.
+    fn note_store(&self) -> Option<Store> {
+        self.store.clone().or_else(|| self.notes_only.clone())
+    }
+
     /// Reads the current folder's note once the Notes panel is shown.
     pub(super) fn follow_notes(&mut self) -> Task<Message> {
         if !self.panel_shown(Panel::Notes) {
@@ -144,7 +153,7 @@ impl App {
             return Task::none();
         }
         let mut note = Note::new();
-        let Some(store) = self.store.clone() else {
+        let Some(store) = self.note_store() else {
             // Nowhere to keep notes: start empty, for this run only.
             note.loaded = true;
             self.notes.by_key.insert(key, note);
@@ -167,13 +176,22 @@ impl App {
                 let Some(note) = self.notes.by_key.get_mut(&key) else {
                     return Task::none();
                 };
-                note.loaded = true;
                 match text {
                     Ok(text) => {
+                        note.loaded = true;
                         note.content = TextBox::with_text(&text);
                         note.saved = text;
                     }
+                    // It isn't shown as an empty one: what's typed there
+                    // would be saved over it.
                     Err(error) => note.error = Some(format!("Couldn't read the note: {error}")),
+                }
+            }
+            NotesEvent::Again => {
+                // Asked for again, now that it's not there.
+                let key = self.note_key();
+                if self.note().is_some_and(|note| !note.loaded) {
+                    self.notes.by_key.remove(&key);
                 }
             }
             NotesEvent::Edit(key, edit) => {
@@ -285,7 +303,7 @@ impl App {
 
     /// Writes a note, unless it was edited again since `edit` or is saved.
     fn save_note(&mut self, key: NoteKey, edit: u64) -> Task<Message> {
-        let store = self.store.clone();
+        let store = self.note_store();
         let Some(note) = self.notes.by_key.get_mut(&key) else {
             return Task::none();
         };

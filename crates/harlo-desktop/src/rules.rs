@@ -100,8 +100,27 @@ pub(crate) fn kind(name: &str) -> Option<AppKind> {
     }
 }
 
+/// The program through which a Flatpak app reaches the accessibility
+/// service: the process the system names is this one, not the app's.
+const FLATPAK_PROXY: &str = "xdg-dbus-proxy";
+
+/// The program of the Flatpak app whose `.flatpak-info` says `info`: the
+/// last part of its ID, such as `Ptyxis` of `org.gnome.Ptyxis`.
+fn flatpak_app(info: &str) -> Option<String> {
+    let id = info
+        .lines()
+        .skip_while(|line| line.trim() != "[Application]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .find_map(|line| line.strip_prefix("name="))?;
+    let last = id.trim().rsplit('.').next()?;
+    (!last.is_empty()).then(|| last.to_owned())
+}
+
 /// The names of the program process `pid` runs: its file's, then the one the
 /// system shows for the process. Empty when the system doesn't say.
+///
+/// A Flatpak app goes by its own name, not by its sandbox's.
 pub(crate) fn programs(pid: u32) -> Vec<String> {
     let file = fs::read_link(format!("/proc/{pid}/exe"))
         .ok()
@@ -111,10 +130,18 @@ pub(crate) fn programs(pid: u32) -> Vec<String> {
     let shown = fs::read_to_string(format!("/proc/{pid}/comm"))
         .ok()
         .map(|shown| shown.trim().to_owned());
-    file.into_iter()
+    let programs: Vec<String> = file
+        .into_iter()
         .chain(shown)
         .filter(|program| !program.is_empty())
-        .collect()
+        .collect();
+    if programs.iter().any(|program| program == FLATPAK_PROXY)
+        && let Ok(info) = fs::read_to_string(format!("/proc/{pid}/root/.flatpak-info"))
+        && let Some(app) = flatpak_app(&info)
+    {
+        return vec![app];
+    }
+    programs
 }
 
 /// What an app is called: the `name` it gives, or its program's when it
@@ -171,6 +198,24 @@ mod tests {
         assert_eq!(kind("Settings", &["other", "pinentry-gtk"]), None);
         assert_eq!(kind("firefox", &["firefox"]), Some(AppKind::Ordinary));
         assert_eq!(kind("firefox", &[]), Some(AppKind::Ordinary));
+    }
+
+    #[test]
+    fn a_flatpak_app_goes_by_its_own_name() {
+        let info = "[Application]\nname=org.gnome.Ptyxis\nruntime=runtime/org.gnome.Platform\n\n\
+                    [Instance]\nname=other\n";
+        let app = flatpak_app(info).expect("named");
+        assert_eq!(app, "Ptyxis");
+        let named = std::slice::from_ref(&app);
+        assert_eq!(kind_of("My notes", named), Some(AppKind::Terminal));
+        assert_eq!(called("", named).as_deref(), Some("Ptyxis"));
+        for info in [
+            "",
+            "[Runtime]\nname=org.gnome.Platform\n",
+            "[Application]\n",
+        ] {
+            assert_eq!(flatpak_app(info), None, "{info:?}");
+        }
     }
 
     #[test]

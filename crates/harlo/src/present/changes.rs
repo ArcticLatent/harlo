@@ -6,6 +6,7 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use harlo_core::diff::{Line, LineKind};
@@ -69,6 +70,19 @@ mod kind {
 pub struct Lists {
     rows: Rc<VecModel<ChangeRow>>,
     diff: Rc<VecModel<ChangeRow>>,
+    /// What the lists were last made from; none while the panel is away.
+    made: Cell<Option<Made>>,
+}
+
+/// Everything the lists' rows follow from: the changes by their revision,
+/// the file icons' flavour, and whether the panel is maximized and a
+/// session is open.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Made {
+    revision: u64,
+    flavor: Flavor,
+    wide: bool,
+    scoped: bool,
 }
 
 impl std::fmt::Debug for Lists {
@@ -83,6 +97,7 @@ impl Lists {
         let lists = Self {
             rows: Rc::new(VecModel::default()),
             diff: Rc::new(VecModel::default()),
+            made: Cell::new(None),
         };
         state.set_change_rows(Rc::clone(&lists.rows).into());
         state.set_change_diff(Rc::clone(&lists.diff).into());
@@ -92,6 +107,7 @@ impl Lists {
     /// Fills the panel, when it's on screen.
     pub fn show(&self, app: &App, state: &State<'_>) {
         if !app.panel_shown(Panel::Changes) {
+            self.made.set(None);
             return;
         }
         let changes = &app.changes;
@@ -106,12 +122,23 @@ impl Lists {
         state.set_changes_uncommitted(changes.listed == List::Tree);
         state.set_changes_session_count(loaded_count(changes.session.as_ref()));
         state.set_changes_tree_count(loaded_count(changes.tree.as_ref()));
+        state.set_changes_foot(foot(app));
+        // The rows of a large diff take a while to make, and an agent at
+        // work updates the window many times a second.
+        let made = Made {
+            revision: changes.revision(),
+            flavor: Flavor::of(&app.tokens),
+            wide,
+            scoped,
+        };
+        if self.made.replace(Some(made)) == Some(made) {
+            return;
+        }
         let mut list = Builder::new(app, wide);
         list.sections(scoped);
         mark_blocks(&mut list.rows);
         state.set_change_rows_y(list.reveal.unwrap_or(0.0));
         sync(&self.rows, list.rows);
-        state.set_changes_foot(foot(app));
         state.set_commit_message(changes.message.as_str().into());
 
         let selected = wide.then(|| changes.selected_file()).flatten();
@@ -566,15 +593,21 @@ fn under_line(changes: &Changes, key: &str, path: &str, line: &Line) -> Vec<Chan
             ..ChangeRow::default()
         })
         .collect();
-    if changes
+    if let Some(commenting) = changes
         .commenting
         .as_ref()
-        .is_some_and(|c| c.key == key && c.on.is(path, line))
+        .filter(|c| c.key == key && c.on.is(path, line))
     {
         rows.push(ChangeRow {
             kind: kind::COMMENT_FIELD,
             height: height::COMMENT_FIELD,
             key: key.into(),
+            text: commenting.text.as_str().into(),
+            at: commenting
+                .on
+                .number
+                .and_then(|number| i32::try_from(number).ok())
+                .unwrap_or_default(),
             ..ChangeRow::default()
         });
     }

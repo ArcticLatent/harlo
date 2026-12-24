@@ -22,15 +22,21 @@ const MODULE: usize = 6;
 /// The section's rows.
 pub(super) fn phone_rows(app: &App) -> Vec<SheetRow> {
     let state = &app.phone;
-    let on = app.preferences.phone;
+    let switches = app.phone_switches();
+    let on = switches.on;
     let mut rows = vec![
         heading("Access"),
         note("Follow sessions and answer agents from your phone, encrypted end to end."),
         switch(
             Setting::Phone,
             "Phone access",
-            "On this computer's networks. Notifications go through Harlo's relay, which can't read \
-             them.",
+            if app.location.is_local() {
+                "On this computer's networks. Notifications go through Harlo's relay, which can't \
+                 read them."
+            } else {
+                "On that computer's networks. Notifications go through Harlo's relay, which can't \
+                 read them."
+            },
             on,
         ),
     ];
@@ -58,9 +64,9 @@ pub(super) fn phone_rows(app: &App) -> Vec<SheetRow> {
         Setting::PhoneRelay,
         "Reach Harlo from anywhere",
         "Connect away from home too, through Harlo's relay, which can't read the messages.",
-        app.preferences.phone_relay,
+        switches.relay,
     ));
-    if on && app.preferences.phone_relay {
+    if on && switches.relay {
         rows.push(match &state.relay_status {
             Some(RelayStatus::Online(_)) => pair("Relay", "Connected", 1),
             Some(RelayStatus::Failed(why)) => pair("Relay", why, 2),

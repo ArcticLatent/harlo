@@ -147,6 +147,11 @@ fn sent(ui: &Ui, wanted: impl Fn(&ChangesEvent) -> bool) -> bool {
         .any(|m| matches!(m, Message::Changes(event) if wanted(event)))
 }
 
+/// The folder the panel shows.
+fn shown_folder(ui: &Ui) -> String {
+    ui.app().changes.folder().expect("a folder").to_owned()
+}
+
 #[test]
 fn the_panel_lists_the_session_and_uncommitted_files() {
     let ui = panel(found(Some(status(
@@ -276,6 +281,7 @@ fn a_message_commits_every_uncommitted_file() {
     assert!(ui.shows("Committing…"));
 
     ui.send(Message::Changes(ChangesEvent::Ran(
+        shown_folder(&ui),
         GitAction::Commit,
         Ok("Committed 1a2b3c4 Use port 9877".into()),
     )));
@@ -366,6 +372,7 @@ fn a_failed_push_says_what_git_said() {
     assert!(sent(&ui, |e| matches!(e, ChangesEvent::Push)));
     assert!(ui.shows("Pushing…"));
     ui.send(Message::Changes(ChangesEvent::Ran(
+        shown_folder(&ui),
         GitAction::Push,
         Err("! [rejected] main -> main (fetch first)".into()),
     )));
@@ -577,6 +584,100 @@ fn the_composers_text_goes_first() {
     assert!(text.ends_with("Say whose notes\n"), "{text}");
 }
 
+/// A session in another folder than [`PI_UPDATE`]'s.
+const ELSEWHERE: &str = "ses_demo_00";
+
+/// [`panel`], with session [`ELSEWHERE`] moved to another folder.
+fn panel_beside_another(loaded: ChangesLoaded) -> Ui {
+    let ui = panel(loaded);
+    let mut snapshot = demo::snapshot();
+    let moved = snapshot
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == ELSEWHERE)
+        .expect("it's in the demo data");
+    "/home/burce/code/harlo".clone_into(&mut moved.directory);
+    ui.send(demo::connected(snapshot));
+    ui
+}
+
+#[test]
+fn a_comment_being_written_is_kept() {
+    let loaded = || found(Some(status(vec![state("src/check.py", false, true)], 0)));
+    let ui = panel_beside_another(loaded());
+    ui.button("src/check.py").invoke_accessible_default_action();
+    let field = "Comment on this line";
+    ui.press("Comment on line 2");
+    ui.fill(field, "Read the port");
+
+    // The changes load again while it's written.
+    ui.send(Message::Changes(ChangesEvent::Refresh));
+    ui.send(Message::Changes(ChangesEvent::Loaded(
+        2,
+        Box::new(loaded()),
+    )));
+    assert_eq!(ui.holds(field).as_deref(), Some("Read the port"));
+
+    // Begun on another line, that one starts empty, and each has its own.
+    ui.press("Comment on line 1");
+    assert_eq!(ui.holds(field).as_deref(), Some(""));
+    ui.press("Comment on line 2");
+    assert_eq!(ui.holds(field).as_deref(), Some("Read the port"));
+    ui.press("Add");
+    assert!(ui.shows("Read the port"));
+
+    // Another folder's session shows, then this one again.
+    ui.press("Comment on line 1");
+    ui.fill(field, "Unused");
+    ui.send(Message::OpenSession(ELSEWHERE.into()));
+    assert!(!ui.shows("Read the port"));
+    ui.send(Message::OpenSession(PI_UPDATE.into()));
+    assert_eq!(ui.app().changes.comments.len(), 1, "added ones wait");
+    let loads = ui.app().changes.loads();
+    ui.send(Message::Changes(ChangesEvent::Loaded(
+        loads,
+        Box::new(loaded()),
+    )));
+    ui.press("Uncommitted");
+    if !ui.shows("Comment on line 1") {
+        ui.button("src/check.py").invoke_accessible_default_action();
+    }
+    assert!(ui.shows("Read the port"));
+    ui.press("Comment on line 1");
+    assert_eq!(ui.holds(field).as_deref(), Some("Unused"));
+}
+
+#[test]
+fn a_commit_message_and_its_commit_stay_with_their_folder() {
+    let ui = panel_beside_another(found(Some(status(
+        vec![state("src/check.py", false, true)],
+        0,
+    ))));
+    let folder = ui.app().changes.folder().expect("a folder").to_owned();
+    ui.fill("Commit message", "Use port 9877");
+    ui.send(Message::OpenSession(ELSEWHERE.into()));
+    assert_ne!(ui.app().changes.folder(), Some(folder.as_str()));
+    assert_eq!(ui.app().changes.message, "");
+    ui.send(Message::OpenSession(PI_UPDATE.into()));
+    assert_eq!(ui.app().changes.message, "Use port 9877");
+
+    // One that ends while another folder shows says so in its own.
+    ui.send(Message::Changes(ChangesEvent::Commit));
+    ui.send(Message::OpenSession(ELSEWHERE.into()));
+    ui.send(Message::Changes(ChangesEvent::Message("Other work".into())));
+    ui.send(Message::Changes(ChangesEvent::Ran(
+        folder,
+        GitAction::Commit,
+        Ok("Committed 1a2b3c4 Use port 9877".into()),
+    )));
+    assert_eq!(ui.app().changes.message, "Other work", "not used up");
+    assert_eq!(ui.app().changes.outcome, None);
+    ui.send(Message::OpenSession(PI_UPDATE.into()));
+    assert_eq!(ui.app().changes.message, "", "used up");
+    assert_eq!(ui.app().changes.running, None);
+    assert!(matches!(&ui.app().changes.outcome, Some(Ok(done)) if done.contains("1a2b3c4")));
+}
+
 #[test]
 fn a_comment_stays_with_its_line_and_can_be_removed_or_discarded() {
     let ui = panel(found(Some(status(
@@ -717,4 +818,32 @@ fn the_keyboard_moves_along_the_list_as_one_tab_stop() {
     ui.key(Key::Return);
     assert!(ui.shows("Comment on this line"), "the comment's field");
     assert_eq!(ui.keyboard_on(), "");
+}
+
+/// The rows are made again only when something they show changed, not each
+/// time an agent at work has the window say something new.
+#[test]
+fn the_rows_stay_while_the_changes_do() {
+    let ui = panel(found(Some(status(
+        vec![state("src/check.py", false, true)],
+        0,
+    ))));
+    let revision = || ui.app().changes.revision();
+    let before = revision();
+    for second in 1..5 {
+        ui.send(Message::Tick(
+            demo::now() + std::time::Duration::from_secs(second),
+        ));
+    }
+    assert_eq!(revision(), before);
+
+    ui.button("src/check.py").invoke_accessible_default_action();
+    assert_ne!(revision(), before);
+    assert!(ui.shows("Comment on line 2"), "its diff opened");
+    // Away and back, everything is there again.
+    ui.send(Message::ClosePanel);
+    ui.wait(1000);
+    assert!(!ui.shows("Comment on line 2"));
+    ui.open("Changes");
+    assert!(ui.shows("Comment on line 2"));
 }

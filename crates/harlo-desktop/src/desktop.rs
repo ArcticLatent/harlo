@@ -58,8 +58,10 @@ struct Window {
 pub struct Desktop {
     /// The processes never read: Harlo's window and this helper.
     owners: Vec<u32>,
-    /// The numbered controls of each app's last outline, numbers from 1.
-    pins: HashMap<String, Vec<Pin>>,
+    /// The numbered controls of each app's last outline, numbers from 1,
+    /// by the chat that read it and the app. Two chats that use one app
+    /// each go by the outline they were shown.
+    pins: HashMap<(String, String), Vec<Pin>>,
 }
 
 impl Desktop {
@@ -75,20 +77,27 @@ impl Desktop {
     pub fn answer(&mut self, ask: Ask) -> Tell {
         match ask {
             Ask::Apps => self.apps(),
-            Ask::Read { app, allowed } => self.read(&app, &allowed),
+            Ask::Read { chat, app, allowed } => self.read(&chat, &app, &allowed),
             Ask::Act {
+                chat,
                 app,
                 allowed,
                 control,
                 action,
-            } => self.act(&app, &allowed, control, &action),
+            } => self.act(&chat, &app, &allowed, control, &action),
             Ask::Picture { app, allowed } => self.picture(&app, &allowed),
             Ask::Click {
+                chat,
                 app,
                 allowed,
                 control,
-            } => self.click(&app, &allowed, control),
-            Ask::Keys { app, allowed, keys } => self.keys(&app, &allowed, &keys),
+            } => self.click(&chat, &app, &allowed, control),
+            Ask::Keys {
+                chat,
+                app,
+                allowed,
+                keys,
+            } => self.keys(&chat, &app, &allowed, &keys),
         }
     }
 
@@ -119,8 +128,9 @@ impl Desktop {
         Tell::Apps { apps }
     }
 
-    /// The outline of `app`'s windows, its controls numbered afresh.
-    fn read(&mut self, app: &str, allowed: &[String]) -> Tell {
+    /// The outline of `app`'s windows, its controls numbered afresh for
+    /// `chat`.
+    fn read(&mut self, chat: &str, app: &str, allowed: &[String]) -> Tell {
         if let Some(refusal) = gate(app, allowed) {
             return refused(refusal);
         }
@@ -145,7 +155,7 @@ impl Desktop {
             text.push_str("… the app has more than one outline holds\n");
         }
         let numbered = u32::try_from(pins.len()).unwrap_or(u32::MAX);
-        self.pins.insert(app.to_owned(), pins);
+        self.pins.insert((chat.to_owned(), app.to_owned()), pins);
         Tell::Outline(Outline {
             app: app.to_owned(),
             text,
@@ -154,10 +164,17 @@ impl Desktop {
         })
     }
 
-    /// Does `action` to control `number` of `app`'s last outline, then
-    /// reads the app again.
-    fn act(&mut self, app: &str, allowed: &[String], number: u32, action: &Action) -> Tell {
-        let element = match self.control(app, allowed, number) {
+    /// Does `action` to control `number` of the last outline of `app` that
+    /// `chat` read, then reads the app again.
+    fn act(
+        &mut self,
+        chat: &str,
+        app: &str,
+        allowed: &[String],
+        number: u32,
+        action: &Action,
+    ) -> Tell {
+        let element = match self.control(chat, app, allowed, number) {
             Ok(found) => found.element,
             Err(tell) => return tell,
         };
@@ -165,19 +182,25 @@ impl Desktop {
             return failed(&error);
         }
         thread::sleep(SETTLE);
-        self.read(app, allowed)
+        self.read(chat, app, allowed)
     }
 
-    /// Control `number` of `app`'s last outline, found again now, when an
-    /// agent may act on it.
-    fn control(&self, app: &str, allowed: &[String], number: u32) -> Result<Found, Tell> {
+    /// Control `number` of the last outline of `app` that `chat` read, found
+    /// again now, when an agent may act on it.
+    fn control(
+        &self,
+        chat: &str,
+        app: &str,
+        allowed: &[String],
+        number: u32,
+    ) -> Result<Found, Tell> {
         if let Some(refusal) = gate(app, allowed) {
             return Err(refused(refusal));
         }
         let pin = number
             .checked_sub(1)
             .and_then(|at| usize::try_from(at).ok())
-            .and_then(|at| self.pins.get(app)?.get(at))
+            .and_then(|at| self.pins.get(&(chat.to_owned(), app.to_owned()))?.get(at))
             .cloned()
             .ok_or_else(|| refused(Refusal::NoSuchControl))?;
         let found = self.find(app, &pin)?;
@@ -221,16 +244,16 @@ impl Desktop {
         }
     }
 
-    /// A real click on control `number` of `app`'s last outline, then the
-    /// app read again.
-    fn click(&mut self, app: &str, allowed: &[String], number: u32) -> Tell {
+    /// A real click on control `number` of the last outline of `app` that
+    /// `chat` read, then the app read again.
+    fn click(&mut self, chat: &str, app: &str, allowed: &[String], number: u32) -> Tell {
         if let Some(refusal) = gate(app, allowed) {
             return refused(refusal);
         }
         if !screen::here() {
             return refused(Refusal::NotHere);
         }
-        let found = match self.control(app, allowed, number) {
+        let found = match self.control(chat, app, allowed, number) {
             Ok(found) => found,
             Err(tell) => return tell,
         };
@@ -259,11 +282,11 @@ impl Desktop {
             return failed(&error);
         }
         thread::sleep(SETTLE);
-        self.read(app, allowed)
+        self.read(chat, app, allowed)
     }
 
     /// Real key presses into `app`'s window, then the app read again.
-    fn keys(&mut self, app: &str, allowed: &[String], keys: &str) -> Tell {
+    fn keys(&mut self, chat: &str, app: &str, allowed: &[String], keys: &str) -> Tell {
         if let Some(refusal) = gate(app, allowed) {
             return refused(refusal);
         }
@@ -314,7 +337,7 @@ impl Desktop {
             }
         }
         thread::sleep(SETTLE);
-        self.read(app, allowed)
+        self.read(chat, app, allowed)
     }
 
     /// Brings `app`'s window to the front: the screen, the app's process and

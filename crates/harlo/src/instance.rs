@@ -7,14 +7,21 @@
 // Rust guideline compliant 2026-10-09
 
 use std::fmt;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a launch waits for the running Harlo to answer.
 const ANSWER: Duration = Duration::from_millis(500);
+
+/// How long a launch waits for another Harlo that is just starting.
+const STARTING: Duration = Duration::from_secs(5);
+
+/// How long until a launch asks that one again.
+const AGAIN: Duration = Duration::from_millis(50);
 
 /// FNV-1a's offset basis and prime, for a name that stays the same across
 /// builds (the standard library's hasher may change between releases).
@@ -104,49 +111,118 @@ pub fn forward(path: &Path, command: Command) -> io::Result<Option<u32>> {
     Ok(reply.trim().parse().ok())
 }
 
+/// Which Harlo a launch ends up with.
+#[derive(Debug)]
+pub enum Start {
+    /// This one: the socket is its own.
+    Here(Claim),
+    /// The one that runs already, by its process ID; it took the command.
+    There(u32),
+}
+
+/// Makes this the Harlo that listens at `path`, or hands `command` to the
+/// one that does.
+///
+/// Two launches at the same moment settle here which of them it is: the
+/// later one waits until the first can take its command.
+///
+/// # Errors
+///
+/// Fails when another Harlo holds `path` and doesn't answer, or when the
+/// file that tells which one does can't be made.
+pub fn start(path: &Path, command: Command) -> io::Result<Start> {
+    let until = Instant::now() + STARTING;
+    loop {
+        if let Some(pid) = forward(path, command)? {
+            return Ok(Start::There(pid));
+        }
+        match claim(path) {
+            Ok(claim) => return Ok(Start::Here(claim)),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && Instant::now() < until => {
+                std::thread::sleep(AGAIN);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The right to listen at a path, held by one Harlo at a time.
+#[derive(Debug)]
+pub struct Claim {
+    /// The socket's path.
+    path: PathBuf,
+    /// Locked as long as this Harlo runs; the system unlocks it however
+    /// that ends.
+    _lock: File,
+}
+
 /// The socket a running Harlo listens on; dropping it removes the socket.
 #[derive(Debug)]
 pub struct Listener {
-    /// The socket's path.
-    path: PathBuf,
+    /// Unlocked once the socket is gone.
+    claim: Claim,
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
         // Already gone is fine: there's nothing left to clean up.
-        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(&self.claim.path);
     }
 }
 
-/// Listens at `path` for later launches, calling `on` with each command on
-/// a thread of its own. A socket left behind by a Harlo that ended is
-/// replaced.
+/// Takes `path` for this Harlo.
 ///
 /// # Errors
 ///
-/// Fails with [`io::ErrorKind::AddrInUse`] when another Harlo listens there,
-/// or when the socket can't be made.
-pub fn listen(path: &Path, on: impl Fn(Command) + Send + 'static) -> io::Result<Listener> {
-    if path.exists() {
-        if UnixStream::connect(path).is_ok() {
-            return Err(io::Error::from(io::ErrorKind::AddrInUse));
-        }
-        std::fs::remove_file(path)?;
+/// Fails with [`io::ErrorKind::AddrInUse`] when another Harlo has it, or
+/// when the file that says so can't be made.
+pub fn claim(path: &Path) -> io::Result<Claim> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(PRIVATE)
+        .open(path.with_extension("lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(io::ErrorKind::AddrInUse.into()),
+        Err(TryLockError::Error(e)) => return Err(e),
     }
-    let socket = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(PRIVATE))?;
-    std::thread::Builder::new()
-        .name("harlo-instance".to_owned())
-        .spawn(move || {
-            for stream in socket.incoming().flatten() {
-                if let Some(command) = answer(&stream) {
-                    on(command);
-                }
-            }
-        })?;
-    Ok(Listener {
+    // (One from before there was a lock.)
+    if UnixStream::connect(path).is_ok() {
+        return Err(io::ErrorKind::AddrInUse.into());
+    }
+    Ok(Claim {
         path: path.to_owned(),
+        _lock: lock,
     })
+}
+
+impl Claim {
+    /// Listens for later launches, calling `on` with each command on a
+    /// thread of its own. A socket left behind by a Harlo that ended is
+    /// replaced.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the socket can't be made.
+    pub fn listen(self, on: impl Fn(Command) + Send + 'static) -> io::Result<Listener> {
+        if self.path.exists() {
+            std::fs::remove_file(&self.path)?;
+        }
+        let socket = UnixListener::bind(&self.path)?;
+        std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(PRIVATE))?;
+        std::thread::Builder::new()
+            .name("harlo-instance".to_owned())
+            .spawn(move || {
+                for stream in socket.incoming().flatten() {
+                    if let Some(command) = answer(&stream) {
+                        on(command);
+                    }
+                }
+            })?;
+        Ok(Listener { claim: self })
+    }
 }
 
 /// Reads one command from `stream` and answers with this process's ID.

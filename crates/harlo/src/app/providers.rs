@@ -429,10 +429,10 @@ impl App {
         if !matches!(self.sheets.providers.list, Load::Loaded(_)) {
             self.sheets.providers.list = Load::Loading;
         }
-        Task::perform(
+        self.requests.scoped(Task::perform(
             async move { client.integrations().await.map_err(|e| said(&e)) },
             |list| provider_message(ProviderEvent::Loaded(list)),
-        )
+        ))
     }
 
     /// Signs in with the chosen method: at once for a key or what's on the
@@ -603,11 +603,7 @@ impl App {
         if !self.opens_pages {
             return Task::none();
         }
-        Task::future(async move {
-            // A page that can't be opened still shows its address.
-            let _ = open::that_detached(&url);
-        })
-        .discard()
+        super::links::open_page(url)
     }
 
     /// Tells the server to drop the sign-in that started, if one did.

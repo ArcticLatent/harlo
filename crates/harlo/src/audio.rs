@@ -6,13 +6,19 @@
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{DeviceId, FromSample, I24, Sample, SampleFormat, SizedSample, StreamConfig, U24};
+use tokio::sync::oneshot;
 
 /// How the sound system's names for what the speakers play end. They are
 /// listed with the microphones, and nobody dictates into one.
 const MONITOR: &str = ".monitor";
+
+/// How long a microphone gets to close and hand over what it heard. One
+/// that's still being opened by then won't be.
+const CLOSING: Duration = Duration::from_secs(10);
 
 /// A microphone this computer has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,23 +87,29 @@ pub struct Captured {
 pub struct Recording {
     /// Ends the recording thread: true keeps what it heard.
     stop: mpsc::Sender<bool>,
-    /// What it heard, once it ends.
-    heard: mpsc::Receiver<Captured>,
+    /// What it heard, once it ends, or why it couldn't.
+    heard: mpsc::Receiver<Result<Captured, String>>,
 }
+
+/// Whether a microphone could be opened, once that's known.
+pub type Opening = oneshot::Receiver<Result<(), String>>;
 
 impl Recording {
     /// Starts recording the microphone `chosen` (a [`Microphone::id`]), or
     /// the system's default one when it's empty.
     ///
+    /// Returns before the microphone is open: a sound system can take its
+    /// time, or never answer. The [`Opening`] says when it is, or why it
+    /// can't be.
+    ///
     /// # Errors
     ///
-    /// When there's no microphone, the chosen one isn't connected, or it
-    /// can't be opened.
-    pub fn start(chosen: &str) -> Result<Self, String> {
+    /// When the system has no thread for it.
+    pub fn start(chosen: &str) -> Result<(Self, Opening), String> {
         let chosen = chosen.to_owned();
         let (stop, stopped) = mpsc::channel::<bool>();
         let (heard_tx, heard) = mpsc::channel();
-        let (started_tx, started) = mpsc::channel();
+        let (opened_tx, opening) = oneshot::channel();
         std::thread::Builder::new()
             .name("harlo-microphone".to_owned())
             .spawn(move || {
@@ -106,11 +118,12 @@ impl Recording {
                 let (stream, rate, channels, microphone) = match opened {
                     Ok(opened) => opened,
                     Err(why) => {
-                        let _ = started_tx.send(Err(why));
+                        let _ = heard_tx.send(Err(why.clone()));
+                        let _ = opened_tx.send(Err(why));
                         return;
                     }
                 };
-                let _ = started_tx.send(Ok(()));
+                let _ = opened_tx.send(Ok(()));
                 // Records until told to stop, or until the recording's gone.
                 let keep = stopped.recv().unwrap_or(false);
                 drop(stream);
@@ -118,31 +131,29 @@ impl Recording {
                     let samples = std::mem::take(
                         &mut *samples.lock().unwrap_or_else(PoisonError::into_inner),
                     );
-                    let _ = heard_tx.send(Captured {
+                    let _ = heard_tx.send(Ok(Captured {
                         samples,
                         rate,
                         channels,
                         microphone,
-                    });
+                    }));
                 }
             })
             .map_err(|e| format!("Couldn't start recording: {e}"))?;
-        started
-            .recv()
-            .map_err(|_gone| "The microphone stopped.".to_owned())??;
-        Ok(Self { stop, heard })
+        Ok((Self { stop, heard }, opening))
     }
 
     /// Stops and gives what was heard; waits for the device to close.
     ///
     /// # Errors
     ///
-    /// When the recording thread ended without it.
+    /// When the microphone couldn't be opened or doesn't close, or the
+    /// recording thread ended without giving it.
     pub fn finish(self) -> Result<Captured, String> {
         let _ = self.stop.send(true);
         self.heard
-            .recv()
-            .map_err(|_gone| "The microphone stopped.".to_owned())
+            .recv_timeout(CLOSING)
+            .map_err(|_gone| "The microphone stopped.".to_owned())?
     }
 }
 

@@ -651,6 +651,8 @@ pub enum Event {
     Query(String),
     /// Turn one of Harlo's own settings on or off.
     Switch(Setting),
+    /// A field that's saved when it's left holds this so far.
+    Typing(Field, String),
     /// Use the theme with this id while the window is in its mode.
     Theme(String),
     /// Something about importing a theme file.
@@ -833,6 +835,8 @@ pub struct Sheets {
     /// The set-up.
     pub setup: Load<Box<SetUp>>,
     pub(crate) telegram: super::telegram::Telegram,
+    /// What's typed in a field that's saved when it's left, until it is.
+    typing: Option<(Field, String)>,
     /// Why the model new sessions use couldn't be set, if it couldn't.
     pub model_error: Option<String>,
     /// Why starting at login couldn't be changed, if it couldn't.
@@ -893,6 +897,43 @@ impl Sheets {
     pub fn serial(&self) -> u64 {
         self.serial
     }
+
+    /// Drops what the pages know of the server being left: the next one
+    /// may be long in answering, or never answer.
+    pub(super) fn leave_server(&mut self) {
+        // Its answers still on their way are to an older load, too.
+        self.serial += 1;
+        self.stats = Load::default();
+        self.setup = Load::default();
+        self.model_error = None;
+        self.model_list = ModelList::default();
+        self.providers = super::Providers::default();
+        self.approvals = super::Approvals::default();
+        self.mcp = super::McpServers::default();
+        self.plugins = super::Plugins::default();
+        self.schedules = super::Schedules::default();
+        self.server_there = None;
+    }
+}
+
+impl Event {
+    /// Whether it takes the user from the fields that show.
+    fn leaves_page(&self) -> bool {
+        matches!(
+            self,
+            Self::Toggle(_)
+                | Self::Open(_)
+                | Self::Close
+                | Self::Section(_)
+                | Self::Query(_)
+                | Self::Under(_)
+                | Self::OpenSetup
+                | Self::Step(_)
+                | Self::Next
+                | Self::Back
+                | Self::Project(super::ProjectEvent::Pick(_) | super::ProjectEvent::Open(_))
+        )
+    }
 }
 
 impl App {
@@ -906,7 +947,13 @@ impl App {
         };
         let before = models_shown(self);
         let guiding = self.sheets.open == Some(Sheet::Setup);
-        let mut task = self.apply_sheet(event);
+        // (A field that goes away with the keyboard in it doesn't say so.)
+        let typed = if event.leaves_page() {
+            self.take_typed()
+        } else {
+            Task::none()
+        };
+        let mut task = Task::batch([typed, self.apply_sheet(event)]);
         if !self.memory_settings() && !self.sheets.memory.in_panel() {
             self.sheets.memory.close_editor();
         }
@@ -921,6 +968,7 @@ impl App {
         task
     }
 
+    #[expect(clippy::too_many_lines, reason = "one short arm per event")]
     fn apply_sheet(&mut self, event: Event) -> Task<Message> {
         match event {
             Event::Toggle(sheet) if self.sheets.open == Some(sheet) => self.sheets.open = None,
@@ -997,7 +1045,17 @@ impl App {
             | Event::Back
             | Event::Git(_)
             | Event::IdentitySet(..)) => return self.apply_guide(event),
-            Event::Text(field, value) => return self.take_text(field, &value),
+            Event::Text(field, value) => {
+                self.sheets.typing.take_if(|(typing, _)| *typing == field);
+                return self.take_text(field, &value);
+            }
+            Event::Typing(field, text) => {
+                let left = self.sheets.typing.take_if(|(typing, _)| *typing != field);
+                self.sheets.typing = Some((field, text));
+                if let Some((field, text)) = left {
+                    return self.take_text(field, &text);
+                }
+            }
             Event::TestNotice => return self.test_notice(),
             Event::Project(event) => return self.project_event(event),
             Event::Range(range) => {
@@ -1181,16 +1239,25 @@ impl App {
             }
             // Phone access and the relay start or stop after this update.
             Setting::Phone => {
-                self.preferences.phone = !self.preferences.phone;
                 self.retry_phone();
+                return self.switch_phone(|s| s.on = !s.on);
             }
-            Setting::PhoneRelay => self.preferences.phone_relay = !self.preferences.phone_relay,
+            Setting::PhoneRelay => return self.switch_phone(|s| s.relay = !s.relay),
             Setting::CheckUpdates => {
                 self.preferences.check_updates = !self.preferences.check_updates;
             }
             setting => self.switch_notice(setting),
         }
         self.save_preferences()
+    }
+
+    /// Saves what's typed in a field that wasn't left yet, as its page or
+    /// the window goes.
+    pub(super) fn take_typed(&mut self) -> Task<Message> {
+        match self.sheets.typing.take() {
+            Some((field, text)) => self.take_text(field, &text),
+            None => Task::none(),
+        }
     }
 
     /// Takes the text saved from a field.

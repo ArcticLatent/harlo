@@ -22,7 +22,7 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::task::Task;
@@ -156,12 +156,14 @@ pub enum Event {
     /// A message was written for the folder, or why it wasn't.
     MessageWritten(String, Result<String, String>),
     /// A git action finished, with what to say about it or why it failed.
-    Ran(GitAction, Result<String, String>),
+    Ran(String, GitAction, Result<String, String>),
     /// Open or close the comment field under a line: the file's key and
     /// the line's place in its diff.
     CommentOn(String, usize),
     /// Add the comment being written.
     AddComment(String),
+    /// What the comment being written says so far.
+    TypeComment(String),
     /// Close the comment field.
     CancelComment,
     /// Remove a comment, by its place in the list.
@@ -197,6 +199,19 @@ pub struct Review {
     pub path: String,
     /// A line the edit changed, to find its hunk in the turn's diff.
     pub line: Option<String>,
+}
+
+/// What the panel keeps for a folder while it shows another.
+#[derive(Debug, Default)]
+struct Away {
+    /// The commit message being written.
+    message: String,
+    /// The git action on its way.
+    running: Option<GitAction>,
+    /// What an action that ended meanwhile did, or why it failed.
+    outcome: Option<Result<String, String>>,
+    /// The comments begun and not added.
+    half_written: Vec<super::Commenting>,
 }
 
 /// The Changes panel's state.
@@ -246,6 +261,10 @@ pub struct Changes {
     pub listed: List,
     /// The line a comment is being written on.
     pub commenting: Option<super::Commenting>,
+    /// Comments begun on other lines and not added.
+    pub(super) half_written: Vec<super::Commenting>,
+    /// What was left in other folders, by folder.
+    away: HashMap<String, Away>,
     /// How many characters fit on a line of the panel's diffs, then of the
     /// maximized panel's diff; longer lines wrap. 0 until measured.
     pub columns: [usize; 2],
@@ -303,6 +322,21 @@ impl Changes {
         self.shown.as_ref().map(|(_, folder)| folder.as_str())
     }
 
+    /// How many loads have been asked for: the last one's number.
+    #[must_use]
+    pub fn loads(&self) -> u64 {
+        self.loads
+    }
+
+    /// Keeps commit message `message`, written for `folder` while the panel
+    /// shows another, unless one was typed there.
+    pub(super) fn written_away(&mut self, folder: &str, message: String) {
+        let away = self.away.entry(folder.to_owned()).or_default();
+        if away.message.trim().is_empty() {
+            away.message = message;
+        }
+    }
+
     /// Returns whether the first load hasn't landed yet.
     #[must_use]
     pub fn is_loading(&self) -> bool {
@@ -312,8 +346,9 @@ impl Changes {
 
 impl App {
     /// Applies something the Changes panel reported.
+    #[expect(clippy::too_many_lines, reason = "one short arm per event")]
     pub(super) fn changes_action(&mut self, event: Event) -> Task<Message> {
-        let changes = &mut self.changes;
+        let changes = &mut *self.changes;
         match event {
             Event::Refresh => changes.stale = true,
             Event::Columns { whole, columns } => changes.columns[usize::from(whole)] = columns,
@@ -389,16 +424,29 @@ impl App {
             Event::MessageWritten(folder, written) => {
                 self.commit_message_written(&folder, written);
             }
-            Event::Ran(action, result) => {
-                changes.running = None;
-                changes.stale = true;
-                if action == GitAction::Commit && result.is_ok() {
-                    changes.message.clear();
+            Event::Ran(folder, action, result) => {
+                let used = action == GitAction::Commit && result.is_ok();
+                // It's about the folder it ran in, whichever shows now.
+                let (running, message, outcome) = if changes.folder() == Some(folder.as_str()) {
+                    changes.stale = true;
+                    (
+                        &mut changes.running,
+                        &mut changes.message,
+                        &mut changes.outcome,
+                    )
+                } else {
+                    let away = changes.away.entry(folder).or_default();
+                    (&mut away.running, &mut away.message, &mut away.outcome)
+                };
+                *running = None;
+                *outcome = Some(result);
+                if used {
+                    message.clear();
                 }
-                changes.outcome = Some(result);
             }
             Event::CommentOn(key, at) => changes.comment_on(&key, at),
             Event::AddComment(text) => changes.add_comment(&text),
+            Event::TypeComment(text) => changes.type_comment(text),
             Event::CancelComment => changes.commenting = None,
             Event::RemoveComment(index) => changes.remove_comment(index),
             Event::SendComments => return self.send_comments(),
@@ -536,10 +584,11 @@ impl App {
         let (Some(client), Some(session)) = (self.client.clone(), self.active.clone()) else {
             return Task::none();
         };
-        let tally = &mut self.changes.tally;
+        let tally = &self.changes.tally;
         if !tally.stale || tally.counting.is_some() || self.changes.loading.is_some() {
             return Task::none();
         }
+        let tally = &mut self.changes.tally;
         tally.stale = false;
         tally.counts += 1;
         let count = tally.counts;
@@ -557,34 +606,56 @@ impl App {
         )
     }
 
+    /// Turns the panel to the session and folder in `shown`, keeping what was
+    /// being written for the folder it showed.
+    fn show_changes_of(&mut self, shown: &(Option<String>, String)) {
+        // What's being written belongs to the folder, not the session.
+        let mut old = std::mem::take(&mut *self.changes);
+        if let Some((_, folder)) = old.shown.take() {
+            old.half_written.extend(
+                old.commenting
+                    .take()
+                    .filter(|comment| !comment.text.trim().is_empty()),
+            );
+            let left = Away {
+                message: old.message,
+                running: old.running,
+                outcome: None,
+                half_written: old.half_written,
+            };
+            old.away.insert(folder, left);
+        }
+        let here = old.away.remove(&shown.1).unwrap_or_default();
+        *self.changes = super::changes::Changes {
+            shown: Some(shown.clone()),
+            visible: old.visible,
+            message: here.message,
+            running: here.running,
+            outcome: here.outcome,
+            half_written: here.half_written,
+            comments: old.comments,
+            away: old.away,
+            // A review asked for before the panel caught up stays.
+            review: old.review.filter(|r| shown.0.as_ref() == Some(&r.session)),
+            stale: true,
+            ..Default::default()
+        };
+    }
+
     /// Loads the panel when it's on screen and out of date.
     pub(super) fn follow_changes(&mut self) -> Task<Message> {
         let visible = self.panel_shown(Panel::Changes);
         let opened = visible && !self.changes.visible;
-        self.changes.visible = visible;
+        // (Only when it did: each change has the panel drawn afresh.)
+        if visible != self.changes.visible {
+            self.changes.visible = visible;
+        }
         if !visible {
             return Task::none();
         }
         let shown = (self.active.clone(), self.folder());
         if self.changes.shown.as_ref() != Some(&shown) {
-            self.changes = super::changes::Changes {
-                shown: Some(shown.clone()),
-                visible,
-                // A commit message in progress belongs to the folder.
-                message: if self.changes.shown.as_ref().map(|s| &s.1) == Some(&shown.1) {
-                    std::mem::take(&mut self.changes.message)
-                } else {
-                    String::new()
-                },
-                // A review asked for before the panel caught up stays.
-                review: self
-                    .changes
-                    .review
-                    .take()
-                    .filter(|r| shown.0.as_ref() == Some(&r.session)),
-                stale: true,
-                ..Default::default()
-            };
+            self.show_changes_of(&shown);
         }
         if opened {
             self.changes.stale = true;
@@ -678,6 +749,7 @@ impl App {
             .iter()
             .flat_map(|s| s.files.iter().map(|f| f.path.clone()))
             .collect();
+        let ran_in = folder.clone();
         Task::perform(
             async move {
                 let repo = Repo::new(&folder);
@@ -701,7 +773,7 @@ impl App {
                     }
                 })
             },
-            move |result| Message::Changes(Event::Ran(action, result)),
+            move |result| Message::Changes(Event::Ran(ran_in.clone(), action, result)),
         )
     }
 }

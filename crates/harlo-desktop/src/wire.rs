@@ -15,6 +15,8 @@ pub enum Ask {
     Apps,
     /// The outline of an app's windows, numbering the controls.
     Read {
+        /// The chat that asks: the numbers of an outline are its own.
+        chat: String,
         /// The app's name, as [`AppInfo::name`] gives it.
         app: String,
         /// The apps this chat may use. The helper refuses any other.
@@ -22,6 +24,8 @@ pub enum Ask {
     },
     /// An action on a control numbered in the app's last outline.
     Act {
+        /// The chat that asks: the numbers of an outline are its own.
+        chat: String,
         /// The app's name, as [`AppInfo::name`] gives it.
         app: String,
         /// The apps this chat may use. The helper refuses any other.
@@ -42,6 +46,8 @@ pub enum Ask {
     /// A real click, with the pointer, on a control numbered in the app's
     /// last outline, its window brought to the front first. On X11 only.
     Click {
+        /// The chat that asks: the numbers of an outline are its own.
+        chat: String,
         /// The app's name, as [`AppInfo::name`] gives it.
         app: String,
         /// The apps this chat may use. The helper refuses any other.
@@ -52,6 +58,8 @@ pub enum Ask {
     /// Real key presses into the app's window, brought to the front first.
     /// On X11 only.
     Keys {
+        /// The chat that asks: the numbers of an outline are its own.
+        chat: String,
         /// The app's name, as [`AppInfo::name`] gives it.
         app: String,
         /// The apps this chat may use. The helper refuses any other.
@@ -218,6 +226,7 @@ mod tests {
     #[test]
     fn asks_read_as_plain_json() {
         let ask = Ask::Act {
+            chat: "ses_1".to_owned(),
             app: "gnome-calculator".to_owned(),
             allowed: vec!["gnome-calculator".to_owned()],
             control: 4,
@@ -226,7 +235,7 @@ mod tests {
         let line = serde_json::to_string(&ask).expect("an ask is always JSON");
         assert_eq!(
             line,
-            r#"{"ask":"act","app":"gnome-calculator","allowed":["gnome-calculator"],"control":4,"action":{"do":"set_text","text":"12"}}"#
+            r#"{"ask":"act","chat":"ses_1","app":"gnome-calculator","allowed":["gnome-calculator"],"control":4,"action":{"do":"set_text","text":"12"}}"#
         );
         assert_eq!(serde_json::from_str::<Ask>(&line).ok(), Some(ask));
         assert_eq!(

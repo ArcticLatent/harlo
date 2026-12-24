@@ -51,6 +51,15 @@ pub enum FilesEvent {
         /// Its bytes, `None` if deleted, or why the server couldn't be reached.
         bytes: Result<Option<FileRead>, String>,
     },
+    /// The picture a read found was decoded, or can't be.
+    Decoded {
+        /// The file's key.
+        key: String,
+        /// The read's request.
+        request: u64,
+        /// The picture.
+        pixels: Option<std::sync::Arc<super::Pixels>>,
+    },
     /// The server refused a save because the file changed.
     Conflict(String),
     /// Show an open file's tab.
@@ -122,8 +131,8 @@ pub enum Body {
     Loading,
     /// Text, in an editor.
     Text(Box<TextFile>),
-    /// A picture, as its file's bytes.
-    Image(std::sync::Arc<Vec<u8>>),
+    /// A picture, decoded.
+    Image(std::sync::Arc<super::Pixels>),
     /// A vector picture, as its file's bytes.
     Svg(std::sync::Arc<Vec<u8>>),
     /// A video, played as the server streams it rather than read whole.
@@ -331,6 +340,7 @@ impl App {
     }
 
     /// Handles a [`FilesEvent`].
+    #[expect(clippy::too_many_lines, reason = "one short arm per event")]
     pub(super) fn files_action(&mut self, event: FilesEvent) -> Task<Message> {
         match event {
             FilesEvent::Toggle(path) => {
@@ -358,7 +368,19 @@ impl App {
                 bytes,
             } => {
                 if self.file(&key).is_some_and(|file| file.request == request) {
-                    self.read(&key, bytes);
+                    return self.read(&key, bytes);
+                }
+            }
+            FilesEvent::Decoded {
+                key,
+                request,
+                pixels,
+            } => {
+                if let Some(file) = self.file_mut(&key).filter(|file| file.request == request) {
+                    file.body = pixels.map_or_else(
+                        || Body::Failed("The picture can't be read.".to_owned()),
+                        Body::Image,
+                    );
                 }
             }
             FilesEvent::Conflict(key) => {
@@ -510,13 +532,13 @@ impl App {
     }
 
     /// Refresh a clean tab, but never replace unsaved edits with a disk read.
-    fn read(&mut self, key: &str, bytes: Result<Option<FileRead>, String>) {
+    fn read(&mut self, key: &str, bytes: Result<Option<FileRead>, String>) -> Task<Message> {
         let Some(file) = self.file_mut(key) else {
-            return;
+            return Task::none();
         };
         if let Body::Text(text) = &mut file.body {
             if text.saving {
-                return;
+                return Task::none();
             }
             match bytes {
                 Err(error) => text.error = Some(error),
@@ -539,7 +561,7 @@ impl App {
                     }
                 },
             }
-            return;
+            return Task::none();
         }
         file.body = match bytes {
             Err(error) => Body::Failed(error),
@@ -555,12 +577,27 @@ impl App {
                     outside: None,
                     error: None,
                 })),
-                Kind::Image(bytes) => Body::Image(std::sync::Arc::new(bytes)),
+                // Decoded off the window's thread; until then the tab shows
+                // what it did, such as the picture from before a change.
+                Kind::Image(bytes) => {
+                    let (key, request) = (key.to_owned(), file.request);
+                    return Task::perform(
+                        super::pictures::decode(bytes.into(), None),
+                        move |pixels| {
+                            Message::Files(FilesEvent::Decoded {
+                                key: key.clone(),
+                                request,
+                                pixels,
+                            })
+                        },
+                    );
+                }
                 Kind::Svg(bytes) => Body::Svg(std::sync::Arc::new(bytes)),
                 Kind::Binary => Body::Binary,
                 Kind::TooLarge(size) => Body::TooLarge(size),
             },
         };
+        Task::none()
     }
 
     /// Only finish a pending close when the saved text is still current.

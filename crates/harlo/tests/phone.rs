@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use harlo::app::{Message, PhoneEvent, PhoneHost, Section, SheetEvent};
-use harlo_client::{PhoneDevice, PhoneRelay, PhoneState as ServerPhone};
+use harlo_client::{PhoneDevice, PhoneRelay, PhoneState as ServerPhone, PhoneWanted};
 use harlo_core::phone::{Identity, Offer};
 use harlo_core::server::Location;
 use server::Sandbox;
@@ -180,4 +180,62 @@ fn a_test_notification_needs_only_phone_access() {
     let (_, anywhere) = switch(&ui, "Reach Harlo from anywhere");
     assert!(!anywhere);
     assert!(!ui.find("Send a test").is_empty());
+}
+
+/// Another computer's server keeps its own phone settings: connecting to it
+/// shows them, and a switch there changes nothing here.
+#[test]
+fn another_computers_phone_settings_are_its_own() {
+    let mut app = demo::new_app();
+    app.phone.folder = None;
+    app.phone.push = None;
+    app.location = Location::Ssh {
+        target: "buildbox".to_owned(),
+    };
+    app.preferences.phone = false;
+    app.preferences.phone_relay = false;
+    let ui = ui(app);
+    ui.send(Message::Phone(PhoneEvent::Hosted(true)));
+    ui.send(Message::Sheet(SheetEvent::Open(Section::Phone)));
+    // Not known yet, it can't be changed.
+    let (access, on) = switch(&ui, "Phone access");
+    assert!(!on);
+    access.invoke_accessible_default_action();
+    assert!(!ui.app().phone_switches().on);
+
+    let wanted = PhoneWanted {
+        on: true,
+        relay: true,
+        paused: false,
+        port: 7676,
+        name: "Build box".to_owned(),
+        hidden: vec!["/srv/private".to_owned()],
+        theme: serde_json::Value::Null,
+    };
+    ui.send(Message::Phone(PhoneEvent::Server(Ok(Box::new(
+        ServerPhone {
+            version: 1,
+            wanted: Some(wanted.clone()),
+            port: Some(7676),
+            error: None,
+            relay: PhoneRelay::Connecting,
+            devices: Vec::new(),
+            connected: Vec::new(),
+        },
+    )))));
+    assert!(switch(&ui, "Phone access").1, "as it is there");
+    let (anywhere, on) = switch(&ui, "Reach Harlo from anywhere");
+    assert!(on);
+    anywhere.invoke_accessible_default_action();
+    let app = ui.app();
+    let asked = app.phone.server.as_ref().and_then(|s| s.wanted.clone());
+    assert_eq!(
+        asked,
+        Some(PhoneWanted {
+            relay: false,
+            ..wanted
+        }),
+        "only the switch changed"
+    );
+    assert!(!app.preferences.phone && !app.preferences.phone_relay);
 }

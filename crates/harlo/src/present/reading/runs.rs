@@ -109,7 +109,7 @@ fn inline(source: Source<'_>, tone: Color, t: &Tokens) -> ReadingCell {
 pub(in crate::present) fn prepare(row: &mut TimelineRow, block: &Block, t: &Tokens) {
     let ink = color(t.text_base);
     let cells = match block {
-        Block::Code { .. } | Block::Rule => return,
+        Block::Code { .. } | Block::Rule | Block::Within { .. } => return,
         Block::Text(s) | Block::Quote(s) => vec![inline(Source::Words(s), ink, t)],
         Block::Heading { text, .. } => {
             vec![inline(Source::Line(text), color(t.text_strong), t)]

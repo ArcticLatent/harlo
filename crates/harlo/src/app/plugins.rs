@@ -840,20 +840,20 @@ impl App {
         }
         let list = {
             let client = client.clone();
-            Task::perform(
+            self.requests.scoped(Task::perform(
                 async move { client.plugins().await.map_err(|e| e.to_string()) },
                 |result| Message::Plugins(PluginEvent::Loaded(result)),
-            )
+            ))
         };
         // The official ones don't change while the server runs: asked until
         // they come.
         if matches!(self.sheets.plugins.official, Load::Loaded(_)) {
             return list;
         }
-        let official = Task::perform(
+        let official = self.requests.scoped(Task::perform(
             async move { client.official_plugins().await.map_err(|e| said(&e)) },
             |result| Message::Plugins(PluginEvent::Official(result)),
-        );
+        ));
         Task::batch([list, official])
     }
 

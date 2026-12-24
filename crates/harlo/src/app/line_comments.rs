@@ -70,6 +70,15 @@ pub struct Commenting {
     pub key: String,
     /// The line.
     pub on: LineRef,
+    /// What's typed so far.
+    pub text: String,
+}
+
+impl Commenting {
+    /// Whether both are on the same line of the same list.
+    fn is_where(&self, other: &Self) -> bool {
+        self.key == other.key && self.on == other.on
+    }
 }
 
 impl Changes {
@@ -85,7 +94,8 @@ impl Changes {
     }
 
     /// Opens the comment field under the line at `at` in the diff of the
-    /// file with `key`; the same line again closes it.
+    /// file with `key`; the same line again closes it. What was typed on a
+    /// line is there when its field opens again.
     pub(super) fn comment_on(&mut self, key: &str, at: usize) {
         let Some(file) = self.files().find(|(k, _)| k == key).map(|(_, f)| f) else {
             return;
@@ -93,15 +103,29 @@ impl Changes {
         let Some(line) = file.lines.get(at).filter(|l| l.kind != LineKind::Gap) else {
             return;
         };
-        let commenting = Commenting {
+        let mut commenting = Commenting {
             key: key.to_owned(),
             on: LineRef::new(&file.path, line),
+            text: String::new(),
         };
-        self.commenting = if self.commenting.as_ref() == Some(&commenting) {
-            None
-        } else {
-            Some(commenting)
-        };
+        let open = self.commenting.take();
+        let closes = open.as_ref().is_some_and(|c| c.is_where(&commenting));
+        self.half_written
+            .extend(open.filter(|c| !c.text.trim().is_empty()));
+        if closes {
+            return;
+        }
+        if let Some(at) = (self.half_written.iter()).position(|c| c.is_where(&commenting)) {
+            commenting = self.half_written.remove(at);
+        }
+        self.commenting = Some(commenting);
+    }
+
+    /// Keeps what's typed so far of the comment being written.
+    pub(super) fn type_comment(&mut self, text: String) {
+        if let Some(commenting) = &mut self.commenting {
+            commenting.text = text;
+        }
     }
 
     /// Adds the comment being written, unless it's empty.
@@ -136,7 +160,6 @@ impl Changes {
             return;
         };
         self.comments.retain(|c| c.folder != folder);
-        self.commenting = None;
     }
 }
 

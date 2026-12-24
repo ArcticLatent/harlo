@@ -11,7 +11,7 @@ mod support;
 use harlo::app::{App, Field, Message, Notice, Section, SheetEvent};
 use harlo::task::{Action, Effect};
 use harlo_core::notifications::{Kind, local_minute};
-use harlo_core::server::Update;
+use harlo_core::server::{Location, Update};
 use harlo_core::workspace::{Event, EventKind, Permission};
 
 use support::tasks::Tasks;
@@ -202,7 +202,20 @@ fn a_click_shows_the_window_on_its_session() {
     let ui = away();
     let tasks = Tasks::new();
     drop(ui.driver.take_tasks());
-    ui.send(Message::NoticeOpened(SESSION.into()));
+    // One of a server left since then opens nothing here.
+    let elsewhere = Location::Server {
+        url: "http://studio:4096".to_owned(),
+        password: None,
+    };
+    let here = ui.app().location.clone();
+    let before = ui.app().active.clone();
+    ui.send(Message::NoticeOpened(elsewhere, SESSION.into()));
+    assert_eq!(ui.app().active, before);
+    let said = ui.app().send_error.clone().unwrap_or_default();
+    assert!(said.starts_with("That chat is on "), "{said}");
+    drop(ui.driver.take_tasks());
+
+    ui.send(Message::NoticeOpened(here, SESSION.into()));
     assert_eq!(ui.app().active.as_deref(), Some(SESSION));
     let actions: Vec<_> = ui
         .driver

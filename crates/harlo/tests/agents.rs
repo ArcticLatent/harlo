@@ -16,7 +16,7 @@ use i_slint_backend_testing::AccessibleRole;
 
 use harlo::app::{Load, Message};
 use harlo_core::server::{
-    Connected, Delivery, Effect, PermissionReply, Prompt, Rule, Update, load,
+    Connected, Delivery, Effect, Location, PermissionReply, Prompt, Rule, Update, load,
 };
 use server::{Sandbox, WAIT, wait_for, wait_idle};
 use support::tasks::Tasks;
@@ -119,6 +119,14 @@ fn agents_and_saved_approvals_are_shown_and_an_approval_removed() {
             .expect("list"),
         [] as [harlo_client::SavedApproval; 0]
     );
+
+    // Another server's approvals aren't this one's, even while it's not
+    // reached yet.
+    ui.send(Message::PickLocation(Location::Server {
+        url: "http://127.0.0.1:9".to_owned(),
+        password: None,
+    }));
+    assert!(matches!(ui.app().sheets.approvals.list, Load::Idle));
 }
 
 #[test]

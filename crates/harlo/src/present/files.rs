@@ -7,16 +7,17 @@
 // Rust guideline compliant 2026-10-09
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use harlo_core::files::{Listing, MAX_OPEN};
 use harlo_core::theme::Tokens;
 use harlo_video::Options;
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{Image, VecModel};
 
 use super::code::Code;
 use super::videos::Videos;
 use super::{sync, timeline};
-use crate::app::{App, FileBody, OpenFile, Outside, Panel};
+use crate::app::{App, FileBody, OpenFile, Outside, Panel, Pixels};
 use crate::file_icons::{self, Flavor};
 use crate::ui::{EditorCard, FileRow, State};
 
@@ -32,8 +33,8 @@ pub struct Files {
     coloured: (String, Option<Tokens>),
     /// The text in its colours.
     code: Code,
-    /// The file whose picture shows.
-    picture: Option<String>,
+    /// The picture that shows.
+    picture: Option<Shown>,
 }
 
 impl std::fmt::Debug for Files {
@@ -154,14 +155,40 @@ impl Files {
                 }
                 self.picture = None;
             }
-            FileBody::Image(bytes) | FileBody::Svg(bytes) => {
-                if self.picture.as_deref() != Some(file.key.as_str()) {
-                    self.picture = Some(file.key.clone());
-                    let svg = matches!(file.body, FileBody::Svg(_));
-                    state.set_editor_picture(picture(bytes, svg));
+            FileBody::Image(pixels) => {
+                let now = Shown::Pixels(Arc::clone(pixels));
+                if !self.picture.as_ref().is_some_and(|shown| shown.is(&now)) {
+                    state.set_editor_picture(super::pictures::image(pixels));
+                    self.picture = Some(now);
+                }
+            }
+            FileBody::Svg(bytes) => {
+                let now = Shown::Svg(Arc::clone(bytes));
+                if !self.picture.as_ref().is_some_and(|shown| shown.is(&now)) {
+                    let image = Image::load_from_svg_data(bytes).unwrap_or_default();
+                    state.set_editor_picture(image);
+                    self.picture = Some(now);
                 }
             }
             _ => self.picture = None,
+        }
+    }
+}
+
+/// The picture the editor shows, held so that another one, from the same
+/// file too, is told from it.
+enum Shown {
+    Pixels(Arc<Pixels>),
+    Svg(Arc<Vec<u8>>),
+}
+
+impl Shown {
+    /// Whether both are the very same picture.
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Pixels(one), Self::Pixels(two)) => Arc::ptr_eq(one, two),
+            (Self::Svg(one), Self::Svg(two)) => Arc::ptr_eq(one, two),
+            (Self::Pixels(_), Self::Svg(_)) | (Self::Svg(_), Self::Pixels(_)) => false,
         }
     }
 }
@@ -209,23 +236,6 @@ fn card(file: &OpenFile) -> EditorCard {
         FileBody::Failed(error) => card.note = format!("Couldn't open it: {error}").into(),
     }
     card
-}
-
-/// A picture from its file's bytes, or an empty one when it can't be read.
-fn picture(bytes: &[u8], svg: bool) -> Image {
-    if svg {
-        return Image::load_from_svg_data(bytes).unwrap_or_default();
-    }
-    let Ok(decoded) = image::load_from_memory(bytes) else {
-        return Image::default();
-    };
-    let rgba = decoded.into_rgba8();
-    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-        rgba.as_raw(),
-        rgba.width(),
-        rgba.height(),
-    );
-    Image::from_rgba8(buffer)
 }
 
 /// A size in megabytes, such as "12.5 MB".

@@ -898,7 +898,8 @@ component RowBody inherits VerticalLayout {
                 text-size: Size.small;
                 placeholder: root.entry.hint;
                 label: root.entry.label != "" ? root.entry.label : root.entry.name;
-                text: root.entry.value;
+                shown: root.entry.value;
+                subject: root.entry.setting + " " + root.entry.name;
                 secret: root.entry.on;
                 accepted => {
                     if root.entry.saves && root.entry.action == "" {
@@ -910,12 +911,16 @@ component RowBody inherits VerticalLayout {
                 // Without a button, what's typed is taken as it's typed,
                 // or when the field is left.
                 edited(text) => {
-                    if root.entry.action == "" && !root.entry.saves {
-                        Logic.settings-text(root.entry.setting, text);
+                    if root.entry.action == "" {
+                        if root.entry.saves {
+                            Logic.settings-typing(root.entry.setting, text);
+                        } else {
+                            Logic.settings-text(root.entry.setting, text);
+                        }
                     }
                 }
                 changed has-focus => {
-                    if !self.has-focus && root.entry.saves && root.entry.action == ""
+                    if !self.has-focus && self.typed && root.entry.saves && root.entry.action == ""
                         && self.text != root.entry.value {
                         root.save(self.text);
                     }

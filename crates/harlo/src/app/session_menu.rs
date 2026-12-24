@@ -31,12 +31,13 @@ pub enum SessionAction {
     MoveTo(String),
     /// Ask where to save the open session's transcript.
     Export,
-    /// Save the open session's transcript to a file.
-    ExportTo(PathBuf),
+    /// Save the transcript of the session with this id to a file.
+    ExportTo(String, PathBuf),
     /// Ask for a transcript to import.
     Import,
-    /// Import the transcript in a file into the open session's folder.
-    ImportFrom(PathBuf),
+    /// Import the transcript in a file into this folder: the one of the
+    /// session that was open when it was asked for.
+    ImportFrom(String, PathBuf),
     /// Archive the open session: it leaves the lists but stays on the
     /// server.
     Archive,
@@ -82,6 +83,18 @@ impl App {
         }
         // Each choice closes the menu; deleting asks first, in a dialog.
         self.picker = None;
+        // Another session may have been opened while the file was chosen.
+        match (action, self.client.clone()) {
+            (SessionAction::ExportTo(id, path), Some(client)) => export(client, id, path),
+            (SessionAction::ImportFrom(folder, path), Some(client)) => {
+                self.requests.scoped(import(client, path, folder))
+            }
+            (action, _) => self.open_session_action(action),
+        }
+    }
+
+    /// Does what was picked for the open session.
+    fn open_session_action(&mut self, action: SessionAction) -> Task<Message> {
         let (Some(client), Some(id)) = (self.client.clone(), self.active.clone()) else {
             return Task::none();
         };
@@ -106,23 +119,22 @@ impl App {
                     .session(&id)
                     .and_then(|s| s.title.clone())
                     .filter(|t| !t.trim().is_empty())
-                    .unwrap_or(id);
-                ask_export(&name)
+                    .unwrap_or_else(|| id.clone());
+                ask_export(id, &name)
             }
-            SessionAction::ExportTo(path) => export(client, id, path),
-            SessionAction::Import => ask_import(),
-            SessionAction::ImportFrom(path) => {
-                let folder = self
-                    .workspace
+            SessionAction::Import => ask_import(
+                self.workspace
                     .session(&id)
-                    .map_or_else(home_folder, |s| s.directory.clone());
-                self.requests.scoped(import(client, path, folder))
-            }
+                    .map_or_else(home_folder, |s| s.directory.clone()),
+            ),
             SessionAction::Archive => {
                 self.act(|client, id| async move { client.set_archived(&id, true).await })
             }
             SessionAction::AskDelete => self.ask(super::Asking::DeleteSession(id)),
-            SessionAction::Made(..) => Task::none(),
+            // (Handled above: they aren't about the open session.)
+            SessionAction::Made(..)
+            | SessionAction::ExportTo(..)
+            | SessionAction::ImportFrom(..) => Task::none(),
         }
     }
 }
@@ -148,8 +160,8 @@ pub(super) fn fork(
     )
 }
 
-/// Asks where to save a session named `name`.
-fn ask_export(name: &str) -> Task<Message> {
+/// Asks where to save session `id`, named `name`.
+fn ask_export(id: String, name: &str) -> Task<Message> {
     let file = rfd::AsyncFileDialog::new()
         .set_title("Export session")
         .set_file_name(format!("{}.json", file_name(name)))
@@ -157,7 +169,9 @@ fn ask_export(name: &str) -> Task<Message> {
         .save_file();
     Task::future(async move {
         match file.await {
-            Some(file) => Message::SessionMenu(SessionAction::ExportTo(file.path().to_path_buf())),
+            Some(file) => {
+                Message::SessionMenu(SessionAction::ExportTo(id, file.path().to_path_buf()))
+            }
             None => Message::ClosePicker,
         }
     })
@@ -191,8 +205,8 @@ fn export(client: Client, id: String, path: PathBuf) -> Task<Message> {
     )
 }
 
-/// Asks for a transcript to import.
-fn ask_import() -> Task<Message> {
+/// Asks for a transcript to import into `folder`.
+fn ask_import(folder: String) -> Task<Message> {
     let file = rfd::AsyncFileDialog::new()
         .set_title("Import session")
         .add_filter("Session", &["json"])
@@ -200,7 +214,7 @@ fn ask_import() -> Task<Message> {
     Task::future(async move {
         match file.await {
             Some(file) => {
-                Message::SessionMenu(SessionAction::ImportFrom(file.path().to_path_buf()))
+                Message::SessionMenu(SessionAction::ImportFrom(folder, file.path().to_path_buf()))
             }
             None => Message::ClosePicker,
         }

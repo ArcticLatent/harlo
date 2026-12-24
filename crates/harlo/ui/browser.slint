@@ -752,12 +752,29 @@ export component BrowserPanel inherits Rectangle {
 
     property <string> at: State.browser.address;
     property <int> tab: State.browser.tab;
+    // The page went elsewhere while an address was being typed: what's
+    // typed stays until the field is left.
+    property <bool> typing;
+    property <bool> behind;
+    property <bool> focused: field.has-focus;
+    function catch-up() {
+        field.text = root.at;
+        root.typing = false;
+        root.behind = false;
+    }
     changed at => {
-        if !field.has-focus {
-            field.text = root.at;
+        if root.focused && root.typing {
+            root.behind = true;
+        } else {
+            root.catch-up();
         }
     }
-    changed tab => { field.text = root.at; }
+    changed focused => {
+        if !root.focused && root.behind {
+            root.catch-up();
+        }
+    }
+    changed tab => { root.catch-up(); }
     init => { field.text = root.at; }
 
     property <int> focus-serial: Requests.focus-serial;
@@ -831,7 +848,11 @@ export component BrowserPanel inherits Rectangle {
                 label: "Address";
                 placeholder: "Search or enter an address";
                 text-size: Size.label;
-                accepted => { Logic.browser-go(self.text); }
+                edited => { root.typing = true; }
+                accepted => {
+                    root.typing = false;
+                    Logic.browser-go(self.text);
+                }
             }
             if State.browser.zoom != "": GhostButton {
                 text: State.browser.zoom;

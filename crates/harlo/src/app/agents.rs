@@ -99,7 +99,7 @@ impl App {
                 };
                 page.busy = true;
                 page.error = None;
-                return Task::perform(
+                return self.requests.scoped(Task::perform(
                     async move {
                         client
                             .remove_saved_approval(&id)
@@ -107,7 +107,7 @@ impl App {
                             .map_err(|e| e.to_string())
                     },
                     |result| approval_message(ApprovalEvent::Removed(result)),
-                );
+                ));
             }
             ApprovalEvent::Removed(result) => {
                 page.busy = false;
@@ -129,10 +129,10 @@ impl App {
         if !matches!(self.sheets.approvals.list, Load::Loaded(_)) {
             self.sheets.approvals.list = Load::Loading;
         }
-        let approvals = Task::perform(
+        let approvals = self.requests.scoped(Task::perform(
             async move { client.saved_approvals().await.map_err(|e| e.to_string()) },
             |result| approval_message(ApprovalEvent::Loaded(result)),
-        );
+        ));
         Task::batch([approvals, sandbox])
     }
 

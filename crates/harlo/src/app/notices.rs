@@ -19,6 +19,7 @@ use harlo_core::git::Repo;
 use harlo_core::notifications::{
     Kind, LAST_MESSAGE_CHARS, Notifications, Values, local_minute, summary,
 };
+use harlo_core::server::Location;
 use harlo_core::workspace::EventKind;
 
 use super::waiting::capitalized;
@@ -284,7 +285,7 @@ impl App {
             let session = session_id?;
             Some(match prompt {
                 Some(prompt) => Message::ScheduledNoticeOpened(location, session, prompt),
-                None => Message::NoticeOpened(session),
+                None => Message::NoticeOpened(location, session),
             })
         };
         Task::stream(futures_util::stream::once(opened).filter_map(std::future::ready))
@@ -335,9 +336,22 @@ impl App {
         }
     }
 
-    /// Shows the window on the session whose notification was clicked.
-    pub(super) fn notice_opened(&mut self, session_id: String) -> Task<Message> {
-        Task::batch([Task::effect(Effect::Raise), self.open(session_id)])
+    /// Shows the window on the session whose notification was clicked,
+    /// unless it's on another server than the one followed by now.
+    pub(super) fn notice_opened(
+        &mut self,
+        location: &Location,
+        session_id: String,
+    ) -> Task<Message> {
+        let raise = Task::effect(Effect::Raise);
+        if *location != self.location {
+            self.send_error = Some(format!(
+                "That chat is on {}. Switch to it at the top of the sidebar to open it.",
+                location.label()
+            ));
+            return raise;
+        }
+        Task::batch([raise, self.open(session_id)])
     }
 }
 

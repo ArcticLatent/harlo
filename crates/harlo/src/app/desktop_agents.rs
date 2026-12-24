@@ -101,6 +101,8 @@ struct Shared {
     helper: Mutex<Option<(Helper, u64)>>,
     /// Cuts the helper off without waiting for that lock.
     stopper: Mutex<Option<Stopper>>,
+    /// The session whose call the helper is busy with.
+    serving: Mutex<Option<String>>,
     /// How often the helper was stopped: one started before is not asked.
     stops: AtomicU64,
     /// When the helper was last asked.
@@ -125,8 +127,10 @@ impl Shared {
             .is_some_and(|apps| apps.contains(app))
     }
 
-    /// Lets `session` use `app`; whether it's the session's first.
+    /// Lets `session` use `app`; whether it's the session's first. What the
+    /// person says now goes before a Stop they pressed earlier in the run.
     fn grant(&self, session: &str, app: &str) -> bool {
+        lock(&self.stopped).remove(session);
         let mut grants = lock(&self.grants);
         let apps = grants.entry(session.to_owned()).or_default();
         let first = apps.is_empty();
@@ -134,8 +138,8 @@ impl Shared {
         first
     }
 
-    /// Forgets the apps of `session`, or of every session, and ends the
-    /// helper, cutting off what it does.
+    /// Forgets the apps of `session`, or of every session, and cuts off
+    /// what the helper does for it. What it does for another goes on.
     fn forget(&self, session: Option<&str>) {
         let mut grants = lock(&self.grants);
         match session {
@@ -146,7 +150,12 @@ impl Shared {
             None => grants.clear(),
         }
         drop(grants);
-        self.stop_helper();
+        // (Looked at after the apps are gone: a call that starts now sees
+        // that it may not, and one that started before is this one.)
+        let busy = lock(&self.serving).clone();
+        if session.is_none() || busy.as_deref() == session {
+            self.stop_helper();
+        }
     }
 
     /// Whether the person stopped `session` in the run going on.
@@ -175,19 +184,34 @@ impl Shared {
         }
     }
 
-    /// Asks the helper, starting it first when it isn't running. Blocks: call
-    /// it off the window's thread.
-    fn ask(&self, ask: &Ask) -> Result<Tell, String> {
+    /// Asks the helper for `session`, starting it first when it isn't
+    /// running. Blocks: call it off the window's thread.
+    ///
+    /// Calls take turns, so this one may have waited for another's. Whether
+    /// the session may still use the app is looked at when its turn comes,
+    /// not when it was made: Stop holds for one that waited too.
+    fn ask(&self, session: &str, ask: &Ask) -> Result<Tell, String> {
         let mut slot = lock(&self.helper);
+        *lock(&self.serving) = Some(session.to_owned());
+        let answer = self.ask_in_turn(&mut slot, session, ask);
+        *lock(&self.serving) = None;
+        answer
+    }
+
+    /// The part of [`Self::ask`] done while the helper is this call's.
+    fn ask_in_turn(
+        &self,
+        slot: &mut Option<(Helper, u64)>,
+        session: &str,
+        ask: &Ask,
+    ) -> Result<Tell, String> {
         let stops = self.stops.load(Ordering::SeqCst);
         let stale = slot
             .as_mut()
             .is_none_or(|(helper, started)| *started != stops || !helper.running());
         if stale {
             slot.take();
-            let program = std::env::current_exe()
-                .map_err(|error| format!("Harlo couldn't find its own program: {error}"))?;
-            let mut command = Command::new(program);
+            let mut command = own_program()?;
             command.arg(DESKTOP_HELPER);
             // Real input and pictures through X11 only: on Wayland, xa11y
             // would send input through /dev/uinput, which reaches every app
@@ -199,6 +223,11 @@ impl Shared {
             *lock(&self.stopper) = helper.stopper().ok();
             *slot = Some((helper, stops));
         }
+        // Looked at last, with the helper there to be cut off: a Stop from
+        // here on ends it.
+        if self.is_stopped(session) || app_of(ask).is_some_and(|app| !self.allows(session, app)) {
+            return Err(STOPPED.to_owned());
+        }
         *lock(&self.last) = Some(Instant::now());
         let Some((helper, _)) = slot.as_mut() else {
             return Err("Harlo's desktop helper isn't running.".to_owned());
@@ -208,6 +237,42 @@ impl Shared {
             slot.take();
         }
         answer.map_err(|error| error.to_string())
+    }
+}
+
+/// The app `ask` is about, but for the list of them.
+fn app_of(ask: &Ask) -> Option<&str> {
+    match ask {
+        Ask::Apps => None,
+        Ask::Read { app, .. }
+        | Ask::Act { app, .. }
+        | Ask::Picture { app, .. }
+        | Ask::Click { app, .. }
+        | Ask::Keys { app, .. } => Some(app),
+    }
+}
+
+/// Runs this very program again.
+///
+/// On Linux that's the one in memory, also when an update has put another
+/// in its place: the two sides of a helper have to be of one version.
+#[cfg_attr(
+    target_os = "linux",
+    expect(clippy::unnecessary_wraps, reason = "it can fail on other systems")
+)]
+fn own_program() -> Result<Command, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let mut command = Command::new("/proc/self/exe");
+        command.arg0("harlo");
+        Ok(command)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::env::current_exe()
+            .map(Command::new)
+            .map_err(|error| format!("Harlo couldn't find its own program: {error}"))
     }
 }
 
@@ -359,10 +424,11 @@ impl App {
             .unwrap_or_else(|| "a chat".to_owned());
         let body = format!("For “{chat}”. Stop it in Harlo, above that chat's message box.");
         let session = session.to_owned();
+        let location = self.location.clone();
         let opened = async move {
             super::notices::show(&title, &body)
                 .await
-                .then_some(Message::NoticeOpened(session))
+                .then_some(Message::NoticeOpened(location, session))
         };
         Task::stream(futures_util::stream::once(opened).filter_map(std::future::ready))
     }
@@ -429,12 +495,13 @@ enum Doing {
 }
 
 impl Doing {
-    /// The helper's ask for it, on `app`, which the chat may use with the
+    /// The helper's ask for it, on `app`, which `chat` may use with the
     /// other apps in `allowed`.
-    fn ask(self, app: String, allowed: Vec<String>) -> Ask {
+    fn ask(self, chat: String, app: String, allowed: Vec<String>) -> Ask {
         match self {
-            Self::Read => Ask::Read { app, allowed },
+            Self::Read => Ask::Read { chat, app, allowed },
             Self::Act { control, action } => Ask::Act {
+                chat,
                 app,
                 allowed,
                 control,
@@ -442,11 +509,17 @@ impl Doing {
             },
             Self::Picture => Ask::Picture { app, allowed },
             Self::Click { control } => Ask::Click {
+                chat,
                 app,
                 allowed,
                 control,
             },
-            Self::Keys(keys) => Ask::Keys { app, allowed, keys },
+            Self::Keys(keys) => Ask::Keys {
+                chat,
+                app,
+                allowed,
+                keys,
+            },
         }
     }
 }
@@ -473,7 +546,7 @@ impl ToolHost for Tools {
             }
             let (app, ask) = match want {
                 Want::Apps => {
-                    let Tell::Apps { apps } = asked(&shared, Ask::Apps).await? else {
+                    let Tell::Apps { apps } = asked(&shared, &session, Ask::Apps).await? else {
                         return Err("Harlo's desktop helper answered something else.".to_owned());
                     };
                     return Ok(listed(&apps, &shared.granted(&session)).into());
@@ -481,10 +554,10 @@ impl ToolHost for Tools {
                 Want::On(app, doing) => {
                     let app = allowed(&shared, &tell, &session, &app, &person).await?;
                     let granted = shared.granted(&session).into_iter().collect();
-                    (app.clone(), doing.ask(app, granted))
+                    (app.clone(), doing.ask(session.clone(), app, granted))
                 }
             };
-            let answer = asked(&shared, ask).await;
+            let answer = asked(&shared, &session, ask).await;
             // The person may have pressed Stop meanwhile.
             if !shared.allows(&session, &app) {
                 return Err(STOPPED.to_owned());
@@ -498,10 +571,11 @@ impl ToolHost for Tools {
     }
 }
 
-/// Asks the helper, off the window's thread.
-async fn asked(shared: &Arc<Shared>, ask: Ask) -> Result<Tell, String> {
+/// Asks the helper for `session`, off the window's thread.
+async fn asked(shared: &Arc<Shared>, session: &str, ask: Ask) -> Result<Tell, String> {
     let shared = Arc::clone(shared);
-    tokio::task::spawn_blocking(move || shared.ask(&ask))
+    let session = session.to_owned();
+    tokio::task::spawn_blocking(move || shared.ask(&session, &ask))
         .await
         .map_err(|_stopped| "Harlo stopped asking its desktop helper.".to_owned())?
 }
@@ -518,7 +592,7 @@ async fn allowed(
     if shared.allows(session, typed) {
         return Ok(typed.to_owned());
     }
-    let Tell::Apps { apps } = asked(shared, Ask::Apps).await? else {
+    let Tell::Apps { apps } = asked(shared, session, Ask::Apps).await? else {
         return Err("Harlo's desktop helper answered something else.".to_owned());
     };
     let found = apps
@@ -888,9 +962,64 @@ mod tests {
         assert!(shared.is_stopped("s1"));
         assert!(!shared.is_stopped("s2"));
         assert!(shared.allows("s2", "gedit"));
-        assert_eq!(shared.stops.load(Ordering::SeqCst), 1);
         shared.forget(None);
         assert!(!shared.allows("s2", "gedit"));
+        assert_eq!(shared.stops.load(Ordering::SeqCst), 1);
+        // Allowed again, it may again.
+        shared.grant("s1", "gedit");
+        assert!(!shared.is_stopped("s1"));
+    }
+
+    #[test]
+    fn stop_cuts_off_only_the_sessions_own_call() {
+        let shared = Shared::default();
+        shared.grant("s1", "gedit");
+        shared.grant("s2", "gedit");
+        *lock(&shared.serving) = Some("s2".to_owned());
+        shared.forget(Some("s1"));
+        assert_eq!(shared.stops.load(Ordering::SeqCst), 0, "s2's goes on");
+        shared.forget(Some("s2"));
+        assert_eq!(shared.stops.load(Ordering::SeqCst), 1);
+    }
+
+    /// A helper that says "gedit is as it was read" to everything.
+    #[cfg(target_os = "linux")]
+    fn stand_in() -> Helper {
+        let mut command = Command::new("sh");
+        let answer = r#"{"tell":"failed","message":"done"}"#;
+        command.args([
+            "-c",
+            &format!("while read -r line; do echo '{answer}'; done"),
+        ]);
+        Helper::spawn(command).expect("sh starts")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_call_that_waited_its_turn_does_nothing_once_stopped() {
+        let shared = Arc::new(Shared::default());
+        shared.grant("s1", "gedit");
+        *lock(&shared.helper) = Some((stand_in(), 0));
+        let read = Ask::Read {
+            chat: "s1".to_owned(),
+            app: "gedit".to_owned(),
+            allowed: vec!["gedit".to_owned()],
+        };
+        assert!(shared.ask("s1", &read).is_ok(), "allowed, it's asked");
+
+        // Another session's call has the helper; this one waits.
+        let turn = lock(&shared.helper);
+        let waiting = std::thread::spawn({
+            let shared = Arc::clone(&shared);
+            let read = read.clone();
+            move || shared.ask("s1", &read)
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        shared.forget(Some("s1"));
+        drop(turn);
+        let answer = waiting.join().expect("it ends");
+        assert_eq!(answer, Err(STOPPED.to_owned()));
+        assert!(lock(&shared.helper).is_some(), "the helper itself goes on");
     }
 
     #[test]

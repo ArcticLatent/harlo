@@ -14,7 +14,8 @@ use slint::{Color, Model as _, ModelRc, SharedString};
 use super::{Cache, text};
 use crate::markdown;
 use crate::ui::{
-    ReadingCell, ReadingFace as Face, ReadingMark, ReadingSpan, ReadingStyle, Shape, TimelineRow,
+    ReadingCell, ReadingFace as Face, ReadingLink, ReadingMark, ReadingSpan, ReadingStyle, Shape,
+    TimelineRow,
 };
 
 /// Space between a list's items, and between its markers and their words.
@@ -178,6 +179,11 @@ impl Cache {
                 widths[i % columns] = widths[i % columns].max(layout.width().ceil());
             }
             let spans = |face| part.spans.iter().filter(move |span| span.face == face);
+            let mut links: Vec<_> = spans(Face::Link)
+                .filter_map(|span| Some((covered(&span, part.text.len())?, span.link)))
+                .collect();
+            // In reading order, which is Tab's: the spans come outermost first.
+            links.sort_by_key(|(bytes, _)| bytes.start);
             cells.push(Cell {
                 bytes: start..end,
                 layout,
@@ -188,9 +194,7 @@ impl Cache {
                 codes: spans(Face::Code)
                     .filter_map(|span| covered(&span, part.text.len()))
                     .collect(),
-                links: spans(Face::Link)
-                    .filter_map(|span| Some((covered(&span, part.text.len())?, span.link)))
-                    .collect(),
+                links,
             });
             start = end + 1; // one space, newline or tab between cells
         }
@@ -402,6 +406,29 @@ impl Page {
             let (_, link) = cell.links.iter().find(|(bytes, _)| bytes.contains(&at))?;
             Some(link.clone())
         })
+    }
+
+    /// Every link: where its words are, over all their lines, and what they
+    /// say.
+    pub(super) fn links(&self, text: &str, scale: f32) -> Vec<ReadingLink> {
+        let mut links = Vec::new();
+        for cell in &self.cells {
+            for (bytes, address) in &cell.links {
+                let around = (cell.boxes(bytes).into_iter()).reduce(Rect::join2);
+                let words = text.get(cell.bytes.start + bytes.start..cell.bytes.start + bytes.end);
+                if let (Some(around), Some(words)) = (around, words) {
+                    links.push(ReadingLink {
+                        left: around.left / scale,
+                        top: around.top / scale,
+                        width: around.width() / scale,
+                        height: around.height() / scale,
+                        words: words.into(),
+                        address: address.clone(),
+                    });
+                }
+            }
+        }
+        links
     }
 
     pub(super) fn hit(&self, x: f32, y: f32) -> Option<usize> {

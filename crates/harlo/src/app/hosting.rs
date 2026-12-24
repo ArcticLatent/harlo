@@ -100,11 +100,7 @@ impl App {
                 let Some((_, url)) = state.signing_in.as_ref().and_then(|g| g.code.clone()) else {
                     return Task::none();
                 };
-                return Task::future(async move {
-                    // A page that can't be opened still shows its address.
-                    let _ = open::that_detached(&url);
-                })
-                .discard();
+                return super::links::open_page(url);
             }
             HostingEvent::SignOut(service) => return self.sign_out(service),
             HostingEvent::SignedOut(service, result) => {

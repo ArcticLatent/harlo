@@ -8,7 +8,7 @@
 
 mod support;
 
-use harlo::app::{Message, Sheet, SheetEvent};
+use harlo::app::{Message, Panel, Sheet, SheetEvent};
 use harlo::timeline::{Event as TimelineEvent, Stretch};
 use harlo::ui::{Shape, State, TimelineRow};
 use harlo_core::approvals::Shield;
@@ -937,6 +937,67 @@ fn alt_a_and_alt_d_answer_the_approval_on_screen() {
 }
 
 #[test]
+fn a_key_held_down_answers_one_approval() {
+    let ui = chatting();
+    for (id, at) in [("per_1", 1.0), ("per_2", 2.0)] {
+        ui.send(event(
+            EventKind::PermissionAsked(Box::new(approval(id, "shell", &["cargo test"]))),
+            at,
+        ));
+    }
+    let window = ui.window.window();
+    let alt = slint::SharedString::from(slint::platform::Key::Alt);
+    window.dispatch_event(WindowEvent::KeyPressed { text: alt });
+    window.dispatch_event(WindowEvent::KeyPressed { text: "a".into() });
+    let answered = |id: &str| {
+        ui.messages()
+            .iter()
+            .any(|m| matches!(m, Message::Approve { request, .. } if request == id))
+    };
+    assert!(answered("per_1"));
+    ui.send(Message::Answered(PI_UPDATE.into(), "per_1".into(), Ok(())));
+    assert!(
+        ui.shows("Allow Build to run a command?"),
+        "the next one waits"
+    );
+    window.dispatch_event(WindowEvent::KeyPressRepeated { text: "a".into() });
+    assert!(!answered("per_2"), "the key still held leaves it be");
+}
+
+#[test]
+fn alt_a_leaves_an_approval_behind_a_picture_or_a_full_panel_alone() {
+    let ui = chatting();
+    ui.send(event(
+        EventKind::PermissionAsked(Box::new(approval("per_1", "shell", &["cargo test"]))),
+        1.0,
+    ));
+    let press = harlo::keys::KeyPress::new("a", false, false, true);
+    assert!(ui.app().approval_key(&press).is_some());
+    ui.send(Message::TogglePanel(Panel::Changes));
+    ui.send(Message::Maximize(Panel::Changes));
+    assert!(ui.app().maximized.is_some(), "the panel covers the chat");
+    assert!(ui.app().approval_key(&press).is_none());
+    ui.send(Message::Restore);
+    assert!(ui.app().approval_key(&press).is_some());
+}
+
+#[test]
+fn an_approvals_other_lines_show_in_place() {
+    let ui = chatting();
+    let command: Vec<String> = (1..=20).map(|n| format!("echo line-{n}")).collect();
+    let command = command.join("\n");
+    ui.send(event(
+        EventKind::PermissionAsked(Box::new(approval("per_1", "shell", &[&command]))),
+        1.0,
+    ));
+    assert!(!ui.shows(&command));
+    ui.press("Show 14 more lines");
+    assert!(ui.shows(&command), "all of the command is on the card");
+    ui.press("Show less");
+    assert!(!ui.shows(&command));
+}
+
+#[test]
 fn an_approval_card_allows_or_refuses_and_goes_once_answered() {
     let ui = chatting();
     ui.send(event(
@@ -1193,7 +1254,24 @@ fn a_question_card_takes_answers_and_says_what_is_missing() {
         Message::FormType { key, text, .. } if key == "colour" && text == "Green"
     )));
 
+    // Choosing one again takes what was typed out of the field.
+    ui.wait(1);
+    ui.press("Red");
+    ui.wait(1);
+    assert_eq!(ui.holds("Something else…").as_deref(), Some(""));
+    ui.fill("Something else…", "Green");
+    ui.wait(1);
+    assert_eq!(ui.holds("Something else…").as_deref(), Some("Green"));
+
+    // The next form's field in the same place starts empty.
+    let mut next = colour_question();
+    next.id = "frm_2".into();
+    ui.send(event(EventKind::FormCreated(next), 2.0));
     ui.send(Message::Answered(PI_UPDATE.into(), "frm_1".into(), Ok(())));
+    ui.wait(1);
+    assert!(ui.shows("Build has a question"));
+    assert_eq!(ui.holds("Something else…").as_deref(), Some(""));
+    ui.send(Message::Answered(PI_UPDATE.into(), "frm_2".into(), Ok(())));
     assert!(!ui.shows("Build has a question"));
     assert!(!marked_waiting(&ui));
 }

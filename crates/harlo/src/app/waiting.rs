@@ -42,6 +42,9 @@ impl App {
                 }
             }
             Message::RefuseCancel => self.refusing = None,
+            Message::ShowWhole(card) => {
+                self.whole_card = Some(card).filter(|c| self.whole_card.as_ref() != Some(c));
+            }
             Message::Answered(session, id, result) => {
                 self.answering.remove(&id);
                 match result {
@@ -68,13 +71,7 @@ impl App {
             }
             Message::FormSend(id) => return self.answer(&id),
             Message::FormDismiss(id) => return self.dismiss(&id),
-            Message::OpenLink(url) => {
-                return Task::future(async move {
-                    // A link that can't be opened leaves the question as it is.
-                    let _ = open::that_detached(&url);
-                })
-                .discard();
-            }
+            Message::OpenLink(link) => return self.open_link(&link),
             Message::PickShield(mode) => return self.choose_shield(mode),
             Message::Focused(focused) => {
                 self.notices.focused = focused;
@@ -94,11 +91,12 @@ impl App {
     /// screen; `None` for other keys, or when no approval card shows.
     ///
     /// The card shows under the open session, so nothing answers while a
-    /// page, a menu or the editor covers it, while a reason is being typed,
-    /// or while the last answer is still on its way.
+    /// page, a menu, a dialog, a picture, a panel or the editor covers it,
+    /// while a reason is being typed, or while the last answer is still on
+    /// its way. A key held down answers the one card, not those after it.
     #[must_use]
     pub fn approval_key(&self, press: &KeyPress) -> Option<Message> {
-        if !press.alt || press.command || press.shift {
+        if !press.alt || press.command || press.shift || press.repeat {
             return None;
         }
         let reply = match press.key {
@@ -108,6 +106,10 @@ impl App {
         };
         if self.sheets.open.is_some()
             || self.picker.is_some()
+            || self.dialog.is_some()
+            || self.picking_location
+            || self.pictures_shown()
+            || self.maximized.is_some()
             || self.fs.shown.is_some()
             || self.refusing.is_some()
         {

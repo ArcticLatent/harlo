@@ -29,7 +29,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::rust_connection::RustConnection;
 
-use common::{Link, PROBE, allowed, clicks, number, outline};
+use common::{CHAT, Link, PROBE, allowed, clicks, number, outline};
 
 /// The colour of the window put over the app: no app draws this.
 const COVER: u32 = 0x00FF_00FF;
@@ -177,6 +177,7 @@ fn clicks_keys_and_pictures_hold_up() {
     let read = link.read();
     let before = clicks(&read);
     let click = Ask::Click {
+        chat: CHAT.to_owned(),
         app: PROBE.to_owned(),
         allowed: allowed(),
         control: number(&read, "button \"Press me\""),
@@ -195,6 +196,7 @@ fn clicks_keys_and_pictures_hold_up() {
     let name = number(&link.read(), "text_field");
     // Under a window manager the cover may keep this click off too.
     let _ = link.ask(&Ask::Click {
+        chat: CHAT.to_owned(),
         app: PROBE.to_owned(),
         allowed: allowed(),
         control: name,
@@ -204,6 +206,7 @@ fn clicks_keys_and_pictures_hold_up() {
         scope.spawn(|| cover.steal_keyboard(&stop));
         thread::sleep(Duration::from_millis(100));
         let typed = link.ask(&Ask::Keys {
+            chat: CHAT.to_owned(),
             app: PROBE.to_owned(),
             allowed: allowed(),
             keys: "a b c d e f g h".to_owned(),
@@ -227,6 +230,7 @@ fn clicks_keys_and_pictures_hold_up() {
     let read = link.read();
     let before = clicks(&read);
     let moved = outline(link.ask(&Ask::Click {
+        chat: CHAT.to_owned(),
         app: PROBE.to_owned(),
         allowed: allowed(),
         control: number(&read, "button \"Press me\""),

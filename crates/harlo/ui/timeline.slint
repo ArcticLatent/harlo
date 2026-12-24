@@ -5,7 +5,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme, Size, Space, Fonts, Motion, Curves, Elevation } from "theme.slint";
 import { Icons } from "icons.slint";
 import { State, Logic, Shape, TimelineRow, StepsLine, DiffLine, Chip, PromptMark, Keyboard, Reading, ReadingStyle, ReadingImage } from "data.slint";
-import { Icon, IconButton, FileIcon, Press, HLine, Breathing, Spinner, FocusRing, Pulse, Regions } from "widgets.slint";
+import { KeySpot, Icon, IconButton, FileIcon, Press, HLine, Breathing, Spinner, FocusRing, Pulse, Regions } from "widgets.slint";
 import { ThumbStrip } from "pictures.slint";
 import { ViewLines } from "views.slint";
 
@@ -822,7 +822,9 @@ component RowView inherits Rectangle {
     private property <bool> heading: root.item.shape == Shape.heading;
     /// The answer's left edge: the column's, as the composer's, with any
     /// marker hanging left of it.
-    private property <length> edge: root.left;
+    private property <length> edge: root.left + min(root.item.nest * root.step-in, root.column / 2);
+    /// How far in each level of a list starts.
+    private property <length> step-in: Size.answer * 1.6;
     /// Room a row keeps inside the box around the work, and how far in what
     /// a step shows under it starts.
     private property <length> inset: root.item.boxed ? Space.xl : 0px;
@@ -843,10 +845,10 @@ component RowView inherits Rectangle {
         mono: Fonts.listing, caret: Theme.text-interactive-base,
         border: Theme.border-weak-base, panel: Theme.surface-inset-base, chip: Theme.surface-base-active,
         open: Theme.icon-quiet, done: Theme.icon-success-base,
-        pad-x: Space.l, pad-y: Space.s, radius: Size.radius-card, indent: Size.answer * 1.6,
+        pad-x: Space.l, pad-y: Space.s, radius: Size.radius-card, indent: root.step-in,
     };
     private property <ReadingImage> blank;
-    private property <ReadingImage> paper: Reading.enabled && root.item.answer && !root.item.html
+    private property <ReadingImage> paper: Reading.enabled && root.item.answer
         ? Reading.draw(root.item, root.style) : root.blank;
     private property <bool> reading: root.paper.height > 0px;
     in property <TimelineRow> item;
@@ -1029,6 +1031,13 @@ component RowView inherits Rectangle {
                         if Reading.dragging { drag-selection(); }
                     }
                 }
+            }
+            for link in root.paper.links: KeySpot {
+                x: link.left; y: link.top;
+                width: link.width; height: link.height;
+                label: link.words;
+                about: link.address;
+                pressed => { Logic.link(link.address); }
             }
         }
         if !root.reading && (root.item.shape == Shape.text || root.item.shape == Shape.heading): Prose {

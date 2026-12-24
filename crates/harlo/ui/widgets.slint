@@ -440,6 +440,54 @@ export component Region inherits FocusScope {
     }
 }
 
+/// A place in something drawn as a whole that the keyboard can go to, such
+/// as a link among an answer's words: Tab stops on it, where it shows an
+/// outline, and Enter or Space presses it. The pointer passes through it.
+export component KeySpot inherits Rectangle {
+    in property <string> label;
+    in property <string> about;
+    callback pressed();
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: root.about;
+    accessible-action-default => { root.pressed(); }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-gained => {
+            Keyboard.on = root.label;
+            root.ensure-visible(ScrollBehavior.instant);
+        }
+        focus-lost(reason) => {
+            if Keyboard.on == root.label {
+                Keyboard.on = "";
+            }
+            Keyboard.held = false;
+            if reason != FocusReason.window-activation {
+                Keyboard.lost += 1;
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ")
+                    && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                root.pressed();
+                return accept;
+            }
+            reject
+        }
+    }
+    // Round the words with a little room.
+    if scope.has-focus: FocusRing {
+        x: -Space.xxs;
+        y: -Space.xxs;
+        width: parent.width + 2 * Space.xxs;
+        height: parent.height + 2 * Space.xxs;
+        border-radius: Size.radius-small;
+    }
+    if scope.has-focus: Pulse { }
+}
+
 /// The parts of the window, as `Region` numbers them.
 export global Regions {
     out property <int> rail: 0;
@@ -632,70 +680,6 @@ export global Makers {
     ];
 }
 
-/// A ring filled clockwise from its top, `fraction` of the way round, over
-/// a faint track. It turns to a new fraction and tint rather than jumping.
-export component Ring inherits Rectangle {
-    /// How much is filled, from 0 to 1.
-    in property <float> fraction;
-    in property <color> tint: Theme.accent-ink;
-    in property <color> track: Theme.border-weak-base;
-    in property <length> thickness: 2.5px;
-    // The arc's end never meets its start: a closed arc draws nothing.
-    property <float> shown: clamp(root.fraction, 0, 0.999);
-    property <color> ink: root.tint;
-    // In the path's own units, 100 across, with the stroke inside it.
-    property <float> radius: 50 - 50 * (root.thickness / root.width);
-    animate shown {
-        duration: Motion.slide * 2;
-        easing: ease-out;
-    }
-    animate ink { duration: Motion.slide * 2; }
-
-    Path {
-        viewbox-width: 100;
-        viewbox-height: 100;
-        stroke: root.track;
-        stroke-width: root.thickness;
-        MoveTo {
-            x: 50;
-            y: 50 - root.radius;
-        }
-        ArcTo {
-            radius-x: root.radius;
-            radius-y: root.radius;
-            x: 50;
-            y: 50 + root.radius;
-            sweep: true;
-        }
-        ArcTo {
-            radius-x: root.radius;
-            radius-y: root.radius;
-            x: 50;
-            y: 50 - root.radius;
-            sweep: true;
-        }
-    }
-    if root.shown > 0.004: Path {
-        viewbox-width: 100;
-        viewbox-height: 100;
-        stroke: root.ink;
-        stroke-width: root.thickness;
-        stroke-line-cap: round;
-        MoveTo {
-            x: 50;
-            y: 50 - root.radius;
-        }
-        ArcTo {
-            radius-x: root.radius;
-            radius-y: root.radius;
-            x: 50 + root.radius * sin(root.shown * 360deg);
-            y: 50 - root.radius * cos(root.shown * 360deg);
-            sweep: true;
-            large-arc: root.shown > 0.5;
-        }
-    }
-}
-
 /// A square button holding one icon.
 export component IconButton inherits Press {
     in property <string> glyph;
@@ -835,6 +819,9 @@ export component Dot inherits Rectangle {
 /// Every breathing indicator keeps time with the same clock, so they
 /// breathe together.
 export component Breathing inherits Rectangle {
+    property <int> beat: Motion.beat;
+    changed beat => { Motion.wanted = self.beat; }
+    init => { Motion.wanted = Motion.beat; }
     opacity: Motion.breath-low + (1 - Motion.breath-low)
         * (0.5 - 0.5 * cos(Motion.beat-ms / (Motion.breath / 1ms) * 360deg));
     @children
@@ -847,6 +834,9 @@ export component Spinner inherits Rectangle {
     in property <color> tint: Theme.accent-ink;
     /// One turn, at the designed speed.
     property <float> turn-ms: 900;
+    property <int> beat: Motion.beat;
+    changed beat => { Motion.wanted = self.beat; }
+    init => { Motion.wanted = Motion.beat; }
 
     width: root.size + 2px;
     min-height: root.size + 2px;
@@ -914,9 +904,32 @@ export component Field inherits Rectangle {
     /// while the keyboard is in it.
     in property <bool> bare;
     in-out property <string> text <=> input.text;
+    /// What the app holds the text to be, for a field that shows some of
+    /// its state. (Bound to `text`, the first key typed would undo that.)
+    /// The field takes it whenever it changes.
+    in property <string> shown;
+    /// What the text is of, where the field's place can come to hold
+    /// another: another starts with what the app holds, not what was typed.
+    in property <string> subject;
+    /// Whether what's in the field was typed there since.
+    out property <bool> typed;
     out property <bool> has-focus: input.has-focus;
     callback edited(string);
     callback accepted();
+
+    function take-shown() {
+        if input.text != root.shown {
+            input.text = root.shown;
+        }
+        root.typed = false;
+    }
+    init => {
+        if root.shown != "" {
+            root.take-shown();
+        }
+    }
+    changed shown => { root.take-shown(); }
+    changed subject => { root.take-shown(); }
 
     forward-focus: input;
 
@@ -988,7 +1001,10 @@ export component Field inherits Rectangle {
                 selection-background-color: Theme.selection;
                 selection-foreground-color: Theme.text-strong;
                 accessible-label: root.label != "" ? root.label : root.placeholder;
-                edited => { root.edited(self.text); }
+                edited => {
+                    root.typed = true;
+                    root.edited(self.text);
+                }
                 accepted => { root.accepted(); }
             }
         }

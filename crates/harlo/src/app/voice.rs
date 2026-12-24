@@ -22,6 +22,11 @@ pub enum VoiceEvent {
     Toggle,
     /// Stop recording and forget it.
     Cancel,
+    /// The microphone of this recording, by number, is open, or why it
+    /// can't be.
+    Opened(u64, Result<(), String>),
+    /// This recording, by number, is as long as one gets.
+    Full(u64),
     /// The recording was turned into text, or why not.
     Transcribed(Result<String, String>),
     /// Download the chosen speech model.
@@ -57,6 +62,9 @@ pub struct Voice {
     pub listening: Listening,
     /// The recording under way.
     recording: Option<Recording>,
+    /// Numbers recordings, so what's heard late of one isn't taken for
+    /// another's.
+    recordings: u64,
     /// Why the last dictation failed.
     pub error: Option<String>,
     /// How far the model's download got, while it runs.
@@ -80,6 +88,7 @@ impl Default for Voice {
             models: Models::user(),
             listening: Listening::Idle,
             recording: None,
+            recordings: 0,
             error: None,
             progress: None,
             download: None,
@@ -90,6 +99,10 @@ impl Default for Voice {
         }
     }
 }
+
+/// How long a recording gets before it's turned into text by itself: it's
+/// held in memory, and one that was forgotten would fill it.
+const LONGEST: std::time::Duration = std::time::Duration::from_mins(10);
 
 /// How Settings names the system's default microphone before its name is
 /// known.
@@ -155,6 +168,22 @@ impl App {
             VoiceEvent::Cancel => {
                 self.voice.recording = None;
                 self.voice.listening = Listening::Idle;
+                Task::none()
+            }
+            VoiceEvent::Opened(number, result) => {
+                if let Err(why) = result
+                    && number == self.voice.recordings
+                    && self.voice.recording.take().is_some()
+                {
+                    self.voice.listening = Listening::Idle;
+                    self.voice.error = Some(why);
+                }
+                Task::none()
+            }
+            VoiceEvent::Full(number) => {
+                if number == self.voice.recordings && self.voice.recording.is_some() {
+                    return self.stop_listening();
+                }
                 Task::none()
             }
             VoiceEvent::Transcribed(result) => {
@@ -249,17 +278,32 @@ impl App {
                 Some("Download a speech model in Settings → Voice first.".to_owned());
             return self.update(Message::Sheet(SheetEvent::Open(Section::Voice)));
         }
-        if self.voice.heard.is_none() {
-            match Recording::start(&self.preferences.voice_microphone) {
-                Ok(recording) => self.voice.recording = Some(recording),
-                Err(why) => {
-                    self.voice.error = Some(why);
-                    return Task::none();
-                }
-            }
+        if self.voice.heard.is_some() {
+            self.voice.listening = Listening::Recording;
+            return Task::none();
         }
+        let (recording, opening) = match Recording::start(&self.preferences.voice_microphone) {
+            Ok(started) => started,
+            Err(why) => {
+                self.voice.error = Some(why);
+                return Task::none();
+            }
+        };
+        self.voice.recording = Some(recording);
+        self.voice.recordings += 1;
         self.voice.listening = Listening::Recording;
-        Task::none()
+        let number = self.voice.recordings;
+        Task::batch([
+            Task::perform(opening, move |opened| {
+                // (Its thread only ends without a word when it breaks.)
+                let opened =
+                    opened.unwrap_or_else(|_gone| Err("The microphone stopped.".to_owned()));
+                Message::Voice(VoiceEvent::Opened(number, opened))
+            }),
+            Task::perform(tokio::time::sleep(LONGEST), move |()| {
+                Message::Voice(VoiceEvent::Full(number))
+            }),
+        ])
     }
 
     /// Stops recording and turns it into text, off the UI's thread.

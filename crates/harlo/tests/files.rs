@@ -12,14 +12,18 @@ mod support;
 use std::collections::HashSet;
 use std::path::Path;
 
-use harlo::app::{FilesEvent, Message, OpenFile};
+use harlo::app::{Document, FilesEvent, Message, OpenFile};
+use harlo::ui::Content;
 use harlo_core::server::{FileChange, FileMatch, FileRead, Update};
 use harlo_core::workspace::{Event, EventKind};
 use i_slint_backend_testing::AccessibleRole;
 use slint::ComponentHandle as _;
 use slint::LogicalPosition;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
+use support::part::{CONTENT, PANEL};
 use support::{Ui, demo, ui};
+
+const COMPOSER: &str = "Send a message to continue this session…";
 
 /// "pi update" in the demo data.
 const PI_UPDATE: &str = "ses_demo_03";
@@ -645,4 +649,84 @@ fn reconnect_keeps_edits_and_checks_for_conflicts_again_on_save() {
     ui.press("Load the new version");
     assert_eq!(ui.app().file_text(&key).as_deref(), Some("newer"));
     assert!(!dirty(&ui));
+}
+
+/// A picture `side` pixels wide and high, as a PNG file's bytes.
+fn png(side: u32) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(side, side, image::Rgba([1, 2, 3, 255]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("encoded");
+    bytes.into_inner()
+}
+
+#[test]
+fn a_picture_shows_and_follows_its_file() {
+    use support::tasks::Tasks;
+
+    let (ui, root) = with_tree();
+    let mut tasks = Tasks::new();
+    let wait = std::time::Duration::from_secs(10);
+    ui.send(files(FilesEvent::Open("logo.png".into())));
+    drop(ui.driver.take_tasks());
+    let width = |ui: &Ui| {
+        let picture = ui.window.global::<harlo::ui::State>().get_editor_picture();
+        picture.size().width
+    };
+    let read = |bytes: Vec<u8>| {
+        let request = ui.app().shown_file().expect("open file").request;
+        ui.send(files(FilesEvent::Read {
+            request,
+            key: key(&root, "logo.png"),
+            bytes: Ok(Some(FileRead::Whole(bytes))),
+        }));
+    };
+    read(png(4));
+    assert!(tasks.until(&ui, wait, |ui| width(ui) == 4), "decoded");
+    // The file changed: the tab shows it as it is now.
+    read(png(7));
+    assert!(tasks.until(&ui, wait, |ui| width(ui) == 7), "read again");
+    read(vec![0x89, b'P', b'N', b'G']);
+    assert!(tasks.until(&ui, wait, |ui| {
+        ui.shows("Couldn't open it: The picture can't be read.")
+    }));
+}
+
+/// The message box had the keyboard and went with the chat: the file takes
+/// it, whatever it is, and F6 goes on from there.
+#[test]
+fn an_opened_file_takes_the_keyboard() {
+    use support::tasks::Tasks;
+
+    let (ui, root) = with_tree();
+    let mut tasks = Tasks::new();
+    let content = |ui: &Ui| ui.window.global::<harlo::ui::State>().get_content();
+    for (name, bytes) in [("logo.png", png(4)), ("README.md", b"Hello".to_vec())] {
+        ui.send(Message::ShowDocument(Document::Session(PI_UPDATE.into())));
+        ui.focus(COMPOSER);
+        ui.send(files(FilesEvent::Open(name.into())));
+        drop(ui.driver.take_tasks());
+        ui.turn();
+        assert_eq!(content(&ui), Content::Quiet, "being read");
+        ui.key(Key::F6);
+        assert_eq!(ui.part(), PANEL, "F6 goes on from what's read");
+
+        ui.send(Message::ShowDocument(Document::Session(PI_UPDATE.into())));
+        ui.focus(COMPOSER);
+        ui.send(files(FilesEvent::Open(name.into())));
+        let request = ui.app().shown_file().expect("open file").request;
+        ui.send(files(FilesEvent::Read {
+            request,
+            key: key(&root, name),
+            bytes: Ok(Some(FileRead::Whole(bytes))),
+        }));
+        assert!(tasks.until(&ui, std::time::Duration::from_secs(10), |ui| {
+            content(ui) == Content::Editor
+        }));
+        assert!(ui.shows(name), "its view is there");
+        ui.turn();
+        ui.key(Key::F6);
+        assert_eq!(ui.part(), PANEL, "from the file, {name}");
+        ui.f6_to(CONTENT);
+    }
 }

@@ -9,6 +9,9 @@
 //! this window, so phones keep working while Harlo is closed: Harlo then
 //! tells the server how it wants phone access and shows what the server
 //! reports. On a server that doesn't, Harlo runs phone access itself.
+//!
+//! The preferences are this computer's. Another computer's server keeps its
+//! own: Harlo shows those, and changes one only when the user does.
 
 // Rust guideline compliant 2026-10-09
 
@@ -90,6 +93,17 @@ pub struct Shown {
     pub text: String,
 }
 
+/// How phone access is switched on the server Harlo is connected to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switches {
+    /// Whether it's on.
+    pub on: bool,
+    /// Whether phones reach it through the relay too.
+    pub relay: bool,
+    /// Whether notifications are held back.
+    pub paused: bool,
+}
+
 /// Phone access's state.
 #[derive(Debug)]
 pub struct PhoneState {
@@ -130,6 +144,12 @@ pub struct PhoneState {
     pub server: Option<ServerPhone>,
     /// What was last asked of the server.
     sent: Option<PhoneWanted>,
+    /// What the user changed of another computer's phone access, to be
+    /// asked of its server.
+    changed: Option<PhoneWanted>,
+    /// The hidden folders another computer's phones were last told of from
+    /// here.
+    hidden: Option<Vec<String>>,
     /// The theme phones were last given, and what it was made from.
     theme: Option<(ThemeFrom, phone::theme::Theme)>,
     /// Follows the server's phone access while it runs it.
@@ -175,6 +195,8 @@ impl Default for PhoneState {
             host: Host::Unknown,
             server: None,
             sent: None,
+            changed: None,
+            hidden: None,
             polling: None,
             theme: None,
         }
@@ -320,24 +342,116 @@ impl App {
         )
     }
 
+    /// Whether phone access is run by another computer's server, which
+    /// keeps its own settings.
+    fn phones_elsewhere(&self) -> bool {
+        self.phone.host == Host::Server && !self.location.is_local()
+    }
+
+    /// How phone access is switched on the server Harlo is connected to.
+    #[must_use]
+    pub fn phone_switches(&self) -> Switches {
+        if self.phones_elsewhere() {
+            let wanted = self.phone.server.as_ref().and_then(|s| s.wanted.as_ref());
+            return Switches {
+                on: wanted.is_some_and(|w| w.on),
+                relay: wanted.is_some_and(|w| w.relay),
+                paused: wanted.is_some_and(|w| w.paused),
+            };
+        }
+        Switches {
+            on: self.preferences.phone,
+            relay: self.preferences.phone_relay,
+            paused: self.preferences.phone_paused,
+        }
+    }
+
+    /// Changes how phone access is switched, here or on the other computer.
+    pub(super) fn switch_phone(&mut self, change: impl FnOnce(&mut Switches)) -> Task<Message> {
+        let mut switches = self.phone_switches();
+        change(&mut switches);
+        if self.phones_elsewhere() {
+            self.change_phones_elsewhere(|wanted| {
+                (wanted.on, wanted.relay, wanted.paused) =
+                    (switches.on, switches.relay, switches.paused);
+            });
+            return Task::none();
+        }
+        self.preferences.phone = switches.on;
+        self.preferences.phone_relay = switches.relay;
+        self.preferences.phone_paused = switches.paused;
+        self.save_preferences()
+    }
+
+    /// Changes what another computer's server was last asked for, once it
+    /// has said what that is.
+    fn change_phones_elsewhere(&mut self, change: impl FnOnce(&mut PhoneWanted)) {
+        if self.phone.server.is_none() {
+            return;
+        }
+        // One never asked for phone access starts with this window's look.
+        let fresh = PhoneWanted {
+            on: false,
+            relay: false,
+            paused: false,
+            port: self.phone.port,
+            name: self.location.label(),
+            hidden: self.workspace.hidden().to_vec(),
+            theme: self.phone_theme(),
+        };
+        if let Some(server) = &mut self.phone.server {
+            let wanted = server.wanted.get_or_insert(fresh);
+            change(wanted);
+            self.phone.changed = Some(wanted.clone());
+        }
+    }
+
+    /// Passes on the folders the user hid, or showed again, while connected
+    /// to another computer.
+    fn hide_from_phones_elsewhere(&mut self) {
+        let now = self.workspace.hidden().to_vec();
+        let Some(before) = self.phone.hidden.replace(now.clone()) else {
+            return;
+        };
+        if before == now || !self.phone_switches().on {
+            return;
+        }
+        self.change_phones_elsewhere(|wanted| {
+            wanted
+                .hidden
+                .retain(|folder| now.contains(folder) || !before.contains(folder));
+            for folder in now.iter().filter(|folder| !before.contains(folder)) {
+                if !wanted.hidden.contains(folder) {
+                    wanted.hidden.push(folder.clone());
+                }
+            }
+        });
+    }
+
     /// The server runs phone access: tells it what's wanted when that
     /// changes, and follows what it reports.
     fn follow_server_phone(&mut self) -> Task<Message> {
         let Some(client) = self.client.clone() else {
             return Task::none();
         };
-        let wanted = PhoneWanted {
-            on: self.preferences.phone,
-            relay: self.preferences.phone_relay,
-            paused: self.preferences.phone_paused,
-            port: self.phone.port,
-            name: computer_name(),
-            hidden: self.workspace.hidden().to_vec(),
-            theme: self.phone_theme(),
+        let ask = if self.phones_elsewhere() {
+            self.hide_from_phones_elsewhere();
+            self.phone.changed.take()
+        } else {
+            let wanted = PhoneWanted {
+                on: self.preferences.phone,
+                relay: self.preferences.phone_relay,
+                paused: self.preferences.phone_paused,
+                port: self.phone.port,
+                name: computer_name(),
+                hidden: self.workspace.hidden().to_vec(),
+                theme: self.phone_theme(),
+            };
+            (self.phone.sent.as_ref() != Some(&wanted)).then_some(wanted)
         };
         let state = &mut self.phone;
         let mut tasks = Vec::new();
-        if state.sent.as_ref() != Some(&wanted) {
+        if let Some(wanted) = ask {
             state.sent = Some(wanted.clone());
             if !wanted.on {
                 state.shown = None;
@@ -349,12 +463,13 @@ impl App {
             ));
         }
         if state.polling.is_none() {
-            let start = state.server.as_ref().map_or(0, |s| s.version);
+            // (The first answer comes at once, whatever it is.)
+            let start = state.server.as_ref().map(|s| s.version);
             let changes = stream::unfold((client, start), |(client, after)| async move {
                 loop {
-                    match client.phone_state(Some(after)).await {
-                        Ok(s) if s.version != after => {
-                            let next = s.version;
+                    match client.phone_state(after).await {
+                        Ok(s) if Some(s.version) != after => {
+                            let next = Some(s.version);
                             return Some((Ok(s), (client, next)));
                         }
                         Ok(_) => {}
@@ -447,8 +562,7 @@ impl App {
             }
             PhoneEvent::Tested(result) => self.phone.tested = Some(result),
             PhoneEvent::TogglePause => {
-                self.preferences.phone_paused = !self.preferences.phone_paused;
-                return self.save_preferences();
+                return self.switch_phone(|s| s.paused = !s.paused);
             }
             // The window's own phone access isn't running.
             _ => {}
@@ -462,6 +576,8 @@ impl App {
         let state = &mut self.phone;
         state.host = if hosted { Host::Server } else { Host::Window };
         state.sent = None;
+        state.changed = None;
+        state.hidden = None;
         state.polling = None;
         state.server = None;
         if hosted {

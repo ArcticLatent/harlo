@@ -79,7 +79,10 @@ impl App {
             AfterClose::Open(folder, path) => self.open_file(folder, path),
             AfterClose::Switch(location) => self.switch_location(location),
             AfterClose::Forget(target) => self.forget_computer(&target),
-            AfterClose::Exit(exit) => self.flush_notes(exit),
+            AfterClose::Exit(exit) => {
+                self.keep_draft_now();
+                Task::batch([self.take_typed(), self.flush_notes(exit)])
+            }
         };
         Task::batch([close, next])
     }

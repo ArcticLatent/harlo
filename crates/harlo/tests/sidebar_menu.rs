@@ -13,7 +13,7 @@ use harlo::app::{Asking, DialogEvent, Message, Section, Sheet, SheetEvent};
 use harlo::model::Picker;
 use slint::platform::Key;
 use support::part::SIDEBAR;
-use support::{Ui, demo, ui_at};
+use support::{Ui, demo, ui, ui_at};
 
 /// The demo's project the tests right-click.
 const HARLO: &str = "/home/burce/code/harlo";
@@ -259,4 +259,24 @@ fn the_menu_key_opens_the_menu_of_the_row_the_keyboard_is_on() {
     let app = ui.app();
     assert_eq!(app.picker, Some(Picker::ProjectMenu));
     assert_eq!(app.menu_for.as_deref(), Some(ARCTIC));
+}
+
+/// A session open in a tab, of a project the sidebar doesn't list, is
+/// asked about by its name.
+#[test]
+fn a_session_outside_the_sidebar_is_deleted_by_its_name() {
+    let mut snapshot = demo::snapshot();
+    let mut session = snapshot.sessions[0].clone();
+    "ses_elsewhere".clone_into(&mut session.id);
+    "prj_gone".clone_into(&mut session.project_id);
+    session.title = Some("Lexer".into());
+    snapshot.sessions.push(session);
+    let mut app = demo::new_app();
+    let _ = app.update(Message::Tick(demo::now()));
+    let _ = app.update(demo::connected(snapshot));
+    let ui = ui(app);
+    ui.send(Message::OpenSession("ses_elsewhere".into()));
+    ui.press("Session actions");
+    ui.press("Delete…");
+    assert!(ui.shows("Delete \u{201c}Lexer\u{201d}?"));
 }

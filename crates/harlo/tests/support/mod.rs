@@ -275,6 +275,16 @@ impl Ui {
         field.set_accessible_value(text);
     }
 
+    /// What the field labelled `label` holds, if there is such a field.
+    #[must_use]
+    pub fn holds(&self, label: &str) -> Option<String> {
+        self.find(label)
+            .into_iter()
+            .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+            .and_then(|e| e.accessible_value())
+            .map(Into::into)
+    }
+
     /// Clicks into the field labelled `label`, giving it the focus.
     ///
     /// # Panics

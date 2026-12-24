@@ -745,7 +745,7 @@ export component Composer inherits Rectangle {
                         return handled ? accept : reject;
                     }
                     if (Logic.composer-key(event.text, event.modifiers.control,
-                            event.modifiers.shift, event.modifiers.alt)) {
+                            event.modifiers.shift, event.modifiers.alt, event.repeat)) {
                         return accept;
                     }
                     reject
@@ -1123,7 +1123,8 @@ export component PickerMenu inherits Rectangle {
                     : State.picker == Pickers.tabs ? "Filter tabs"
                     : (State.picker == Pickers.interface-font || State.picker == Pickers.code-font) ? "Filter fonts" : "Filter models";
                 text-size: root.finding ? Size.text : Size.label;
-                text: State.menu-filter;
+                shown: State.menu-filter;
+                subject: State.picker;
                 edited(text) => { Logic.menu-filter-edited(text); }
                 init => { self.focus(); }
             }

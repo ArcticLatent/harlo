@@ -269,16 +269,26 @@ fn perform(window: &AppWindow, effect: Effect) {
 /// saved last time.
 fn boot(options: &Options) -> App {
     let locations = options.locations();
-    // A missing or unreadable layout starts from the default one.
+    // Without a saved layout the default one shows. When what was saved
+    // can't be read, nothing is saved over it.
     let store = Store::user();
-    let layout = store
+    let mut unread = None;
+    let (layout, mut preferences) = store
         .as_ref()
-        .and_then(|store| store.load().ok())
+        .map(|store| Ok((store.load()?, store.load_preferences()?)))
+        .transpose()
+        .unwrap_or_else(|e: harlo_core::layout::Error| {
+            unread = Some(format!(
+                "Harlo couldn't read its settings, so it shows the usual ones and saves none until it's started again: {e}."
+            ));
+            None
+        })
         .unwrap_or_default();
-    let preferences = store
-        .as_ref()
-        .and_then(|store| store.load_preferences().ok())
-        .unwrap_or_default();
+    if unread.is_some() {
+        // It isn't the first start: the setup guide would only cover what
+        // went wrong.
+        preferences.setup_done = true;
+    }
     // The server given with `--server`, else Harlo's on this computer.
     let location = match locations.last() {
         Some(server @ Location::Server { .. }) => server.clone(),
@@ -287,6 +297,8 @@ fn boot(options: &Options) -> App {
     let mut app = App::new(location, locations, layout)
         .with_preferences(preferences)
         .notifying();
+    let is_read = unread.is_none();
+    app.send_error = unread;
     app.config_folder = harlo_core::config::folder();
     // Theme files the person put beside the config. The folder may hold
     // files of other kinds, which are left out without a word.
@@ -314,7 +326,8 @@ fn boot(options: &Options) -> App {
             program,
         });
     match store {
-        Some(store) => app.saving_to(store),
+        Some(store) if is_read => app.saving_to(store),
+        Some(store) => app.saving_notes_to(store),
         None => app,
     }
 }
@@ -340,20 +353,21 @@ fn real_window() -> Result<AppWindow, slint::PlatformError> {
 /// the pool for background work can't start.
 pub fn run(options: &Options) -> Result<(), RunError> {
     // A Harlo already running shows its window instead.
-    let socket = crate::instance::socket_path();
-    if let Some(path) = &socket
-        && let Ok(Some(pid)) = crate::instance::forward(
-            path,
-            if options.setup {
-                crate::instance::Command::Setup
-            } else {
-                crate::instance::Command::Show
-            },
-        )
-    {
-        eprintln!("harlo: already running (process {pid}); showed its window.");
-        return Ok(());
-    }
+    let asked = if options.setup {
+        crate::instance::Command::Setup
+    } else {
+        crate::instance::Command::Show
+    };
+    let start = crate::instance::socket_path().map(|path| crate::instance::start(&path, asked));
+    let claim = match start {
+        Some(Ok(crate::instance::Start::There(pid))) => {
+            eprintln!("harlo: already running (process {pid}); showed its window.");
+            return Ok(());
+        }
+        Some(Ok(crate::instance::Start::Here(claim))) => Some(claim),
+        // One that doesn't answer, or no place for the socket.
+        Some(Err(_)) | None => None,
+    };
     let window = real_window()?;
     // The menu entry's name (harlo.desktop), so the desktop shows its icon.
     slint::set_xdg_app_id("harlo")?;
@@ -412,8 +426,8 @@ pub fn run(options: &Options) -> Result<(), RunError> {
     .map_err(|e| RunError::Window(slint::PlatformError::Other(e.to_string())))?;
     // Later launches come to this window. Without the socket Harlo still
     // runs; a later launch then starts another one.
-    let _listener = socket.and_then(|path| {
-        crate::instance::listen(&path, move |command| {
+    let _listener = claim.and_then(|claim| {
+        let listener = claim.listen(move |command| {
             let mut actions = vec![Action::Effect(Effect::Raise)];
             if command == crate::instance::Command::Setup {
                 actions.push(Action::Output(Message::Sheet(SheetEvent::OpenSetup)));
@@ -422,8 +436,8 @@ pub fn run(options: &Options) -> Result<(), RunError> {
                 // Fails only once the window has gone.
                 let _ = later.send(action);
             }
-        })
-        .ok()
+        });
+        listener.ok()
     });
     // The guide opens on the first start, and for `--setup`.
     if options.setup || !controller.shell.borrow().app.preferences.setup_done {
@@ -1057,7 +1071,8 @@ pub fn docs_page(app: &App) -> String {
             Section::Memory => "memory",
             Section::Experimental => "experimental",
             Section::Schedules => "schedules",
-            Section::Server | Section::Messaging => "server",
+            Section::Server => "server",
+            Section::Messaging => "messaging",
             Section::Phone => "iphone",
             Section::About => "help",
         },
@@ -1934,6 +1949,15 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         .map(|step| Message::Sheet(SheetEvent::Step(step))));
     send!(on_setup_next, || Message::Sheet(SheetEvent::Next));
     send!(on_setup_back, || Message::Sheet(SheetEvent::Back));
+    send_with!(on_settings_typing, |_app, number, text| usize::try_from(
+        number
+    )
+    .ok()
+    .and_then(|i| app::Field::ALL.get(i).copied())
+    .map(|field| Message::Sheet(SheetEvent::Typing(
+        field,
+        text.to_string()
+    ))));
     send_with!(on_settings_text, |_app, number, text| usize::try_from(
         number
     )
@@ -2129,6 +2153,7 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
     send!(on_toggle_todo, || Message::Notes(NotesEvent::ToggleTodo));
     send!(on_add_todo, || Message::Notes(NotesEvent::AddTodo));
     send!(on_insert_note, || Message::Notes(NotesEvent::Insert));
+    send!(on_note_again, || Message::Notes(NotesEvent::Again));
     send!(on_file_toggle, |path| Message::Files(FilesEvent::Toggle(
         path.to_string()
     )));
@@ -2196,6 +2221,9 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
             key.to_string(),
             at
         ))));
+    send!(on_change_comment_typed, |text| Message::Changes(
+        ChangesEvent::TypeComment(text.to_string())
+    ));
     send!(on_change_comment_add, |text| Message::Changes(
         ChangesEvent::AddComment(text.to_string())
     ));
@@ -2324,6 +2352,7 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
             reply,
         }
     ));
+    send!(on_show_whole, |card| Message::ShowWhole(card.to_string()));
     send!(on_refuse, |request| Message::Refuse(request.to_string()));
     send!(on_refuse_reason, |reason| Message::RefuseReason(
         reason.to_string()
@@ -2351,8 +2380,8 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
     ));
 
     let keys = Rc::clone(controller);
-    logic.on_key(move |text, command, shift, alt| {
-        let press = KeyPress::new(&text, command, shift, alt);
+    logic.on_key(move |text, command, shift, alt, repeat| {
+        let press = KeyPress::new(&text, command, shift, alt).repeated(repeat);
         let message = keys
             .shell
             .try_borrow()
@@ -2372,8 +2401,8 @@ fn connect(window: &AppWindow, controller: &Rc<Controller>) {
         true
     });
     let composer = Rc::clone(controller);
-    logic.on_composer_key(move |text, command, shift, alt| {
-        let press = KeyPress::new(&text, command, shift, alt);
+    logic.on_composer_key(move |text, command, shift, alt, repeat| {
+        let press = KeyPress::new(&text, command, shift, alt).repeated(repeat);
         let message = composer.shell.try_borrow().ok().and_then(|shell| {
             let menu_open = shell.app.menu.as_ref().is_some_and(|m| !m.items.is_empty());
             // The approval keys work while typing too.

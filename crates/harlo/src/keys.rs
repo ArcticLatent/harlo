@@ -50,6 +50,10 @@ mod named {
 }
 
 /// A key press, with the modifiers held.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a key that's held or not"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyPress {
     /// The key.
@@ -60,6 +64,8 @@ pub struct KeyPress {
     pub shift: bool,
     /// Alt.
     pub alt: bool,
+    /// Whether it's a key being held down, sending itself again.
+    pub repeat: bool,
 }
 
 impl KeyPress {
@@ -89,7 +95,14 @@ impl KeyPress {
             command,
             shift,
             alt,
+            repeat: false,
         }
+    }
+
+    /// The same press, sent by a key held down when `repeat`.
+    #[must_use]
+    pub fn repeated(self, repeat: bool) -> Self {
+        Self { repeat, ..self }
     }
 }
 

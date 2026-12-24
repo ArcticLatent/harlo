@@ -161,13 +161,6 @@ pub enum CardStep {
 }
 
 impl App {
-    /// Whether Harlo looks for updates: installed from a package or an
-    /// AppImage, and the switch is on.
-    #[must_use]
-    pub fn checks_updates(&self) -> bool {
-        self.updates.kind.is_some() && self.preferences.check_updates
-    }
-
     /// A look soon after start, then every few hours, while Harlo updates.
     pub(super) fn update_timer(&self) -> Task<Message> {
         if self.updates.kind.is_none() {

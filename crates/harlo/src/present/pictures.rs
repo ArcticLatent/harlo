@@ -14,7 +14,7 @@ use slint::{Image, Model as _, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel}
 use crate::app::{App, Pixels, Preview, Sent, Thumb as Decoded};
 use crate::ui::{State, Thumb};
 
-/// How many thumbnails the list holds before it starts again.
+/// How many thumbnails the list holds before it starts again, at least.
 const SLOTS: usize = 300;
 
 /// The thumbnails' list, with each picture's place in it.
@@ -25,6 +25,10 @@ pub struct Slots {
     filled: HashSet<(u64, Preview)>,
     /// Counts fresh starts; rows built before one point at nothing.
     generation: u64,
+    /// How many thumbnails it holds before it starts again.
+    limit: usize,
+    /// Whether it holds only what was asked for since it started.
+    fresh: bool,
 }
 
 impl std::fmt::Debug for Slots {
@@ -43,6 +47,8 @@ impl Default for Slots {
             places: HashMap::new(),
             filled: HashSet::new(),
             generation: 0,
+            limit: SLOTS,
+            fresh: true,
         }
     }
 }
@@ -61,8 +67,16 @@ impl Slots {
     }
 
     /// Starts again when the list is full, before rows are built.
+    ///
+    /// What one session shows can be more than the usual limit. The list
+    /// then holds twice that: starting again wouldn't make it shorter.
     pub fn trim(&mut self) {
-        if self.places.len() >= SLOTS {
+        if self.fresh && !self.places.is_empty() {
+            self.fresh = false;
+            self.limit = SLOTS.max(2 * self.places.len());
+        }
+        if self.places.len() >= self.limit {
+            self.fresh = true;
             self.images.set_vec(Vec::new());
             self.places.clear();
             self.filled.clear();
@@ -242,5 +256,30 @@ impl Pictures {
             ""
         };
         state.set_viewer_note(note.into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_with_many_pictures_keeps_its_thumbnails() {
+        let mut slots = Slots::default();
+        let mut present = |from: u64, count: usize| {
+            slots.trim();
+            for key in (from..).take(count) {
+                let _ = slots.place((key, Preview::Timeline));
+            }
+            slots.generation()
+        };
+        // More than the usual limit, all of them shown each time.
+        let first = present(0, 2 * SLOTS);
+        for _ in 0..5 {
+            assert_eq!(present(0, 2 * SLOTS), first, "nothing starts again");
+        }
+        // Those of the sessions opened since don't stay for good.
+        let after = (1..10_u64).map(|n| present(n * 10_000, SLOTS)).last();
+        assert!(after > Some(first));
     }
 }

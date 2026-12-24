@@ -14,7 +14,7 @@ import { Sidebar, Locations } from "sidebar.slint";
 import { DocumentTabs, TerminalStrip, PanelFrame, Grip } from "frame.slint";
 import { PanelBody } from "panels.slint";
 import { Home } from "home.slint";
-import { Region, Regions, HLine } from "widgets.slint";
+import { Region, Regions, HLine, FocusRing } from "widgets.slint";
 import { PickerMenu, Pickers } from "composer.slint";
 import { SessionView } from "session.slint";
 import { Column } from "timeline.slint";
@@ -64,33 +64,33 @@ export component AppWindow inherits Window {
             title: "File";
             MenuItem {
                 title: "New Session";
-                activated => { Logic.key("n", true, false, false); }
+                activated => { Logic.key("n", true, false, false, false); }
             }
             MenuItem {
                 title: "Find…";
-                activated => { Logic.key("k", true, false, false); }
+                activated => { Logic.key("k", true, false, false, false); }
             }
             MenuSeparator { }
             MenuItem {
                 title: "Close Tab";
-                activated => { Logic.key("w", true, false, false); }
+                activated => { Logic.key("w", true, false, false, false); }
             }
             MenuItem {
                 title: "Settings…";
                 role: preferences;
-                activated => { Logic.key(",", true, false, false); }
+                activated => { Logic.key(",", true, false, false, false); }
             }
             MenuItem {
                 title: "Quit Harlo";
                 role: quit;
-                activated => { Logic.key("q", true, false, false); }
+                activated => { Logic.key("q", true, false, false, false); }
             }
         }
         Menu {
             title: "Help";
             MenuItem {
                 title: "Harlo Documentation";
-                activated => { Logic.key(Key.F1, false, false, false); }
+                activated => { Logic.key(Key.F1, false, false, false, false); }
             }
             MenuItem {
                 title: "About Harlo";
@@ -100,10 +100,11 @@ export component AppWindow inherits Window {
         }
     }
 
-    // The clock the spinner and the breathing dots keep time with.
+    // The clock the spinner and the breathing dots keep time with, while
+    // there are any.
     Timer {
         interval: Motion.beat-every;
-        running: Motion.speed > 0;
+        running: Motion.beating;
         triggered => {
             Motion.beat += 1;
         }
@@ -176,6 +177,16 @@ export component AppWindow inherits Window {
     property <int> focus-serial: Requests.focus-serial;
     changed focus-serial => {
         if (Requests.focus == "window") {
+            keys.focus();
+        }
+    }
+
+    // The message box goes with the chat, and the keyboard with it. The
+    // window has it then, so F6 and Tab go on from there, until a file's
+    // view takes it.
+    property <Content> content: State.content;
+    changed content => {
+        if (root.content == Content.quiet || root.content == Content.editor) && Keyboard.free {
             keys.focus();
         }
     }
@@ -327,8 +338,11 @@ export component AppWindow inherits Window {
                     && event.text != Key.F6 {
                 return reject;
             }
-            // So does F1, which programs in a terminal use themselves.
-            if Keyboard.in-terminal && State.terminals-shown && event.text == Key.F1 {
+            // So does F1, which programs in a terminal use themselves, and
+            // Alt, which moves by words in a shell: Alt+D there deletes one,
+            // and mustn't answer an approval instead.
+            if Keyboard.in-terminal && State.terminals-shown
+                    && (event.text == Key.F1 || event.modifiers.alt) {
                 return reject;
             }
             // (Command+Tab is the system's on a Mac: there the Control key
@@ -336,7 +350,7 @@ export component AppWindow inherits Window {
             if (Logic.key(event.text,
                     event.modifiers.control || (Keyboard.mac && event.modifiers.meta
                         && (event.text == Key.Tab || event.text == Key.Backtab)),
-                    event.modifiers.shift, event.modifiers.alt)) {
+                    event.modifiers.shift, event.modifiers.alt, event.repeat)) {
                 return accept;
             }
             // An open menu keeps the keyboard: its keys are the arrows,
@@ -376,10 +390,28 @@ export component AppWindow inherits Window {
                                     if State.content == Content.quiet: Quiet {
                                         text: State.quiet;
                                     }
-                                    // Tab indents in the file; F6 leaves it.
+                                    // Tab indents in the file; F6 leaves it. A
+                                    // picture or a video has no text to go to: the
+                                    // view takes the keyboard, and Tab goes on to
+                                    // the video's buttons.
                                     if State.content == Content.editor: Region {
                                         number: Regions.content;
+                                        tab-stop: State.editor-card.body != 1;
+                                        init => {
+                                            if Keyboard.free && self.tab-stop {
+                                                self.focus();
+                                            }
+                                        }
+                                        entered => {
+                                            if self.tab-stop {
+                                                self.focus();
+                                            }
+                                        }
                                         EditorView { }
+                                        if self.has-focus: FocusRing {
+                                            width: 100%;
+                                            height: 100%;
+                                        }
                                     }
                                 }
                                 // The strip keeps its full height as it rises, so the

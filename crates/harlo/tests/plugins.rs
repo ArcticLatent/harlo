@@ -21,7 +21,9 @@ use harlo_core::server::{
     Connected, Delivery, OfficialPlugin, PluginState, Prompt, PublishedPlugin, Update,
 };
 use server::{Sandbox, WAIT};
+use slint::platform::Key;
 use slint::{ComponentHandle as _, Model as _};
+use support::part::{CONTENT, TABS};
 use support::tasks::Tasks;
 use support::{Ui, demo, ui};
 
@@ -970,6 +972,24 @@ fn a_video_plays_in_a_panel_and_in_the_editor_tab() {
         let video = screen(ui, card.video);
         video.playback == 1 && video.frame.size().width == 64
     }));
+    // F6 comes to it and goes on, though it has no text to type in.
+    ui.f6_to(CONTENT);
+    ui.key(Key::F6);
+    assert_ne!(ui.part(), TABS, "round, not back to the tabs");
+    ui.f6_to(CONTENT);
+    ui.key(Key::Tab);
+    assert_eq!(ui.keyboard_on(), "Play");
+    // The arrow keys move it along, Home and End to its ends.
+    let at = |ui: &Ui| screen(ui, card.video).position;
+    ui.tab_to("Position");
+    ui.key(Key::End);
+    assert!(tasks.until(&ui, WAIT, |ui| at(ui) > 0.8), "{}", at(&ui));
+    ui.key(Key::Home);
+    assert!(tasks.until(&ui, WAIT, |ui| at(ui) < 0.1), "{}", at(&ui));
+    ui.key(Key::RightArrow);
+    assert!(tasks.until(&ui, WAIT, |ui| at(ui) > 0.8), "{}", at(&ui));
+    ui.key(Key::Home);
+    assert!(tasks.until(&ui, WAIT, |ui| at(ui) < 0.1), "{}", at(&ui));
     ui.press("Play");
     assert!(tasks.until(&ui, WAIT, |ui| screen(ui, card.video).playback == 2));
 }

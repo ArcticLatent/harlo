@@ -97,6 +97,26 @@ export component GhostButton inherits Press {
     }
 }
 
+/// The button that shows a card's other lines, or fewer again.
+component ShowMore inherits Press {
+    in property <string> text;
+
+    // Tall enough to press easily, whatever size the text is.
+    height: 2 * Size.small;
+    label: root.text;
+    HorizontalLayout {
+        padding-left: Space.m;
+        padding-right: Space.m;
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            font-size: Size.small;
+            font-weight: 500;
+            color: Theme.text-interactive-base;
+        }
+    }
+}
+
 /// A card's heading: an icon, what's asked, and how many wait.
 component Heading inherits HorizontalLayout {
     in property <string> glyph;
@@ -131,6 +151,8 @@ component Heading inherits HorizontalLayout {
 /// A file's name and counts over its first patch lines, and a warning.
 component PatchView inherits VerticalLayout {
     in property <CardFile> file;
+    /// Show the lines left out, or leave them out again.
+    callback show-more();
 
     spacing: 6px;
     HorizontalLayout {
@@ -163,12 +185,12 @@ component PatchView inherits VerticalLayout {
                 line: line;
             }
             if root.file.more != "": HorizontalLayout {
+                alignment: start;
                 padding-left: Column.diff-digit * max(1, root.file.lines[0].digits) + 4px;
                 padding-top: 4px;
-                Text {
+                ShowMore {
                     text: root.file.more;
-                    font-size: Size.small;
-                    color: Theme.text-weak;
+                    clicked => { root.show-more(); }
                 }
             }
         }
@@ -210,6 +232,7 @@ component UndoView inherits Card {
     }
     for file in State.undo-card.files: PatchView {
         file: file;
+        show-more => { Logic.show-whole(State.undo-card.session); }
     }
     if State.undo-card.unchecked: Text {
         text: "Couldn't check this undo, so your own edits can't be told from the agent's.";
@@ -285,8 +308,16 @@ component ApprovalView inherits Card {
             }
         }
     }
+    if State.approval-card.detail-more != "": HorizontalLayout {
+        alignment: start;
+        ShowMore {
+            text: State.approval-card.detail-more;
+            clicked => { Logic.show-whole(root.id); }
+        }
+    }
     for file in State.approval-card.files: PatchView {
         file: file;
+        show-more => { Logic.show-whole(root.id); }
     }
     // What the call would act on: the file, where it goes, how big it is.
     if State.approval-card.facts.length > 0: Rectangle {
@@ -427,7 +458,7 @@ component ApprovalView inherits Card {
             horizontal-stretch: 1;
             text-size: Size.label;
             placeholder: State.approval-card.reason-hint;
-            text: State.approval-card.reason;
+            shown: State.approval-card.reason;
             edited(text) => { Logic.refuse-reason(text); }
             accepted => {
                 if !root.busy {
@@ -541,7 +572,8 @@ component QuestionView inherits VerticalLayout {
             height: 32px;
             text-size: Size.label;
             placeholder: root.item.hint;
-            text: root.item.typed;
+            shown: root.item.typed;
+            subject: root.item.form + " " + root.item.key;
             edited(text) => { Logic.form-type(root.item.form, root.item.key, text); }
         }
     }

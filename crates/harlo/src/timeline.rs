@@ -584,6 +584,19 @@ impl Timeline {
         std::mem::take(&mut self.fading)
     }
 
+    /// Marks a pending prompt as with the server.
+    ///
+    /// It may join the history under another ID, so a history read later
+    /// can do without it.
+    pub fn sent(&mut self, key: &str) {
+        if let Some(&index) = self.index.get(key)
+            && self.rows[index].unsaved
+        {
+            self.rows[index].unsaved = false;
+            self.revision += 1;
+        }
+    }
+
     /// Takes away a pending prompt that couldn't be sent.
     pub fn unpend(&mut self, key: &str) {
         if let Some(&index) = self.index.get(key)

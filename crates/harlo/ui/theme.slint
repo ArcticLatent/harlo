@@ -388,6 +388,12 @@ export global Motion {
     /// How many beats have passed. The window counts them, so every sign
     /// keeps the same time.
     in-out property <int> beat;
+    /// The beat at which something last kept time with them. Every such sign
+    /// says so with each beat, and when it first shows.
+    in-out property <int> wanted;
+    /// Whether the beats go on: until a moment after the last sign went, so
+    /// a window with nothing at work sleeps.
+    out property <bool> beating: root.speed > 0 && root.beat - root.wanted < 10;
     /// The time the beats have counted, in milliseconds.
     out property <float> beat-ms: root.beat * (root.beat-every / 1ms);
     /// How long each question stays under the pointer as the prompt rail

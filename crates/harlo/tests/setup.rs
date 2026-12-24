@@ -12,7 +12,7 @@ mod support;
 
 use std::time::Duration;
 
-use harlo::app::{Field, Message, Sheet, SheetEvent, Step};
+use harlo::app::{Field, Load, Message, Sheet, SheetEvent, Step};
 use harlo_core::git::{Identity, Setup};
 use harlo_core::server::Update;
 
@@ -121,7 +121,7 @@ fn the_name_and_email_on_commits_are_saved() {
         Ok("Ada Lovelace".to_owned()),
     )));
     let saved = match &ui.app().sheets.git {
-        harlo::app::Load::Loaded(setup) => setup.name.clone(),
+        Load::Loaded(setup) => setup.name.clone(),
         other => panic!("{other:?}"),
     };
     assert_eq!(saved, "Ada Lovelace");
@@ -153,6 +153,28 @@ fn the_name_and_email_on_commits_are_saved() {
         Err("Couldn't save it: could not lock config file".to_owned()),
     )));
     assert!(ui.shows("Couldn't save it: could not lock config file"));
+}
+
+#[test]
+fn a_field_still_being_typed_in_is_saved_when_its_page_goes() {
+    let saved = |ui: &Ui| matches!(&ui.app().sheets.git, Load::Loaded(git) if git.name == "Ada");
+    // To another page, by closing the guide, and by quitting.
+    let ways: [(&str, Message); 3] = [
+        ("Back", Message::Sheet(SheetEvent::Back)),
+        ("Close", Message::Sheet(SheetEvent::Close)),
+        ("Quit", Message::Quit),
+    ];
+    for (how, leave) in ways {
+        let ui = guide(fresh_git());
+        ui.press("Git");
+        ui.focus("Name");
+        ui.fill("Name", "Ada");
+        assert!(ui.driver.take_tasks().is_empty(), "{how}: not while typing");
+        assert!(!saved(&ui));
+        ui.send(leave);
+        // The save would write the real config: it's dropped.
+        assert!(!ui.driver.take_tasks().is_empty(), "{how}: saved");
+    }
 }
 
 #[test]

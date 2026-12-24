@@ -52,6 +52,13 @@ pub enum Block {
     Rule,
     /// A table, row by row from its header, each cell as inline Markdown.
     Table(Vec<Vec<String>>),
+    /// A block inside a list's item or a quote, which starts further in.
+    Within {
+        /// How far in, counted in list levels: 1 under an outermost item.
+        depth: u8,
+        /// The block, itself never a [`Block::Within`].
+        block: Box<Block>,
+    },
 }
 
 /// One item of a list in an answer.
@@ -60,8 +67,11 @@ pub struct ListItem {
     /// How deeply it's nested: 0 in the outermost list.
     pub depth: u8,
     /// Its marker: a bullet, its number such as `2.`, or a task's box.
+    ///
+    /// Empty for the words an item goes on with after something nested in
+    /// it, such as a list or code.
     pub marker: String,
-    /// Its own words as inline Markdown, without the lists nested in it.
+    /// Its words as inline Markdown, up to anything nested in it.
     pub text: String,
 }
 
@@ -82,8 +92,12 @@ const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TAB
 /// closing fence yet) holds everything after its opening fence.
 #[must_use]
 pub fn blocks(markdown: &str) -> Vec<Block> {
-    split(markdown).blocks
+    split(markdown, MOST_NESTED).blocks
 }
+
+/// How deep quotes are read for the lists, code and tables in them; what's
+/// deeper shows as a quote's words. (Each level is read again.)
+const MOST_NESTED: u8 = 8;
 
 /// A text's blocks, and what stays of them when more is written after it.
 struct Split {
@@ -94,7 +108,8 @@ struct Split {
     open: usize,
 }
 
-fn split(markdown: &str) -> Split {
+/// Splits `markdown`, reading `nested` levels of quotes for blocks in them.
+fn split(markdown: &str, nested: u8) -> Split {
     let (markdown, open) = pictures_as_links(markdown);
     let markdown = &*markdown;
     // How many blocks come before each of the last two elements.
@@ -111,29 +126,13 @@ fn split(markdown: &str) -> Split {
                     start = range.start;
                     before = [before[1], out.len()];
                     match &tag {
-                        Tag::CodeBlock(kind) => {
-                            let language = match kind {
-                                CodeBlockKind::Fenced(info) => {
-                                    info.split_whitespace().next().unwrap_or("").to_owned()
-                                }
-                                CodeBlockKind::Indented => String::new(),
-                            };
-                            code = Some((language, String::new()));
-                        }
+                        Tag::CodeBlock(kind) => code = Some((language(kind), String::new())),
                         Tag::Table(_) => table = Some(Table::default()),
                         _ => {}
                     }
                 }
                 if let Some(table) = &mut table {
-                    match tag {
-                        Tag::TableRow | Tag::TableHead => table.rows.push(Vec::new()),
-                        Tag::TableCell => {
-                            if let Some(row) = table.rows.last_mut() {
-                                row.push(cell_source(&markdown[range.clone()]));
-                            }
-                        }
-                        _ => {}
-                    }
+                    table.start(&tag, &markdown[range.clone()]);
                 }
                 depth += 1;
             }
@@ -141,9 +140,7 @@ fn split(markdown: &str) -> Split {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
                     let source = &markdown[start..range.end];
-                    if let Some(block) = finish(end, source, &mut code, &mut table) {
-                        out.push(block);
-                    }
+                    out.extend(finish(end, source, &mut code, &mut table, nested));
                 }
             }
             Event::Text(text) | Event::Code(text) | Event::InlineHtml(text) | Event::Html(text) => {
@@ -163,10 +160,7 @@ fn split(markdown: &str) -> Split {
     }
     // A code block still being written has no end event yet.
     if let Some((language, text)) = code {
-        out.push(Block::Code {
-            language,
-            text: text.trim_end_matches('\n').to_owned(),
-        });
+        out.push(code_block(language, &text));
     }
     Split {
         blocks: out,
@@ -207,7 +201,7 @@ impl Growing {
             return (0, blocks(text));
         }
         let kept = self.settled;
-        let split = split(&text[self.from..]);
+        let split = split(&text[self.from..], MOST_NESTED);
         // An element that shows nothing, such as a definition, stays with
         // the block before it.
         if split.settled < split.blocks.len() {
@@ -293,6 +287,37 @@ struct Table {
     rows: Vec<Vec<String>>,
 }
 
+impl Table {
+    /// Takes in the start of a part of the table, `source` its Markdown.
+    fn start(&mut self, tag: &Tag<'_>, source: &str) {
+        match tag {
+            Tag::TableRow | Tag::TableHead => self.rows.push(Vec::new()),
+            Tag::TableCell => {
+                if let Some(row) = self.rows.last_mut() {
+                    row.push(cell_source(source));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The language a code block's fence names; empty when it names none.
+fn language(kind: &CodeBlockKind<'_>) -> String {
+    match kind {
+        CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("").to_owned(),
+        CodeBlockKind::Indented => String::new(),
+    }
+}
+
+/// The block for code as it was read, without its final newline.
+fn code_block(language: String, text: &str) -> Block {
+    Block::Code {
+        language,
+        text: text.trim_end_matches('\n').to_owned(),
+    }
+}
+
 /// A table cell's inline Markdown, from its place in the table's source.
 ///
 /// A pipe escaped to keep it out of the table's own marks is a plain pipe
@@ -301,28 +326,30 @@ fn cell_source(source: &str) -> String {
     source.trim().replace("\\|", "|")
 }
 
-/// The block a top-level element that just ended makes, if any.
+/// The blocks a top-level element that just ended makes: one for most, and
+/// several for a list or a quote with code or a table in it.
 fn finish(
     end: TagEnd,
     source: &str,
     code: &mut Option<(String, String)>,
     table: &mut Option<Table>,
-) -> Option<Block> {
-    match end {
+    nested: u8,
+) -> Vec<Block> {
+    let block = match end {
         TagEnd::Paragraph | TagEnd::HtmlBlock => Some(Block::Text(source.trim_end().to_owned())),
-        TagEnd::List(_) => Some(Block::List(list_items(source))),
+        TagEnd::List(_) => return ListReader::new(source, nested).read(),
         TagEnd::Heading(level) => Some(Block::Heading {
             level: heading_level(level),
             text: heading_text(source),
         }),
-        TagEnd::CodeBlock => code.take().map(|(language, text)| Block::Code {
-            language,
-            text: text.trim_end_matches('\n').to_owned(),
-        }),
-        TagEnd::BlockQuote(_) => Some(Block::Quote(unquote(source))),
+        TagEnd::CodeBlock => code
+            .take()
+            .map(|(language, text)| code_block(language, &text)),
+        TagEnd::BlockQuote(_) => return quote_blocks(source, nested),
         TagEnd::Table => table.take().map(|t| Block::Table(t.rows)),
         _ => None,
-    }
+    };
+    block.into_iter().collect()
 }
 
 /// `markdown` as plain text, such as for a notification: the words of its
@@ -414,6 +441,12 @@ fn words<'a>(
                 Breaks::Joined => ' ',
                 Breaks::Kept => '\n',
             }),
+            Event::Html(tag) if is_break(tag.trim_end()) => {}
+            // Any other tag is a word like the rest: `Vec<T>` isn't a `Vec`.
+            Event::InlineHtml(tag) | Event::Html(tag) => match breaks {
+                Breaks::Joined => out.push_str(&tag.replace('\n', " ")),
+                Breaks::Kept => out.push_str(&tag),
+            },
             // A list may start right after a paragraph's words, or an item's.
             Event::End(TagEnd::Item) | Event::Start(Tag::List(_)) if breaks == Breaks::Kept => {
                 end_with(&mut out, "\n");
@@ -422,9 +455,12 @@ fn words<'a>(
                 TagEnd::Paragraph
                 | TagEnd::Heading(_)
                 | TagEnd::CodeBlock
+                | TagEnd::HtmlBlock
                 | TagEnd::List(_)
                 | TagEnd::BlockQuote(_),
             ) if breaks == Breaks::Kept => end_with(&mut out, "\n\n"),
+            // Its line ended already where a break tag stands before it.
+            Event::SoftBreak if out.ends_with(['\n', ' ']) => {}
             // Breaks, and the ends of blocks, so words don't run together.
             Event::SoftBreak
             | Event::HardBreak
@@ -449,16 +485,6 @@ fn is_break(tag: &str) -> bool {
         .trim_start_matches('<')
         .trim_end_matches(['>', '/', ' ']);
     name.eq_ignore_ascii_case("br")
-}
-
-/// Whether `source` holds HTML other than line breaks.
-pub(crate) fn holds_html(source: &str) -> bool {
-    source.contains('<')
-        && Parser::new_ext(source, OPTIONS).any(|event| match event {
-            Event::Html(_) => true,
-            Event::InlineHtml(tag) => !is_break(&tag),
-            _ => false,
-        })
 }
 
 fn heading_level(level: pulldown_cmark::HeadingLevel) -> u8 {
@@ -505,70 +531,271 @@ fn unquote(source: &str) -> String {
         .to_owned()
 }
 
-/// A list's items, the nested lists' included, in reading order.
-fn list_items(source: &str) -> Vec<ListItem> {
-    let mut items: Vec<ListItem> = Vec::new();
-    // Each open list's next number, or `None` for a bulleted one.
-    let mut lists: Vec<Option<u64>> = Vec::new();
-    // The open items: their place in `items`, and where their words start.
-    let mut open: Vec<(usize, usize)> = Vec::new();
-    // Where the source breaks a line on purpose or starts a paragraph.
-    let mut breaks: Vec<(usize, ItemBreak)> = Vec::new();
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
-        match event {
-            Event::Start(Tag::List(first)) => {
-                // A nested list ends its parent item's own words.
-                if let Some(&(at, from)) = open.last()
-                    && items[at].text.is_empty()
-                {
-                    items[at].text = item_text(source, from..range.start, &breaks);
+/// A quote's blocks: its words, and between them the code and tables in it.
+///
+/// Its lists show as lines of words, each after its marker.
+fn quote_blocks(source: &str, nested: u8) -> Vec<Block> {
+    let text = unquote(source);
+    let Some(nested) = nested.checked_sub(1) else {
+        return vec![Block::Quote(text)];
+    };
+    let inner = split(&text, nested).blocks;
+    if inner.iter().all(|block| matches!(block, Block::Text(_))) {
+        return vec![Block::Quote(text)];
+    }
+    let mut out = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    for block in inner {
+        match block {
+            Block::Text(text) | Block::Quote(text) => words.push(text),
+            Block::Heading { text, .. } => words.push(bold(&text)),
+            Block::List(items) => words.push(list_lines(&items)),
+            block => {
+                if !words.is_empty() {
+                    out.push(Block::Quote(words.join("\n\n")));
+                    words.clear();
                 }
-                lists.push(first);
+                out.push(block.further_in(1));
             }
-            Event::End(TagEnd::List(_)) => {
-                lists.pop();
-            }
-            Event::Start(Tag::Item) => {
-                let depth = u8::try_from(lists.len().saturating_sub(1)).unwrap_or(u8::MAX);
-                let marker = match lists.last_mut() {
-                    Some(Some(next)) => {
-                        let marker = format!("{next}.");
-                        *next += 1;
-                        marker
-                    }
-                    _ if depth == 0 => "•".to_owned(),
-                    _ => "◦".to_owned(),
-                };
-                items.push(ListItem {
-                    depth,
-                    marker,
-                    text: String::new(),
-                });
-                let words = after_marker(&source[range.clone()]);
-                open.push((items.len() - 1, range.end - words.len()));
-            }
-            Event::HardBreak => breaks.push((range.start, ItemBreak::Line)),
-            Event::Start(Tag::Paragraph) => breaks.push((range.start, ItemBreak::Paragraph)),
-            // A task's box stands where its bullet would.
-            Event::TaskListMarker(done) => {
-                if let Some((at, from)) = open.last_mut() {
-                    let marker = if done { DONE } else { OPEN };
-                    marker.clone_into(&mut items[*at].marker);
-                    *from = range.end;
-                }
-            }
-            Event::End(TagEnd::Item) => {
-                if let Some((at, from)) = open.pop()
-                    && items[at].text.is_empty()
-                {
-                    items[at].text = item_text(source, from..range.end, &breaks);
-                }
-            }
-            _ => {}
         }
     }
-    items
+    if !words.is_empty() {
+        out.push(Block::Quote(words.join("\n\n")));
+    }
+    out
+}
+
+impl Block {
+    /// The block, `by` levels further in than it was.
+    fn further_in(self, by: u8) -> Self {
+        let (depth, block) = match self {
+            Self::Within { depth, block } => (depth, block),
+            block => (0, Box::new(block)),
+        };
+        Self::Within {
+            depth: depth.saturating_add(by),
+            block,
+        }
+    }
+}
+
+/// A heading's inline Markdown as bold words, where no heading can stand.
+fn bold(heading: &str) -> String {
+    format!("**{}**", heading.trim_matches('*'))
+}
+
+/// A list as lines of inline Markdown, each after its marker.
+fn list_lines(items: &[ListItem]) -> String {
+    /// A nested list starts this much further in, where spaces would go.
+    const INDENT: &str = "\u{a0}\u{a0}\u{a0}\u{a0}";
+    (items.iter())
+        .map(|item| {
+            let indent = INDENT.repeat(usize::from(item.depth));
+            // A number at the head of a line would start a list.
+            let marker = match item.marker.strip_suffix('.') {
+                Some(number) => format!("{number}\\."),
+                None if item.marker.is_empty() => "\u{a0}\u{a0}".to_owned(),
+                None => item.marker.clone(),
+            };
+            format!("{indent}{marker} {}", item.text)
+        })
+        .collect::<Vec<_>>()
+        .join("  \n")
+}
+
+/// Reads a list into blocks: its items, the nested lists' included, in
+/// reading order, and between them the code, tables and quotes in them.
+struct ListReader<'a> {
+    source: &'a str,
+    /// How many levels of quotes are read for blocks in them.
+    nested: u8,
+    /// Each open list's next number, or `None` for a bulleted one.
+    lists: Vec<Option<u64>>,
+    open: Vec<OpenItem>,
+    /// Where the source breaks a line on purpose or starts a paragraph.
+    breaks: Vec<(usize, ItemBreak)>,
+    /// The items since the last other block.
+    items: Vec<ListItem>,
+    out: Vec<Block>,
+}
+
+/// An item whose end isn't read yet.
+struct OpenItem {
+    depth: u8,
+    /// Its marker, until its first words have taken it.
+    marker: String,
+    /// Where its words go on.
+    from: usize,
+}
+
+impl<'a> ListReader<'a> {
+    fn new(source: &'a str, nested: u8) -> Self {
+        Self {
+            source,
+            nested,
+            lists: Vec::new(),
+            open: Vec::new(),
+            breaks: Vec::new(),
+            items: Vec::new(),
+            out: Vec::new(),
+        }
+    }
+
+    fn read(mut self) -> Vec<Block> {
+        let options = OPTIONS | Options::ENABLE_TASKLISTS;
+        let mut code: Option<(String, String)> = None;
+        let mut table: Option<Table> = None;
+        // The last element that was read whole.
+        let mut read = 0..0;
+        for (event, range) in Parser::new_ext(self.source, options).into_offset_iter() {
+            if read.start <= range.start && range.end <= read.end {
+                continue;
+            }
+            match event {
+                Event::Start(Tag::List(first)) => {
+                    // A nested list ends the words before it.
+                    self.words_until(range.start);
+                    self.lists.push(first);
+                }
+                Event::End(TagEnd::List(_)) => {
+                    self.lists.pop();
+                    self.go_on_from(range.end);
+                }
+                Event::Start(Tag::Item) => self.start_item(range),
+                Event::End(TagEnd::Item) => {
+                    self.words_until(range.end);
+                    self.open.pop();
+                }
+                Event::HardBreak => self.breaks.push((range.start, ItemBreak::Line)),
+                Event::Start(Tag::Paragraph) => {
+                    self.breaks.push((range.start, ItemBreak::Paragraph));
+                }
+                // A task's box stands where its bullet would.
+                Event::TaskListMarker(done) => {
+                    if let Some(item) = self.open.last_mut() {
+                        let marker = if done { DONE } else { OPEN };
+                        marker.clone_into(&mut item.marker);
+                        item.from = range.end;
+                    }
+                }
+                Event::Start(Tag::Heading { .. }) => {
+                    self.words_before(range.start);
+                    let title = bold(&heading_text(&self.source[range.clone()]));
+                    self.say(title);
+                    self.go_on_from(range.end);
+                    read = range;
+                }
+                Event::Start(Tag::BlockQuote(_)) => {
+                    let quote = quote_blocks(&self.source[range.clone()], self.nested);
+                    read = range.clone();
+                    self.blocks(range, quote);
+                }
+                Event::Start(Tag::CodeBlock(kind)) => {
+                    code = Some((language(&kind), String::new()));
+                }
+                Event::Text(text) => {
+                    if let Some((_, body)) = &mut code {
+                        body.push_str(&text);
+                    }
+                }
+                Event::End(TagEnd::CodeBlock) => {
+                    if let Some((language, text)) = code.take() {
+                        self.blocks(range, vec![code_block(language, &text)]);
+                    }
+                }
+                Event::Start(Tag::Table(_)) => table = Some(Table::default()),
+                Event::Start(tag) => {
+                    if let Some(table) = &mut table {
+                        table.start(&tag, &self.source[range]);
+                    }
+                }
+                Event::End(TagEnd::Table) => {
+                    if let Some(table) = table.take() {
+                        self.blocks(range, vec![Block::Table(table.rows)]);
+                    }
+                }
+                Event::Rule => self.blocks(range, vec![Block::Rule]),
+                _ => {}
+            }
+        }
+        self.end_items();
+        self.out
+    }
+
+    fn start_item(&mut self, range: Range<usize>) {
+        let depth = u8::try_from(self.lists.len().saturating_sub(1)).unwrap_or(u8::MAX);
+        let marker = match self.lists.last_mut() {
+            Some(Some(next)) => {
+                let marker = format!("{next}.");
+                *next += 1;
+                marker
+            }
+            _ if depth == 0 => "•".to_owned(),
+            _ => "◦".to_owned(),
+        };
+        let words = after_marker(&self.source[range.clone()]);
+        self.open.push(OpenItem {
+            depth,
+            marker,
+            from: range.end - words.len(),
+        });
+    }
+
+    /// Ends the words of the item being read at `end`; an item without any
+    /// shows its marker alone.
+    fn words_until(&mut self, end: usize) {
+        self.words_before(end);
+        if self.open.last().is_some_and(|item| !item.marker.is_empty()) {
+            self.say(String::new());
+        }
+    }
+
+    /// Adds the item's words up to `end`, if there are any.
+    fn words_before(&mut self, end: usize) {
+        let Some(item) = self.open.last() else {
+            return;
+        };
+        let words = item_text(self.source, item.from.min(end)..end, &self.breaks);
+        if !words.is_empty() {
+            self.say(words);
+        }
+        self.go_on_from(end);
+    }
+
+    /// Adds `words` to the list, after their item's marker if they're its
+    /// first.
+    fn say(&mut self, words: String) {
+        if let Some(item) = self.open.last_mut() {
+            self.items.push(ListItem {
+                depth: item.depth,
+                marker: std::mem::take(&mut item.marker),
+                text: words,
+            });
+        }
+    }
+
+    /// Has the words of the item being read go on at `from`.
+    fn go_on_from(&mut self, from: usize) {
+        if let Some(item) = self.open.last_mut() {
+            item.from = from;
+        }
+    }
+
+    /// Adds `blocks`, which stand at `range` in the item being read.
+    fn blocks(&mut self, range: Range<usize>, blocks: Vec<Block>) {
+        self.words_until(range.start);
+        self.go_on_from(range.end);
+        self.end_items();
+        let depth = (self.open.last()).map_or(0, |item| item.depth.saturating_add(1));
+        (self.out).extend(blocks.into_iter().map(|block| block.further_in(depth)));
+    }
+
+    /// Ends the run of items that show as one list.
+    fn end_items(&mut self) {
+        if !self.items.is_empty() {
+            self.out.push(Block::List(std::mem::take(&mut self.items)));
+        }
+    }
 }
 
 /// An item's source after its marker, such as `-` or `3.`.
@@ -948,6 +1175,9 @@ pub(crate) fn transcript(t: &Tokens, source: &str) -> String {
     inline(t, source, Some(t.syntax_function))
 }
 
+/// A line break within a paragraph, as Markdown.
+const HARD_BREAK: &str = "\\\n";
+
 fn inline(t: &Tokens, source: &str, code: Option<Rgba>) -> String {
     // Parser offsets refer to the original Markdown. Copy intervening runs
     // verbatim so links, emphasis and escaped punctuation still parse.
@@ -960,6 +1190,21 @@ fn inline(t: &Tokens, source: &str, code: Option<Rgba>) -> String {
             Event::Code(_) => {
                 let Some(tone) = code else { continue };
                 (range.start, range.end, colored(t, tone, &source[range]))
+            }
+            // The window's own markup is tags too, and it draws none of a
+            // text in which it meets one it doesn't know.
+            Event::InlineHtml(tag) if is_break(&tag) => {
+                (range.start, range.end, HARD_BREAK.to_owned())
+            }
+            Event::InlineHtml(tag) => (range.start, range.end, escaped(&tag)),
+            Event::Html(line) => {
+                let line = line.trim_end();
+                let shown = if is_break(line) {
+                    String::new()
+                } else {
+                    escaped(line)
+                };
+                (range.start, range.start + line.len(), shown)
             }
             _ => continue,
         };
@@ -1340,7 +1585,7 @@ mod tests {
         assert_eq!(quote("> Clicked\\\n> Typed"), "Clicked\nTyped");
         assert_eq!(quote("> Clicked\n> Typed"), "Clicked Typed");
         assert_eq!(quote("> One\n>\n> Two"), "One\n\nTwo");
-        assert_eq!(quote("> Steps:\n> - a\n> - b"), "Steps:\n\na\nb");
+        assert_eq!(quote("> Steps:\n> - a\n> - b"), "Steps:\n\n• a\n• b");
         assert_eq!(lines("a<br>b").trim(), "a\nb");
         // A notification is one run of words.
         assert_eq!(plain("a  \nb\n\nc").trim(), "a b c");
@@ -1358,10 +1603,133 @@ mod tests {
         assert_eq!(words("- a\\\n  b"), ["a\nb"]);
         assert_eq!(words("1. a\n\n   b\n   c\n2. d"), ["a\n\nb c", "d"]);
         assert_eq!(words("- a  \n  b\n  - c  \n    d"), ["a\nb", "c\nd"]);
-        // Code in an item keeps its words, its fence closed or not.
-        for source in ["- a\n\n  ~~~sh\n  ls\n  ~~~", "- a\n\n  ```sh\n  ls"] {
-            assert!(words(source)[0].contains("ls"), "{source}");
+    }
+
+    /// A list item, its marker empty where it goes on after a block.
+    fn item(depth: u8, marker: &str, text: &str) -> ListItem {
+        ListItem {
+            depth,
+            marker: marker.to_owned(),
+            text: text.to_owned(),
         }
+    }
+
+    fn within(depth: u8, block: Block) -> Block {
+        Block::Within {
+            depth,
+            block: Box::new(block),
+        }
+    }
+
+    fn code(language: &str, text: &str) -> Block {
+        Block::Code {
+            language: language.to_owned(),
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn words_after_a_nested_list_stay() {
+        assert_eq!(
+            blocks("- a\n  - b\n\n  after\n- c"),
+            [Block::List(vec![
+                item(0, "•", "a"),
+                item(1, "◦", "b"),
+                item(0, "", "after"),
+                item(0, "•", "c"),
+            ])]
+        );
+        // A list that starts an item isn't also the item's words.
+        assert_eq!(
+            blocks("- - x"),
+            [Block::List(vec![item(0, "•", ""), item(1, "◦", "x")])]
+        );
+    }
+
+    #[test]
+    fn blocks_in_a_list_item_are_blocks_of_their_own() {
+        // Its fence closed or not.
+        for end in [
+            "\n   ```\n   Then go.\n2. Next",
+            "\n   ```\n\n   Then go.\n2. Next",
+        ] {
+            assert_eq!(
+                blocks(&format!("1. Run:\n   ```sh\n   ls\n     -a{end}")),
+                [
+                    Block::List(vec![item(0, "1.", "Run:")]),
+                    within(1, code("sh", "ls\n  -a")),
+                    Block::List(vec![item(0, "", "Then go."), item(0, "2.", "Next")]),
+                ]
+            );
+        }
+        assert_eq!(
+            blocks("- a\n\n  ```sh\n  ls"),
+            [
+                Block::List(vec![item(0, "•", "a")]),
+                within(1, code("sh", "ls")),
+            ]
+        );
+        assert_eq!(
+            blocks("- a\n\n  | x | y |\n  |---|---|\n  | 1 | 2 |\n"),
+            [
+                Block::List(vec![item(0, "•", "a")]),
+                within(
+                    1,
+                    Block::Table(vec![
+                        vec!["x".into(), "y".into()],
+                        vec!["1".into(), "2".into()]
+                    ])
+                ),
+            ]
+        );
+        assert_eq!(
+            blocks("- a\n  - b\n    > quoted\n    > more\n"),
+            [
+                Block::List(vec![item(0, "•", "a"), item(1, "◦", "b")]),
+                within(2, Block::Quote("quoted\nmore".into())),
+            ]
+        );
+        assert_eq!(
+            blocks("- ## Title\n\n  words"),
+            [Block::List(vec![
+                item(0, "•", "**Title**"),
+                item(0, "", "words")
+            ])]
+        );
+    }
+
+    #[test]
+    fn a_quotes_lists_code_and_tables_show_as_such() {
+        let quote = |source: &str| match blocks(source).as_slice() {
+            [Block::Quote(text)] => lines(text).trim().to_owned(),
+            other => panic!("not one quote: {other:?}"),
+        };
+        assert_eq!(
+            quote("> - a\n> - b\n>   - c"),
+            "• a\n• b\n\u{a0}\u{a0}\u{a0}\u{a0}◦ c"
+        );
+        assert_eq!(quote("> 1. a\n> 2. b"), "1. a\n2. b");
+        assert_eq!(
+            blocks("> Run:\n> ```sh\n> ls\n> ```\n> Then go."),
+            [
+                Block::Quote("Run:".into()),
+                within(1, code("sh", "ls")),
+                Block::Quote("Then go.".into()),
+            ]
+        );
+        assert_eq!(
+            blocks("> | x |\n> |---|\n> | 1 |"),
+            [within(
+                1,
+                Block::Table(vec![vec!["x".into()], vec!["1".into()]])
+            )]
+        );
+    }
+
+    #[test]
+    fn a_line_after_a_break_tag_starts_at_its_first_word() {
+        assert_eq!(lines("a<br>\nb").trim(), "a\nb");
+        assert_eq!(plain("a<br>\nb").trim(), "a b");
     }
 
     #[test]
@@ -1455,6 +1823,31 @@ mod tests {
         let shown = format!("{styled:?}");
         assert!(shown.contains("Run a_b <c> *d* or x"), "{shown}");
         assert!(shown.contains("https://example.org"), "{shown}");
+    }
+
+    #[test]
+    fn a_tag_in_an_answer_is_a_word_like_the_rest() {
+        let t = crate::theme::default_tokens();
+        for (source, words) in [
+            (
+                "It takes a `Vec<T>` and a Vec<T> too.",
+                "It takes a Vec<T> and a Vec<T> too.",
+            ),
+            ("Press <kbd>F1</kbd>, **now**.", "Press <kbd>F1</kbd>, now."),
+            ("<div>\nHello\n</div>", "<div>\nHello\n</div>"),
+            ("one<br>two", "one\ntwo"),
+        ] {
+            assert_eq!(lines(source).trim(), words);
+            let markup = transcript(&t, source);
+            assert!(
+                slint::StyledText::from_markdown(&markup).is_ok(),
+                "{markup}"
+            );
+        }
+        assert_eq!(
+            plain("a Vec<T>\n\n<b>\nbold\n</b>").trim(),
+            "a Vec<T> <b> bold </b>"
+        );
     }
 
     #[test]

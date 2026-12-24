@@ -5,8 +5,8 @@
 
 import { Theme, Size, Fonts, Space } from "theme.slint";
 import { Icons } from "icons.slint";
-import { State, Logic, VideoScreen } from "data.slint";
-import { Icon, IconButton } from "widgets.slint";
+import { Keyboard, State, Logic, VideoScreen } from "data.slint";
+import { FocusRing, Icon, IconButton, Pulse } from "widgets.slint";
 
 /// Times as a video's controls show them.
 global Clock {
@@ -18,18 +18,81 @@ global Clock {
 }
 
 /// The bar a video is moved along: pressed or dragged, it follows the
-/// pointer, and lets go where it's released.
+/// pointer, and lets go where it's released. With the keyboard on it Left
+/// and Right move the video a few seconds, Home and End to its ends.
 component Scrub inherits Rectangle {
-    /// How far the video has come, from 0 to 1.
-    in property <float> share;
-    callback moved-to(float);
+    /// How far the video has come and how long it is, in seconds.
+    in property <float> position;
+    in property <float> duration;
+    callback moved-to(seconds: float);
     property <float> held;
-    property <float> shown: touch.pressed ? root.held : clamp(root.share, 0, 1);
+    property <float> share: root.duration > 0 ? clamp(root.position / root.duration, 0, 1) : 0;
+    property <float> shown: touch.pressed ? root.held : root.share;
+    /// How far a key moves it, in seconds.
+    property <float> step: 5;
+
+    function step-by(seconds: float) {
+        root.moved-to(clamp(root.position + seconds, 0, root.duration));
+    }
 
     height: Space.xl;
     accessible-role: slider;
     accessible-label: "Position";
-    accessible-value: round(root.shown * 100) + "%";
+    // In seconds.
+    accessible-value: round(root.shown * root.duration);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.duration;
+    accessible-value-step: root.step;
+    accessible-action-increment => { root.step-by(root.step); }
+    accessible-action-decrement => { root.step-by(-root.step); }
+    accessible-action-set-value(value) => {
+        if value.is-float() {
+            root.moved-to(clamp(value.to-float(), 0, root.duration));
+        }
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-gained => {
+            Keyboard.on = "Position";
+            root.ensure-visible(ScrollBehavior.instant);
+        }
+        focus-lost(reason) => {
+            if Keyboard.on == "Position" {
+                Keyboard.on = "";
+            }
+            Keyboard.held = false;
+            if reason != FocusReason.window-activation {
+                Keyboard.lost += 1;
+            }
+        }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                return reject;
+            }
+            if event.text == Key.LeftArrow {
+                root.step-by(-root.step);
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.step-by(root.step);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.moved-to(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.moved-to(root.duration);
+                return accept;
+            }
+            reject
+        }
+    }
+    if scope.has-focus: FocusRing {
+        border-radius: Size.radius-small;
+    }
+    if scope.has-focus: Pulse { }
 
     Rectangle {
         y: (parent.height - self.height) / 2;
@@ -52,7 +115,7 @@ component Scrub inherits Rectangle {
         height: Space.l;
         border-radius: self.height / 2;
         background: Theme.text-interactive-base;
-        opacity: touch.has-hover || touch.pressed ? 1 : 0;
+        opacity: touch.has-hover || touch.pressed || scope.has-focus ? 1 : 0;
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -63,7 +126,7 @@ component Scrub inherits Rectangle {
             if self.pressed {
                 root.held = clamp(self.mouse-x / root.width, 0, 1);
             } else {
-                root.moved-to(root.held);
+                root.moved-to(root.held * root.duration);
             }
         }
     }
@@ -153,9 +216,10 @@ export component VideoPlayer inherits VerticalLayout {
         }
         Scrub {
             horizontal-stretch: 1;
-            share: root.screen.duration > 0 ? root.screen.position / root.screen.duration : 0;
-            moved-to(share) => {
-                Logic.video-seek(root.slot, share * root.screen.duration);
+            position: root.screen.position;
+            duration: root.screen.duration;
+            moved-to(seconds) => {
+                Logic.video-seek(root.slot, seconds);
             }
         }
         if root.screen.has-sound: IconButton {

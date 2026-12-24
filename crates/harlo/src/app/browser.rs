@@ -682,7 +682,7 @@ impl App {
         if self.preferences.browser {
             return Task::batch([self.download_browser(), self.offer_browser()]);
         }
-        self.browser.agents.withdraw();
+        self.browser.withdraw_agents();
         self.browser.download = None;
         self.browser.getting = None;
         self.browser.error = None;

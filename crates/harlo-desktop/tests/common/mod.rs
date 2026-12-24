@@ -46,6 +46,7 @@ impl Link {
 
     pub fn read(&mut self) -> String {
         outline(self.ask(&Ask::Read {
+            chat: CHAT.to_owned(),
             app: PROBE.to_owned(),
             allowed: allowed(),
         }))
@@ -53,6 +54,7 @@ impl Link {
 
     pub fn act(&mut self, control: u32, action: Action) -> Tell {
         self.ask(&Ask::Act {
+            chat: CHAT.to_owned(),
             app: PROBE.to_owned(),
             allowed: allowed(),
             control,
@@ -60,6 +62,9 @@ impl Link {
         })
     }
 }
+
+/// The chat the asks are for.
+pub const CHAT: &str = "ses_1";
 
 pub fn allowed() -> Vec<String> {
     vec![PROBE.to_owned()]

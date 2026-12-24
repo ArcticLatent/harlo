@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use harlo_core::composer::{self as compose, Draft, Outgoing};
+use harlo_core::notes;
 use harlo_core::server::{self, Catalog, Client, Delivery, Location};
 use harlo_core::timeline::Entry;
 use harlo_core::workspace::{Fetch, InboxItem, ModelRef, Session};
@@ -249,6 +250,47 @@ impl App {
         scroll
     }
 
+    /// Saves the composer's text a moment after it changed, so that it's
+    /// there on the next start, however Harlo went.
+    pub(super) fn follow_draft(&mut self) -> Task<Message> {
+        if self.draft_due || self.store.is_none() || self.composer.as_str() == self.saved_draft {
+            return Task::none();
+        }
+        self.draft_due = true;
+        Task::perform(notes::pause_before_saving(), |()| Message::DraftDue)
+    }
+
+    /// Saves the composer's text.
+    pub(super) fn save_draft(&mut self) -> Task<Message> {
+        self.draft_due = false;
+        let Some(store) = self.store.clone() else {
+            return Task::none();
+        };
+        self.saved_draft = self.composer.text();
+        // A failed save leaves the previous one; the next change tries again.
+        Task::future(store.save_draft_later(self.saved_draft.clone())).discard()
+    }
+
+    /// Saves the composer's text before Harlo quits, or, with nothing in it,
+    /// a message that couldn't be sent.
+    pub(super) fn keep_draft_now(&mut self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let mut text = self.composer.text();
+        if text.trim().is_empty()
+            && let Some(failed) = self.outbox.failed.last()
+        {
+            text.clone_from(&failed.send.text);
+        }
+        if text == self.saved_draft {
+            return;
+        }
+        if store.save_draft(&text).is_ok() {
+            self.saved_draft = text;
+        }
+    }
+
     pub(super) fn track_composition(&mut self) {
         if self
             .sending
@@ -334,6 +376,11 @@ impl App {
             self.clear_mirror(&send);
         }
         let id = session.id.clone();
+        if let Outgoing::Prompt(prompt) = &send.request.outgoing
+            && let Some(timeline) = self.timelines.get_mut(&id)
+        {
+            timeline.sent(&prompt.id);
+        }
         // A send reads its session *before* submitting. Never replace newer
         // live metadata or a resynced session with that old snapshot.
         let fetches = if send.connection != self.requests.connection {

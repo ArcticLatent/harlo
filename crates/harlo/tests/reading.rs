@@ -145,7 +145,7 @@ fn selection_tracks_the_answer_through_prepend_reflow_and_edits() {
 }
 
 #[test]
-fn html_and_oversize_blocks_stay_native() {
+fn tags_show_as_written_and_oversize_blocks_stay_native() {
     let ui = reader();
     let api = ui.window.global::<Reading>();
     let rows = ui.window.global::<State>().get_timeline();
@@ -159,6 +159,7 @@ fn html_and_oversize_blocks_stay_native() {
         let rows = ui.window.global::<State>().get_timeline();
         rows.iter().find(|r| r.answer).expect("HTML")
     };
+    assert_eq!(html.label, "Press <kbd>F1</kbd>.");
     let style = ReadingStyle {
         width: 240.,
         size: 14.,
@@ -166,7 +167,7 @@ fn html_and_oversize_blocks_stay_native() {
         ..ReadingStyle::default()
     };
     assert!(api.invoke_draw(prose.clone(), style.clone()).height > 0.);
-    assert!(api.invoke_draw(html, style.clone()).height <= 0.);
+    assert!(api.invoke_draw(html, style.clone()).height > 0.);
     prose.label = "a".repeat(70_000).into();
     assert!(api.invoke_draw(prose, style).height <= 0.);
 }
@@ -353,12 +354,16 @@ fn escape_ends_a_drag_though_the_button_is_held() {
 fn a_drag_onto_a_native_block_takes_it_whole() {
     let ui = reader();
     let api = ui.window.global::<Reading>();
-    let source = "## Heading\n\nPress <kbd>F1</kbd> now.";
-    ui.send(Message::Recent(SESSION.into(), 0, Ok(answer(source))));
-    let native = ui.find("Press F1 now.")[0].absolute_position();
+    // More words than are drawn at once, with the answer's end in sight.
+    let long = vec!["word"; 14_000].join(" ");
+    let source = format!("{long}\n\n## Heading");
+    ui.send(Message::Recent(SESSION.into(), 0, Ok(answer(&source))));
+    ui.wait(50);
     let from = press(&ui, "Heading");
-    move_to(&ui, from.x, native.y + 3.);
-    assert_eq!(api.get_selected(), "Heading\n\nPress F1 now.");
+    move_to(&ui, from.x, from.y - 60.);
+    let selected = api.get_selected();
+    assert_eq!(selected.trim_end().len(), long.len());
+    assert!(selected.starts_with(&long));
 }
 
 #[test]
@@ -403,6 +408,30 @@ fn a_click_opens_a_link_and_a_drag_over_it_selects() {
 }
 
 #[test]
+fn tab_goes_to_each_link_and_enter_opens_it() {
+    let ui = reader();
+    let source =
+        "See [the **notes**](https://example.org/a) and [the plan](https://example.org/b).";
+    ui.send(Message::Recent(SESSION.into(), 0, Ok(answer(source))));
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::rc::Rc::clone(&opened);
+    (ui.window.global::<Logic>()).on_link(move |url| seen.borrow_mut().push(url.to_string()));
+    ui.f6_to(3); // the conversation
+    ui.tab_to("the notes");
+    ui.key(Key::Return);
+    ui.key(Key::Tab);
+    assert_eq!(ui.keyboard_on(), "the plan");
+    ui.key(Key::Space);
+    let both = ["https://example.org/a", "https://example.org/b"];
+    assert_eq!(*opened.borrow(), both);
+    // The outline is round the words, after the ones before them.
+    let (notes, plan) = (&ui.find("the notes")[0], &ui.find("the plan")[0]);
+    assert!(notes.size().width > 20. && notes.size().width < 100.);
+    assert!(plan.absolute_position().x > notes.absolute_position().x + notes.size().width);
+    assert_eq!(ui.described("the plan"), both[1]);
+}
+
+#[test]
 fn a_lists_wrapped_words_hang_past_its_marker() {
     let ui = reader();
     let api = ui.window.global::<Reading>();
@@ -429,6 +458,36 @@ fn a_lists_wrapped_words_hang_past_its_marker() {
     );
     let nested = marks.last().expect("the nested item's words");
     assert!(nested.left > words);
+}
+
+#[test]
+fn code_in_a_lists_item_is_a_card_under_the_items_words() {
+    let ui = reader();
+    let source = "1. Run this:\n   ```sh\n   ls\n   ```\n   Then go on.\n2. Next";
+    ui.send(Message::Recent(SESSION.into(), 0, Ok(answer(source))));
+    ui.wait(50);
+    let rows = ui.window.global::<State>().get_timeline();
+    let labels: Vec<_> = (rows.iter())
+        .filter(|row| row.answer)
+        .map(|row| (row.label.to_string(), row.nest))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("1. Run this:".to_owned(), 0),
+            ("ls".to_owned(), 1),
+            (" Then go on.\n2. Next".to_owned(), 0),
+        ]
+    );
+    let left = |label: &str| {
+        let found = ui.find(label).into_iter().next().expect("it shows");
+        found.absolute_position().x
+    };
+    assert!(left("ls") > left("1. Run this:"), "it starts further in");
+    // The words after it stand under the first ones, without a marker.
+    let after = (rows.iter().filter(|row| row.answer).last()).expect("the rest");
+    let page = ui.window.global::<Reading>();
+    assert!(page.invoke_draw(after, style(300.)).height > 0.);
 }
 
 fn style(width: f32) -> ReadingStyle {

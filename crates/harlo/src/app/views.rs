@@ -23,6 +23,7 @@ use harlo_core::server::{
 use harlo_core::timeline::Entry;
 use serde_json::Value;
 
+use super::links::Target;
 use super::pictures::{PictureEvent, Preview, Thumb};
 use super::sheets::Load;
 use super::{App, Message, Panel};
@@ -694,29 +695,13 @@ impl App {
         }
     }
 
-    /// What opens what a view's `harlo.open` names: a web address in the
-    /// browser, a file in the folder in Harlo's editor. Nothing else is
-    /// opened, so a view can't start programs.
+    /// What opens what a view's `harlo.open` names: see [`Target`].
     fn openable(&self, target: &str) -> Result<Message, String> {
-        if target.starts_with("https://") || target.starts_with("http://") {
-            return Ok(Message::OpenLink(target.to_owned()));
-        }
         let folder = self.folder();
-        let inside = std::path::Path::new(target)
-            .strip_prefix(&folder)
-            .ok()
-            .or_else(|| {
-                let relative = std::path::Path::new(target);
-                relative.is_relative().then_some(relative)
-            })
-            .filter(|p| {
-                p.components()
-                    .all(|c| matches!(c, std::path::Component::Normal(_)))
-            })
-            .map(|p| p.to_string_lossy().into_owned());
-        match inside {
-            Some(path) if !path.is_empty() => Ok(Message::Files(super::FilesEvent::Open(path))),
-            _ => Err(format!(
+        match Target::of(target, &folder) {
+            Some(Target::Page(address)) => Ok(Message::OpenLink(address)),
+            Some(Target::File(path)) => Ok(Message::Files(super::FilesEvent::Open(path))),
+            None => Err(format!(
                 "Only web addresses and files in {folder} open from a plugin."
             )),
         }

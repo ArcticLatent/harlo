@@ -18,7 +18,7 @@ mod common;
 
 use harlo_desktop::{Action, Ask, Refusal, Tell};
 
-use common::{Link, PROBE, allowed, number, outline};
+use common::{CHAT, Link, PROBE, allowed, number, outline};
 
 #[test]
 fn reads_acts_and_refuses_on_a_private_desktop() {
@@ -37,6 +37,7 @@ fn reads_acts_and_refuses_on_a_private_desktop() {
 
     // Nothing without the chat's leave, and never the shell.
     let unasked = link.ask(&Ask::Read {
+        chat: CHAT.to_owned(),
         app: PROBE.to_owned(),
         allowed: Vec::new(),
     });
@@ -47,6 +48,7 @@ fn reads_acts_and_refuses_on_a_private_desktop() {
         }
     );
     let shell = link.ask(&Ask::Read {
+        chat: CHAT.to_owned(),
         app: "gnome-shell".to_owned(),
         allowed: vec!["gnome-shell".to_owned()],
     });
@@ -102,6 +104,21 @@ fn reads_acts_and_refuses_on_a_private_desktop() {
     );
     assert!(link.read().contains("Clicked 1 times"));
 
+    // Another chat's reading doesn't change what this one's numbers name.
+    let elsewhere = Ask::Act {
+        chat: "ses_2".to_owned(),
+        app: PROBE.to_owned(),
+        allowed: allowed(),
+        control: 1,
+        action: Action::Focus,
+    };
+    assert_eq!(
+        link.ask(&elsewhere),
+        Tell::Refused {
+            refusal: Refusal::NoSuchControl
+        }
+    );
+
     // Pictures, real clicks and real keys: on X11 only.
     pictures_clicks_and_keys(&mut link);
 
@@ -109,6 +126,7 @@ fn reads_acts_and_refuses_on_a_private_desktop() {
     let mut owned = Link::new(vec![probe]);
     assert_eq!(
         owned.ask(&Ask::Read {
+            chat: CHAT.to_owned(),
             app: PROBE.to_owned(),
             allowed: allowed(),
         }),
@@ -129,11 +147,13 @@ fn pictures_clicks_and_keys(link: &mut Link) {
     let read = link.read();
     let press = number(&read, "button \"Press me\"");
     let click = Ask::Click {
+        chat: CHAT.to_owned(),
         app: PROBE.to_owned(),
         allowed: allowed(),
         control: press,
     };
     let keys = |keys: &str| Ask::Keys {
+        chat: CHAT.to_owned(),
         app: PROBE.to_owned(),
         allowed: allowed(),
         keys: keys.to_owned(),
@@ -156,6 +176,7 @@ fn pictures_clicks_and_keys(link: &mut Link) {
         let clicked = outline(link.ask(&click));
         assert!(clicked.contains("Clicked 2 times"), "{clicked}");
         outline(link.ask(&Ask::Click {
+            chat: CHAT.to_owned(),
             app: PROBE.to_owned(),
             allowed: allowed(),
             control: number(&clicked, "text_field"),
@@ -172,6 +193,7 @@ fn pictures_clicks_and_keys(link: &mut Link) {
         );
         assert_eq!(
             link.ask(&Ask::Keys {
+                chat: CHAT.to_owned(),
                 app: PROBE.to_owned(),
                 allowed: Vec::new(),
                 keys: "x".to_owned(),

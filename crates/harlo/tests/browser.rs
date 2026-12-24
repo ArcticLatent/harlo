@@ -19,6 +19,8 @@ use harlo_browser::wire::{
     Act, Ask, Edit, FIRST_POPUP, Menu, Outcome, Page, Picked, Place, Question, Tab, Tell,
 };
 use harlo_browser::{Heard, Runtime, Why};
+use slint::ComponentHandle as _;
+use slint::platform::Key;
 use support::{Ui, demo, ui};
 
 /// Folders that aren't there: nothing here reads or writes them.
@@ -844,4 +846,35 @@ fn what_cant_be_taken_says_why_and_a_late_answer_opens_nothing() {
         BrowserEvent::Heard(turn, Heard::Picked(2, Box::new(late))),
     );
     assert!(ui.app().browser.pointing.noting.is_none());
+}
+
+/// An address being typed isn't lost to the page moving on, and leaving
+/// the field shows where the page is.
+#[test]
+fn the_address_catches_up_once_the_field_is_left() {
+    let ui = browsing();
+    let holds = |address: &str| ui.holds("Address").as_deref() == Some(address);
+    assert!(holds("https://example.com/"));
+
+    // The keyboard in the field alone changes nothing.
+    ui.focus("Address");
+    ui.turn();
+    tell(&ui, page(1, "https://example.com/two", "Two"));
+    ui.turn();
+    assert!(holds("https://example.com/two"));
+
+    ui.key(Key::End);
+    let slash = slint::SharedString::from("/x");
+    ui.window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slash });
+    ui.turn();
+    assert!(holds("https://example.com/two/x"));
+    tell(&ui, page(1, "https://example.com/three", "Three"));
+    ui.turn();
+    assert!(holds("https://example.com/two/x"), "it's being typed");
+
+    ui.key(Key::Tab);
+    ui.turn();
+    assert!(holds("https://example.com/three"));
 }

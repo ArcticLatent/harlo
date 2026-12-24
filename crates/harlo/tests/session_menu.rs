@@ -17,6 +17,7 @@ use harlo::model::Picker;
 use harlo_core::server::{Client, Connected, Delivery, Prompt, Update};
 use harlo_core::timeline::Entry;
 use server::{Sandbox, WAIT, wait_idle};
+use slint::ComponentHandle as _;
 use support::tasks::Tasks;
 use support::{Ui, demo, ui};
 
@@ -161,9 +162,15 @@ fn the_session_menu_exports_deletes_imports_archives_and_moves_it() {
     let fork = opened_other(&mut tasks, &ui, &id);
     ui.send(Message::OpenSession(id.clone()));
 
-    // Export, as the save dialog would after a file is chosen.
+    // Export, as the save dialog would after a file is chosen; another
+    // session opened meanwhile doesn't change which is exported.
     let file = sandbox.root().join("lexer.json");
-    ui.send(Message::SessionMenu(SessionAction::ExportTo(file.clone())));
+    ui.send(Message::OpenSession(fork.clone()));
+    ui.send(Message::SessionMenu(SessionAction::ExportTo(
+        id.clone(),
+        file.clone(),
+    )));
+    ui.send(Message::OpenSession(id.clone()));
     assert!(
         tasks.until(&ui, WAIT, |_| file.exists()),
         "saved: {:?}",
@@ -177,7 +184,11 @@ fn the_session_menu_exports_deletes_imports_archives_and_moves_it() {
     ui.press("Session actions");
     ui.press("Delete…");
     assert_eq!(ui.app().picker, None);
-    assert!(ui.shows("Delete \u{201c}Lexer\u{201d}?"));
+    assert!(
+        ui.shows("Delete \u{201c}Lexer\u{201d}?"),
+        "it asks {:?}",
+        ui.window.global::<harlo::ui::State>().get_dialog().title
+    );
     ui.press("Cancel");
     assert_eq!(ui.app().dialog, None);
     assert!(tasks.block_on(client.session(&id)).is_ok(), "kept");
@@ -193,7 +204,10 @@ fn the_session_menu_exports_deletes_imports_archives_and_moves_it() {
 
     // Imported back from its file, it opens.
     ui.send(Message::OpenSession(fork.clone()));
-    ui.send(Message::SessionMenu(SessionAction::ImportFrom(file)));
+    ui.send(Message::SessionMenu(SessionAction::ImportFrom(
+        sandbox.project_str(),
+        file,
+    )));
     assert!(
         tasks.until(&ui, WAIT, |ui| ui.app().active.as_deref()
             == Some(id.as_str())),

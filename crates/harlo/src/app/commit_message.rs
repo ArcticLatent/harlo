@@ -53,12 +53,16 @@ impl App {
         )
     }
 
-    /// Takes a written message, unless the panel moved to another folder.
+    /// Takes a written message; one for another folder than the panel shows
+    /// waits there, unless one was typed.
     pub(super) fn commit_message_written(&mut self, folder: &str, written: Result<String, String>) {
-        self.changes.writing = false;
         if self.changes.folder() != Some(folder) {
+            if let Ok(message) = written {
+                self.changes.written_away(folder, message);
+            }
             return;
         }
+        self.changes.writing = false;
         match written {
             Ok(message) if message.is_empty() => {
                 self.changes.outcome = Some(Err("The model wrote nothing.".to_owned()));

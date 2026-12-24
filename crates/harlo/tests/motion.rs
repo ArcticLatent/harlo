@@ -12,8 +12,10 @@ mod support;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use harlo::app::Message;
+use harlo::app::{App, Message};
 use harlo::ui::{Shape, State};
+use harlo_core::layout::Layout;
+use harlo_core::server::Location;
 use harlo_core::timeline::Entry;
 use slint::{ComponentHandle as _, Model as _};
 use support::{Ui, demo, ui};
@@ -110,4 +112,36 @@ fn a_new_attachment_fades_in_and_can_be_removed() {
     assert_eq!(chips(&ui), owned(&[("plan.md", false)]));
     assert_eq!(ui.app().draft.attached.len(), 1);
     assert!(!ui.shows("notes.txt"));
+}
+
+/// Nothing at work: the window's clock stops, so it sleeps.
+#[test]
+fn the_clock_runs_only_while_something_moves() {
+    let ui = ui(App::new(
+        Location::Local,
+        vec![Location::Local],
+        Layout::default(),
+    ));
+    let beats = || ui.window.global::<harlo::ui::Motion>().get_beat();
+    let go = |beats: u64| {
+        for _ in 0..beats {
+            ui.wait(45);
+        }
+    };
+    go(30);
+    let rest = beats();
+    go(30);
+    assert_eq!(beats(), rest, "nothing moves");
+
+    // Dictating, the microphone breathes.
+    let state = ui.window.global::<State>();
+    state.set_voice(2);
+    go(30);
+    let moving = beats();
+    assert!(moving > rest + 20, "{rest} to {moving}");
+    state.set_voice(0);
+    go(30);
+    let still = beats();
+    go(30);
+    assert_eq!(beats(), still, "and it stops again");
 }

@@ -32,6 +32,8 @@ impl Notes {
             .find(|part| !part.is_empty())
             .unwrap_or("/");
         state.set_notes_folder(name.into());
+        let error = app.note().and_then(|note| note.error.clone());
+        state.set_notes_error(error.unwrap_or_default().into());
         let Some(note) = app.note().filter(|note| note.loaded) else {
             state.set_notes_loaded(false);
             return;
@@ -62,7 +64,6 @@ impl Notes {
             (open, all) => format!("{open} of {all} todos open"),
         };
         state.set_notes_todos(todos.into());
-        state.set_notes_error(note.error.clone().unwrap_or_default().into());
     }
 }
 

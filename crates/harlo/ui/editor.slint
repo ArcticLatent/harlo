@@ -57,6 +57,9 @@ component CodeView inherits Rectangle {
     }
     init => {
         root.load();
+        if Keyboard.free {
+            input.focus();
+        }
     }
     property <int> focus-serial: Requests.focus-serial;
     changed focus-serial => {
@@ -87,11 +90,16 @@ component CodeView inherits Rectangle {
             flick.content-y = 0;
         }
         root.path = State.editor-card.path;
+        // A field with the keyboard scrolls to its cursor as its text is
+        // set, wherever the reader is.
+        let place-x = flick.content-x;
+        let place-y = flick.content-y;
         input.text = State.editor-text;
         input.set-selection-offsets(State.editor-anchor, State.editor-cursor);
         if root.staying {
+            flick.content-x = place-x;
             // A shorter version may end above.
-            flick.content-y = max(flick.content-y, min(0, flick.height - flick.content-height));
+            flick.content-y = max(place-y, min(0, flick.height - flick.content-height));
         }
         root.loading = false;
     }
@@ -108,13 +116,40 @@ component CodeView inherits Rectangle {
 
     /// Where the cursor is, in the field.
     property <Point> caret;
+    // A field with the keyboard is scrolled to its cursor each time it
+    // tells of it, also when only the text around it is new. The reader's
+    // place is put back then.
+    property <bool> holding;
+    property <Point> place;
+    property <length> at-x: flick.content-x;
+    property <length> at-y: flick.content-y;
+    function put-back() {
+        if root.holding {
+            root.holding = false;
+            flick.content-x = root.place.x;
+            flick.content-y = root.place.y;
+        }
+    }
+    changed at-x => { root.put-back(); }
+    changed at-y => { root.put-back(); }
+    function hold() {
+        let top = Code.padding + root.caret.y + flick.content-y;
+        let left = Code.padding + root.caret.x + flick.content-x;
+        root.place = { x: flick.content-x, y: flick.content-y };
+        root.holding = input.has-focus
+            && (top < 0 || top + root.line > flick.height || left < 0 || left > flick.width);
+    }
     /// Brings the cursor into view as it moves.
     function follow(at: Point) {
         if root.staying && (root.loading || (at.x == root.caret.x && at.y == root.caret.y)) {
             root.caret = at;
+            if !root.loading {
+                root.hold();
+            }
             return;
         }
         root.staying = false;
+        root.holding = false;
         root.caret = at;
         let top = at.y + flick.content-y;
         if top < 0 {

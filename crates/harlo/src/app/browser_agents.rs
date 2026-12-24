@@ -153,8 +153,10 @@ struct Agent {
 }
 
 impl Agent {
-    /// Answers all that waits with `why`.
-    fn refuse(&mut self, why: &str) {
+    /// Answers all that waits with `why`; the call the browser was asked
+    /// and still does, to end it there too.
+    fn refuse(&mut self, why: &str) -> Option<u64> {
+        let asked = self.doing.as_ref().filter(|d| d.sent).map(|d| d.call);
         let waiting = self.queue.drain(..).map(|request| request.reply);
         for reply in self
             .doing
@@ -165,6 +167,7 @@ impl Agent {
         {
             reply.send(Said::Refused(why.to_owned()));
         }
+        asked
     }
 }
 
@@ -179,17 +182,13 @@ pub(super) struct Agents {
 }
 
 impl Agents {
-    /// Ends what every agent does, and forgets the sites they were allowed.
-    pub(super) fn stop(&mut self, why: &str) {
-        for (_, mut agent) in std::mem::take(&mut self.by_session) {
-            agent.refuse(why);
-        }
-    }
-
-    /// Stops offering the tools.
-    pub(super) fn withdraw(&mut self) {
-        self.offer = None;
-        self.stop("Harlo's browser isn't offered any more.");
+    /// Ends what every agent does, and forgets the sites they were allowed;
+    /// the calls the browser still does.
+    fn stop(&mut self, why: &str) -> Vec<u64> {
+        std::mem::take(&mut self.by_session)
+            .into_values()
+            .filter_map(|mut agent| agent.refuse(why))
+            .collect()
     }
 
     /// A page opened `tab` from `by`: whoever works there goes along.
@@ -220,6 +219,19 @@ fn destination(typed: &str) -> Option<(String, String)> {
 }
 
 impl Browser {
+    /// Ends what every agent does, and forgets the sites they were allowed.
+    pub(super) fn stop_agents(&mut self, why: &str) {
+        for call in self.agents.stop(why) {
+            self.ask(&Ask::Halt(call));
+        }
+    }
+
+    /// Stops offering the tools.
+    pub(super) fn withdraw_agents(&mut self) {
+        self.agents.offer = None;
+        self.stop_agents("Harlo's browser isn't offered any more.");
+    }
+
     /// The session whose agent works in the tab shown.
     #[must_use]
     pub fn agent_shown(&self) -> Option<&str> {
@@ -250,7 +262,7 @@ impl App {
             .clone()
             .filter(|_| self.agents_browse() && self.location.is_local());
         let Some(client) = client else {
-            self.browser.agents.withdraw();
+            self.browser.withdraw_agents();
             return Task::none();
         };
         if self.browser.agents.offer.is_some() || self.browser.pretends() {
@@ -305,8 +317,9 @@ impl App {
 
     /// Ends what the agent of `session` does, and what it may.
     pub(super) fn forget_agent(&mut self, session: &str) {
-        if let Some(mut agent) = self.browser.agents.by_session.remove(session) {
-            agent.refuse(STOPPED);
+        let agent = self.browser.agents.by_session.remove(session);
+        if let Some(call) = agent.and_then(|mut agent| agent.refuse(STOPPED)) {
+            self.browser.ask(&Ask::Halt(call));
         }
     }
 
