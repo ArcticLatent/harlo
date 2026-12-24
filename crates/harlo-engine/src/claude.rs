@@ -94,6 +94,16 @@ pub struct ClaudeTurn {
     pub project: ProjectSettings,
 }
 
+impl ClaudeTurn {
+    /// Its permission rules, as they are decided from.
+    fn layers(&self) -> Vec<(&str, &[Rule])> {
+        self.rules
+            .iter()
+            .map(|(name, rules)| (name.as_str(), rules.as_slice()))
+            .collect()
+    }
+}
+
 /// Whether Claude Code uses the settings a project brings: see [`project`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectSettings {
@@ -164,10 +174,49 @@ const ASKED: &[&str] = &[
     "WebFetch",
 ];
 
+/// Claude Code's tools it's started without, as they come to nothing here.
+///
+/// Every request carries the description of each tool, and these four were
+/// 30% of the text a session opened with (measured 2026-12-24,
+/// `tools/bench/HISTORY.md`). A wake-up and a workflow go on
+/// after the turn, and Claude Code ends with it; findings are drawn by its
+/// own window; and the agents listed are its own, where Harlo's helpers do
+/// that work.
+const OF_NO_USE: &[&str] = &["ScheduleWakeup", "Workflow", "ReportFindings", "ListAgents"];
+
 /// The settings that have Claude Code ask about [`ASKED`]: what asks comes
 /// before what any of its settings files allows.
 fn asks() -> String {
     json!({ "permissions": { "ask": ASKED } }).to_string()
+}
+
+/// What Claude Code is told where commands and edits run without asking.
+///
+/// It says something like it to itself in the modes where it asks about
+/// nothing, but Harlo never starts it in one: every call goes through
+/// Harlo's rules. Untold, it reads and edits a file at a time, and each
+/// step sends the whole conversation again (measured 2026-12-24,
+/// `tools/bench/HISTORY.md`).
+const BY_SHELL: &str = "(A note from Harlo, the app this session runs in, not from the person: \
+    commands and edits run without asking here. Work through the Bash tool where that takes \
+    fewer steps: read several places with one command, and make several small changes with one \
+    short script. Use Edit or Write where a script would be fragile.)";
+
+/// The message that starts `turn`: what the person said, after
+/// [`BY_SHELL`] where that holds.
+///
+/// The note is sent with the message, not in the system prompt: a person
+/// can change the session's permissions between turns, and a changed system
+/// prompt has the provider read the whole conversation anew. It comes
+/// first, as Claude Code looks for a command of its own at the end.
+fn opening_message(turn: &ClaudeTurn) -> Value {
+    let mut message = said_by_person(&turn.prompt, &turn.attached);
+    if crate::rules::edits_by_shell(&turn.layers())
+        && let Some(content) = message["message"]["content"].as_array_mut()
+    {
+        content.insert(0, json!({ "type": "text", "text": BY_SHELL }));
+    }
+    message
 }
 
 /// The command that starts Claude Code for `turn`, offered Harlo's tools
@@ -181,6 +230,8 @@ fn command(turn: &ClaudeTurn, own: Option<&Own>) -> Command {
         "--output-format",
         "stream-json",
         "--verbose",
+        // (Only these say how much a message came to: see `counted`.)
+        "--include-partial-messages",
         "--replay-user-messages",
         "--permission-prompt-tool",
         "stdio",
@@ -199,12 +250,12 @@ fn command(turn: &ClaudeTurn, own: Option<&Own>) -> Command {
     if !turn.system.is_empty() {
         command.args(["--append-system-prompt", &turn.system]);
     }
+    command
+        .arg("--disallowedTools")
+        .args(OF_NO_USE)
+        .args(own.map(Own::replaced).unwrap_or_default());
     if let Some(own) = own {
         command.args(["--mcp-config", &Own::servers()]);
-        let replaced = own.replaced();
-        if !replaced.is_empty() {
-            command.arg("--disallowedTools").args(replaced);
-        }
         if own.runs_background() {
             command.env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
         }
@@ -418,6 +469,9 @@ struct Reading<'a, S: Sink> {
     /// Harlo's tools, when it's offered them.
     own: Option<Own>,
     step: Option<Step>,
+    /// Claude Code's ID for the model message it's reporting piece by
+    /// piece; `None` before the first.
+    streaming: Option<String>,
     session: Option<String>,
     /// Actions allowed from now on in this run (answered "always").
     always: Vec<(String, Vec<String>)>,
@@ -600,6 +654,36 @@ impl<S: Sink> Reading<'_, S> {
         self.sink.emit(Event::StepEnded {
             step: Box::new(step.assistant),
         });
+    }
+
+    /// Takes a piece of a model message, for the count at the message's end.
+    ///
+    /// Each block Claude Code reports of a message carries the count as it
+    /// stood when the message began, with next to none of its output. What
+    /// it came to is said once, after its last block.
+    fn counted(&mut self, piece: &Value) {
+        match piece["type"].as_str() {
+            Some("message_start") => {
+                self.streaming = piece["message"]["id"].as_str().map(str::to_owned);
+            }
+            Some("message_delta") => {
+                let usage = &piece["usage"];
+                let streaming = self.streaming.as_deref();
+                if let Some(step) = self
+                    .step
+                    .as_mut()
+                    .filter(|s| Some(s.claude.as_str()) == streaming)
+                    && let Some(output) = usage["output_tokens"].as_u64()
+                {
+                    step.assistant.tokens.output = output;
+                    step.assistant.tokens.reasoning =
+                        usage["output_tokens_details"]["thinking_tokens"]
+                            .as_u64()
+                            .unwrap_or(0);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Takes a model message from Claude Code.
@@ -795,11 +879,7 @@ impl<S: Sink> Reading<'_, S> {
         // (The turn outlives this call: its rules are read while the
         // answers kept for the turn change.)
         let turn = self.turn;
-        let layers: Vec<(&str, &[Rule])> = turn
-            .rules
-            .iter()
-            .map(|(n, r)| (n.as_str(), r.as_slice()))
-            .collect();
+        let layers = turn.layers();
         let call = request["tool_use_id"].as_str().unwrap_or_default();
         for (action, resources) in decided_as(&turn.cwd, tool, input) {
             if self.always.contains(&(action.clone(), resources.clone())) {
@@ -1034,6 +1114,7 @@ impl<S: Sink> Reading<'_, S> {
                 }
                 self.assistant(&event["message"]);
             }
+            Some("stream_event") => self.counted(&event["event"]),
             // What it took in, repeated: the turn's first message, then
             // each steering message as it reaches it.
             Some("user") if event["isReplay"] == true => {
@@ -1413,7 +1494,7 @@ async fn send(stdin: &mut ChildStdin, value: &Value) -> Result<(), Error> {
 /// Runs `turn` through Claude Code, reporting to `sink` and asking
 /// `gate`, until it ends or `stop`.
 pub async fn run(
-    turn: ClaudeTurn,
+    mut turn: ClaudeTurn,
     sink: &impl Sink,
     gate: &impl Gate,
     stop: &CancellationToken,
@@ -1425,7 +1506,6 @@ pub async fn run(
         unheard: Vec::new(),
         window: None,
     };
-    let mut turn = turn;
     let own = turn.own.take().and_then(Own::new);
     let mut child = match command(&turn, own.as_ref()).spawn() {
         Ok(child) => child,
@@ -1447,7 +1527,7 @@ pub async fn run(
     };
     // What it says on stderr is kept for when it fails.
     let said = tokio::spawn(all_of(stderr));
-    if let Err(e) = send(&mut stdin, &said_by_person(&turn.prompt, &turn.attached)).await {
+    if let Err(e) = send(&mut stdin, &opening_message(&turn)).await {
         return failed(e.to_string(), turn.resume.clone());
     }
     let mut reading = Reading {
@@ -1455,6 +1535,7 @@ pub async fn run(
         sink,
         own,
         step: None,
+        streaming: None,
         session: turn.resume.clone(),
         always: Vec::new(),
         decided: HashMap::new(),
@@ -1890,6 +1971,12 @@ mod tests {
             .expect("its prompt");
         assert_eq!(args[at + 1], "Review, don't change.");
         assert!(!args.iter().any(|a| a == "--mcp-config"), "{args:?}");
+        // What comes to nothing here is left out all the same.
+        let at = args
+            .iter()
+            .position(|a| a == "--disallowedTools")
+            .expect("left out");
+        assert_eq!(args[at + 1..], OF_NO_USE[..], "{args:?}");
         assert!(!args.iter().any(|a| a == "--setting-sources"), "{args:?}");
         // Its own compaction setting stands, unless the model has a window.
         let window = |turn: &ClaudeTurn| {

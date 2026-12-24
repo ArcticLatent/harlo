@@ -18,8 +18,11 @@ mod support;
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
-use harlo_client::{Delivery, Failure, Message, ModelRef, Part, PermissionReply, Prompt, ToolCall};
-use support::Sandbox;
+use harlo_client::{
+    Delivery, Effect, EventKind, Failure, Message, ModelRef, Part, PermissionReply, Prompt, Rule,
+    ToolCall,
+};
+use support::{Sandbox, until};
 
 /// A stand-in Claude Code: it lists Opus and Sonnet, and for a message
 /// asks to run `ls`, then answers, with Opus's context window and a
@@ -1058,7 +1061,17 @@ async fn claude_code_works_with_the_tools_harlo_offers_it() {
         .iter()
         .position(|a| a == "--disallowedTools")
         .expect("what it does without");
-    assert_eq!(turn[at + 1..at + 5], ["Task", "Agent", "TaskStop", "Skill"]);
+    let without: Vec<&str> = turn[at + 1..]
+        .iter()
+        .map(String::as_str)
+        .take_while(|a| !a.starts_with("--"))
+        .collect();
+    for tool in ["Task", "Agent", "TaskStop", "Skill"] {
+        assert!(without.contains(&tool), "Harlo's own does it: {without:?}");
+    }
+    for tool in ["ScheduleWakeup", "Workflow", "ReportFindings", "ListAgents"] {
+        assert!(without.contains(&tool), "of no use here: {without:?}");
+    }
 }
 
 /// The project's own Claude Code settings wait for the person before Claude
@@ -1159,4 +1172,130 @@ async fn a_projects_claude_settings_wait_for_the_person() {
         assert_eq!(held, !used, "{args}");
         assert_eq!(args.contains("Mind the gap."), !used, "{args}");
     }
+}
+
+/// A stand-in Claude Code that reports as the real one does when asked for
+/// a message's pieces: each block with the count the message began with,
+/// what the message came to after its last block. What it's sent goes to
+/// `heard.log`.
+const PIECES: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+def say(v):
+    print(json.dumps(v), flush=True)
+def piece(v):
+    say({"type": "stream_event", "event": v, "parent_tool_use_id": None})
+def block(message, content, output):
+    say({"type": "assistant", "message": {"id": message, "content": [content], "usage": {
+        "input_tokens": 2, "output_tokens": output, "cache_read_input_tokens": 900}}})
+if "--no-session-persistence" in sys.argv:
+    sys.stdin.read()
+    say({"type": "result", "subtype": "success", "is_error": False, "result": "A Name"})
+    sys.exit(0)
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "control_request":
+        say({"type": "control_response", "response": {"subtype": "success",
+             "request_id": msg["request_id"], "response": {"models": [
+                 {"value": "opus", "displayName": "Opus", "supportedEffortLevels": []}]}}})
+        continue
+    if msg.get("type") != "user":
+        continue
+    open(os.path.join(here, "heard.log"), "a").write(json.dumps(msg["message"]["content"]) + "\n")
+    say({"type": "system", "subtype": "init", "session_id": "cc-1"})
+    pieces = "--include-partial-messages" in sys.argv
+    for n, (output, thought) in enumerate([(300, 40), (120, 0)]):
+        if pieces:
+            piece({"type": "message_start", "message": {"id": f"m{n}"}})
+        block(f"m{n}", {"type": "thinking", "thinking": "hm"}, 8)
+        block(f"m{n}", {"type": "text", "text": f"part {n}"}, 8)
+        if pieces:
+            piece({"type": "message_delta", "usage": {"output_tokens": output,
+                   "output_tokens_details": {"thinking_tokens": thought}}})
+            piece({"type": "message_stop"})
+            # Another message's count, one no block was reported of, isn't this one's.
+            piece({"type": "message_start", "message": {"id": "aside"}})
+            piece({"type": "message_delta", "usage": {"output_tokens": 9999}})
+    say({"type": "result", "subtype": "success", "is_error": False, "session_id": "cc-1", "result": "done"})
+    break
+"#;
+
+/// A step's output is what Claude Code says its message came to, not the
+/// count its blocks carry. Where nothing asks, and only there, Claude Code
+/// is told it may work through commands, ahead of what the person said.
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_codes_output_is_counted_whole_and_it_hears_when_nothing_asks() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let claude = scratch.path().join("claude");
+    std::fs::write(&claude, PIECES).expect("stand-in");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let path = claude.to_str().expect("utf-8");
+    let sandbox = Sandbox::start_with_env(&[("HARLO_CLAUDE_PATH", path)]).await;
+    let client = sandbox.client();
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    client
+        .connect_external("claude-agent", "claude-login")
+        .await
+        .expect("connected");
+    let mut offered = false;
+    for _ in 0..200 {
+        let models = client.models(&folder).await.expect("models");
+        offered = models.iter().any(|m| m.provider_id == "claude-agent");
+        if offered {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(offered, "Claude Code's models are offered");
+
+    let session = client.create_session(&folder).await.expect("session");
+    let model = ModelRef {
+        provider_id: "claude-agent".into(),
+        id: "opus".into(),
+        variant: None,
+    };
+    client.set_model(&session.id, &model).await.expect("model");
+    let mut events = client.events().await.expect("events");
+    let mut counted = Vec::new();
+    for (said, rules) in [
+        ("first", Vec::new()),
+        ("second", vec![Rule::any("*", Effect::Allow)]),
+    ] {
+        client
+            .set_permissions(&session.id, &rules)
+            .await
+            .expect("permissions");
+        client
+            .prompt(&session.id, &Prompt::new(said, Delivery::Queue))
+            .await
+            .expect("prompt");
+        until(&mut events, |kind| match kind {
+            EventKind::StepEnded { tokens, .. } => {
+                counted.push((tokens.output, tokens.reasoning, tokens.cache_read));
+                None
+            }
+            EventKind::Done { session_id, .. } if session_id == session.id => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+    let turn = [(300, 40, 900), (120, 0, 900)];
+    assert_eq!(counted, [turn, turn].concat());
+
+    let heard = std::fs::read_to_string(scratch.path().join("heard.log")).expect("heard");
+    let heard: Vec<Vec<String>> = heard
+        .lines()
+        .map(|line| {
+            let blocks: Vec<serde_json::Value> = serde_json::from_str(line).expect("JSON");
+            blocks
+                .iter()
+                .map(|b| b["text"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        })
+        .collect();
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert_eq!(heard[0], ["first"], "commands ask: nothing to tell");
+    assert_eq!(heard[1].len(), 2, "{heard:?}");
+    assert!(heard[1][0].contains("Harlo"), "{heard:?}");
+    assert_eq!(heard[1][1], "second");
 }

@@ -496,6 +496,29 @@ pub(crate) fn permits(layers: &[(&str, &[Rule])], action: &str) -> bool {
         .any(|resource| decide(layers, action, &resource).effect != Effect::Deny)
 }
 
+/// Whether a model may change files through commands as freely as with the
+/// edit tool: neither asks, and no file is held back from edits.
+///
+/// A rule about one file names it to the edit tool alone. Where there is
+/// one that still holds, a model isn't sent to the shell, past it.
+#[must_use]
+pub(crate) fn edits_by_shell(layers: &[(&str, &[Rule])]) -> bool {
+    let free =
+        |action: &str, resource: &str| decide(layers, action, resource).effect == Effect::Allow;
+    free("shell", SOMETHING)
+        && free("edit", SOMETHING)
+        && layers
+            .iter()
+            .flat_map(|(_, rules)| rules.iter())
+            .filter(|r| r.effect != Effect::Allow && glob(&r.action, "edit"))
+            .all(|r| {
+                free(
+                    "edit",
+                    &r.resource.replace('*', SOMETHING).replace('?', "x"),
+                )
+            })
+}
+
 /// Decides `action` on `resource`, taken whole.
 fn decide_one(layers: &[(&str, &[Rule])], action: &str, resource: &str) -> Decision {
     let last_in = |layer: &'_ str, rules: &'_ [Rule]| {
@@ -646,6 +669,35 @@ mod tests {
         assert!(!permits(&layers, "webfetch"));
         // With no rule at all, everything asks.
         assert!(permits(&[], "edit"));
+    }
+
+    #[test]
+    fn files_are_changed_by_command_only_where_neither_way_asks_and_none_is_held_back() {
+        let agent = agent_rules();
+        let by_shell = |config: &[Rule], session: &[Rule]| {
+            edits_by_shell(&[(AGENT, &agent), (CONFIG, config), ("session", session)])
+        };
+        let trusted = [Rule::any("*", Effect::Allow)];
+        let unattended = [Rule::any(UNATTENDED, Effect::Allow)];
+        assert!(!by_shell(&[], &[]), "commands ask");
+        assert!(by_shell(&[], &trusted));
+        assert!(by_shell(&[], &unattended));
+
+        // Edits that ask, or are refused, aren't got round by a command.
+        let commands = [Rule::any("shell", Effect::Allow)];
+        assert!(by_shell(&[], &commands));
+        assert!(!by_shell(&[Rule::any("edit", Effect::Ask)], &commands));
+        let held = |effect| {
+            [Rule {
+                action: "edit".to_owned(),
+                resource: "migrations/*".to_owned(),
+                effect,
+            }]
+        };
+        assert!(!by_shell(&held(Effect::Ask), &commands));
+        assert!(!by_shell(&held(Effect::Deny), &unattended));
+        // A rule the session's own lets through holds nothing back.
+        assert!(by_shell(&held(Effect::Ask), &trusted));
     }
 
     #[test]
