@@ -15,12 +15,13 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use harlo_client::{Attachment, Delivery, ModelRef, Prompt};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
+use tokio::time::Instant;
 
 use super::aside::{self, Aside};
 use super::pictures;
 use super::requests;
 use super::rows::{self, Rows};
-use super::{Hub, Sealed, Server, key_bytes, lock, now_secs, random_id};
+use super::{Hub, Online, Sealed, Server, key_bytes, lock, now_secs, random_id};
 use super::{views, work};
 use crate::composer::{self, Draft, Outgoing};
 use crate::server::{Catalog, Client};
@@ -36,9 +37,26 @@ const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 /// How long a phone has to say hello.
 const HELLO_WAIT: Duration = Duration::from_secs(20);
 
+/// How long a phone may say nothing before its connection is over. The app
+/// says something every 30 seconds, but a network that drops it tells
+/// nobody. Long enough for photos on a slow one, when nothing else arrives.
+const QUIET: Duration = Duration::from_secs(120);
+
+/// How long after a session's messages couldn't be loaded they're asked for
+/// again.
+const RELOAD_AGAIN: Duration = Duration::from_secs(2);
+
+/// The most photos, and bytes of them, a connection holds for messages that
+/// haven't come yet.
+const MOST_UPLOADS: usize = 20;
+const MOST_UPLOADED: usize = 48 * 1024 * 1024;
+
 /// How often changed rows and sessions go out: often enough to look live,
 /// seldom enough that streamed text isn't a frame per word.
 const FLUSH_EVERY: Duration = Duration::from_millis(120);
+
+/// How long a phone has to take its connection's end.
+const CLOSING: Duration = Duration::from_secs(3);
 
 /// What every connection runs on: frames from the phone in, frames to it out.
 #[derive(Debug)]
@@ -92,11 +110,13 @@ async fn websocket(socket: WebSocket, hub: Arc<Hub>) {
     };
     let writer = async move {
         while let Some(text) = out_rx.recv().await {
-            if sink.send(WsMessage::Text(text.into())).await.is_err() {
+            // A phone that's gone takes nothing, and doesn't say so.
+            let sent = tokio::time::timeout(QUIET, sink.send(WsMessage::Text(text.into())));
+            if !matches!(sent.await, Ok(Ok(()))) {
                 break;
             }
         }
-        let _ = sink.close().await;
+        let _ = tokio::time::timeout(CLOSING, sink.close()).await;
     };
     // The socket closing ends the reader, which closes the link's incoming;
     // the connection ending closes the writer.
@@ -112,15 +132,65 @@ async fn send_plain(link: &Link, v: &Value) -> bool {
     link.outgoing.send(v.to_string()).await.is_ok()
 }
 
+/// Sends each of `messages` sealed; `false` when the phone hung up, or takes
+/// nothing any more.
+async fn send_all(link: &Link, sealed: &mut Sealed, messages: &[Value]) -> bool {
+    for message in messages {
+        let sent = tokio::time::timeout(QUIET, link.outgoing.send(sealed.seal(message)));
+        if !matches!(sent.await, Ok(Ok(()))) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Turns a phone away, then lets it hang up: closing at once can lose the
 /// reason on the way.
-async fn deny(link: &mut Link, reason: &str) {
-    if send_plain(link, &json!({ "type": "denied", "reason": reason })).await {
-        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+///
+/// With `proof`, the phone can tell that Harlo itself says so.
+async fn deny(link: &mut Link, reason: &str, proof: Option<String>) {
+    let mut denied = json!({ "type": "denied", "reason": reason });
+    if let Some(proof) = proof {
+        denied["proof"] = json!(proof);
+    }
+    if send_plain(link, &denied).await {
+        let _ = tokio::time::timeout(CLOSING, async {
             while link.incoming.recv().await.is_some() {}
         })
         .await;
     }
+}
+
+/// What shows a phone that Harlo, and not something in between, says it
+/// isn't paired: the random `nonce` of its hello, sealed for its key.
+///
+/// The app forgets its pairing only then. `None` for an app that sent none.
+fn proof(hub: &Hub, key: &[u8; 32], hello: &Value) -> Option<String> {
+    /// The longest nonce: a phone's has 24 characters.
+    const MOST_NONCE: usize = 64;
+    let nonce = hello["nonce"].as_str()?;
+    (1..=MOST_NONCE).contains(&nonce.len()).then(|| {
+        let said = json!({ "denied": nonce }).to_string();
+        hub.identity.channel(key).seal(said.as_bytes())
+    })
+}
+
+/// The pairing code and the phone's name in its hello.
+///
+/// Sealed for Harlo's key, which was in the QR code, nothing in between can
+/// read the code and pair with it itself. An app from before Harlo took it
+/// that way sends both as they are.
+fn pairing(hub: &Hub, key: &[u8; 32], hello: &Value) -> (String, String) {
+    let opened = hello["sealed"].as_str().map(|sealed| {
+        let bytes = hub.identity.channel(key).open(sealed).unwrap_or_default();
+        serde_json::from_slice::<Value>(&bytes).unwrap_or_default()
+    });
+    let from = opened.as_ref().unwrap_or(hello);
+    let text = |what: &str| from[what].as_str().map(str::to_owned);
+    (
+        text("code").unwrap_or_default(),
+        text("name").unwrap_or_else(|| "Phone".to_owned()),
+    )
 }
 
 /// A phone's hello: its device and key, or `None` when it's turned away.
@@ -131,32 +201,31 @@ async fn greet(link: &mut Link, hub: &Hub) -> Option<(super::Device, [u8; 32])> 
     let hello: Value = serde_json::from_str(&text).unwrap_or_default();
     let key_b64 = hello["key"].as_str().unwrap_or_default().to_owned();
     let Ok(key) = key_bytes(&key_b64) else {
-        deny(link, "That isn't a phone's hello.").await;
+        deny(link, "That isn't a phone's hello.", None).await;
         return None;
     };
     let known = lock(&hub.devices).find_by_key(&key_b64).cloned();
     if let Some(device) = known {
         return Some((device, key));
     }
-    let code = hello["code"].as_str().unwrap_or_default();
-    if code.is_empty() || !hub.take_code(code) {
+    let (code, name) = pairing(hub, &key, &hello);
+    if code.is_empty() || !hub.take_code(&code) {
         let reason = if code.is_empty() {
             "This phone isn't paired, or was removed. Pair it again from Harlo."
         } else {
             "That pairing code was used or has expired. Show a new QR code in Harlo."
         };
-        deny(link, reason).await;
+        deny(link, reason, proof(hub, &key, &hello)).await;
         return None;
     }
-    let name = hello["name"].as_str().unwrap_or("Phone");
-    let added = lock(&hub.devices).add(name, &key_b64, now_secs());
+    let added = lock(&hub.devices).add(&name, &key_b64, now_secs());
     match added {
         Ok(device) => {
             hub.bump_devices();
             Some((device, key))
         }
         Err(e) => {
-            deny(link, &e).await;
+            deny(link, &e, None).await;
             None
         }
     }
@@ -164,9 +233,10 @@ async fn greet(link: &mut Link, hub: &Hub) -> Option<(super::Device, [u8; 32])> 
 
 /// What this Harlo does for a phone that an older one didn't, by the names
 /// the app looks for: a session's pictures, a refusal's reason passed on
-/// to the agent, the plan's limits, and plugins' views (panels, actions,
-/// their pictures and videos).
-const FEATURES: [&str; 4] = ["pictures", "reasons", "limits", "views"];
+/// to the agent, the plan's limits, plugins' views (panels, actions, their
+/// pictures and videos), and a message's photos sent ahead of it, one at a
+/// time.
+const FEATURES: [&str; 5] = ["pictures", "reasons", "limits", "views", "uploads"];
 
 /// One phone's connection, from its hello to its last frame.
 pub(crate) async fn connection(mut link: Link, hub: Arc<Hub>) {
@@ -184,7 +254,7 @@ pub(crate) async fn connection(mut link: Link, hub: Arc<Hub>) {
     if !send_plain(&link, &ready).await {
         return;
     }
-    let _online = hub.online(&device.id);
+    let online = hub.online(&device.id);
     let (later_tx, later) = mpsc::unbounded_channel();
     let mut conn = Conn {
         hub: Arc::clone(&hub),
@@ -194,17 +264,19 @@ pub(crate) async fn connection(mut link: Link, hub: Arc<Hub>) {
         wants_limits: false,
         sessions_dirty: false,
         open: None,
+        uploads: Vec::new(),
         later_tx,
     };
-    conn.run(link, sealed, later).await;
+    conn.run(link, sealed, later, &online).await;
 }
 
 /// Something that finished off the connection's loop.
 enum Later {
     /// A reply that took a while.
     Reply(Value),
-    /// A session's messages, loaded again.
-    Reloaded(String, Vec<Message>),
+    /// A session's messages, loaded again, or `None` when they couldn't be;
+    /// and what they were asked for at (a [`Rows::mark`]).
+    Reloaded(String, u64, Option<Vec<Message>>),
     /// An event that took a while to put together.
     Event(Value),
     /// How full a session's context is, looked up again.
@@ -222,7 +294,11 @@ struct Open {
     /// How many earlier rows it doesn't have.
     earlier: usize,
     dirty: bool,
+    /// Its messages are being loaded again.
     reloading: bool,
+    /// When to load them again, for a reason that came since, or because
+    /// they couldn't be.
+    reload_at: Option<Instant>,
     /// Its background work and goal.
     aside: Aside,
     /// The `jobs` and `todos` events the phone has.
@@ -241,6 +317,8 @@ struct Conn {
     wants_limits: bool,
     sessions_dirty: bool,
     open: Option<Open>,
+    /// Photos sent ahead of their message, by the IDs given for them.
+    uploads: Vec<(String, Attachment)>,
     later_tx: mpsc::UnboundedSender<Later>,
 }
 
@@ -428,24 +506,16 @@ fn queue(server: &Server, key: &str) -> Value {
     json!({ "ev": "queue", "key": key, "steering": texts(Delivery::Steer), "followUp": texts(Delivery::Queue) })
 }
 
-/// Photos a phone sent (`[{ data, mimeType }]`, base64) as attachments.
-fn photos(list: &Value) -> Vec<Attachment> {
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .filter(|p| {
-            matches!(
-                p["mimeType"].as_str(),
-                Some("image/jpeg" | "image/png" | "image/gif" | "image/webp")
-            )
-        })
-        .filter_map(|p| {
-            let bytes = super::unb64(p["data"].as_str()?).ok()?;
-            Some((p["mimeType"].as_str()?.to_owned(), bytes))
-        })
-        .enumerate()
-        .map(|(i, (mime, bytes))| Attachment::inline(&mime, &bytes, &format!("Photo {}", i + 1)))
-        .collect()
+/// A photo a phone sent (`{ data, mimeType }`, base64) as an attachment.
+fn photo(sent: &Value) -> Option<Attachment> {
+    let mime = sent["mimeType"].as_str().filter(|mime| {
+        matches!(
+            *mime,
+            "image/jpeg" | "image/png" | "image/gif" | "image/webp"
+        )
+    })?;
+    let bytes = super::unb64(sent["data"].as_str()?).ok()?;
+    Some(Attachment::inline(mime, &bytes, "Photo"))
 }
 
 /// `provider/model` as a model, without a reasoning level.
@@ -465,6 +535,7 @@ impl Conn {
         mut link: Link,
         mut sealed: Sealed,
         mut later: mpsc::UnboundedReceiver<Later>,
+        online: &Online,
     ) {
         let mut events = self.hub.events.subscribe();
         let mut sessions = self.hub.sessions.subscribe();
@@ -478,6 +549,7 @@ impl Conn {
             let out: Vec<Value> = tokio::select! {
                 frame = link.incoming.recv() => {
                     let Some(text) = frame else { break };
+                    online.heard();
                     let Ok(message) = sealed.open(&text) else { break };
                     self.request(&message).await
                 }
@@ -524,12 +596,15 @@ impl Conn {
                     }
                     Vec::new()
                 }
-                _ = tick.tick() => self.flush(),
-            };
-            for message in out {
-                if link.outgoing.send(sealed.seal(&message)).await.is_err() {
-                    return;
+                _ = tick.tick() => {
+                    if online.quiet_for() > QUIET {
+                        break;
+                    }
+                    self.flush()
                 }
+            };
+            if !send_all(&link, &mut sealed, &out).await {
+                break;
             }
         }
         lock(&self.hub.devices).touch(&self.device.id, now_secs());
@@ -538,6 +613,10 @@ impl Conn {
     /// Changed rows and sessions, as events.
     fn flush(&mut self) -> Vec<Value> {
         let mut out = Vec::new();
+        let due = |open: &Open| open.reload_at.is_some_and(|at| at <= Instant::now());
+        if self.open.as_ref().is_some_and(due) {
+            self.reload();
+        }
         if self.sessions_dirty && self.wants_sessions {
             self.sessions_dirty = false;
             if let Some(server) = self.hub.current() {
@@ -600,27 +679,36 @@ impl Conn {
             return;
         };
         if open.reloading {
+            // What's on its way may have been read before this.
+            open.reload_at = Some(Instant::now());
             return;
         }
         open.reloading = true;
+        open.reload_at = None;
         let (key, later) = (open.key.clone(), self.later_tx.clone());
+        let asked = open.rows.mark();
         tokio::spawn(async move {
-            if let Ok(messages) = server.client.messages(&key).await {
-                let _ = later.send(Later::Reloaded(key, messages));
-            }
+            let messages = server.client.messages(&key).await.ok();
+            let _ = later.send(Later::Reloaded(key, asked, messages));
         });
     }
 
     fn finished(&mut self, done: Later) -> Vec<Value> {
         match done {
             Later::Reply(reply) => vec![reply],
-            Later::Reloaded(key, messages) => {
+            Later::Reloaded(key, asked, messages) => {
                 if let Some(open) = &mut self.open
                     && open.key == key
                 {
-                    open.rows.reload(&messages);
                     open.reloading = false;
-                    open.dirty = true;
+                    if let Some(messages) = messages {
+                        let busy = (self.hub.current())
+                            .is_some_and(|server| lock(&server.workspace).is_busy(&key));
+                        open.rows.reload(&messages, asked, busy);
+                        open.dirty = true;
+                    } else {
+                        open.reload_at.get_or_insert(Instant::now() + RELOAD_AGAIN);
+                    }
                 }
                 Vec::new()
             }
@@ -773,14 +861,18 @@ impl Conn {
                 json!({ "sessions": summaries(&self.hub, server) })
             }
             "open" => return self.open(key, server).await,
-            "send" => {
-                self.spawn_send(m.clone(), Arc::clone(server));
-                Value::Null
-            }
-            "new" => {
-                self.spawn_new(m.clone(), Arc::clone(server));
-                Value::Null
-            }
+            "upload" => self.take_upload(m),
+            "send" | "new" => match self.photos(&m["images"]) {
+                Ok(files) if op == "send" => {
+                    self.spawn_send(m.clone(), files, Arc::clone(server));
+                    Value::Null
+                }
+                Ok(files) => {
+                    self.spawn_new(m.clone(), files, Arc::clone(server));
+                    Value::Null
+                }
+                Err(why) => error(why),
+            },
             "abort" => done(client.interrupt(key).await),
             "answer" => self.reply(key, m, client).await,
             "projects" => choices(server).await,
@@ -897,6 +989,7 @@ impl Conn {
             earlier,
             dirty: false,
             reloading: false,
+            reload_at: None,
             aside: beside,
             sent_jobs: jobs,
             sent_todos: todos,
@@ -933,6 +1026,51 @@ impl Conn {
             .unwrap_or_else(error)
     }
 
+    /// Keeps a photo sent ahead of its message, and answers with its ID.
+    ///
+    /// All of a message's photos in one frame can be more than a relay
+    /// passes on at once.
+    fn take_upload(&mut self, m: &Value) -> Value {
+        let Some(photo) = photo(m) else {
+            return error("That isn't a photo Harlo can read.");
+        };
+        // One whose message never came makes room.
+        let held = |uploads: &[(String, Attachment)]| -> usize {
+            uploads.iter().map(|(_, photo)| photo.uri.len()).sum()
+        };
+        while self.uploads.len() >= MOST_UPLOADS
+            || (!self.uploads.is_empty() && held(&self.uploads) + photo.uri.len() > MOST_UPLOADED)
+        {
+            self.uploads.remove(0);
+        }
+        let id = random_id(12);
+        self.uploads.push((id.clone(), photo));
+        json!({ "upload": id })
+    }
+
+    /// A message's photos: each in it, or sent ahead of it and named by the
+    /// ID that [`Conn::take_upload`] gave.
+    ///
+    /// # Errors
+    ///
+    /// When one sent ahead isn't here any more.
+    fn photos(&mut self, list: &Value) -> Result<Vec<Attachment>, String> {
+        let mut photos = Vec::new();
+        for named in list.as_array().into_iter().flatten() {
+            if let Some(id) = named["upload"].as_str() {
+                let at = (self.uploads.iter().position(|(kept, _)| kept == id))
+                    .ok_or("A photo got lost on the way. Send the message again.")?;
+                photos.push(self.uploads.remove(at).1);
+            } else {
+                photos.extend(photo(named));
+            }
+        }
+        for (i, photo) in photos.iter_mut().enumerate() {
+            photo.name = Some(format!("Photo {}", i + 1));
+        }
+        Ok(photos)
+    }
+
     /// Answers an approval or a question.
     async fn reply(&self, key: &str, m: &Value, client: &harlo_client::Client) -> Value {
         let request = m["requestId"].as_str().unwrap_or_default();
@@ -966,12 +1104,12 @@ impl Conn {
     }
 
     /// Sends a phone's message, off the loop.
-    fn spawn_send(&self, m: Value, server: Arc<Server>) {
+    fn spawn_send(&self, m: Value, files: Vec<Attachment>, server: Arc<Server>) {
         let later = self.later_tx.clone();
         let hub = Arc::clone(&self.hub);
         tokio::spawn(async move {
             let key = m["key"].as_str().unwrap_or_default();
-            let mut reply = match send(&hub, &server, key, &m).await {
+            let mut reply = match send(&hub, &server, key, &m, files).await {
                 Ok(()) => json!({ "ok": true }),
                 Err(e) => error(e),
             };
@@ -981,11 +1119,11 @@ impl Conn {
     }
 
     /// Starts a session with the phone's first message, off the loop.
-    fn spawn_new(&self, m: Value, server: Arc<Server>) {
+    fn spawn_new(&self, m: Value, files: Vec<Attachment>, server: Arc<Server>) {
         let later = self.later_tx.clone();
         let hub = Arc::clone(&self.hub);
         tokio::spawn(async move {
-            let mut reply = match start(&hub, &server, &m).await {
+            let mut reply = match start(&hub, &server, &m, files).await {
                 Ok(key) => json!({ "key": key, "harness": HARNESS }),
                 Err(e) => error(e),
             };
@@ -1002,13 +1140,19 @@ fn add_questions(hub: &Hub, key: &str, jobs: &mut Value) {
     }
 }
 
-/// Sends `m`'s text and photos to session `key`, as its `mode` says.
+/// Sends `m`'s text with the photos `files` to session `key`, as its `mode`
+/// says.
 ///
 /// A side question (`/btw`) is asked without touching the run, and a
 /// command of the user's own (`!ls`) is started: neither waits for it.
-async fn send(hub: &Arc<Hub>, server: &Server, key: &str, m: &Value) -> Result<(), String> {
+async fn send(
+    hub: &Arc<Hub>,
+    server: &Server,
+    key: &str,
+    m: &Value,
+    files: Vec<Attachment>,
+) -> Result<(), String> {
     let text = m["text"].as_str().unwrap_or_default();
-    let files = photos(&m["images"]);
     if text.trim().is_empty() && files.is_empty() {
         return Err("The message is empty.".to_owned());
     }
@@ -1104,7 +1248,12 @@ fn commands(key: &str, catalog: &crate::server::Catalog) -> Value {
 }
 
 /// Starts a session in the chosen project with its first message.
-async fn start(hub: &Arc<Hub>, server: &Server, m: &Value) -> Result<String, String> {
+async fn start(
+    hub: &Arc<Hub>,
+    server: &Server,
+    m: &Value,
+    files: Vec<Attachment>,
+) -> Result<String, String> {
     let asks = m["text"]
         .as_str()
         .and_then(|text| text.trim_start().strip_prefix('/'))
@@ -1149,7 +1298,7 @@ async fn start(hub: &Arc<Hub>, server: &Server, m: &Value) -> Result<String, Str
     if !approval.is_empty() {
         super::work::put_in_mode(server, &session.id, approval).await?;
     }
-    send(hub, server, &session.id, m).await?;
+    send(hub, server, &session.id, m, files).await?;
     Ok(session.id)
 }
 
@@ -1245,5 +1394,75 @@ async fn thinking(server: &Server, key: &str) -> Value {
             "levels": catalog.model(&model.provider_id, &model.id).map(|m| m.variants.clone()).unwrap_or_default(),
         }),
         Err(e) => error(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::push::APP_OPEN;
+    use super::super::{Identity, Phone, Settings};
+    use super::*;
+    use crate::server::Location;
+
+    /// A phone that drops off the network says nothing about it: it's told
+    /// of approvals by notification again soon, and let go after a while.
+    #[tokio::test(start_paused = true)]
+    async fn a_phone_that_went_quiet_isnt_taken_for_an_open_app() {
+        let folder = tempfile::tempdir().expect("scratch folder");
+        let phone = Phone::start(Settings {
+            folder: folder.path().to_owned(),
+            name: "Test computer".to_owned(),
+            // Nothing answers there: the phone only pings.
+            location: Location::Server {
+                url: "http://127.0.0.1:9".to_owned(),
+                password: None,
+            },
+            hidden: Vec::new(),
+            listen: "127.0.0.1:0".parse().expect("an address"),
+            paused: false,
+            push: None,
+            theme: Value::Null,
+            claude: None,
+        })
+        .await
+        .expect("phone access starts");
+        let key = Identity::generate();
+        let harlo = key_bytes(&phone.public_key()).expect("Harlo's key");
+        let (to_harlo, incoming) = mpsc::channel(8);
+        let (outgoing, mut from_harlo) = mpsc::channel(8);
+        let hub = Arc::clone(&phone.hub);
+        let served = tokio::spawn(connection(Link { incoming, outgoing }, Arc::clone(&hub)));
+
+        // The code goes sealed: nobody on the way can pair with it.
+        let code = json!({ "code": phone.offer().code, "name": "Phone" }).to_string();
+        let sealed = key.channel(&harlo).seal(code.as_bytes());
+        let hello = json!({ "type": "hello", "key": key.public_b64(), "sealed": sealed });
+        to_harlo.send(hello.to_string()).await.expect("hello");
+        let ready: Value =
+            serde_json::from_str(&from_harlo.recv().await.expect("an answer")).expect("JSON");
+        assert_eq!(
+            (&ready["type"], &ready["device"]),
+            (&json!("ready"), &json!("Phone"))
+        );
+        let id = ready["conn"].as_str().expect("an ID").to_owned();
+        let mut channel = Sealed::new(key.channel(&harlo), id);
+        assert_eq!(hub.heard_within(APP_OPEN).len(), 1);
+
+        // Two pings missed: notifications go to it again.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(hub.heard_within(APP_OPEN), [""; 0]);
+        assert_eq!(phone.connected().len(), 1);
+
+        // It was only slow.
+        let ping = channel.seal(&json!({ "op": "ping", "id": 1 }));
+        to_harlo.send(ping).await.expect("a ping");
+        let answer = channel.open(&from_harlo.recv().await.expect("an answer"));
+        assert_eq!(answer.expect("opens")["pong"], true);
+        assert_eq!(hub.heard_within(APP_OPEN).len(), 1);
+
+        // Never heard from again.
+        served.await.expect("let go");
+        assert_eq!(phone.connected().len(), 0);
+        assert!(!to_harlo.is_closed() || from_harlo.recv().await.is_none());
     }
 }

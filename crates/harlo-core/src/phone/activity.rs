@@ -457,6 +457,12 @@ async fn follow(hub: Arc<Hub>, key: String, id: u64, mut inbox: mpsc::UnboundedR
             continue;
         };
         let state = t.state(rows.as_ref().map(Rows::entries).unwrap_or_default());
+        // A phone removed in Harlo gets no more, and keeps none of it.
+        let removed = no_longer_paired(&hub, &mut regs);
+        if !removed.is_empty() {
+            send(&hub, base, &removed, &mut sent, &state, Ending::Leave).await;
+            note(&hub, &key, &regs, t.busy_at);
+        }
         let lost = send(&hub, base, &regs, &mut sent, &state, ending).await;
         regs.retain(|r| !lost.contains(&r.device));
         if end || regs.is_empty() {
@@ -472,6 +478,13 @@ async fn follow(hub: Arc<Hub>, key: String, id: u64, mut inbox: mpsc::UnboundedR
     if followers.get(&key).is_some_and(|(i, _)| *i == id) {
         followers.remove(&key);
     }
+}
+
+/// Takes those of phones removed in Harlo out of `regs`, and returns them.
+fn no_longer_paired(hub: &Hub, regs: &mut Vec<Reg>) -> Vec<Reg> {
+    let devices = lock(&hub.devices);
+    regs.extract_if(.., |r| !devices.list().iter().any(|d| d.id == r.device))
+        .collect()
 }
 
 /// Sends `state` to each phone in `regs` it's due for (an end goes to all);

@@ -35,6 +35,11 @@ pub struct Rows {
     entries: Vec<Entry>,
     index: HashMap<String, usize>,
     live: Live,
+    /// Counts what live events brought.
+    stamps: u64,
+    /// The rows live events brought, by key, each with its latest count.
+    /// The server may not have stored them yet.
+    brought: HashMap<String, u64>,
 }
 
 impl Rows {
@@ -42,15 +47,40 @@ impl Rows {
     #[must_use]
     pub fn from_messages(messages: &[Message]) -> Self {
         let mut rows = Self::default();
-        rows.reload(messages);
+        rows.reload(messages, 0, false);
         rows
     }
 
-    /// Replaces the rows with a session's stored messages; what's in flight
-    /// is kept, as the stream goes on.
-    pub fn reload(&mut self, messages: &[Message]) {
-        self.entries = crate::timeline::entries(messages);
+    /// How far the live events have come: what messages asked for now are
+    /// asked at, for [`Rows::reload`].
+    #[must_use]
+    pub fn mark(&self) -> u64 {
+        self.stamps
+    }
+
+    /// Replaces the rows with a session's stored messages, asked for at
+    /// `asked` (a [`Rows::mark`]).
+    ///
+    /// Rows live events brought since then stay at the end when the messages
+    /// don't have them: they were read before those rows were stored. While
+    /// the session is `busy`, that goes for all of them: what's in flight is
+    /// stored once it's done.
+    pub fn reload(&mut self, messages: &[Message], asked: u64, busy: bool) {
+        let old = std::mem::replace(&mut self.entries, crate::timeline::entries(messages));
         self.reindex();
+        self.brought.retain(|_, stamp| busy || *stamp > asked);
+        for entry in old {
+            let key = entry.key();
+            if self.brought.contains_key(key) && !self.index.contains_key(key) {
+                self.push(entry);
+            }
+        }
+    }
+
+    /// Notes that a live event brought the row `key`.
+    fn bring(&mut self, key: &str) {
+        self.stamps += 1;
+        self.brought.insert(key.to_owned(), self.stamps);
     }
 
     fn reindex(&mut self) {
@@ -73,6 +103,14 @@ impl Rows {
     pub fn apply(&mut self, kind: &EventKind, time: f64) -> bool {
         let mut reload = false;
         for change in self.live.apply(kind, time) {
+            match &change {
+                Change::Put(entry) => self.bring(entry.key()),
+                Change::Extend { key, .. } => self.bring(key),
+                Change::Remove(key) => {
+                    self.brought.remove(key);
+                }
+                Change::Reload => {}
+            }
             match change {
                 Change::Put(entry) => match self.index.get(entry.key()) {
                     Some(&at) => self.entries[at] = entry,
@@ -150,13 +188,32 @@ fn clip(text: &str) -> String {
 }
 
 /// Returns Markdown as HTML, as the phone renders answers.
+///
+/// Tags in the text itself are shown as they're written, except line
+/// breaks: `Vec<T>` isn't a `Vec` with something the phone doesn't know in
+/// it, and an answer loads nothing on its own.
 #[must_use]
 pub fn markdown_html(text: &str) -> String {
-    use pulldown_cmark::{Options, Parser, html};
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let events = Parser::new_ext(text, options).map(|event| match event {
+        Event::InlineHtml(tag) if is_break(&tag) => Event::HardBreak,
+        Event::InlineHtml(tag) | Event::Html(tag) => Event::Text(tag),
+        Event::Start(Tag::HtmlBlock) => Event::Start(Tag::Paragraph),
+        Event::End(TagEnd::HtmlBlock) => Event::End(TagEnd::Paragraph),
+        event => event,
+    });
     let mut out = String::with_capacity(text.len() * 3 / 2);
-    html::push_html(&mut out, Parser::new_ext(text, options));
+    html::push_html(&mut out, events);
     out
+}
+
+/// Whether an HTML tag is only a line break, such as `<br>` or `<br/>`.
+fn is_break(tag: &str) -> bool {
+    let name = tag
+        .trim_start_matches('<')
+        .trim_end_matches(['>', '/', ' ']);
+    name.eq_ignore_ascii_case("br")
 }
 
 fn state(status: ToolStatus) -> &'static str {
@@ -528,10 +585,74 @@ pub fn changes(sent: &[Value], now: &[Value]) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use harlo_client::{ScriptCall, ToolStatus};
+    use harlo_client::{Part, ScriptCall, ToolStatus};
     use serde_json::{Value, json};
 
     use crate::timeline::{Entry, Script};
+    use crate::workspace::{EventKind, Message};
+
+    /// What an answer's rows read, one after the other.
+    fn texts(rows: &super::Rows) -> Vec<&str> {
+        rows.entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Answer { text, .. } | Entry::Prompt { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tags_in_an_answer_show_as_written() {
+        assert_eq!(
+            super::markdown_html("A Vec<T> of `Box<T>`<br>and <img src=x> more"),
+            "<p>A Vec&lt;T&gt; of <code>Box&lt;T&gt;</code><br />\nand &lt;img src=x&gt; more</p>\n"
+        );
+        assert_eq!(
+            super::markdown_html("<div>\nHello\n</div>\n\n**Bye**"),
+            "<p>&lt;div&gt;\nHello\n&lt;/div&gt;\n</p>\n<p><strong>Bye</strong></p>\n"
+        );
+    }
+
+    #[test]
+    fn a_reload_keeps_what_came_live_since_it_was_asked_for() {
+        let message = |id: &str, text: &str| Message::Assistant {
+            id: id.into(),
+            agent: "build".into(),
+            parts: vec![Part::Text(text.into())],
+            files: Vec::new(),
+            model: None,
+        };
+        let says = |id: &str, delta: &str| EventKind::TextDelta {
+            session_id: "ses".into(),
+            message_id: id.into(),
+            ordinal: 0,
+            delta: delta.into(),
+        };
+        let mut rows = super::Rows::from_messages(&[message("msg_1", "One.")]);
+        assert!(!rows.apply(&says("msg_2", "Tw"), 1.0));
+
+        // The answer being written isn't stored yet: it stays, and goes on.
+        let asked = rows.mark();
+        rows.reload(&[message("msg_1", "One.")], asked, true);
+        assert!(!rows.apply(&says("msg_2", "o."), 2.0));
+        assert_eq!(texts(&rows), ["One.", "Two."]);
+
+        // Read just before it was stored, as the run ended.
+        let asked = rows.mark();
+        assert!(!rows.apply(&says("msg_3", "Three."), 3.0));
+        rows.reload(
+            &[message("msg_1", "One."), message("msg_2", "Two.")],
+            asked,
+            false,
+        );
+        assert_eq!(texts(&rows), ["One.", "Two.", "Three."]);
+
+        // At rest, the stored messages are all there is, as after an undo.
+        let asked = rows.mark();
+        rows.reload(&[message("msg_1", "One.")], asked, false);
+        assert_eq!(texts(&rows), ["One."]);
+    }
 
     #[test]
     fn a_failed_call_says_how_it_ended_in_a_word_and_keeps_the_reason() {

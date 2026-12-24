@@ -17,6 +17,8 @@ public struct PairingOffer: Equatable, Sendable {
     public var page: URL?
     /// harlo's other endpoints (its other addresses, Funnel, the relay).
     public var alternates: [URL]
+    /// harlo takes the code sealed for its key (an older one doesn't).
+    public var sealsCode: Bool
 
     /// From the offer itself (base64url JSON, as `Offer::encode`).
     public init(encoded: String, page: URL? = nil) throws {
@@ -29,6 +31,7 @@ public struct PairingOffer: Equatable, Sendable {
         relay = v["r"].text
         relayId = v["i"].text
         alternates = (v["e"].array ?? []).compactMap { $0.string.flatMap(URL.init(string:)) }
+        sealsCode = v["s"].int == 1
         self.page = page
     }
 

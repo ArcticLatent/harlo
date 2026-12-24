@@ -16,11 +16,11 @@ mod test_phone;
 use std::time::Duration;
 
 use harlo_client::{Effect, Rule};
-use harlo_core::phone::{Identity, Offer, Phone, Settings};
+use harlo_core::phone::{Identity, Offer, Phone, Settings, key_bytes};
 use harlo_core::server::Location;
 use serde_json::{Value, json};
 use support::Sandbox;
-use test_phone::{TestPhone, connect};
+use test_phone::{NONCE, TestPhone, connect};
 
 /// Starts phone access for the sandbox's server, keeping its files in
 /// `folder`, with no Claude Code to ask for plan limits.
@@ -155,7 +155,14 @@ async fn a_phone_pairs_once_and_is_turned_away_when_removed() {
         ()
     );
     let gone = connect(phone.address(), &key, &harlo, "").await;
-    assert_eq!(gone.err().expect("denied")["type"], "denied");
+    let denied = gone.err().expect("denied");
+    assert_eq!(denied["type"], "denied");
+    // Harlo proves that it says so: only then does the app forget it.
+    let proof = denied["proof"].as_str().expect("a proof");
+    let channel = key.channel(&key_bytes(&harlo).expect("Harlo's key"));
+    let said: Value =
+        serde_json::from_slice(&channel.open(proof).expect("Harlo's own")).expect("JSON");
+    assert_eq!(said, json!({ "denied": NONCE }));
 }
 
 /// With no relay to carry a lock-screen activity's updates, Harlo
@@ -617,6 +624,53 @@ async fn a_phone_reads_an_edit_before_refusing_it_with_a_reason() {
     assert_eq!(
         std::fs::read_to_string(sandbox.project().join("e.txt")).expect("e.txt"),
         "one\ntwo\n"
+    );
+}
+
+/// Photos go one at a time, ahead of their message: together they can be
+/// more than a relay passes on in one piece.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_sends_photos_ahead_of_their_message() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let session = client
+        .create_session(&sandbox.project_str())
+        .await
+        .expect("session");
+    let folder = tempfile::tempdir().expect("scratch folder");
+    let (_phone, mut p) = paired(&sandbox, folder.path()).await;
+    let features = p.ready["features"].as_array().expect("features");
+    assert!(features.contains(&json!("uploads")), "{features:?}");
+    listed(&mut p, &session.id).await;
+    let key = session.id.as_str();
+    p.call(json!({ "op": "open", "key": key })).await;
+
+    let mut photos = Vec::new();
+    for _ in 0..3 {
+        let upload = json!({ "op": "upload", "data": photo(), "mimeType": "image/png" });
+        let kept = p.call(upload).await;
+        photos.push(json!({ "upload": kept["upload"].as_str().expect("an ID") }));
+    }
+    let refused = p
+        .call(json!({ "op": "upload", "data": photo(), "mimeType": "text/html" }))
+        .await;
+    assert!(refused["error"].is_string(), "{refused}");
+    let message = json!({ "op": "send", "key": key, "text": "say Nice.", "images": photos });
+    let sent = p.call(message.clone()).await;
+    assert_eq!(sent["ok"], true, "{sent}");
+    let images = p
+        .until("the message with its photos", |phone, _| {
+            let row = phone.rows.iter().find(|r| r["kind"] == "user")?;
+            Some(row["images"].as_array()?.len())
+        })
+        .await;
+    assert_eq!(images, 3);
+
+    // They're the message's now: sent again, it says what's missing.
+    let again = p.call(message).await;
+    assert_eq!(
+        again["error"],
+        "A photo got lost on the way. Send the message again."
     );
 }
 

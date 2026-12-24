@@ -123,16 +123,26 @@ impl PhoneHost {
         self.state()
     }
 
+    /// Replaces the saved wanted state, whole: a file cut short would read
+    /// as phone access never turned on.
+    fn save(&self, wanted: &PhoneWanted) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let folder = self.saved.parent().unwrap_or(std::path::Path::new("."));
+        std::fs::create_dir_all(folder)?;
+        let mut file = tempfile::NamedTempFile::new_in(folder)?;
+        serde_json::to_writer_pretty(&mut file, wanted)?;
+        file.flush()?;
+        file.as_file().sync_all()?;
+        file.persist(&self.saved)?;
+        Ok(())
+    }
+
     async fn apply(self: &Arc<Self>, wanted: PhoneWanted, save: bool) {
-        if save && let Ok(text) = serde_json::to_string_pretty(&wanted) {
-            if let Some(dir) = self.saved.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Err(e) = std::fs::write(&self.saved, text) {
-                tracing::warn!(name: "phone.save.failed", error = %e, "couldn't keep the phone settings");
-            }
-        }
         let mut inner = self.inner.lock().await;
+        // (Under the lock, so what's kept is what was applied last.)
+        if save && let Err(e) = self.save(&wanted) {
+            tracing::warn!(name: "phone.save.failed", error = %e, "couldn't keep the phone settings");
+        }
         let before = inner.wanted.replace(wanted.clone());
         if !wanted.on {
             inner.relay = None;

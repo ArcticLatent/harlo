@@ -122,6 +122,118 @@ final class HarloKitTests: XCTestCase {
     }
 }
 
+final class HelloTests: XCTestCase {
+    let harlo = KeyPair.generate(), phone = KeyPair.generate()
+
+    func hello(code: String? = nil, sealsCode: Bool = true) throws -> Hello {
+        try Hello(identity: phone, harloKey: harlo.publicKey, code: code, sealsCode: sealsCode, deviceName: "My phone")
+    }
+
+    func testThePairingCodeGoesSealed() throws {
+        let sealed = try hello(code: "one-time")
+        XCTAssertNil(sealed.message["code"].string)
+        XCTAssertFalse(String(decoding: try sealed.message.data(), as: UTF8.self).contains("My phone"))
+        let opened = try Box(theirPublic: phone.publicKey, ours: harlo).open(sealed.message["sealed"].text)
+        XCTAssertEqual(try JSON.parse(opened), ["code": "one-time", "name": "My phone"])
+        // A harlo from before that takes it as it is.
+        let plain = try hello(code: "one-time", sealsCode: false)
+        XCTAssertEqual(plain.message["code"].string, "one-time")
+        XCTAssertTrue(plain.message["sealed"].isNull)
+        // Paired: nothing to seal.
+        XCTAssertTrue(try hello().message["sealed"].isNull)
+    }
+
+    func testOffersSayWhetherTheCodeGoesSealed() throws {
+        func offer(_ more: JSON) throws -> PairingOffer {
+            var v: JSON = ["v": 1, "k": .string(Base64.encode(harlo.publicKey)), "c": "code", "n": "pc"]
+            for (key, value) in more.object ?? [:] { v[key] = value }
+            return try PairingOffer(encoded: Base64.encodeURL(try v.data()))
+        }
+        XCTAssertTrue(try offer(["s": 1]).sealsCode)
+        XCTAssertFalse(try offer([:]).sealsCode)
+    }
+
+    /// Only harlo can make the app forget its pairing.
+    func testARefusalNeedsHarlosProof() throws {
+        let said = try hello()
+        let nonce = said.message["nonce"]
+        func denied(by key: KeyPair, _ nonce: JSON) throws -> JSON {
+            let proof = try Box(theirPublic: phone.publicKey, ours: key).seal(try (["denied": nonce] as JSON).data())
+            return ["type": "denied", "reason": "Removed.", "proof": .string(proof)]
+        }
+        XCTAssertEqual(said.refusal(try denied(by: harlo, nonce)), .removed("Removed."))
+        XCTAssertEqual(said.refusal(["type": "denied", "reason": "Removed."]), .denied("Removed."))
+        XCTAssertEqual(said.refusal(try denied(by: KeyPair.generate(), nonce)), .denied("Removed."))
+        XCTAssertEqual(said.refusal(try denied(by: harlo, try hello().message["nonce"])), .denied("Removed."), "one from before")
+    }
+
+    func testOnlyHarlosOwnRefusalEndsTheRace() async {
+        let (a, b, c) = (URL(string: "ws://a/ws")!, URL(string: "ws://b/ws")!, URL(string: "ws://c/ws")!)
+        func outcome(_ errors: [URL: HarloError]) async -> HarloError? {
+            do {
+                _ = try await Race.first([a, b, c], headStart: 0) { url in throw errors[url]! }
+                return nil
+            } catch { return error as? HarloError }
+        }
+        let gone = HarloError.closed("Nothing there.")
+        // The last to fail still counts: a stranger's refusal didn't end it.
+        let refused = await outcome([a: gone, b: .denied("Go away."), c: gone])
+        XCTAssertEqual(refused, .denied("Go away."))
+        let removed = await outcome([a: .denied("Go away."), b: .removed("Removed."), c: .removed("Removed.")])
+        XCTAssertEqual(removed, .removed("Removed."))
+        let nothing = await outcome([a: gone, b: .closed("b"), c: .closed("c")])
+        XCTAssertEqual(nothing, gone)
+    }
+}
+
+@MainActor
+final class LeavingTests: XCTestCase {
+    /// A message sent just before the app goes to the background still goes.
+    func testLeavingWaitsForWhatsOnItsWay() async throws {
+        let store = MemoryStore()
+        store.save("host", try JSONEncoder().encode(PairedHarlo(key: Base64.encode(KeyPair.generate().publicKey), name: "pc", endpoints: [])))
+        let m = HarloModel(store: store, deviceName: "iPhone")
+        var asked: [Bool] = []
+        m.keepAwake = { asked.append($0) }
+        m.state = .connected
+        m.active = true
+
+        // Nothing on its way: it hangs up at once.
+        m.suspend()
+        XCTAssertEqual(m.state, .waiting(""))
+        XCTAssertEqual(asked, [])
+
+        m.state = .connected
+        await m.sending {
+            m.suspend()
+            XCTAssertEqual(m.state, .connected, "still sending")
+            XCTAssertEqual(asked, [true])
+        }
+        XCTAssertEqual(m.state, .waiting(""))
+        XCTAssertEqual(asked, [true, false])
+
+        // Back before it was done: it stays connected.
+        m.state = .connected
+        m.active = true
+        await m.sending {
+            m.suspend()
+            m.resume()
+        }
+        XCTAssertNotEqual(m.state, .waiting(""))
+        XCTAssertEqual(asked, [true, false, true, false])
+        m.suspend()
+
+        // iOS gives it no longer.
+        m.state = .connected
+        await m.sending {
+            m.suspend()
+            m.leave()
+            XCTAssertEqual(m.state, .waiting(""))
+        }
+        XCTAssertEqual(asked, [true, false, true, false, true, false])
+    }
+}
+
 final class RichTextTests: XCTestCase {
     func testParagraphsAndInlineStyles() {
         let b = RichText.parse("<p>Hello <strong>world</strong> &amp; <code>x &lt; y</code>, <em>see</em> <a href=\"https://x.dev\">this</a>\nand <a href=\"javascript:alert(1)\">that</a>.</p>")

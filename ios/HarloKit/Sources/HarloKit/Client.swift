@@ -19,6 +19,47 @@ public struct Ready: Equatable, Sendable {
     public var activities: Bool?
 }
 
+/// What this phone says first, in the clear, and what harlo's refusal of it
+/// is worth.
+struct Hello {
+    let message: JSON
+    /// Seals for harlo, and opens what harlo sealed for this phone.
+    let box: Box
+    /// Random: harlo seals it to show that a refusal is its own.
+    private let nonce: String
+
+    /// `sealsCode`: harlo takes the code and the phone's name sealed (its
+    /// offer says so). Whoever passes the hello on could else read the code
+    /// and pair with it first.
+    init(identity: KeyPair, harloKey: Data, code: String?, sealsCode: Bool, deviceName: String) throws {
+        box = try Box(theirPublic: harloKey, ours: identity)
+        nonce = Base64.encode(randomBytes(18))
+        var hello: JSON = ["type": "hello", "key": .string(Base64.encode(identity.publicKey)), "nonce": .string(nonce),
+                           "features": .array(HarloClient.shows.map { .string($0) })]
+        if let code, !code.isEmpty {
+            let pairing: JSON = ["code": .string(code), "name": .string(deviceName)]
+            if sealsCode {
+                hello["sealed"] = .string(box.seal(try pairing.data()))
+            } else {
+                hello["code"] = pairing["code"]
+                hello["name"] = pairing["name"]
+            }
+        }
+        message = hello
+    }
+
+    /// A `denied` reply as an error: `.removed` when harlo itself sent it.
+    /// Without its proof it's only what something on the way says, and no
+    /// reason to forget the pairing.
+    func refusal(_ reply: JSON) -> HarloError {
+        let reason = reply["reason"].string ?? "Harlo refused this phone."
+        guard let proof = reply["proof"].string, let said = try? JSON.parse(box.open(proof)),
+              said["denied"].string == nonce
+        else { return .denied(reason) }
+        return .removed(reason)
+    }
+}
+
 /// One encrypted connection to harlo (phone_server.rs's `connection`): the
 /// plaintext hello, then sealed requests and replies, and harlo's events.
 /// Reconnecting is the caller's business: `events` ends when the connection
@@ -38,19 +79,24 @@ public actor HarloClient {
     public nonisolated let events: AsyncStream<Event>
     public private(set) var closeReason: String?
     public private(set) var isConnected = false
+    /// harlo takes a message's photos ahead of it, one at a time.
+    private var takesUploads = false
     /// Answers from a recording instead of harlo (Replay.swift).
     private var replay: Replay?
 
     /// Connects and says hello: with `code` (and this phone's name) the first
-    /// time, to pair; by key alone afterwards. Throws `.denied` with harlo's
-    /// reason, or `.closed` when nothing answered within `timeout`.
-    public static func connect(to endpoint: URL, identity: KeyPair, harloKey: String, code: String? = nil,
+    /// time, to pair (`sealsCode`: so that only harlo can read them); by key
+    /// alone afterwards. Throws `.removed` when harlo doesn't know this phone,
+    /// `.denied` when it's turned away without proof that harlo says so, or
+    /// `.closed` when nothing answered within `timeout`.
+    public static func connect(to endpoint: URL, identity: KeyPair, harloKey: String, code: String? = nil, sealsCode: Bool = false,
                                deviceName: String = "iPhone", timeout: TimeInterval = 8) async throws -> (HarloClient, Ready)
     {
         let key = try Base64.decode(harloKey)
         guard key.count == 32 else { throw HarloError.badKey }
         let client = HarloClient(endpoint: endpoint, identity: identity, harloKey: key)
-        let ready = try await client.hello(code: code, deviceName: deviceName, timeout: timeout, endpoint: endpoint)
+        let hello = try Hello(identity: identity, harloKey: key, code: code, sealsCode: sealsCode, deviceName: deviceName)
+        let ready = try await client.greet(hello, timeout: timeout, endpoint: endpoint)
         return (client, ready)
     }
 
@@ -91,14 +137,8 @@ public actor HarloClient {
         for e in replay?.latestShared() ?? [] { if let ev = Event(e) { continuation.yield(ev) } }
     }
 
-    private func hello(code: String?, deviceName: String, timeout: TimeInterval, endpoint: URL) async throws -> Ready {
+    private func greet(_ hello: Hello, timeout: TimeInterval, endpoint: URL) async throws -> Ready {
         task.resume()
-        var hello: JSON = ["type": "hello", "key": .string(Base64.encode(identity.publicKey)),
-                           "features": .array(HarloClient.shows.map { .string($0) })]
-        if let code, !code.isEmpty {
-            hello["code"] = .string(code)
-            hello["name"] = .string(deviceName)
-        }
         // Nothing within `timeout`: the socket is closed, which ends the wait.
         let timer = Task { [task] in
             try? await Task.sleep(for: .seconds(timeout))
@@ -107,7 +147,7 @@ public actor HarloClient {
         defer { timer.cancel() }
         let reply: JSON
         do {
-            try await task.send(.string(String(decoding: try hello.data(), as: UTF8.self)))
+            try await task.send(.string(String(decoding: try hello.message.data(), as: UTF8.self)))
             switch try await task.receive() {
             case .string(let s): reply = try JSON.parse(s)
             case .data(let d): reply = try JSON.parse(d)
@@ -122,18 +162,19 @@ public actor HarloClient {
         switch reply["type"].text {
         case "ready":
             Recorder.shared?.write(["ready": ["name": reply["name"], "features": reply["features"]]])
-            let box = try Box(theirPublic: harloKey, ours: identity)
-            channel = Channel(box: box, id: reply["conn"].text)
+            channel = Channel(box: hello.box, id: reply["conn"].text)
             isConnected = true
             startReading()
             startPinging()
+            let features = Set((reply["features"].array ?? []).compactMap(\.string))
+            takesUploads = features.contains("uploads")
             return Ready(harloName: reply["name"].text, deviceName: reply["device"].text, endpoint: endpoint,
                          endpoints: (reply["endpoints"].array ?? []).compactMap { $0.string.flatMap(URL.init(string:)) },
-                         features: Set((reply["features"].array ?? []).compactMap(\.string)),
+                         features: features,
                          activities: reply["activities"].bool)
         case "denied":
             task.cancel(with: .normalClosure, reason: nil)
-            throw HarloError.denied(reply["reason"].string ?? "Harlo refused this phone.")
+            throw hello.refusal(reply)
         default:
             task.cancel(with: .protocolError, reason: nil)
             throw HarloError.badFrame("Harlo answered something unexpected")
@@ -223,8 +264,20 @@ public actor HarloClient {
 
     public func send(_ key: String, text: String, mode: SendMode = .normal, photos: [Photo] = []) async throws {
         var args: JSON = ["key": .string(key), "text": .string(text), "mode": .string(mode.rawValue)]
-        if !photos.isEmpty { args["images"] = .array(photos.map(\.json)) }
+        if !photos.isEmpty { args["images"] = try await images(photos) }
         try check(await call("send", args))
+    }
+
+    /// A message's photos as it names them: sent ahead of it, each on its
+    /// own (together they can be more than the relay passes on at once), or
+    /// in it for a harlo that doesn't take them that way.
+    private func images(_ photos: [Photo]) async throws -> JSON {
+        guard takesUploads else { return .array(photos.map(\.json)) }
+        var named: [JSON] = []
+        for photo in photos {
+            named.append(["upload": try check(await call("upload", photo.json))["upload"]])
+        }
+        return .array(named)
     }
 
     /// A reply's `error` as an error.
@@ -243,8 +296,9 @@ public actor HarloClient {
     /// the default) with its first message. Its live key and agent.
     /// (`host`: without a project, that machine's home folder.)
     public func newSession(project: Int64, host: String = "", agent: String, model: String, approval: String = "", text: String, photos: [Photo]) async throws -> (key: String, harness: String) {
+        let images = try await images(photos)
         let r = try check(await call("new", ["project": .int(project), "host": .string(host), "agent": .string(agent), "model": .string(model), "approval": .string(approval),
-                                             "text": .string(text), "images": .array(photos.map(\.json))]))
+                                             "text": .string(text), "images": images]))
         return (r["key"].text, r["harness"].text)
     }
 

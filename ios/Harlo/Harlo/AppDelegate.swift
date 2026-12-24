@@ -17,8 +17,25 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         m.widgetChanged = { WidgetCenter.shared.reloadTimelines(ofKind: "HarloSessions") }
         // The plan limits widget, harlo's plan limits.
         m.limitsWidgetChanged = { WidgetCenter.shared.reloadTimelines(ofKind: "HarloLimits") }
+        // A message on its way when you leave the app still goes.
+        m.keepAwake = { [weak self] needed in self?.stayAwake(needed) }
         return m
     }()
+
+    /// iOS lets the app run on in the background while this is valid.
+    private var awake = UIBackgroundTaskIdentifier.invalid
+
+    private func stayAwake(_ needed: Bool) {
+        if needed, awake == .invalid {
+            awake = UIApplication.shared.beginBackgroundTask(withName: "Sending") { [weak self] in
+                // Out of time (iOS calls this on the main thread).
+                MainActor.assumeIsolated { self?.model.leave() }
+            }
+        } else if !needed, awake != .invalid {
+            UIApplication.shared.endBackgroundTask(awake)
+            awake = .invalid
+        }
+    }
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let center = UNUserNotificationCenter.current()

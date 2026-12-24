@@ -115,14 +115,6 @@ impl Identity {
         Ok(Self { secret })
     }
 
-    /// Makes a key pair from a secret key's bytes.
-    #[must_use]
-    pub fn from_secret(secret: [u8; 32]) -> Self {
-        Self {
-            secret: SecretKey::from(secret),
-        }
-    }
-
     /// Makes a new random key pair, not saved anywhere.
     #[must_use]
     pub fn generate() -> Self {

@@ -336,6 +336,13 @@ public final class HarloModel {
     @ObservationIgnored var loop: Task<Void, Never>?
     @ObservationIgnored var better: Task<Void, Never>?
     @ObservationIgnored var active = false
+    /// What you sent (a message, an answer) that harlo hasn't taken yet.
+    @ObservationIgnored var underWay = 0
+    /// The app went to the background, and hangs up once that's taken.
+    @ObservationIgnored private var leaving = false
+    /// Asks iOS to let the app run on for that (true), and says when it's
+    /// done (false).
+    @ObservationIgnored public var keepAwake: ((Bool) -> Void)?
     /// Seconds before the next try: 1, doubling to 15.
     @ObservationIgnored var retry: Double = 1
     /// How long to wait for harlo: on its own address, through a relay.
@@ -373,6 +380,10 @@ public final class HarloModel {
     public func resume() {
         guard !demo, !replaying else { return }
         active = true
+        if leaving {
+            leaving = false
+            keepAwake?(false)
+        }
         if loop == nil, host != nil { startLoop(with: nil) }
         // Connected in the background (a notification's Allow): the open
         // session wasn't reopened then.
@@ -382,14 +393,41 @@ public final class HarloModel {
         watchForBetter()
     }
 
-    /// The app went to the background: hang up (iOS would cut it anyway).
+    /// The app went to the background: hang up (iOS would cut it anyway),
+    /// once harlo has taken what you just sent.
     public func suspend() {
         guard !demo, !replaying else { return }
         active = false
         better?.cancel()
         better = nil
+        if underWay > 0 {
+            leaving = true
+            keepAwake?(true)
+        } else {
+            leave()
+        }
+    }
+
+    /// Hangs up now, whatever is on its way (iOS lets the app run no longer).
+    public func leave() {
+        guard !active else { return }
         hangUp()
         if host != nil { state = .waiting("") }
+        if leaving {
+            leaving = false
+            keepAwake?(false)
+        }
+    }
+
+    /// Runs `body`, which sends something of yours: leaving the app waits
+    /// for it.
+    func sending<T>(_ body: () async throws -> T) async rethrows -> T {
+        underWay += 1
+        defer {
+            underWay -= 1
+            if underWay == 0, leaving { leave() }
+        }
+        return try await body()
     }
 
     /// Try again now (pull to refresh): reconnects if it isn't connected,
@@ -505,8 +543,9 @@ public final class HarloModel {
                 if case .waiting = state {} else { state = .connecting }
                 do {
                     c = try await connectAny()
-                } catch HarloError.denied(let reason) {
-                    // Removed in harlo (or harlo was reset): pair again.
+                } catch HarloError.removed(let reason) {
+                    // Removed in harlo: pair again. (A refusal harlo doesn't
+                    // prove is shown while it tries again.)
                     forgetHost()
                     alert = reason
                     return
@@ -716,7 +755,7 @@ public final class HarloModel {
         while true {
             do {
                 return try await HarloClient.connect(to: endpoint, identity: identity, harloKey: offer.key, code: offer.code,
-                                                     deviceName: deviceName, timeout: timeouts.remote)
+                                                     sealsCode: offer.sealsCode, deviceName: deviceName, timeout: timeouts.remote)
             } catch HarloError.offline(let why) {
                 guard Date.now < end else {
                     throw HarloError.offline(endpoint.scheme == "ws"
@@ -820,7 +859,8 @@ public final class HarloModel {
             return false
         }
         do {
-            try await c.send(s.liveKey, text: t, mode: Self.mode(busy: s.busy, steer: s.steer, stopping: stopping), photos: photos)
+            let mode = Self.mode(busy: s.busy, steer: s.steer, stopping: stopping)
+            try await sending { try await c.send(s.liveKey, text: t, mode: mode, photos: photos) }
             return true
         } catch {
             alert = Self.describe(error)
@@ -850,7 +890,7 @@ public final class HarloModel {
             alert = "The session isn't open yet."
             return nil
         }
-        do { return try await body(c, key) } catch {
+        do { return try await sending { try await body(c, key) } } catch {
             alert = Self.describe(error)
             return nil
         }

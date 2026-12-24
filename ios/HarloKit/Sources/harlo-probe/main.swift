@@ -167,12 +167,13 @@ func run(_ link: String) async {
 
     await reaching(store: store, offer: offer, good: endpoint)
 
-    // A stranger can't use the spent code, or come in without one.
+    // A stranger can't use the spent code, or come in without one; Harlo
+    // proves that it's the one who says so.
     for (code, what) in [(offer.code, "a used pairing code is refused"), ("", "an unpaired phone is refused")] {
         do {
             _ = try await HarloClient.connect(to: endpoint, identity: KeyPair.generate(), harloKey: offer.key, code: code)
             check(false, what)
-        } catch HarloError.denied(let reason) {
+        } catch HarloError.removed(let reason) {
             check(true, "\(what) (\(reason))")
         } catch {
             check(false, "\(what) (\(error))")

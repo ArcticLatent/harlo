@@ -6,7 +6,7 @@
 //! the relay, which has it. What a notification says is sealed for the
 //! phone, as its connection is; the relay and Apple see a placeholder, such
 //! as "A session waits for your approval", and the app opens the rest.
-//! Phones connected now get none: the app is open.
+//! Phones heard from a moment ago get none: the app is open.
 
 // Rust guideline compliant 2026-10-09
 
@@ -19,6 +19,14 @@ use super::{Channel, Hub, key_bytes, lock};
 
 /// How long the relay has to take a notification.
 const SEND_WAIT: Duration = Duration::from_secs(15);
+
+/// How lately a connected phone must have said something to count as having
+/// the app open: it does so every 30 seconds. One that dropped off the
+/// network looks connected for longer, and would miss what it's told then.
+pub(super) const APP_OPEN: Duration = Duration::from_secs(45);
+
+/// The most Apple takes in a notification, in bytes.
+const MOST: usize = 4096;
 
 /// What a notification is about.
 #[derive(Debug, Clone)]
@@ -64,9 +72,27 @@ fn clip(text: &str, n: usize) -> String {
 /// Returns the notification: what Apple shows if the app can't open it, the
 /// badge, and (`h`) what it really says, sealed for the phone.
 ///
-/// It stays under the 4 KB Apple takes.
+/// It stays under the 4 KB Apple takes: what's long is cut shorter until it
+/// does, and an ask whose choices alone are too much comes without them (it
+/// opens in the app).
 #[must_use]
 pub fn payload(alert: &Alert, channel: &Channel) -> Value {
+    let fits = |payload: &Value| payload.to_string().len() <= MOST;
+    [1, 2, 4, 8]
+        .into_iter()
+        .map(|part| cut_payload(alert, channel, part))
+        .find(fits)
+        .unwrap_or_else(|| {
+            let mut plain = alert.clone();
+            if let What::Ask(ask) = &mut plain.what {
+                ask["options"] = json!([]);
+            }
+            cut_payload(&plain, channel, 8)
+        })
+}
+
+/// The notification with its words cut to one in `part` of the usual most.
+fn cut_payload(alert: &Alert, channel: &Channel, part: usize) -> Value {
     let (kind, placeholder, category) = match &alert.what {
         What::Ask(r) if r["approval"] == true => {
             ("ask", "A session waits for your approval", "approval")
@@ -81,8 +107,8 @@ pub fn payload(alert: &Alert, channel: &Channel) -> Value {
         What::Limit => ("limit", "A plan limit is used up", ""),
         What::Reset => ("reset", "A plan limit has reset", ""),
     };
-    let mut content = json!({ "k": kind, "s": alert.key, "t": clip(&alert.title, 80),
-                              "b": clip(&alert.body, 300) });
+    let mut content = json!({ "k": kind, "s": alert.key, "t": clip(&alert.title, 80 / part),
+                              "b": clip(&alert.body, 300 / part) });
     if let What::Ask(r) = &alert.what {
         // What Allow and Deny need; a question's fields open in the app.
         let options: Vec<Value> = r["options"]
@@ -91,8 +117,8 @@ pub fn payload(alert: &Alert, channel: &Channel) -> Value {
             .unwrap_or_default();
         content["r"] = json!({
             "id": r["id"], "method": r["method"], "approval": r["approval"], "options": options,
-            "title": clip(r["title"].as_str().unwrap_or_default(), 120),
-            "message": clip(r["message"].as_str().unwrap_or_default(), 600),
+            "title": clip(r["title"].as_str().unwrap_or_default(), 120 / part),
+            "message": clip(r["message"].as_str().unwrap_or_default(), 600 / part),
         });
     }
     let mut aps = json!({ "alert": { "title": "Harlo", "body": placeholder }, "badge": alert.badge,
@@ -113,7 +139,7 @@ fn wants(what: &What, push: &super::devices::PushTarget) -> bool {
     }
 }
 
-/// Sends `alert` to every paired phone that wants it and isn't connected
+/// Sends `alert` to every paired phone that wants it and hasn't the app open
 /// (every one that wants it, with `everyone`), through the relay at `base`.
 ///
 /// # Errors
@@ -125,12 +151,12 @@ pub(crate) async fn deliver(
     alert: &Alert,
     everyone: bool,
 ) -> Result<usize, String> {
-    let online = hub.online_ids();
+    let open = hub.heard_within(APP_OPEN);
     let devices: Vec<super::Device> = lock(&hub.devices)
         .list()
         .iter()
         .filter(|d| d.push.as_ref().is_some_and(|p| wants(&alert.what, p)))
-        .filter(|d| everyone || !online.contains(&d.id))
+        .filter(|d| everyone || !open.contains(&d.id))
         .cloned()
         .collect();
     if devices.is_empty() {
@@ -185,5 +211,55 @@ pub(crate) async fn deliver(
         Err(failure)
     } else {
         Ok(sent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Identity;
+    use super::*;
+
+    #[test]
+    fn a_long_notification_is_cut_to_what_apple_takes() {
+        let (harlo, phone) = (Identity::generate(), Identity::generate());
+        let to = key_bytes(&phone.public_b64()).expect("a key");
+        let from = key_bytes(&harlo.public_b64()).expect("a key");
+        let sent = |title: &str, message: &str, options: &Value| {
+            let alert = Alert {
+                what: What::Ask(json!({
+                    "id": "per_1", "method": "select", "approval": true,
+                    "title": title, "message": message, "options": options,
+                })),
+                key: "ses_1".to_owned(),
+                title: title.to_owned(),
+                body: message.to_owned(),
+                badge: 3,
+            };
+            let payload = payload(&alert, &harlo.channel(&to));
+            assert!(
+                payload.to_string().len() <= MOST,
+                "{}",
+                payload.to_string().len()
+            );
+            let sealed = payload["h"].as_str().expect("sealed");
+            let opened = phone.channel(&from).open(sealed).expect("opens");
+            serde_json::from_slice::<Value>(&opened).expect("JSON")
+        };
+        let choices = json!(["Allow", "Deny"]);
+        // What fits stays whole.
+        let said = sent("Tests", "Run `cargo test`", &choices);
+        assert_eq!(said["r"]["message"], "Run `cargo test`");
+        // Three bytes a letter, and all of it long.
+        let said = sent(&"漢".repeat(500), &"漢字".repeat(2_000), &choices);
+        assert_eq!(said["r"]["options"], choices, "Allow and Deny still work");
+        assert!(
+            said["r"]["message"]
+                .as_str()
+                .is_some_and(|m| m.chars().count() > 100)
+        );
+        // Choices that are too much alone: it opens in the app.
+        let said = sent("Pick", "One", &json!(["漢".repeat(2_000), "Other"]));
+        assert_eq!(said["r"]["options"], json!([]));
+        assert_eq!(said["r"]["id"], "per_1");
     }
 }

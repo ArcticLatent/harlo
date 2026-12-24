@@ -6,7 +6,10 @@ public enum HarloError: Error, Equatable, CustomStringConvertible {
     case badBase64
     case badFrame(String)
     case badOffer(String)
+    /// harlo, or something in between, turned this phone away.
     case denied(String)
+    /// harlo itself says this phone isn't paired (any more).
+    case removed(String)
     case notConnected
     case closed(String)
     /// The phone's network refused before reaching harlo (offline, or iOS
@@ -19,7 +22,7 @@ public enum HarloError: Error, Equatable, CustomStringConvertible {
         case .badBase64: return "bad base64"
         case .badFrame(let why): return why
         case .badOffer(let why): return why
-        case .denied(let reason): return reason
+        case .denied(let reason), .removed(let reason): return reason
         case .notConnected: return "not connected"
         case .closed(let why): return why
         case .offline(let why): return why

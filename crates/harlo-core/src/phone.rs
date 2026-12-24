@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -185,7 +185,10 @@ pub(crate) struct Hub {
     pub(crate) identity: Identity,
     pub(crate) devices: Mutex<Devices>,
     codes: Mutex<Vec<(String, Instant)>>,
-    online: Mutex<HashMap<String, usize>>,
+    /// The phones' connections, by number.
+    online: Mutex<HashMap<u64, Reached>>,
+    /// Numbers the connections.
+    connections: AtomicU64,
     pub(crate) name: String,
     endpoints: Mutex<Vec<String>>,
     /// The relay phones reach Harlo through, as its WebSocket base and
@@ -239,13 +242,31 @@ impl Hub {
 
     /// Notes a phone's connection; the guard notes its end.
     pub(crate) fn online(self: &Arc<Self>, device: &str) -> Online {
-        *lock(&self.online).entry(device.to_owned()).or_default() += 1;
+        let number = self.connections.fetch_add(1, Ordering::Relaxed);
+        let reached = Reached {
+            device: device.to_owned(),
+            heard: tokio::time::Instant::now(),
+        };
+        lock(&self.online).insert(number, reached);
         self.bump_devices();
-        Online(Arc::clone(self), device.to_owned())
+        Online(Arc::clone(self), number)
     }
 
+    /// The phones with a connection.
     pub(crate) fn online_ids(&self) -> Vec<String> {
-        lock(&self.online).keys().cloned().collect()
+        self.heard_within(Duration::MAX)
+    }
+
+    /// The phones that said something within `time`.
+    pub(crate) fn heard_within(&self, time: Duration) -> Vec<String> {
+        let mut ids: Vec<String> = lock(&self.online)
+            .values()
+            .filter(|reached| reached.heard.elapsed() <= time)
+            .map(|reached| reached.device.clone())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 
     pub(crate) fn current(&self) -> Option<Arc<Server>> {
@@ -297,20 +318,37 @@ impl Hub {
     }
 }
 
+/// One connection of a phone.
+#[derive(Debug)]
+struct Reached {
+    /// The phone's ID.
+    device: String,
+    /// When it last said something.
+    heard: tokio::time::Instant,
+}
+
 /// A phone connected; dropping it notes the disconnection.
-pub(crate) struct Online(Arc<Hub>, String);
+pub(crate) struct Online(Arc<Hub>, u64);
+
+impl Online {
+    /// Notes that the phone said something.
+    pub(crate) fn heard(&self) {
+        if let Some(reached) = lock(&self.0.online).get_mut(&self.1) {
+            reached.heard = tokio::time::Instant::now();
+        }
+    }
+
+    /// How long ago the phone last said something.
+    pub(crate) fn quiet_for(&self) -> Duration {
+        lock(&self.0.online)
+            .get(&self.1)
+            .map_or(Duration::MAX, |reached| reached.heard.elapsed())
+    }
+}
 
 impl Drop for Online {
     fn drop(&mut self) {
-        {
-            let mut online = lock(&self.0.online);
-            if let Some(n) = online.get_mut(&self.1) {
-                *n -= 1;
-                if *n == 0 {
-                    online.remove(&self.1);
-                }
-            }
-        }
+        lock(&self.0.online).remove(&self.1);
         self.0.bump_devices();
     }
 }
@@ -365,6 +403,7 @@ impl Phone {
             devices: Mutex::new(devices),
             codes: Mutex::new(Vec::new()),
             online: Mutex::new(HashMap::new()),
+            connections: AtomicU64::new(0),
             name: settings.name,
             endpoints: Mutex::new(Vec::new()),
             relay: Mutex::new(None),
@@ -529,7 +568,7 @@ impl Phone {
     /// Returns the IDs of the phones connected now.
     #[must_use]
     pub fn connected(&self) -> Vec<String> {
-        lock(&self.hub.online).keys().cloned().collect()
+        self.hub.online_ids()
     }
 
     /// Forgets a phone; a connected one is told and disconnected.

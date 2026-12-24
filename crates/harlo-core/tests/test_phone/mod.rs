@@ -17,6 +17,9 @@ use tokio_tungstenite::tungstenite::Message;
 /// How long a phone waits for an answer or an event.
 pub const WAIT: Duration = Duration::from_secs(30);
 
+/// What a hello carries for Harlo to seal when it turns the phone away.
+pub const NONCE: &str = "a nonce of the phone's";
+
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -55,7 +58,8 @@ pub async fn connect_to(
     let (mut socket, _) = tokio_tungstenite::connect_async(url)
         .await
         .expect("the phone server answers");
-    let mut hello = json!({ "type": "hello", "key": key.public_b64(), "features": [] });
+    let mut hello =
+        json!({ "type": "hello", "key": key.public_b64(), "features": [], "nonce": NONCE });
     if !code.is_empty() {
         hello["code"] = json!(code);
         hello["name"] = json!("Test phone");

@@ -245,9 +245,12 @@ pub struct Offer {
 
 impl Offer {
     /// Encodes the offer as unpadded URL-safe base64 of its JSON.
+    ///
+    /// Its `s` says that Harlo takes the code sealed, which an app that knows
+    /// it does; one from before sends it as it is.
     #[must_use]
     pub fn encode(&self) -> String {
-        let mut v = json!({ "v": 1, "k": self.key, "c": self.code, "n": self.name });
+        let mut v = json!({ "v": 1, "k": self.key, "c": self.code, "n": self.name, "s": 1 });
         if !self.relay.is_empty() {
             v["r"] = json!(self.relay);
             v["i"] = json!(self.relay_id);

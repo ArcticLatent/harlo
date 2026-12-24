@@ -481,6 +481,60 @@ async fn an_activity_handed_over_after_a_quick_answer_ends_as_done() {
     );
 }
 
+/// A phone removed in Harlo hears nothing more on its lock screen, and what
+/// stood there goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_phones_activity_leaves_its_lock_screen() {
+    let (relay, relay_address) = start_relay().await;
+    let sandbox = Sandbox::start().await;
+    let folder = tempfile::tempdir().expect("scratch folder");
+    let phone = start_phone(&sandbox, folder.path(), relay_address).await;
+    let hosting = phone
+        .relay(&format!("http://{relay_address}"))
+        .expect("a relay");
+    online(&hosting).await;
+    let mut p = pair_through(&phone.offer(), &Identity::generate()).await;
+    let client = sandbox.client();
+    let session = client
+        .create_session(&sandbox.project_str())
+        .await
+        .expect("session");
+    // A run that goes on for longer than the test looks.
+    client
+        .prompt(
+            &session.id,
+            &Prompt::new("pace 300 | long", Delivery::Steer),
+        )
+        .await
+        .expect("prompt");
+    let taken = p
+        .call(json!({ "op": "activity", "key": session.id, "token": "AB12CD", "sandbox": false }))
+        .await;
+    assert_eq!(taken["ok"], true, "{taken}");
+    let events = || -> Vec<Value> {
+        let pushes = relay.pushes.lock().expect("pushes");
+        let updates = pushes.iter().filter(|p| p["token"] == "ab12cd");
+        updates.map(|p| p["payload"]["aps"].clone()).collect()
+    };
+    wait_for("an update", || async {
+        (!events().is_empty()).then_some(())
+    })
+    .await;
+    let device = phone.devices()[0].id.clone();
+    assert!(phone.remove(&device).expect("removed"));
+    let end = wait_for("its end", || async {
+        events().into_iter().find(|aps| aps["event"] == "end")
+    })
+    .await;
+    assert_eq!(
+        end["dismissal-date"], end["timestamp"],
+        "gone at once: {end}"
+    );
+    let count = events().len();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(events().len(), count, "and nothing after");
+}
+
 /// A plan limit that is used up is told to the phones whose app is
 /// closed, once, sealed for each; a phone that turned those notifications
 /// off hears nothing.

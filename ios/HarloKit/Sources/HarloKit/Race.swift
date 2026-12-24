@@ -5,8 +5,10 @@ import Foundation
 enum Race {
     /// Runs `attempt` for each of `items` (the first at once, the others
     /// `headStart` seconds later) and returns the first success; later
-    /// successes are closed. A refusal from harlo ends it at once; when
-    /// everything fails, the first item's error is thrown.
+    /// successes are closed. harlo itself saying that this phone was removed
+    /// ends it at once; another refusal may come from something else at that
+    /// address, so the others go on. When everything fails, a refusal is
+    /// thrown, else the first item's error.
     static func first(_ items: [URL], headStart: Double,
                       _ attempt: @escaping @Sendable (URL) async throws -> (HarloClient, Ready)) async throws -> (HarloClient, Ready)
     {
@@ -69,10 +71,11 @@ enum Race {
             left -= 1
             errors[i] = error
             var outcome: Error?
-            if !done, case HarloError.denied? = error as? HarloError {
+            if !done, case HarloError.removed? = error as? HarloError {
                 outcome = error
             } else if !done, left == 0 {
-                outcome = errors[errors.keys.min() ?? 0]
+                let inOrder = errors.sorted { $0.key < $1.key }.map(\.value)
+                outcome = inOrder.first { if case HarloError.denied? = $0 as? HarloError { true } else { false } } ?? inOrder.first
             }
             guard let e = outcome, let c = cont else {
                 lock.unlock()
