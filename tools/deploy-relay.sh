@@ -10,8 +10,10 @@
 #   tools/deploy-relay.sh root@203.0.113.5                       update the relay
 #   tools/deploy-relay.sh root@203.0.113.5 AuthKey_ABC.p8 TEAMID  with the APNs key
 #
-# SSH_KEY=~/.ssh/id_ed25519_harlo_relay picks the SSH key. Needs clang and
-# Rust's x86_64-unknown-linux-musl target (rustup target add …).
+# Run it on your own computer, not on the server. SSH_KEY=~/.ssh/<key> picks
+# the SSH key. Needs musl's C compiler, musl-gcc (the package is musl on Arch,
+# musl-tools on Debian and Ubuntu, musl-gcc on Fedora), and Rust's
+# x86_64-unknown-linux-musl target (rustup target add …).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 host=${1:?usage: tools/deploy-relay.sh user@server [AuthKey_ID.p8 TEAM_ID]}
@@ -26,8 +28,12 @@ if [ -n "$key" ]; then
     [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || { echo "a Team ID is 10 letters and digits"; exit 2; }
 fi
 
-# Static (musl): runs on any x86-64 Linux, whatever its C library.
-CC_x86_64_unknown_linux_musl=clang cargo build --release -p harlo-relay --target x86_64-unknown-linux-musl
+command -v musl-gcc > /dev/null || { echo "musl-gcc is missing: install musl (Arch), musl-tools (Debian, Ubuntu) or musl-gcc (Fedora)"; exit 2; }
+
+# Static (musl): runs on any x86-64 Linux, whatever its C library. The C code
+# in it needs musl's own headers too: with glibc's it asks for functions that
+# musl doesn't have, and doesn't link.
+CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release -p harlo-relay --target x86_64-unknown-linux-musl
 bin=target/x86_64-unknown-linux-musl/release/harlo-relay
 
 scp "${ssh_opts[@]}" "$bin" "$host:/tmp/harlo-relay.new"
