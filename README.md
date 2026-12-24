@@ -71,7 +71,7 @@ The parts of the work you would otherwise leave the app for.
 
 <img align="right" width="210" src="site/assets/art-approvals.webp" alt="">
 
-**Agents ask before they act.** The card shows the command or the edit, and you allow it once, always, or deny it with a reason. Permission modes and saved approvals decide how often you are asked. A sandbox confines the commands agents run: they can change the project and temporary folders, and can't read your SSH keys, your sign-ins or Harlo's own files. [Approvals and the sandbox](https://harlo.run/docs#approvals)
+**Agents ask before they act.** The card shows the command or the edit, and you allow it once, always, or deny it with a reason. Permission modes and saved approvals decide how often you are asked; for work you trust, **Unattended** doesn't ask at all, and what you've denied stays denied. A sandbox confines the commands agents run: they can change the project and temporary folders, and can't read your SSH keys, your sign-ins or Harlo's own files. [Approvals and the sandbox](https://harlo.run/docs#approvals)
 
 <br clear="right">
 
@@ -132,9 +132,10 @@ Between the phone and your computer everything is end-to-end encrypted: on your 
 | **Agents that do the work** | They read and edit files, run commands and background jobs, search the web, use MCP servers (OAuth sign-ins included), skills, commands and plugins, and run subagents. |
 | **A native chat** | Your prompts and each agent's turn, real lists and tables, code coloured by language, pictures with a viewer, and jumps between earlier prompts. Long conversations are summarized as they grow. |
 | **A browser beside the chat** | Look at the page you're building while the agent changes it. Point at something, say what should change, and the agent gets it with a picture. If you want, agents use the browser too, on the sites you allow. Off until you turn it on in Settings → Browser; on a Mac it needs Harlo 2.3.7 or later. [The browser](https://harlo.run/docs#browser) |
+| **Other apps on your desktop** | Agents can read other apps' windows, press their buttons and fill in their fields, for the apps you allow; password fields stay closed to them. Off until you turn it on in Settings → Desktop control; on Linux so far. [Desktop control](https://harlo.run/docs#desktop-control) |
 | **Sessions your way** | Fork, move, archive, export and import sessions; side questions with `/btw`, goals with `/goal`, shell commands with `!`, and questions the agent asks you. |
 | **Your other machines** | Harlo follows a Harlo server on another computer over SSH: a GPU box, a build server, a NAS. Settings → Local models then sets up that computer's models. |
-| **And** | A terminal, an editor, notes, schedules that send prompts or run commands, dictation recognised on your computer, and desktop notifications with a sound each. |
+| **And** | A terminal, an editor, notes, schedules that send prompts or run commands, with a word in Telegram when one is done if you connect a bot, dictation recognised on your computer, and desktop notifications with a sound each. |
 | **Yours to shape** | Harlo's own dark and light themes or one of 38 more on palettes you know (Catppuccin, Gruvbox, Tokyo Night, Nord and others), your own themes from the [theme builder](https://harlo.run/theme-builder), contrast, fonts, text sizes, chat width and motion of your choosing. |
 
 ## Install
@@ -218,6 +219,7 @@ It speaks plain HTTP: put it behind something that adds HTTPS (Caddy, a Cloudfla
 | `crates/harlo-engine` | The agent loop: sends a session's history to a model, runs the tools it calls, and goes on until it answers |
 | `crates/harlo-client` | The client for the server's API |
 | `crates/harlo-core` | Themes, projects, sessions, git, local models, dictation, phone pairing and updates, with no UI code |
+| `crates/harlo-git` | Reading a repository with git, without starting programs the repository names |
 | `crates/harlo-browser`, `crates/harlo-browser-wire`, `crates/harlo-browser-read`, `browser-helper/` | The browser panel: Chromium in a process of its own, what the window and it say to each other, and how a page reads to an agent |
 | `crates/harlo-relay`, `crates/harlo-apns` | The relay, and Apple's push service for it |
 | `crates/harlo-update-signing`, `crates/harlo-manifest-signer` | The signature on Harlo's update manifest, and the release tool that signs it |

@@ -27,6 +27,8 @@ cargo test --workspace                  # the tests
 cargo clippy --workspace --all-targets
 ```
 
+The tests also need `git` and, for the theme maker's page, Node.js.
+
 To work on the interface without spending tokens or touching your own
 sessions, start a private server with a scripted model and point a window
 at it:
@@ -55,6 +57,7 @@ and tests on Linux (`swift test`).
 | `crates/harlo-engine` | The agent loop, the providers and the tools |
 | `crates/harlo-client` | The client for the server's API |
 | `crates/harlo-core` | Themes, projects, sessions, git, local models, dictation, phone pairing and updates, with no UI code |
+| `crates/harlo-git` | Reading a repository with git, without starting programs the repository names |
 | `crates/harlo-relay` | The relay phones use from anywhere |
 | `crates/harlo-apns` | Apple's push service, for the relay |
 

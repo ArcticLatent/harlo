@@ -37,7 +37,7 @@
 <main class="page" id="main">
 <div class="wrap narrow">
 <h1>Privacy</h1>
-<p class="muted">Harlo, its iPhone app, its relay and this website · Last updated November 26, 2026</p>
+<p class="muted">Harlo, its iPhone app, its relay and this website · Last updated December 24, 2026</p>
 
 <p>Harlo is a desktop app for running coding agents on your own computer, with an iPhone app to follow and answer them from your phone. In short: <strong>Harlo has no accounts, collects no analytics, and sends nothing about you to me.</strong> What you do in Harlo stays on your computer and your phone, and between them it is end-to-end encrypted.</p>
 
@@ -62,13 +62,17 @@
 <h2>Harlo on your computer</h2>
 <ul>
   <li>Harlo keeps its data (settings, projects, notes, your sessions) on your computer, or on the computer whose Harlo server you follow.</li>
-  <li>The coding agents you run in Harlo send your prompts and code to the AI providers you connect, under those providers' own terms and privacy policies. Their keys and sign-ins are kept on your computer, by Harlo's server, and go only to the provider they belong to. A local model sends nothing off your computer.</li>
-  <li>Harlo checks GitHub for its own new versions (and downloads them from there when you update), fetches the list of models and their limits from models.dev once a day, asks GitHub for the published plugins when you browse them and for a local model engine when you install one, fetches a plugin from the address you give it, and downloads speech models for dictation from Hugging Face when you first use it. These requests carry no information about you beyond what any download does.</li>
+  <li>The coding agents you run in Harlo send your prompts and code to the AI providers you connect, under those providers' own terms and privacy policies. Their keys and sign-ins are kept on your computer, by Harlo's server, and go only to the provider they belong to. A local model sends nothing off your computer. What an agent sends its provider includes what it reads for its work: files, web pages, and other apps on your desktop when you let it use them.</li>
+  <li>When an agent searches the web, its search goes to the service chosen in Settings (Exa, Firecrawl, Parallel, Tavily or TinyFish; Exa at first), or to another of them while that one is at its limit, under that service's own privacy policy. Agents ask before their first search, and you can turn web search off.</li>
+  <li>MCP servers and plugins you add get what the agents send them, and may contact services of their own.</li>
+  <li>The browser panel is off until you turn it on. Harlo then downloads Chromium from the Chromium Embedded Framework's download server (cef-builds.spotifycdn.com). Its sign-ins, cookies and history stay on your computer, and Settings clears them. Websites see you as they would in any browser, and words you type into the address field are searched for on DuckDuckGo.</li>
+  <li>Telegram is off until you connect a bot of your own. A schedule's notices send Telegram the label you wrote, how the run ended and a link to your Harlo server, not the prompt or the result. If you also turn on private chat, what you write to the bot and its answers pass through Telegram, which can read them, and go to the AI provider of your default model.</li>
+  <li>Harlo checks GitHub for its own new versions (and downloads them from there when you update), fetches the list of models and their limits from models.dev once a day, asks GitHub for the published plugins when you browse them, downloads a local model engine from GitHub or PyPI and local models from Hugging Face when you install them, fetches a plugin from the address you give it, and downloads speech models for dictation from Hugging Face when you first use it. These requests carry no information about you beyond what any download does.</li>
   <li>Signing git in to GitHub, GitLab or Forgejo uses those services' own tools and git's credential store; Harlo keeps no token.</li>
 </ul>
 
 <h2>This website</h2>
-<p>harlo.run has no cookies, no analytics and no trackers, and its fonts come from the site itself. It is hosted by Cloudflare Pages, which, like any web host, sees the IP addresses of visitors and keeps short-lived logs to run and protect the service. The download page asks GitHub's API for the latest release's files, from your browser.</p>
+<p>harlo.run has no cookies, no analytics and no trackers, and its fonts come from the site itself. Choices you make here (light or dark, your system on the download page, a theme you are building) stay in your browser. It is hosted by Cloudflare, which, like any web host, sees the IP addresses of visitors and keeps short-lived logs to run and protect the service. The download page asks GitHub's API for the latest release's files, from your browser.</p>
 
 <h2>Children</h2>
 <p>Harlo is a developer tool and is not directed at children.</p>

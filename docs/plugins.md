@@ -212,7 +212,7 @@ harlo.on("turn.ended", async (event, context) => { … });               // retu
 
 ## Panels and views
 
-A plugin's code can draw what people see, in Harlo's own controls: a panel in the right rail, a view under a call of one of its tools, and a view under a call of its own MCP server's tool. Views are data: the code returns parts, and the window draws them in its theme. A plugin never runs code in the window.
+A plugin's code can draw what people see, in Harlo's own controls: a panel beside the chat, a view under a call of one of its tools, and a view under a call of its own MCP server's tool. Views are data: the code returns parts, and the window draws them in its theme. A plugin never runs code in the window.
 
 ```json
 "panels": [{ "name": "queue", "title": "Render queue", "icon": "images", "refresh": 5 }],
@@ -234,7 +234,7 @@ harlo.render("comfyui.run_workflow", async ({ tool, args, result }, context) => 
 }));
 ```
 
-**Panels.** Each one gets a button in the right rail, after Harlo's own, with its `title` and its `icon` (a [Lucide](https://lucide.dev/icons) name such as `images`; a puzzle piece without one). It opens beside the session like Context, with Refresh, Maximize and Close. Its function is given the `context` alone, with `directory`, the folder of the open session (or the one picked for a new session). It's drawn when it opens, for another session or folder, after something in it is pressed, from Refresh, and every `refresh` seconds while it's open, one at the least.
+**Panels.** Each one gets a button in the row over the chat, after Harlo's own, with its `title` and its `icon` (a [Lucide](https://lucide.dev/icons) name such as `images`; a puzzle piece without one). It opens beside the session like Context, with Refresh, Maximize and Close. Its function is given the `context` alone, with `directory`, the folder of the open session (or the one picked for a new session). It's drawn when it opens, for another session or folder, after something in it is pressed, from Refresh, and every `refresh` seconds while it's open, one at the least.
 
 **Actions.** A button, a list item, a picture or a form names an action, and its `args`. The plugin's action is called with them, and the panel is drawn again. A view the action returns shows above the panel until the next action. Under a call, it takes the place of the call's view. Three are Harlo's own, run in the window: `harlo.copy` puts text on the clipboard; `harlo.open` opens a web address in the browser, or a file in the folder in Harlo's editor; `harlo.insert` adds text to the message being written. Their `args` are the text, or `{text}`, `{path}` or `{url}`.
 
