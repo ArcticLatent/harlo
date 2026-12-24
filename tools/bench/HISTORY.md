@@ -895,3 +895,140 @@ every button and switch, the parts F6 goes round, and the timer that gives the k
   minute, where the two builds are the same. The timer that gives the keyboard back runs only
   while the keyboard is on a button or a row, or for 0.4 s after one loses it; it does not run
   while the keyboard is in a text field or a terminal, or the window rests.
+
+## 2026-12-24 12:16 · harbor · Harlo, Codex and OpenCode on openai/gpt-6.2-sol, Claude Code on claude-opus-5-5
+
+`tools/bench/harbor/run.py --reps 3 --agents harlo,harlo2,codex,opencode,claude`, Harbor 0.31.0 on Podman 6.2.1.
+Harlo at revision 87a2d09 (2.3.7), Codex 0.179.0, OpenCode 2.6.7, Claude Code 2.1.358; medium effort for all; paid by
+a ChatGPT plan and a Claude plan (the dollars are what a key would pay). First run of this benchmark. The task: add
+`table.delete_duplicates()` and its command to sqlite-utils 4.4, with tests and docs, scored by 24 hidden tests, the
+project's own suite, its generated reference and its formatter. "Harlo + session name" is the same revision with one
+change, in a scratch copy: requests to OpenAI's Responses API carry a `session-id` header (the first message's ID,
+which was already sent as `prompt_cache_key`).
+
+Means of three runs:
+
+| agent | passed | requests | input, all | from cache | written to cache | input at full price | output | time | $ |
+|---|---|---|---|---|---|---|---|---|---|
+| Harlo | 3/3 | 24 | 529,377 | 113,237 (21%) | 0 | 416,140 | 8,414 | 4.5 min | 0.928 |
+| Harlo + session name | 3/3 | 24 | 544,682 | 509,404 (94%) | 0 | 35,278 | 8,095 | 4.5 min | 0.202 |
+| Codex | 3/3 | 20 | 665,341 | 631,336 (95%) | 0 | 34,004 | 7,906 | 3.4 min | 0.210 |
+| OpenCode | 3/3 | 21 | 648,617 | 605,345 (93%) | 0 | 43,273 | 8,967 | 4.7 min | 0.237 |
+| Claude Code (Opus 5.5) | 3/3 | 24 | 994,368 | 953,230 (96%) | 41,090 | 47 | 20,718 | 4.1 min | 0.934 |
+
+Each run (requests / input / from cache / output / $):
+
+- Harlo: 23 / 537,080 / 72,192 / 8,686 / 1.024; 31 / 682,981 / 197,120 / 9,159 / 1.083; 19 / 368,070 / 70,400 / 7,396 / 0.676
+- Harlo + session name: 21 / 436,009 / 403,188 / 7,949 / 0.185; 25 / 588,868 / 554,180 / 8,317 / 0.208; 26 / 609,169 / 570,845 / 8,018 / 0.214
+- Codex: 17 / 533,868 / 503,077 / 7,499 / 0.187; 20 / 704,816 / 668,634 / 7,961 / 0.219; 22 / 757,338 / 722,298 / 8,257 / 0.225
+- OpenCode: 26 / 857,896 / 812,814 / 9,266 / 0.264; 17 / 503,009 / 460,122 / 8,955 / 0.221; 20 / 584,947 / 543,098 / 8,679 / 0.225
+- Claude Code: 23 / 931,386 / 893,828 / 19,068 / 0.860; 26 / 1,109,083 / 1,066,946 / 21,834 / 0.987; 22 / 942,635 / 898,917 / 21,252 / 0.954
+
+- Without the session name, 13 of Harlo's 70 follow-up requests read at least half of their input from the cache; with
+  it, 66 of 69. A session of file reads through a relay that added the header, and nothing else, showed the same: 1 of 7
+  without it, 5 of 5 with it past the first 1,024 tokens. This also explains the low cache shares of the entries above.
+- The first request (instructions, tools and the task) is 2,188 tokens in Harlo, 7,001 in OpenCode, 13,474 in Codex and
+  18,350 in Claude Code.
+- Claude Code runs another model with another tokenizer and price, so its row compares cost, not token counts.
+- The counts equal Codex's and Claude Code's own closing totals in every run. Requests for a session's title aren't in
+  the records Harlo and OpenCode keep, so they are left out of both.
+- One task and three runs each: runs of one agent differ by up to 1.9 times in input, so small gaps between agents mean
+  nothing. A trial round before this one (one run each, all passed) isn't counted.
+
+## 2026-12-24 12:43 · harbor · Harlo's cached instructions, off and on, in a project with a guide · openai/gpt-6.2-sol
+
+`tools/bench/harbor/run.py --rules --agents harlo,harlo2 --second-experimental cachedInstructions=true`, three runs each.
+Revision 87a2d09 with the session name now in Harlo itself (uncommitted); the task of the entry above, with the project's
+`docs/contributing.rst` (4,594 bytes) as its `AGENTS.md`; medium effort; paid by a ChatGPT plan.
+
+| cached instructions | passed | requests | input, all | from cache | input at full price | output | time | $ |
+|---|---|---|---|---|---|---|---|---|
+| off | 3/3 | 26 | 660,318 | 593,026 (90%) | 67,292 | 8,775 | 4.6 min | 0.282 |
+| on | 3/3 | 28 | 753,213 | 714,755 (95%) | 38,458 | 9,276 | 4.9 min | 0.241 |
+
+- Off, each follow-up request paid again for 1,269 tokens of its input: the instructions, which this model reads after the
+  conversation. On, for 3. Every request in all six runs read the cache. It is on by default from here.
+
+## 2026-12-24 13:12 · harbor · the new Harlo, Codex and OpenCode on openai/gpt-6.2-sol
+
+`tools/bench/harbor/run.py --agents harlo,harlo2,codex,opencode`: three runs of each, then five more of the two Harlos. The
+task, versions and effort of the first entry of this day. "Harlo" is revision 87a2d09 with the session name and cached
+instructions on (uncommitted); "Harlo, calls together" adds one sentence to its system prompt, asking for calls that
+don't depend on each other's results to be made in one step. All 22 runs passed every check.
+
+| agent | runs | requests | input, all | from cache | input at full price | output | time | $ (lowest to highest) |
+|---|---|---|---|---|---|---|---|---|
+| Harlo | 8 | 28 | 644,757 | 610,043 (95%) | 34,714 | 8,988 | 5.3 min | 0.220 (0.192 to 0.250) |
+| Harlo, calls together | 8 | 23 | 520,581 | 486,495 (93%) | 34,086 | 8,670 | 4.8 min | 0.204 (0.149 to 0.272) |
+| Codex | 3 | 26 | 1,005,427 | 968,202 (96%) | 37,225 | 9,628 | 4.3 min | 0.268 (0.250 to 0.302) |
+| OpenCode | 3 | 20 | 595,831 | 555,302 (93%) | 40,529 | 8,906 | 5.1 min | 0.226 (0.209 to 0.240) |
+| Codex, with the first entry's runs | 6 | 23 | 835,384 | 799,769 (96%) | 35,614 | 8,767 | 3.9 min | 0.239 (0.187 to 0.302) |
+| OpenCode, with the first entry's runs | 6 | 21 | 622,224 | 580,324 (93%) | 41,901 | 8,936 | 4.9 min | 0.231 (0.209 to 0.264) |
+
+- The sentence works as meant: 6.2 steps a run made several calls, against 2.0, and a run's edits took 5.8 steps instead of
+  9.6. It is in Harlo from here. The saving in dollars, 8%, is less certain than the drop in requests: shuffling the 16 runs
+  between the two gives one as large 14% of the time.
+- Harlo with the sentence has the lowest mean, 15% under Codex's six runs and 12% under OpenCode's, but the runs overlap:
+  shuffled, gaps as large turn up 6% of the time. One task, one model.
+- This task has no `AGENTS.md`, so cached instructions save little in it; the entry above measures them.
+
+## 2026-12-24 13:27 · harbor · Claude Code alone and through Harlo, on claude-opus-5-5
+
+`tools/bench/harbor/run.py --agents harlo-claude,claude`, four runs of each, side by side. The task and effort of the
+first entry of this day; Claude Code 2.1.358 in both; paid by a Claude plan (the dollars are what a key would pay). Harlo
+is revision 87a2d09 with this day's changes (uncommitted), its session in Unattended mode; none of those changes bear on
+Claude. Both are counted from Claude Code's own transcripts. All runs passed every check.
+
+| agent | runs | requests | input, all | from cache | written to cache | output | time | $ (lowest to highest) |
+|---|---|---|---|---|---|---|---|---|
+| Harlo on Claude | 4 | 29 | 1,286,618 | 1,237,101 (96%) | 49,458 | 21,651 | 4.2 min | 1.076 (1.030 to 1.124) |
+| Claude Code | 4 | 24 | 1,042,278 | 997,341 (96%) | 44,890 | 20,712 | 4.2 min | 0.973 (0.822 to 1.128) |
+| Claude Code, with the first entry's runs | 7 | 24 | 1,021,745 | 978,436 (96%) | 43,261 | 20,715 | 4.1 min | 0.956 (0.822 to 1.128) |
+
+- Harlo's first run wrote its opening 17,604 tokens to the cache, which every later run read; Claude Code's had been
+  written by the runs before. Without that, Harlo's mean is 1.042: 9% over Claude Code's seven runs. The runs overlap.
+- What Harlo adds isn't the cause: the first request is 17,606 tokens in Harlo and 18,350 in Claude Code alone. Nor is
+  naming the session: at most $0.0003, on Haiku, not counted above.
+- The extra requests are. Alone, Claude Code ran in its bypass mode, and there it is told that it can do much of its work
+  through the shell; in all seven runs it changed several places with one script (Read 0, Edit 2 to 4 a run). Harlo starts
+  it in the default mode, where it isn't told so, and it read and edited step by step (Read 0 to 7, Edit 2 to 10).
+- Found on the way: Harlo's own count of Claude's output is wrong. Its sessions say 224, 1,117, 1,084 and 503 tokens where
+  the transcripts say 21,205, 20,623, 21,754 and 23,021. Input and cache agree exactly.
+
+## 2026-12-24 13:40 · harbor · Claude through Harlo, told where nothing asks · claude-opus-5-5
+
+`tools/bench/harbor/run.py --agents harlo-claude`, four runs, with two changes to Harlo (uncommitted). Where neither
+commands nor edits ask, and no rule holds a file back, the message that starts a turn opens with a note that Claude may
+work through commands. And a step's output is counted from what Claude Code says its message came to, which it only does
+with `--include-partial-messages`. The other rows are the entry above. All runs passed every check.
+
+| agent | runs | requests | input, all | from cache | written to cache | output | time | $ (lowest to highest) |
+|---|---|---|---|---|---|---|---|---|
+| Harlo on Claude, with the note | 4 | 25 | 1,136,824 | 1,091,424 (96%) | 45,349 | 21,466 | 4.2 min | 1.011 (0.960 to 1.076) |
+| Harlo on Claude, before | 4 | 29 | 1,286,618 | 1,237,101 (96%) | 49,458 | 21,651 | 4.2 min | 1.076 (1.030 to 1.124) |
+| Claude Code alone | 7 | 24 | 1,021,745 | 978,436 (96%) | 43,261 | 20,715 | 4.1 min | 0.956 (0.822 to 1.128) |
+
+- The note does what it says: 2.0 edits and 1.0 reads a run, against 7.2 and 4.2 before, and 2.3 and 0 alone.
+- The money is less certain. Harlo is 6% over Claude Code alone, where it was 13% (9% without the one-time cache write);
+  runs shuffled between the two are as far apart 35% of the time, so this can't tell them apart. Against before, 6% less,
+  or 3% without that write: 9% and 34% by luck.
+- Harlo's count of the output equals the transcripts' in all four runs: 21,261, 22,269, 19,995 and 22,337.
+
+## 2026-12-24 13:50 · harbor · Claude through Harlo, without four tools of no use there · claude-opus-5-5
+
+`tools/bench/harbor/run.py --agents harlo-claude`, four runs, with the two changes of the entry above and one more
+(uncommitted): Claude Code is started without `ScheduleWakeup`, `Workflow`, `ReportFindings` and `ListAgents`. The other
+rows are the entries above. All runs passed every check.
+
+| agent | runs | requests | input, all | from cache | written to cache | output | time | $ (lowest to highest) |
+|---|---|---|---|---|---|---|---|---|
+| Harlo on Claude, note and fewer tools | 4 | 20 | 733,054 | 689,753 (94%) | 43,261 | 19,306 | 3.5 min | 0.870 (0.737 to 1.013) |
+| Harlo on Claude, with the note | 4 | 25 | 1,136,824 | 1,091,424 (96%) | 45,349 | 21,466 | 4.2 min | 1.011 (0.960 to 1.076) |
+| Harlo on Claude, at first | 4 | 29 | 1,286,618 | 1,237,101 (96%) | 49,458 | 21,651 | 4.2 min | 1.076 (1.030 to 1.124) |
+| Claude Code alone | 7 | 24 | 1,021,745 | 978,436 (96%) | 43,261 | 20,715 | 4.1 min | 0.956 (0.822 to 1.128) |
+
+- The first request is 12,434 tokens, from 17,694: 30% less, in every run.
+- That alone is worth about $0.02 a run read from the cache (5,260 tokens, 20 requests), and $0.04 once where the opening
+  text has to be written to it. The rest of the $0.14 is fewer requests: 24, 24, 16 and 17. Why there were fewer isn't
+  known; part of it may be luck.
+- Against Claude Code alone 9% less, as far apart by luck 23% of the time. Against Harlo at first 19% less: 3% by luck.

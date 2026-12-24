@@ -1,0 +1,186 @@
+diff --git a/docs/cli-reference.rst b/docs/cli-reference.rst
+index 31e4922..91f530b 100644
+--- a/docs/cli-reference.rst
++++ b/docs/cli-reference.rst
+@@ -42,6 +42,7 @@ This page lists the ``--help`` for every ``sqlite-utils`` CLI sub-command.
+         "add-column": "cli_add_column",
+         "rename-table": "cli_renaming_tables",
+         "duplicate": "cli_duplicate_table",
++        "delete-duplicates": "cli_delete_duplicates",
+         "add-foreign-key": "cli_add_foreign_key",
+         "add-foreign-keys": "cli_add_foreign_keys",
+         "index-foreign-keys": "cli_index_foreign_keys",
+diff --git a/docs/cli.rst b/docs/cli.rst
+index 60f48a4..e6f7319 100644
+--- a/docs/cli.rst
++++ b/docs/cli.rst
+@@ -2254,6 +2254,22 @@ The ``duplicate`` command duplicates a table - creating a new table with the sam
+ .. note::
+     In Python: :ref:`table.duplicate() <python_api_duplicate>`  CLI reference: :ref:`sqlite-utils duplicate <cli_ref_duplicate>`
+ 
++.. _cli_delete_duplicates:
++
++Deleting duplicate rows
++=======================
++
++The ``delete-duplicates`` command deletes rows that repeat the values of another row:
++
++.. code-block:: bash
++
++    sqlite-utils delete-duplicates books.db authors name born
++
++Use ``--keep last`` to keep the last row of each set, and ``--dry-run`` to count the rows without deleting them.
++
++.. note::
++    In Python: :ref:`table.delete_duplicates() <python_api_delete_duplicates>`  CLI reference: :ref:`sqlite-utils delete-duplicates <cli_ref_delete_duplicates>`
++
+ .. _cli_drop_table:
+ 
+ Dropping tables
+diff --git a/docs/python-api.rst b/docs/python-api.rst
+index f23302a..4f732b9 100644
+--- a/docs/python-api.rst
++++ b/docs/python-api.rst
+@@ -1245,6 +1245,18 @@ Calling ``table.delete_where()`` with no other arguments will delete every row i
+ 
+ Pass ``analyze=True`` to run ``ANALYZE`` against the table after deleting the rows.
+ 
++.. _python_api_delete_duplicates:
++
++Deleting duplicate rows
++=======================
++
++Use ``table.delete_duplicates()`` to delete rows that repeat the values of another row. It returns the number of rows it deleted::
++
++    >>> db.table("dogs").delete_duplicates(["name", "age"])
++    3
++
++Pass ``keep="last"`` to keep the last row of each set, or ``dry_run=True`` to count the rows without deleting them.
++
+ .. _python_api_upsert:
+ 
+ Upserting data
+diff --git a/sqlite_utils/cli.py b/sqlite_utils/cli.py
+index 2c65fdc..f45feec 100644
+--- a/sqlite_utils/cli.py
++++ b/sqlite_utils/cli.py
+@@ -1889,6 +1889,45 @@ def duplicate(path, table, new_table, ignore, load_extension):
+             raise click.ClickException(f'Table "{table}" does not exist')
+ 
+ 
++@cli.command(name="delete-duplicates")
++@click.argument(
++    "path",
++    type=click.Path(exists=True, file_okay=True, dir_okay=False, allow_dash=False),
++    required=True,
++)
++@click.argument("table")
++@click.argument("columns", nargs=-1)
++@click.option(
++    "--keep",
++    type=click.Choice(["first", "last"]),
++    default="first",
++    show_default=True,
++    help="Which row of each set of duplicates to keep",
++)
++@click.option("--dry-run", is_flag=True, help="Count the rows without deleting them")
++@load_extension_option
++def delete_duplicates(path, table, columns, keep, dry_run, load_extension):
++    """
++    Delete duplicate rows, comparing all but the primary key or just COLUMNS
++
++    Example:
++
++    \b
++        sqlite-utils delete-duplicates creatures.db creatures name species
++    """
++    db = sqlite_utils.Database(path)
++    _register_db_for_cleanup(db)
++    _load_extensions(db, load_extension)
++    try:
++        count = db.table(table).delete_duplicates(
++            columns or None, keep=keep, dry_run=dry_run
++        )
++    except (NoTable, InvalidColumns) as e:
++        raise click.ClickException(str(e))
++    did = "Would delete" if dry_run else "Deleted"
++    click.echo(f"{did} {count} duplicate row{'' if count == 1 else 's'} from {table}")
++
++
+ @cli.command(name="rename-table")
+ @click.argument(
+     "path",
+diff --git a/sqlite_utils/db.py b/sqlite_utils/db.py
+index 7458630..252d23e 100644
+--- a/sqlite_utils/db.py
++++ b/sqlite_utils/db.py
+@@ -4260,6 +4260,58 @@ class Table(Queryable):
+             self.analyze()
+         return self
+ 
++    def delete_duplicates(
++        self,
++        columns: Sequence[str] | None = None,
++        keep: str = "first",
++        dry_run: bool = False,
++    ) -> int:
++        """
++        Delete rows that repeat the values of another row, keeping one of each set.
++
++        See :ref:`python_api_delete_duplicates`.
++
++        :param columns: Columns to compare - defaults to every column that is not
++          part of the primary key. ``NULL`` values count as equal.
++        :param keep: Which row of each set to keep, ``"first"`` or ``"last"``
++        :param dry_run: Set to ``True`` to count the rows without deleting them
++        :return: The number of rows deleted, or that would be deleted
++        """
++        if keep not in ("first", "last"):
++            raise ValueError('keep must be "first" or "last"')
++        if not self.exists():
++            raise NoTable(f"Table {self.name} does not exist")
++        if columns is None:
++            compare = [column.name for column in self.columns if not column.is_pk]
++        else:
++            compare = [resolve_casing(column, self.columns_dict) for column in columns]
++            missing = [column for column in compare if column not in self.columns_dict]
++            if missing:
++                raise InvalidColumns(
++                    f"Invalid columns {missing} for table with columns {list(self.columns_dict)}"
++                )
++        if not compare:
++            return 0
++        table = quote_identifier(self.name)
++        try:
++            self.db.execute(f"select rowid from {table} limit 0")
++            keys = ["rowid"]
++        except OperationalError:
++            keys = [quote_identifier(pk) for pk in self.pks]
++        direction = "desc" if keep == "last" else "asc"
++        duplicates = (
++            f"select {', '.join(keys)} from (select {', '.join(keys)}, row_number() over ("
++            f"partition by {', '.join(quote_identifier(c) for c in compare)} "
++            f"order by {', '.join(f'{key} {direction}' for key in keys)}"
++            f") as duplicate_number from {table}) where duplicate_number > 1"
++        )
++        if dry_run:
++            return self.db.execute(f"select count(*) from ({duplicates})").fetchone()[0]
++        with self.db.atomic():
++            return self.db.execute(
++                f"delete from {table} where ({', '.join(keys)}) in ({duplicates})"
++            ).rowcount
++
+     def update(
+         self,
+         pk_values: list | tuple | str | float,
+diff --git a/tests/test_delete_duplicates.py b/tests/test_delete_duplicates.py
+new file mode 100644
+index 0000000..eed18cc
+--- /dev/null
++++ b/tests/test_delete_duplicates.py
+@@ -0,0 +1,5 @@
++def test_delete_duplicates(fresh_db):
++    fresh_db["t"].insert_all([{"a": 1}, {"a": 1}, {"a": 2}])
++    assert fresh_db["t"].delete_duplicates(dry_run=True) == 1
++    assert fresh_db["t"].delete_duplicates() == 1
++    assert fresh_db["t"].count == 2
