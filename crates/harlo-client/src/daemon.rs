@@ -845,17 +845,6 @@ impl Client {
         Ok(serde_json::from_value(v["data"].clone())?)
     }
 
-    /// Whether the server keeps notes between sessions (Harlo's own
-    /// server).
-    ///
-    /// # Errors
-    ///
-    /// Fails when the server can't be reached or rejects the password.
-    pub async fn keeps_notes(&self) -> Result<bool, Error> {
-        let info = Self::json(self.request(Method::GET, "/api/info")).await?;
-        Ok(info["capabilities"]["memory"].as_bool() == Some(true))
-    }
-
     /// Whether notes are on.
     ///
     /// # Errors

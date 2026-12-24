@@ -1,26 +1,31 @@
 //! The tools a model can call: `read`,
 //! `write`, `edit`, `glob`, `grep` and `shell`.
 //!
-//! A call is first made into a [`Plan`]: its arguments are checked and,
-//! for an edit or a write, the file's new content and diff are worked out.
-//! The plan says what permission it needs (its action, resources and a
-//! preview), then runs. Errors are written for the model, so it can
-//! correct its call.
+//! A call is first made into a [`Plan`]: its arguments are checked and the
+//! file it names is found, links followed. The plan says what permission
+//! it needs: its action and resources. For an edit or a write that the
+//! rules don't refuse, the file is then opened and its new content and
+//! diff are worked out, to show whoever is asked. Then it runs. Errors are
+//! written for the model, so it can correct its call.
 
 // Rust guideline compliant 2026-10-09
 
 mod edit_match;
+mod file;
 mod outline;
 mod search;
 pub mod shell;
 
 use std::fmt::Write as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use similar::TextDiff;
 use tokio_util::sync::CancellationToken;
 
+pub(crate) use self::file::place;
+pub use self::file::{Held, real_path};
+use self::file::{Place, within};
 use crate::rules::{Effect, Rule};
 
 /// The tools that change no file of the project, whatever they're called
@@ -151,6 +156,35 @@ pub struct Output {
     pub pictures: Vec<crate::attachment::File>,
 }
 
+/// The text an edit replaces, and with what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replacement {
+    /// The text there now.
+    old: String,
+    /// The text to put there.
+    new: String,
+    /// Whether every place that holds it changes, not just one.
+    all: bool,
+}
+
+/// What an edit makes of its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    /// What the file held when the call was checked.
+    before: String,
+    /// What it will hold.
+    after: String,
+    /// How many places change.
+    count: usize,
+}
+
+impl Made {
+    /// What the file held when the call was checked.
+    pub(crate) fn before(&self) -> &str {
+        &self.before
+    }
+}
+
 /// A checked call, ready to ask permission for and run.
 #[derive(Debug, Clone)]
 pub enum Plan {
@@ -184,8 +218,10 @@ pub enum Plan {
     Read {
         /// The file.
         path: PathBuf,
-        /// As the model named it, relative to the project when inside it.
+        /// Its name as shown, relative to the project when inside it.
         shown: String,
+        /// The name the call used, when that is a link to `shown`.
+        link: Option<String>,
         /// The first line, from 1.
         offset: usize,
         /// How many lines.
@@ -203,8 +239,11 @@ pub enum Plan {
         path: PathBuf,
         /// Its name as shown.
         shown: String,
-        /// What it held, if it existed.
-        before: Option<String>,
+        /// The name the call used, when that is a link to `shown`.
+        link: Option<String>,
+        /// What it held when the call was checked; none until
+        /// [`Plan::opened`].
+        before: Option<Held>,
         /// What it will hold.
         after: String,
     },
@@ -214,12 +253,12 @@ pub enum Plan {
         path: PathBuf,
         /// Its name as shown.
         shown: String,
-        /// What it held when the call was checked.
-        before: String,
-        /// What it will hold.
-        after: String,
-        /// How many places changed.
-        count: usize,
+        /// The name the call used, when that is a link to `shown`.
+        link: Option<String>,
+        /// What to put in place of what.
+        edit: Replacement,
+        /// What that makes of the file; none until [`Plan::opened`].
+        made: Option<Made>,
     },
     /// Finds files by name.
     Glob {
@@ -328,7 +367,7 @@ fn search_call(name: &str, pattern: String, input: &Map<String, Value>, cwd: &Pa
         .get("path")
         .and_then(Value::as_str)
         .filter(|p| !p.is_empty())
-        .map_or_else(|| cwd.to_path_buf(), |p| place(p, cwd).0);
+        .map_or_else(|| real_path(cwd), |p| place(p, cwd).path);
     if name == "glob" {
         return Plan::Glob {
             pattern,
@@ -376,10 +415,10 @@ fn shell_call(input: &Map<String, Value>) -> Result<Plan, String> {
 /// Reads `path` (shown as `shown`): a picture whole, text as numbered
 /// lines from `offset`, at most `limit` of them.
 async fn read(path: &Path, shown: &str, offset: usize, limit: usize) -> Result<Output, String> {
+    // (A file larger than this is a log or data: not to be loaded to show
+    // a page.)
+    let bytes = loaded(path, shown, READ_FILE_BYTES).await?;
     if let Some(mime) = picture_type(path) {
-        let bytes = tokio::fs::read(path)
-            .await
-            .map_err(|e| format!("Couldn't read {shown}: {e}"))?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         let picture = crate::attachment::File::new(
             &bytes,
@@ -394,24 +433,27 @@ async fn read(path: &Path, shown: &str, offset: usize, limit: usize) -> Result<O
             pictures: vec![picture],
         });
     }
-    // (A file this large is a log or data: not to be loaded to show a page.)
-    let size = tokio::fs::metadata(path).await.map_or(0, |m| m.len());
-    if size > READ_FILE_BYTES {
-        return Err(format!(
-            "{shown} is {} MB, too large to read. Search it with grep, or take the part you \
-             need with a command.",
-            size / (1024 * 1024)
-        ));
-    }
-    let content = tokio::fs::read_to_string(path)
-        .await
-        .map_err(|e| format!("Couldn't read {shown}: {e}"))?;
+    let content = as_text(bytes, shown)?;
     Ok(Output {
         text: numbered(&content, offset, limit),
         metadata: Map::new(),
         changed: Vec::new(),
         pictures: Vec::new(),
     })
+}
+
+/// The bytes of the file at `path`, read off the async threads: see
+/// [`file::contents`].
+async fn loaded(path: &Path, shown: &str, most: u64) -> Result<Vec<u8>, String> {
+    let (path, shown) = (path.to_path_buf(), shown.to_owned());
+    tokio::task::spawn_blocking(move || file::contents(&path, &shown, most))
+        .await
+        .map_err(|e| format!("The read stopped: {e}"))?
+}
+
+/// `bytes`, what the file shown as `shown` holds, as text.
+fn as_text(bytes: Vec<u8>, shown: &str) -> Result<String, String> {
+    String::from_utf8(bytes).map_err(|_bytes| format!("Couldn't read {shown}: it isn't text."))
 }
 
 /// The text of the file at `path` as it is, for a script: `limit` lines
@@ -422,19 +464,7 @@ async fn read_plain(
     offset: usize,
     limit: usize,
 ) -> Result<Output, String> {
-    let size = tokio::fs::metadata(path)
-        .await
-        .map_err(|e| format!("Couldn't read {shown}: {e}"))?
-        .len();
-    if size > SCRIPT_READ_BYTES {
-        return Err(format!(
-            "{shown} is {} MB, too large for a script to read. Search it with grep.",
-            size / (1024 * 1024)
-        ));
-    }
-    let content = tokio::fs::read_to_string(path)
-        .await
-        .map_err(|e| format!("Couldn't read {shown}: {e}"))?;
+    let content = as_text(loaded(path, shown, SCRIPT_READ_BYTES).await?, shown)?;
     let text = if offset <= 1 && limit == usize::MAX {
         content
     } else {
@@ -464,9 +494,7 @@ async fn outlined(path: PathBuf, shown: String) -> Result<Output, String> {
     } else if size > outline::MAX_BYTES {
         format!("{shown} is too large to outline. Search it with grep.")
     } else {
-        let content = tokio::fs::read_to_string(&path)
-            .await
-            .map_err(|e| format!("Couldn't read {shown}: {e}"))?;
+        let content = as_text(loaded(&path, &shown, outline::MAX_BYTES).await?, &shown)?;
         // (Off the async threads: a large file takes a moment to read.)
         tokio::task::spawn_blocking(move || {
             let lines = content.lines().count();
@@ -562,8 +590,8 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// Fails, with a message for the model, when the tool doesn't exist,
-    /// an argument is missing or wrong, or an edit can't be placed.
+    /// Fails, with a message for the model, when the tool doesn't exist or
+    /// an argument is missing or wrong.
     pub fn new(name: &str, input: &Map<String, Value>, cwd: &Path) -> Result<Self, String> {
         let text = |key: &str| -> Result<String, String> {
             input
@@ -575,7 +603,7 @@ impl Plan {
         let number = |key: &str| input.get(key).and_then(Value::as_u64);
         match name {
             "read" => {
-                let (path, shown) = place(&text("path")?, cwd);
+                let Place { path, shown, link } = place(&text("path")?, cwd);
                 let offset = number("offset")
                     .and_then(|n| usize::try_from(n).ok())
                     .unwrap_or(1)
@@ -586,6 +614,7 @@ impl Plan {
                 Ok(Self::Read {
                     path,
                     shown,
+                    link,
                     offset,
                     limit,
                     outline: input
@@ -596,32 +625,31 @@ impl Plan {
                 })
             }
             "write" => {
-                let (path, shown) = place(&text("path")?, cwd);
-                let before = std::fs::read_to_string(&path).ok();
+                let Place { path, shown, link } = place(&text("path")?, cwd);
                 Ok(Self::Write {
                     path,
                     shown,
-                    before,
+                    link,
+                    before: None,
                     after: text("content")?,
                 })
             }
             "edit" => {
-                let (path, shown) = place(&text("path")?, cwd);
-                let before = std::fs::read_to_string(&path).map_err(|e| {
-                    format!("Couldn't read {shown}: {e}. To create a file, use write.")
-                })?;
-                let (old, new) = (text("oldString")?, text("newString")?);
-                let all = input
-                    .get("replaceAll")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let (after, count) = edited(&before, &old, &new, all)?;
+                let Place { path, shown, link } = place(&text("path")?, cwd);
+                let edit = Replacement {
+                    old: text("oldString")?,
+                    new: text("newString")?,
+                    all: input
+                        .get("replaceAll")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                };
                 Ok(Self::Edit {
                     path,
                     shown,
-                    before,
-                    after,
-                    count,
+                    link,
+                    edit,
+                    made: None,
                 })
             }
             "glob" | "grep" => Ok(search_call(name, text("pattern")?, input, cwd)),
@@ -648,6 +676,85 @@ impl Plan {
                 "There is no tool called `{other}`. The tools are read, write, edit, glob, grep and shell."
             )),
         }
+    }
+
+    /// The call with the file it changes opened and the change worked out;
+    /// any other call, or one opened already, unchanged.
+    ///
+    /// An edit whose text isn't there is told what is close to it only
+    /// when `shows`, that is, when the file may be read without asking.
+    ///
+    /// # Errors
+    ///
+    /// Fails, with a message for the model, when the file can't be read or
+    /// the edit can't be placed.
+    pub async fn opened(self, shows: bool) -> Result<Self, String> {
+        let unopened = matches!(
+            self,
+            Self::Write { before: None, .. } | Self::Edit { made: None, .. }
+        );
+        if !unopened {
+            return Ok(self);
+        }
+        tokio::task::spawn_blocking(move || self.open(shows))
+            .await
+            .map_err(|e| format!("The read stopped: {e}"))?
+    }
+
+    /// [`Self::opened`], on this thread.
+    fn open(mut self, shows: bool) -> Result<Self, String> {
+        match &mut self {
+            Self::Write {
+                path,
+                shown,
+                before,
+                ..
+            } => *before = Some(Held::now(path, shown, READ_FILE_BYTES)?),
+            Self::Edit {
+                path,
+                shown,
+                edit,
+                made,
+                ..
+            } => {
+                let before = match Held::now(path, shown, READ_FILE_BYTES)? {
+                    Held::Text(text) => text,
+                    Held::Nothing => {
+                        return Err(format!(
+                            "There is no file {shown}. To create a file, use write."
+                        ));
+                    }
+                    Held::Other(_) => {
+                        return Err(format!("Couldn't read {shown}: it isn't text."));
+                    }
+                };
+                let (after, count) = edited(&before, edit).map_err(|why| {
+                    if shows {
+                        why
+                    } else {
+                        format!(
+                            "The edit doesn't fit {shown}. Read the file and copy the text to \
+                             replace exactly."
+                        )
+                    }
+                })?;
+                *made = Some(Made {
+                    before,
+                    after,
+                    count,
+                });
+            }
+            _ => {}
+        }
+        Ok(self)
+    }
+
+    /// The names the file it reads or changes goes by in the rules: where
+    /// it is, and the link it was named by, if any.
+    fn named(shown: &str, link: Option<&String>) -> Vec<String> {
+        std::iter::once(shown.to_owned())
+            .chain(link.cloned())
+            .collect()
     }
 
     /// Whether the call only looks, so it can run beside others that do.
@@ -677,26 +784,32 @@ impl Plan {
             metadata: Map::new(),
         };
         match self {
-            Self::Read { shown, .. } => single("read", shown),
+            Self::Read { shown, link, .. } => Permission {
+                action: "read".into(),
+                resources: Self::named(shown, link.as_ref()),
+                metadata: Map::new(),
+            },
             Self::Write {
                 shown,
+                link,
                 before,
                 after,
                 ..
             } => Permission {
                 action: "edit".into(),
-                resources: vec![shown.clone()],
-                metadata: files_metadata(shown, before.as_deref(), after),
+                resources: Self::named(shown, link.as_ref()),
+                metadata: before
+                    .as_ref()
+                    .map_or_else(Map::new, |before| files_metadata(shown, before, after)),
             },
             Self::Edit {
-                shown,
-                before,
-                after,
-                ..
+                shown, link, made, ..
             } => Permission {
                 action: "edit".into(),
-                resources: vec![shown.clone()],
-                metadata: files_metadata(shown, Some(before), after),
+                resources: Self::named(shown, link.as_ref()),
+                metadata: made.as_ref().map_or_else(Map::new, |made| {
+                    files_metadata(shown, &Held::Text(made.before.clone()), &made.after)
+                }),
             },
             Self::Glob { pattern, .. } => single("glob", pattern),
             Self::Grep { pattern, .. } => single("grep", pattern),
@@ -879,12 +992,9 @@ impl Plan {
         if !base.is_file() {
             return None;
         }
-        let shown = base
-            .strip_prefix(cwd)
-            .map_or_else(|_| base.display().to_string(), |p| p.display().to_string());
         Some(Permission {
             action: "read".into(),
-            resources: vec![shown],
+            resources: vec![within(base, cwd)],
             metadata: Map::new(),
         })
     }
@@ -894,10 +1004,10 @@ impl Plan {
     /// # Errors
     ///
     /// Fails, with a message for the model, when the file can't be read or
-    /// written, an edited file changed since the call was checked and the
-    /// edit no longer fits, or the command can't start.
+    /// written, the file to change changed since the call was checked, or
+    /// the command can't start.
     pub async fn run(self, cwd: &Path, stop: &CancellationToken) -> Result<Output, String> {
-        match self {
+        match self.opened(true).await? {
             Self::Read {
                 path,
                 shown,
@@ -905,6 +1015,7 @@ impl Plan {
                 limit,
                 outline,
                 plain,
+                ..
             } => match (outline, plain) {
                 (true, _) => outlined(path, shown).await,
                 (false, true) => read_plain(&path, &shown, offset, limit).await,
@@ -915,56 +1026,42 @@ impl Plan {
                 shown,
                 before,
                 after,
+                ..
             } => {
-                if let Some(parent) = path.parent() {
-                    tokio::fs::create_dir_all(parent)
-                        .await
-                        .map_err(|e| format!("Couldn't make {}: {e}", parent.display()))?;
-                }
-                tokio::fs::write(&path, &after)
-                    .await
-                    .map_err(|e| format!("Couldn't write {shown}: {e}"))?;
-                let verb = if before.is_some() { "Wrote" } else { "Created" };
+                let before = before.unwrap_or(Held::Nothing);
+                let verb = if before == Held::Nothing {
+                    "Created"
+                } else {
+                    "Wrote"
+                };
                 Ok(Output {
                     text: format!("{verb} {shown}"),
-                    metadata: files_metadata(&shown, before.as_deref(), &after),
-                    changed: vec![shown],
+                    metadata: files_metadata(&shown, &before, &after),
+                    changed: vec![changed(path, shown, before, after).await?],
                     pictures: Vec::new(),
                 })
             }
             Self::Edit {
                 path,
                 shown,
-                before,
-                after,
-                count,
+                made: Some(made),
+                ..
             } => {
-                // (Someone else may have written it since: the edit must still
-                // fit what's there now.)
-                let now = tokio::fs::read_to_string(&path)
-                    .await
-                    .map_err(|e| format!("Couldn't read {shown}: {e}"))?;
-                if now != before {
-                    return Err(format!(
-                        "{shown} changed since the edit was checked. Read it again and redo the edit."
-                    ));
-                }
-                tokio::fs::write(&path, &after)
-                    .await
-                    .map_err(|e| format!("Couldn't write {shown}: {e}"))?;
-                let places = if count == 1 {
+                let places = if made.count == 1 {
                     "1 replacement".to_owned()
                 } else {
-                    format!("{count} replacements")
+                    format!("{} replacements", made.count)
                 };
+                let before = Held::Text(made.before);
                 Ok(Output {
                     text: format!("Edited {shown} ({places})"),
-                    metadata: files_metadata(&shown, Some(&before), &after),
-                    changed: vec![shown],
+                    metadata: files_metadata(&shown, &before, &made.after),
+                    changed: vec![changed(path, shown, before, made.after).await?],
                     pictures: Vec::new(),
                 })
             }
-            Self::Glob { .. } | Self::Grep { .. } => self.search(cwd).await,
+            Self::Edit { made: None, .. } => Err("The edit wasn't worked out.".to_owned()),
+            search @ (Self::Glob { .. } | Self::Grep { .. }) => search.search(cwd).await,
             Self::Remember { .. }
             | Self::MemorySave { .. }
             | Self::MemorySearch { .. }
@@ -1004,7 +1101,8 @@ impl Plan {
 impl Plan {
     /// Runs a `glob` or `grep` off the async threads.
     async fn search(self, cwd: &Path) -> Result<Output, String> {
-        let cwd = cwd.to_path_buf();
+        // (Where a search starts has its links followed.)
+        let cwd = real_path(cwd);
         let text = tokio::task::spawn_blocking(move || match self {
             Self::Glob {
                 pattern,
@@ -1222,53 +1320,42 @@ fn names(command: &str, path: &Path) -> bool {
         })
 }
 
-/// `path` with its symbolic links and `..` followed, as far as it exists.
+/// Writes `after` to the file at `path`, shown as `shown`, if it still
+/// holds `before`; returns its name.
 ///
-/// The part that doesn't exist yet is kept as written: a file about to be
-/// created is placed by the folders that do exist.
-#[must_use]
-pub fn real_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    let mut exists = true;
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-                // What follows may exist again, and be a link.
-                exists = true;
-            }
-            other => {
-                out.push(other);
-                if exists {
-                    match out.canonicalize() {
-                        Ok(real) => out = real,
-                        Err(_) => exists = false,
-                    }
-                }
-            }
+/// Someone may have changed it since the call was checked, above all while
+/// a person was asked: what they wrote isn't lost.
+///
+/// # Errors
+///
+/// Fails, with a message for the model, when it changed or can't be
+/// written.
+async fn changed(
+    path: PathBuf,
+    shown: String,
+    before: Held,
+    after: String,
+) -> Result<String, String> {
+    let write = move || {
+        if Held::now(&path, &shown, READ_FILE_BYTES)? != before {
+            return Err(format!(
+                "{shown} changed since this was checked. Read it again and redo the change."
+            ));
         }
-    }
-    out
-}
-
-/// The file `named` and how to show it: relative to `cwd` when inside it.
-fn place(named: &str, cwd: &Path) -> (PathBuf, String) {
-    let path = if Path::new(named).is_absolute() {
-        PathBuf::from(named)
-    } else {
-        cwd.join(named)
+        file::replace(&path, after.as_bytes())
+            .map(|()| shown.clone())
+            .map_err(|e| format!("Couldn't write {shown}: {e}"))
     };
-    let shown = path
-        .strip_prefix(cwd)
-        .map_or_else(|_| path.display().to_string(), |p| p.display().to_string());
-    (path, shown)
+    tokio::task::spawn_blocking(write)
+        .await
+        .map_err(|e| format!("The write stopped: {e}"))?
 }
 
-/// `before` with `old` replaced: in one place (matched with care), or in
-/// every exact place when `all`.
-fn edited(before: &str, old: &str, new: &str, all: bool) -> Result<(String, usize), String> {
-    if all {
+/// `before` with `edit` made: in one place (matched with care), or in every
+/// exact place when it says all; and in how many.
+fn edited(before: &str, edit: &Replacement) -> Result<(String, usize), String> {
+    let Replacement { old, new, all } = edit;
+    if *all {
         let count = before.matches(old).count();
         if old.is_empty() || count == 0 {
             return Err(
@@ -1279,15 +1366,15 @@ fn edited(before: &str, old: &str, new: &str, all: bool) -> Result<(String, usiz
         return Ok((before.replace(old, new), count));
     }
     let edit = edit_match::Edit {
-        old: old.to_owned(),
-        new: new.to_owned(),
+        old: old.clone(),
+        new: new.clone(),
     };
     edit_match::apply(before, &[edit]).map(|(after, _)| (after, 1))
 }
 
 /// The diff of one file, as a tool reports it in `metadata.files`.
-fn files_metadata(shown: &str, before: Option<&str>, after: &str) -> Map<String, Value> {
-    let old = before.unwrap_or_default();
+fn files_metadata(shown: &str, before: &Held, after: &str) -> Map<String, Value> {
+    let old = before.text().unwrap_or_default();
     let diff = TextDiff::from_lines(old, after);
     let (mut additions, mut deletions) = (0, 0);
     for change in diff.iter_all_changes() {
@@ -1298,10 +1385,10 @@ fn files_metadata(shown: &str, before: Option<&str>, after: &str) -> Map<String,
         }
     }
     let patch = diff.unified_diff().header(shown, shown).to_string();
-    let status = if before.is_some() {
-        "modified"
-    } else {
+    let status = if *before == Held::Nothing {
         "added"
+    } else {
+        "modified"
     };
     let mut metadata = Map::new();
     metadata.insert(
@@ -1370,7 +1457,7 @@ pub(crate) fn outside_result(value: &Value, spill: &Path) -> String {
         Value::String(text) => text.clone(),
         other => serde_json::to_string_pretty(other).unwrap_or_else(|_| text.clone()),
     };
-    let saved = std::fs::create_dir_all(spill).ok().and_then(|()| {
+    let saved = crate::web::private_folder(spill).ok().and_then(|()| {
         let path = spill.join(format!("{}.txt", crate::id::ascending_id("result")));
         std::fs::write(&path, &whole).ok().map(|()| path)
     });
@@ -1665,7 +1752,10 @@ mod tests {
             &input(json!({ "path": "a.txt", "oldString": "alpha", "newString": "omega" })),
             dir.path(),
         )
-        .expect("plan");
+        .expect("plan")
+        .opened(true)
+        .await
+        .expect("opened");
         let ask = plan.permission();
         assert_eq!(
             (ask.action, ask.resources.as_slice()),
@@ -1704,6 +1794,41 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_write_keeps_what_was_written_while_it_waited() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("a.txt");
+        let write = |content: &str| {
+            let args = input(json!({ "path": "a.txt", "content": content }));
+            Plan::new("write", &args, dir.path()).expect("plan")
+        };
+        let stop = CancellationToken::new();
+        let created = write("one\n").run(dir.path(), &stop).await.expect("ran");
+        assert_eq!(created.text, "Created a.txt");
+        for theirs in [&b"theirs\n"[..], b"\xff\xfe"] {
+            let waiting = write("mine\n").opened(true).await.expect("opened");
+            std::fs::write(&file, theirs).expect("someone writes");
+            let why = waiting.run(dir.path(), &stop).await.expect_err("changed");
+            assert!(why.contains("changed since"), "{why}");
+            assert_eq!(std::fs::read(&file).expect("read"), theirs);
+        }
+        let written = write("mine\n").run(dir.path(), &stop).await.expect("ran");
+        assert_eq!(written.text, "Wrote a.txt");
+        assert_eq!(std::fs::read(&file).expect("read"), b"mine\n");
+    }
+
+    #[test]
+    fn an_edit_that_doesnt_fit_shows_the_file_only_when_it_may_be_read() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(dir.path().join(".env"), "KEY=hunter2\nPORT=1\n").expect("write");
+        let args = json!({ "path": ".env", "oldString": "KEY=x\nPORT=1", "newString": "" });
+        let plan = Plan::new("edit", &input(args), dir.path()).expect("plan");
+        let why = plan.clone().open(true).expect_err("it isn't there");
+        assert!(why.contains("hunter2"), "{why}");
+        let why = plan.open(false).expect_err("it isn't there");
+        assert!(!why.contains("hunter2") && !why.contains("KEY"), "{why}");
+    }
+
     #[test]
     fn bad_calls_say_what_to_fix() {
         let dir = tempfile::tempdir().expect("dir");
@@ -1713,6 +1838,7 @@ mod tests {
                 &input(json!({ "path": "nope.txt", "oldString": "a", "newString": "b" })),
                 dir.path()
             )
+            .and_then(|plan| plan.open(true))
             .is_err_and(|e| e.contains("To create a file, use write"))
         );
         assert!(

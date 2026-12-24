@@ -11,9 +11,11 @@
 // Rust guideline compliant 2026-10-09
 
 use std::backtrace::Backtrace;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,9 @@ const LAYOUT_KEY: &str = "layout";
 
 /// The row the preferences are stored under.
 const PREFERENCES_KEY: &str = "preferences";
+
+/// The message being written, in the settings table.
+const DRAFT_KEY: &str = "draft";
 
 /// Harlo's own settings, as the user chose them in Settings.
 ///
@@ -432,16 +437,32 @@ impl Tabs {
 }
 
 /// Where the layout and notes are saved: a SQLite file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Clones share the order their saves were asked for in, so the last one
+/// asked for is the one that stays.
+#[derive(Debug, Clone)]
 pub struct Store {
     path: PathBuf,
+    order: Arc<Order>,
+}
+
+/// The order saves were asked for in. Those off the UI thread run on
+/// threads of their own, and a later one can get there first.
+#[derive(Debug, Default)]
+struct Order {
+    asked: AtomicU64,
+    /// The newest save of each row, by its key; held while one is saved.
+    saved: Mutex<HashMap<&'static str, u64>>,
 }
 
 impl Store {
     /// A store at `path`; nothing is created until the first save.
     #[must_use]
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            order: Arc::default(),
+        }
     }
 
     /// The store in the user's state folder (`$XDG_STATE_HOME/harlo/harlo.db`).
@@ -462,8 +483,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns an error when the file exists but can't be read, or holds a
-    /// layout this version can't parse.
+    /// Returns an error when the file exists but can't be read. A part of
+    /// the layout this version doesn't know has its default.
     pub fn load(&self) -> Result<Layout, Error> {
         self.read(LAYOUT_KEY)
     }
@@ -472,8 +493,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns an error when the file exists but can't be read, or holds
-    /// preferences this version can't parse.
+    /// Returns an error when the file exists but can't be read. A setting
+    /// this version doesn't know the value of has its default.
     pub fn load_preferences(&self) -> Result<Preferences, Error> {
         let mut preferences: Preferences = self.read(PREFERENCES_KEY)?;
         preferences.start_with_own_themes();
@@ -488,7 +509,7 @@ impl Store {
     ///
     /// Returns an error when the folder or file can't be created or written.
     pub fn save(&self, layout: &Layout) -> Result<(), Error> {
-        self.write(LAYOUT_KEY, layout)
+        self.write(LAYOUT_KEY, self.turn(), layout)
     }
 
     /// Saves the preferences, creating the file and its folder if needed.
@@ -500,7 +521,7 @@ impl Store {
     ///
     /// Returns an error when the folder or file can't be created or written.
     pub fn save_preferences(&self, preferences: &Preferences) -> Result<(), Error> {
-        self.write(PREFERENCES_KEY, preferences)
+        self.write(PREFERENCES_KEY, self.turn(), preferences)
     }
 
     /// Saves the preferences on a blocking thread.
@@ -509,10 +530,45 @@ impl Store {
     ///
     /// Returns the errors of [`Store::save_preferences`], or an error when
     /// the save thread is cancelled.
-    pub async fn save_preferences_later(self, preferences: Preferences) -> Result<(), Error> {
-        tokio::task::spawn_blocking(move || self.save_preferences(&preferences))
-            .await
-            .map_err(|join| Error::new(Kind::Cancelled(join.to_string())))?
+    pub fn save_preferences_later(
+        self,
+        preferences: Preferences,
+    ) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+        self.write_later(PREFERENCES_KEY, preferences)
+    }
+
+    /// Reads the message that was being written when Harlo last closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file exists but can't be read.
+    pub fn load_draft(&self) -> Result<String, Error> {
+        self.read(DRAFT_KEY)
+    }
+
+    /// Saves the message being written, for the next start.
+    ///
+    /// This blocks on disk I/O; from async code use
+    /// [`Store::save_draft_later`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the folder or file can't be created or written.
+    pub fn save_draft(&self, text: &str) -> Result<(), Error> {
+        self.write(DRAFT_KEY, self.turn(), &text)
+    }
+
+    /// Saves the message being written on a blocking thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Store::save_draft`], or an error when the
+    /// save thread is cancelled.
+    pub fn save_draft_later(
+        self,
+        text: String,
+    ) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+        self.write_later(DRAFT_KEY, text)
     }
 
     /// Reads the value saved under `key`, or its default when none was saved.
@@ -530,13 +586,40 @@ impl Store {
             .optional()
             .map_err(Error::database)?;
         match saved {
-            Some(json) => serde_json::from_str(&json).map_err(Error::format),
+            Some(json) => serde_json::from_str(&json)
+                .or_else(|e| known_parts(&json).ok_or(e))
+                .map_err(Error::format),
             None => Ok(T::default()),
         }
     }
 
-    /// Saves `value` under `key`, creating the file and its folder if needed.
-    fn write(&self, key: &str, value: &impl Serialize) -> Result<(), Error> {
+    /// The next save's place in the order they're asked for in.
+    fn turn(&self) -> u64 {
+        self.order.asked.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Saves `value` under `key` on a blocking thread; its turn is now,
+    /// whenever that thread runs.
+    fn write_later<T: Serialize + Send + 'static>(
+        self,
+        key: &'static str,
+        value: T,
+    ) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+        let turn = self.turn();
+        async move {
+            tokio::task::spawn_blocking(move || self.write(key, turn, &value))
+                .await
+                .map_err(|join| Error::new(Kind::Cancelled(join.to_string())))?
+        }
+    }
+
+    /// Saves `value` under `key`, creating the file and its folder if
+    /// needed, unless what was asked for after `turn` is saved already.
+    fn write(&self, key: &'static str, turn: u64, value: &impl Serialize) -> Result<(), Error> {
+        let mut saved = (self.order.saved.lock()).unwrap_or_else(PoisonError::into_inner);
+        if saved.get(key).is_some_and(|newest| *newest > turn) {
+            return Ok(());
+        }
         if let Some(folder) = self.path.parent() {
             std::fs::create_dir_all(folder).map_err(Error::io)?;
         }
@@ -548,6 +631,7 @@ impl Store {
                 params![key, json],
             )
             .map_err(Error::database)?;
+        saved.insert(key, turn);
         Ok(())
     }
 
@@ -557,10 +641,11 @@ impl Store {
     ///
     /// Returns the errors of [`Store::save`], or an error when the save
     /// thread is cancelled.
-    pub async fn save_later(self, layout: Layout) -> Result<(), Error> {
-        tokio::task::spawn_blocking(move || self.save(&layout))
-            .await
-            .map_err(|join| Error::new(Kind::Cancelled(join.to_string())))?
+    pub fn save_later(
+        self,
+        layout: Layout,
+    ) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+        self.write_later(LAYOUT_KEY, layout)
     }
 
     /// Reads the note for `folder` on the server labelled `location`; empty
@@ -662,6 +747,18 @@ impl Store {
             .map_err(Error::database)?;
         Ok(connection)
     }
+}
+
+/// The value in `json` with only the parts that can be read; the others
+/// have their defaults. A newer Harlo may have saved values this one
+/// doesn't know, and one of them shouldn't cost the user all the rest.
+fn known_parts<T: serde::de::DeserializeOwned>(json: &str) -> Option<T> {
+    let mut parts: serde_json::Map<String, serde_json::Value> = serde_json::from_str(json).ok()?;
+    parts.retain(|name, value| {
+        let alone = serde_json::Map::from_iter([(name.clone(), value.clone())]);
+        serde_json::from_value::<T>(alone.into()).is_ok()
+    });
+    serde_json::from_value(parts.into()).ok()
 }
 
 /// Why the layout or a note couldn't be loaded or saved.

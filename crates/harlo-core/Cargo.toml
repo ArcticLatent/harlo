@@ -13,6 +13,7 @@ ese = { workspace = true, features = ["std"] }
 # The hosts in ~/.ssh/config, offered in Settings → Server.
 ssh2-config = { workspace = true }
 harlo-client = { workspace = true }
+harlo-git = { workspace = true }
 # The finder's fuzzy ranking: the matcher the server ranks file names with.
 frizbee = { workspace = true }
 futures-util = { workspace = true, features = ["std"] }
@@ -92,4 +93,4 @@ hex = { workspace = true }
 llmfit-core = { workspace = true }
 tempfile = { workspace = true }
 futures-util = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util", "test-util"] }

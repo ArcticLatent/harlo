@@ -39,6 +39,23 @@ const CLOSING: Duration = Duration::from_secs(2);
 /// nothing reads state from it.
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
 
+/// The same for a model's server on this computer, which a proxy set for
+/// the internet couldn't reach.
+static LOCAL_HTTP: LazyLock<reqwest::Client> =
+    LazyLock::new(|| (reqwest::Client::builder().no_proxy().build()).unwrap_or_default());
+
+/// The client for requests to `base`.
+fn client_for(base: &str) -> &'static reqwest::Client {
+    let local = reqwest::Url::parse(base).is_ok_and(|url| {
+        let host = url.host_str().unwrap_or_default();
+        // (An IPv6 address comes in brackets.)
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        host == "localhost"
+            || (host.parse::<std::net::IpAddr>()).is_ok_and(|address| address.is_loopback())
+    });
+    if local { &LOCAL_HTTP } else { &HTTP }
+}
+
 /// Where a request goes.
 #[derive(Debug, Clone)]
 pub struct Endpoint {
@@ -352,8 +369,8 @@ pub(crate) async fn stream(
     stop: &CancellationToken,
     on: &mut (dyn FnMut(Piece) + Send),
 ) -> Result<Reply, Error> {
-    let client = &*HTTP;
     let base = &to.base_url;
+    let client = client_for(base);
     let mut req = match &to.wire {
         Wire::Chat => client.post(format!("{base}/chat/completions")),
         Wire::Messages => client
@@ -397,6 +414,8 @@ pub(crate) async fn stream(
         )),
         ..Assembler::default()
     };
+    // Whether the server said that the reply is over, not just left.
+    let mut said = false;
     loop {
         let next = tokio::select! {
             () = stop.cancelled() => return Err(Error::stopped()),
@@ -411,6 +430,7 @@ pub(crate) async fn stream(
         let sse = item.map_err(|e| Error::provider(format!("The reply's stream broke: {e}")))?;
         let Some(data) = sse.data else { continue };
         if data.trim() == "[DONE]" {
+            said = true;
             break;
         }
         let Ok(chunk) = serde_json::from_str::<Value>(&data) else {
@@ -428,8 +448,17 @@ pub(crate) async fn stream(
             }
         };
         if !more {
+            said = true;
             break;
         }
+    }
+    // A server or a proxy that goes away can end the stream as if all of
+    // it had come. Half an answer, or a call with half its arguments, isn't
+    // the model's reply. (Some servers give the reason and no last word.)
+    if !said && reply.finish.is_none() {
+        return Err(Error::provider(
+            "The reply's stream ended before the model had finished.",
+        ));
     }
     // The reply is whole, but the stream's closing bytes may still be on
     // their way, and a connection left with bytes unread is closed, not

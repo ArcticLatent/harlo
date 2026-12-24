@@ -472,32 +472,40 @@ impl Workspace {
         self.sessions.get(id)
     }
 
-    /// The session's chosen shield, including inherited Unattended mode.
+    /// The session's shield: the one chosen for it, else what it takes from
+    /// the session that started it.
+    ///
+    /// As the server passes them on: a subagent asks and is refused where
+    /// its parent is, and isn't let through where it is, except by
+    /// Unattended mode in the same project and folder.
     #[must_use]
     pub fn shield(&self, id: &str) -> crate::approvals::Shield {
         use crate::approvals::Shield;
         let Some(session) = self.session(id) else {
             return Shield::Agent;
         };
-        let own = Shield::of(&session.permissions);
         if !session.permissions.is_empty() {
-            return own;
+            return Shield::of(&session.permissions);
         }
+        let mut here = true;
         let mut parent = session.parent_id.as_deref();
         for _ in 0..2 {
             let Some(ancestor) = parent.and_then(|key| self.session(key)) else {
                 break;
             };
-            if ancestor.project_id != session.project_id || ancestor.directory != session.directory
-            {
-                break;
-            }
-            if !ancestor.permissions.is_empty() {
-                return if Shield::of(&ancestor.permissions) == Shield::Unattended {
+            here &= ancestor.project_id == session.project_id
+                && ancestor.directory == session.directory;
+            if Shield::of(&ancestor.permissions) == Shield::Unattended {
+                return if here {
                     Shield::Unattended
                 } else {
                     Shield::Agent
                 };
+            }
+            if !ancestor.permissions.is_empty() {
+                let mut rules = ancestor.permissions.clone();
+                rules.retain(|rule| rule.effect != harlo_client::Effect::Allow);
+                return Shield::of(&rules);
             }
             parent = ancestor.parent_id.as_deref();
         }

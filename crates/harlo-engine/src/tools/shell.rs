@@ -437,13 +437,33 @@ fn shown(ran: &Ran, timeout_ms: u64) -> Output {
 /// `process_group(0)`): asks it to stop, then kills what's left after a
 /// moment. Nothing for none.
 pub async fn end_group(group: Option<i32>) {
-    let Some(pid) = group else { return };
+    if group.is_none() {
+        return;
+    }
+    ask_to_end(group);
+    tokio::time::sleep(GRACE).await;
+    kill_group(group);
+}
+
+/// Asks what's in process group `group` to stop; nothing for none.
+pub(crate) fn ask_to_end(group: Option<i32>) {
+    signal(group, libc::SIGTERM);
+}
+
+/// Kills what's left in process group `group`; nothing for none.
+pub(crate) fn kill_group(group: Option<i32>) {
+    signal(group, libc::SIGKILL);
+}
+
+/// Sends `signal` to process group `group`; nothing for none.
+fn signal(group: Option<i32>, signal: libc::c_int) {
+    // (1 and 0 would name every process, and this one's own group.)
+    let Some(pid) = group.filter(|pid| *pid > 1) else {
+        return;
+    };
     // SAFETY: `kill` takes plain integers; a negative pid names the process
     // group the command was started in, which only holds its processes.
-    unsafe { libc::kill(-pid, libc::SIGTERM) };
-    tokio::time::sleep(GRACE).await;
-    // SAFETY: as above.
-    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    unsafe { libc::kill(-pid, signal) };
 }
 
 /// `line`, cut to [`MAX_LINE`] characters with a note of what was left out.

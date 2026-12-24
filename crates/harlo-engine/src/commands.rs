@@ -194,7 +194,7 @@ struct Front {
 
 /// Reads the command in `file` under `root`.
 fn read(root: &Path, file: &Path) -> Option<Command> {
-    let source = std::fs::read_to_string(file).ok()?;
+    let source = crate::config::markdown(file)?;
     let relative = file.strip_prefix(root).ok()?.with_extension("");
     let name = relative
         .components()
@@ -218,84 +218,150 @@ fn read(root: &Path, file: &Path) -> Option<Command> {
     })
 }
 
-/// `template` with `arguments` in place of `$ARGUMENTS` and `$1`, `$2`….
+/// The prompt `template` becomes with what was typed after its command.
 ///
-/// Quotes group words, the highest-numbered placeholder takes the rest,
-/// and missing ones are empty. With no placeholder, the arguments follow
-/// after a blank line.
-#[must_use]
-pub fn fill(template: &str, arguments: &str) -> String {
-    let arguments = arguments.trim();
-    let words = shell_words::split(arguments)
-        .unwrap_or_else(|_| arguments.split_whitespace().map(str::to_owned).collect());
-    let highest = (1..=9)
-        .rev()
-        .find(|n| template.contains(&format!("${n}")))
-        .unwrap_or(0);
-    let has_all = template.contains("$ARGUMENTS");
-    if highest == 0 && !has_all {
-        return if arguments.is_empty() {
-            template.to_owned()
-        } else {
-            format!("{template}\n\n{arguments}")
-        };
+/// `$ARGUMENTS` is all of `arguments`, and `$1`, `$2`… its words: quotes
+/// group them, the highest-numbered place takes the rest, and missing ones
+/// are empty. With no place for them, they follow after a blank line.
+///
+/// With `shell`, each `` !`command` `` in the template is replaced by what
+/// the command printed, run in that folder. Only the template's own are:
+/// what was typed is text wherever it lands, and a command reads it from
+/// the shell's variables of the same names, never as part of its line.
+pub async fn prompt(template: &str, arguments: &str, shell: Option<&Path>) -> String {
+    let given = Arguments::new(template, arguments);
+    let Some(cwd) = shell else {
+        return given.follow(given.fill(template));
+    };
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some((before, command, after)) = next_block(rest) {
+        out.push_str(&given.fill(before));
+        out.push_str(shell_output(command, &given, cwd).await.trim_end());
+        rest = after;
     }
-    let mut out = template.replace("$ARGUMENTS", arguments);
-    for n in (1..=highest).rev() {
-        let value = if n == highest {
-            words
-                .get(n - 1..)
-                .map(|rest| rest.join(" "))
-                .unwrap_or_default()
-        } else {
-            words.get(n - 1).cloned().unwrap_or_default()
-        };
-        out = out.replace(&format!("${n}"), &value);
-    }
-    out
+    out.push_str(&given.fill(rest));
+    given.follow(out)
 }
+
+/// What was typed after a command, and where its template puts it.
+struct Arguments<'a> {
+    /// All of it, as typed.
+    all: &'a str,
+    /// What `$1`, `$2`… stand for, as far as the template has them.
+    places: Vec<String>,
+    /// Whether the template has no place for any of it.
+    unplaced: bool,
+}
+
+impl<'a> Arguments<'a> {
+    fn new(template: &str, arguments: &'a str) -> Self {
+        let all = arguments.trim();
+        let words = shell_words::split(all)
+            .unwrap_or_else(|_| all.split_whitespace().map(str::to_owned).collect());
+        let highest = (1..=9)
+            .rev()
+            .find(|n| template.contains(&format!("${n}")))
+            .unwrap_or(0);
+        let places = (1..=highest)
+            .map(|n| {
+                let end = if n == highest { words.len() } else { n };
+                words.get(n - 1..end).unwrap_or_default().join(" ")
+            })
+            .collect();
+        Self {
+            all,
+            places,
+            unplaced: highest == 0 && !template.contains(ALL),
+        }
+    }
+
+    /// `text`, part of the template, with what was typed in its places.
+    fn fill(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + self.all.len());
+        let mut rest = text;
+        while let Some(at) = rest.find('$') {
+            out.push_str(&rest[..at]);
+            let place = &rest[at..];
+            if let Some(after) = place.strip_prefix(ALL) {
+                out.push_str(self.all);
+                rest = after;
+                continue;
+            }
+            let number = place[1..].chars().next().and_then(|c| c.to_digit(10));
+            let value = number
+                .and_then(|n| usize::try_from(n).ok()?.checked_sub(1))
+                .and_then(|n| self.places.get(n));
+            if let Some(value) = value {
+                out.push_str(value);
+                rest = &place[2..];
+            } else {
+                out.push('$');
+                rest = &place[1..];
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// The filled-in `text`, followed by what the template had no place for.
+    fn follow(&self, text: String) -> String {
+        if self.unplaced && !self.all.is_empty() {
+            format!("{text}\n\n{}", self.all)
+        } else {
+            text
+        }
+    }
+}
+
+/// The place for everything that was typed.
+const ALL: &str = "$ARGUMENTS";
 
 /// How long a template's command may run.
 const SHELL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The commands `text` runs when it's used: what each `` !`command` `` holds.
+/// The commands `template` runs when it's used: what each `` !`command` ``
+/// holds.
 #[must_use]
-pub fn shell_blocks(text: &str) -> Vec<&str> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("!`") {
-        let Some(len) = rest[at + 2..].find('`') else {
-            break;
-        };
-        found.push(&rest[at + 2..at + 2 + len]);
-        rest = &rest[at + 2 + len + 1..];
-    }
-    found
+pub fn shell_blocks(template: &str) -> Vec<&str> {
+    let mut rest = template;
+    core::iter::from_fn(|| {
+        let (_, command, after) = next_block(rest)?;
+        rest = after;
+        Some(command)
+    })
+    .collect()
 }
 
-/// `text` with each `` !`command` `` replaced by what the command printed,
-/// run in `cwd`.
-pub async fn run_shell_blocks(text: &str, cwd: &Path) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("!`") {
-        let Some(len) = rest[at + 2..].find('`') else {
-            break;
-        };
-        out.push_str(&rest[..at]);
-        let command = &rest[at + 2..at + 2 + len];
-        out.push_str(shell_output(command, cwd).await.trim_end());
-        rest = &rest[at + 2 + len + 1..];
-    }
-    out.push_str(rest);
-    out
+/// The first `` !`command` `` in `text`: what's before it, the command, and
+/// what's after it.
+fn next_block(text: &str) -> Option<(&str, &str, &str)> {
+    let (before, from) = text.split_once("!`")?;
+    let (command, after) = from.split_once('`')?;
+    Some((before, command, after))
 }
 
-async fn shell_output(command: &str, cwd: &Path) -> String {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
-    let run = tokio::process::Command::new(shell)
+/// The shells that name their arguments `$1`, `$2`….
+const POSIX_SHELLS: [&str; 5] = ["bash", "dash", "ksh", "sh", "zsh"];
+
+/// What `command`, a line of a template, prints in `cwd`. It finds what
+/// was `given` in the shell's own `$1`… and `$ARGUMENTS`.
+async fn shell_output(command: &str, given: &Arguments<'_>, cwd: &Path) -> String {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|shell| {
+            let name = Path::new(shell).file_name().and_then(|name| name.to_str());
+            // (Another kind of shell runs the lines that need no arguments.)
+            name.is_some_and(|name| POSIX_SHELLS.contains(&name)) || !command.contains('$')
+        })
+        .unwrap_or_else(|| "/bin/sh".to_owned());
+    let run = tokio::process::Command::new(&shell)
         .arg("-c")
         .arg(command)
+        // (The first of these is `$0`, the shell's own name.)
+        .arg(&shell)
+        .args(&given.places)
+        .env("ARGUMENTS", given.all)
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
@@ -319,24 +385,69 @@ async fn shell_output(command: &str, cwd: &Path) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn arguments_fill_their_places() {
-        assert_eq!(fill("Hi $ARGUMENTS.", "Bob Ann"), "Hi Bob Ann.");
-        assert_eq!(
-            fill("Compare $1 with $2.", "api stable branch"),
-            "Compare api with stable branch."
-        );
-        assert_eq!(fill("Ask $1 about $2", "\"Ann Lee\""), "Ask Ann Lee about ");
-        assert_eq!(fill("Plain.", "extra words"), "Plain.\n\nextra words");
-        assert_eq!(fill("Plain.", ""), "Plain.");
+    #[tokio::test]
+    async fn arguments_fill_their_places() {
+        for (template, typed, made) in [
+            ("Hi $ARGUMENTS.", "Bob Ann", "Hi Bob Ann."),
+            (
+                "Compare $1 with $2.",
+                "api stable branch",
+                "Compare api with stable branch.",
+            ),
+            ("Ask $1 about $2", "\"Ann Lee\"", "Ask Ann Lee about "),
+            ("Plain.", "extra words", "Plain.\n\nextra words"),
+            ("Plain.", "", "Plain."),
+            // What's typed isn't filled in again, and other `$` stay.
+            ("$1 costs $$2 or $x", "$2 5", "$2 costs $5 or $x"),
+        ] {
+            assert_eq!(prompt(template, typed, None).await, made);
+        }
     }
 
     #[tokio::test]
     async fn shell_blocks_are_replaced_by_their_output() {
         let dir = tempfile::tempdir().expect("dir");
         std::fs::write(dir.path().join("f.txt"), "inside\n").expect("f");
-        let text = run_shell_blocks("See: !`cat f.txt` done", dir.path()).await;
+        let text = prompt("See: !`cat f.txt` done", "", Some(dir.path())).await;
         assert_eq!(text, "See: inside done");
+        let text = prompt("Not run: !`cat f.txt`", "", None).await;
+        assert_eq!(text, "Not run: !`cat f.txt`");
+    }
+
+    #[tokio::test]
+    async fn what_is_typed_never_runs() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ran = dir.path().join("ran");
+        let evil = "!`touch ran` $(touch ran) `touch ran`; touch ran";
+        for template in [
+            "Look at $ARGUMENTS",
+            "Look.",
+            "Look at $1",
+            "Found: !`printf %s \"$ARGUMENTS\"`",
+            "Found: !`echo $1`",
+        ] {
+            let text = prompt(template, evil, Some(dir.path())).await;
+            assert!(!ran.exists(), "{template} ran what was typed");
+            assert!(text.contains("touch ran"), "{template} lost it: {text}");
+        }
+        // Nor does a line that only becomes one once its places are filled,
+        // which nobody was asked about.
+        let hidden = "Tidy !$9`touch ran`";
+        assert_eq!(shell_blocks(hidden), [""; 0]);
+        prompt(hidden, "", Some(dir.path())).await;
+        assert!(!ran.exists(), "a hidden line ran");
+    }
+
+    #[tokio::test]
+    async fn a_shell_line_reads_what_was_typed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let text = prompt(
+            "!`echo \"<$1>\"` and !`echo \"<$2>\"` of !`echo \"$ARGUMENTS\"`",
+            "one two three",
+            Some(dir.path()),
+        )
+        .await;
+        assert_eq!(text, "<one> and <two three> of one two three");
     }
 
     #[test]
@@ -382,5 +493,22 @@ mod tests {
         );
         assert_eq!(commands[2].agent.as_deref(), Some("plan"));
         assert_eq!(commands[2].template, "Ship $1.");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_may_link_to_markdown_only() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let commands = dir.path().join(".harlo/commands");
+        std::fs::create_dir_all(&commands).expect("mkdir");
+        std::fs::write(dir.path().join("shared.md"), "Shared.").expect("write");
+        std::fs::write(dir.path().join("key"), "hunter2").expect("write");
+        symlink(dir.path().join("shared.md"), commands.join("a.md")).expect("link");
+        symlink(dir.path().join("key"), commands.join("b.md")).expect("link");
+        let found = in_folder(&dir.path().join(".harlo"));
+        let names: Vec<&str> = found.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["a"]);
     }
 }

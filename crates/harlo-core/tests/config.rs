@@ -354,3 +354,25 @@ fn the_sandbox_is_on_unless_turned_off_and_keeps_the_folders_it_names() {
     );
     assert!(config::sandbox(folder).expect("read"));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_linked_config_file_stays_a_link() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (folder, kept) = (
+        scratch.path().join("harlo"),
+        scratch.path().join("dotfiles"),
+    );
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::create_dir_all(&kept).expect("folder");
+    let real = kept.join("harlo.json");
+    std::fs::write(&real, "{ \"model\": \"a/b\" }").expect("config");
+    let link = folder.join("harlo.json");
+    std::os::unix::fs::symlink(&real, &link).expect("link");
+
+    config::set_model(&folder, Some("openai/gpt")).expect("written");
+    assert!(link.symlink_metadata().expect("it's there").is_symlink());
+    let text = std::fs::read_to_string(&real).expect("the real file");
+    assert!(text.contains("openai/gpt"), "{text}");
+    assert_eq!(std::fs::read_dir(&kept).expect("folder").count(), 1);
+}

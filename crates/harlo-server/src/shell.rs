@@ -265,6 +265,10 @@ impl Server {
                 None,
             );
         }
+        // One stopped along with its session has no one to report to.
+        if self.session(session).is_err() {
+            return;
+        }
         let text = jobs::report(id, command, state, &output, exit);
         let metadata = json!({ "source": "shell", "shellID": id, "jobID": id, "state": state });
         let message = Message::Synthetic {
@@ -274,18 +278,27 @@ impl Server {
             description: Some(command.to_owned()),
             metadata: Some(metadata.clone()),
         };
-        self.emit(
-            "session.inbox.enqueued",
-            json!({
-                "inboxID": message.id(), "sessionID": session,
-                "item": { "type": "synthetic", "delivery": "steer", "payload": {
-                    "text": text, "description": command, "metadata": metadata,
-                } },
-            }),
-            Some(&directory),
-            Some(session),
-        );
-        self.enqueue(session, message, "steer");
+        let said = json!({
+            "inboxID": message.id(), "sessionID": session,
+            "item": { "type": "synthetic", "delivery": "steer", "payload": {
+                "text": text, "description": command, "metadata": metadata,
+            } },
+        });
+        self.enqueue(session, message, "steer", said, &directory);
+    }
+
+    /// Stops every command session `session` runs in the background.
+    pub(crate) fn stop_shells(&self, session: &str) {
+        let live = lock(&self.live);
+        for (id, stop) in &live.shells {
+            if live
+                .jobs
+                .get(id)
+                .is_some_and(|job| job["sessionID"] == session)
+            {
+                stop.cancel();
+            }
+        }
     }
 
     /// Sends the command session `session`'s call `call` is running to
@@ -449,11 +462,7 @@ impl Server {
             Some(&directory),
             Some(id),
         );
-        lock(&self.live)
-            .inbox
-            .entry(id.to_owned())
-            .or_default()
-            .push((message, "steer".to_owned()));
+        self.leave(id, message, "steer");
         Ok(())
     }
 }

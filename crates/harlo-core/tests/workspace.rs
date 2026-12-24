@@ -424,6 +424,7 @@ fn a_loaded_inbox_follows_events_and_agents_change() {
             session_id: "s1".into(),
             item_id: "m1".into(),
             delivered: true,
+            message_id: None,
         },
         0.0,
     );

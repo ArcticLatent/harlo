@@ -49,6 +49,7 @@ use crate::turn::{Answer, Ask, CallOf, Event, Gate, Outcome, Sink, Steering, Tur
 use crate::{Error, id};
 
 mod own;
+pub mod project;
 
 use own::Own;
 
@@ -89,6 +90,29 @@ pub struct ClaudeTurn {
     /// The context size, in tokens, Claude Code compacts its conversation
     /// at; `None` leaves it to Claude Code's own setting.
     pub compact_at: Option<u64>,
+    /// Whether the project's own Claude Code settings are in use.
+    pub project: ProjectSettings,
+}
+
+/// Whether Claude Code uses the settings a project brings: see [`project`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectSettings {
+    /// It does, as it would by itself.
+    Used,
+    /// The person hasn't allowed them: it reads the person's own only.
+    ///
+    /// It then doesn't read the project's instructions, commands, agents
+    /// and skills either, so what holds the instructions has to be sent.
+    Withheld,
+}
+
+impl ProjectSettings {
+    /// Has `command` leave the project's settings out, when they are.
+    fn hold(self, command: &mut Command) {
+        if self == Self::Withheld {
+            command.args(["--setting-sources", "user"]);
+        }
+    }
 }
 
 /// How a Claude Code turn went.
@@ -113,18 +137,38 @@ pub struct Ran {
 /// few times a second loses nothing; each look is a lock and no more.
 const STEER_EVERY: Duration = Duration::from_millis(400);
 
+/// How long Claude Code has to end once its turn is over, or it was asked
+/// to stop, before it's ended with what it runs. It takes a fraction of a
+/// second; the turn isn't over for the person until then.
+const LEAVES: Duration = Duration::from_secs(3);
+
 /// How long Claude Code has to begin on a steering message it was handed
 /// too late for the turn that just ended, before the turn is given up as
 /// over. It begins at once; this only bounds a version that never does.
 const LATE_STEER: Duration = Duration::from_secs(20);
 
-/// Settings that have Claude Code ask before the calls it makes unasked.
+/// Claude Code's tools it's told to ask about.
 ///
-/// Left to itself it runs a command it takes for read-only, and reads and
-/// searches the folder it works in, without asking anyone: a rule that
-/// asks before commands, or refuses a file, would never see those calls.
-/// The names are Claude Code's tools.
-const ASKS: &str = r#"{"permissions":{"ask":["Bash","Read","Glob","Grep"]}}"#;
+/// Left to itself it runs a command it takes for read-only, reads and
+/// searches the folder it works in, and uses what its own settings allow,
+/// without asking anyone: a rule that asks before commands, or refuses a
+/// file, would never see those calls.
+const ASKED: &[&str] = &[
+    "Bash",
+    "Read",
+    "Glob",
+    "Grep",
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "WebFetch",
+];
+
+/// The settings that have Claude Code ask about [`ASKED`]: what asks comes
+/// before what any of its settings files allows.
+fn asks() -> String {
+    json!({ "permissions": { "ask": ASKED } }).to_string()
+}
 
 /// The command that starts Claude Code for `turn`, offered Harlo's tools
 /// `own`.
@@ -141,10 +185,11 @@ fn command(turn: &ClaudeTurn, own: Option<&Own>) -> Command {
         "--permission-prompt-tool",
         "stdio",
         "--settings",
-        ASKS,
+        &asks(),
         "--model",
         &turn.model.model,
     ]);
+    turn.project.hold(&mut command);
     if let Some(effort) = &turn.model.variant {
         command.args(["--effort", effort]);
     }
@@ -174,17 +219,18 @@ fn command(turn: &ClaudeTurn, own: Option<&Own>) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // (A group of its own, so what it runs can be stopped with it.)
+    #[cfg(unix)]
+    command.process_group(0);
     command
 }
 
 /// A permission request as the engine names it: the action and what it
-/// acts on.
+/// acts on, a file by where it is, links followed.
 fn action_of(cwd: &Path, tool: &str, input: &Value) -> (String, String) {
     let path = |key: &str| {
-        let full = input[key].as_str().unwrap_or_default();
-        Path::new(full)
-            .strip_prefix(cwd)
-            .map_or_else(|_| full.to_owned(), |p| p.display().to_string())
+        let named = input[key].as_str().unwrap_or_default();
+        crate::tools::place(named, cwd).shown
     };
     match tool {
         "Bash" => (
@@ -210,12 +256,14 @@ fn action_of(cwd: &Path, tool: &str, input: &Value) -> (String, String) {
     }
 }
 
-/// Everything a request is decided as, in the order it's decided.
+/// Everything a request is decided as, in the order it's decided: each an
+/// action and the names of what it acts on, the strictest deciding.
 ///
 /// A file outside the folder the turn works in is first decided as
 /// reaching outside it, by its real path, as the engine's own file tools
-/// are; then comes the request's own action.
-fn decided_as(cwd: &Path, tool: &str, input: &Value) -> Vec<(String, String)> {
+/// are; then comes the request's own action. A file named by a link has
+/// that name too.
+fn decided_as(cwd: &Path, tool: &str, input: &Value) -> Vec<(String, Vec<String>)> {
     let file = match tool {
         "Read" | "Edit" | "Write" | "MultiEdit" => input["file_path"].as_str(),
         "NotebookEdit" => input["notebook_path"].as_str(),
@@ -232,10 +280,14 @@ fn decided_as(cwd: &Path, tool: &str, input: &Value) -> Vec<(String, String)> {
             } else {
                 real.display().to_string()
             };
-            all.push((OUTSIDE.to_owned(), resource));
+            all.push((OUTSIDE.to_owned(), vec![resource]));
         }
     }
-    all.push(action_of(cwd, tool, input));
+    let (action, resource) = action_of(cwd, tool, input);
+    let link = file
+        .filter(|_| !matches!(tool, "Glob" | "Grep"))
+        .and_then(|file| crate::tools::place(file, cwd).link);
+    all.push((action, std::iter::once(resource).chain(link).collect()));
     all
 }
 
@@ -368,7 +420,7 @@ struct Reading<'a, S: Sink> {
     step: Option<Step>,
     session: Option<String>,
     /// Actions allowed from now on in this run (answered "always").
-    always: Vec<(String, String)>,
+    always: Vec<(String, Vec<String>)>,
     /// What asking about a call came to, by the call's ID, until the call
     /// ends.
     decided: HashMap<String, Decided>,
@@ -749,11 +801,21 @@ impl<S: Sink> Reading<'_, S> {
             .map(|(n, r)| (n.as_str(), r.as_slice()))
             .collect();
         let call = request["tool_use_id"].as_str().unwrap_or_default();
-        for (action, resource) in decided_as(&turn.cwd, tool, input) {
-            if self.always.contains(&(action.clone(), resource.clone())) {
+        for (action, resources) in decided_as(&turn.cwd, tool, input) {
+            if self.always.contains(&(action.clone(), resources.clone())) {
                 continue;
             }
-            let decision = decide(&layers, &action, &resource);
+            let strictest = resources
+                .iter()
+                .map(|resource| (resource, decide(&layers, &action, resource)))
+                .max_by_key(|(_, decision)| match decision.effect {
+                    Effect::Allow => 0,
+                    Effect::Ask => 1,
+                    Effect::Deny => 2,
+                });
+            let Some((resource, decision)) = strictest else {
+                continue;
+            };
             let why = decision.why();
             match decision.effect {
                 Effect::Allow => continue,
@@ -775,8 +837,8 @@ impl<S: Sink> Reading<'_, S> {
                 message,
                 call: call.to_owned(),
                 action: action.clone(),
-                resources: vec![resource.clone()],
-                save: crate::rules::save_patterns(&action, std::slice::from_ref(&resource)),
+                resources: resources.clone(),
+                save: crate::rules::save_patterns(&action, &resources),
                 metadata: input.as_object().cloned().unwrap_or_default(),
                 why: format!("Asks because {why}."),
             };
@@ -787,7 +849,7 @@ impl<S: Sink> Reading<'_, S> {
             match answer {
                 // (It has no scripts: allowed for this one call.)
                 Answer::Once | Answer::Script => {}
-                Answer::Always => self.always.push((action, resource)),
+                Answer::Always => self.always.push((action, resources)),
                 Answer::Reject(said) => {
                     // Without a reason there's nothing to go on: the turn stops.
                     let stops = said.is_none();
@@ -1072,6 +1134,8 @@ struct Once<'a> {
     resume: Option<&'a str>,
     /// The folder it runs in: the one its session was made in.
     cwd: PathBuf,
+    /// Whether the settings of the project there are in use.
+    project: ProjectSettings,
     /// How long it may take.
     limit: Duration,
 }
@@ -1089,6 +1153,7 @@ impl Once<'_> {
         command
             .args(["-p", "--output-format", "json", "--model", self.model])
             .args(["--tools", "", "--no-session-persistence"]);
+        self.project.hold(&mut command);
         if let Some(system) = self.system {
             command.args(["--system-prompt", system]);
         }
@@ -1152,6 +1217,7 @@ pub async fn answer(program: &Path, system: &str, prompt: &str) -> Result<String
         resume: None,
         // (Away from the project, whose instructions a name doesn't need.)
         cwd: std::env::temp_dir(),
+        project: ProjectSettings::Withheld,
         limit: ANSWER_TIME,
     };
     once.ask(prompt, &CancellationToken::new()).await
@@ -1180,6 +1246,7 @@ pub async fn answer_on(
         system: Some(system),
         resume: None,
         cwd: std::env::temp_dir(),
+        project: ProjectSettings::Withheld,
         limit,
     };
     once.ask(prompt, &CancellationToken::new()).await
@@ -1191,7 +1258,8 @@ pub async fn answer_on(
 /// With `resume`, the conversation is the session of its own that it
 /// holds, tool calls and all, which it reads from its cache; without, the
 /// prompt has to carry the conversation. `cwd` is the folder the session
-/// works in. The request itself isn't kept in the session.
+/// works in, whose project settings are in use as `project` says. The
+/// request itself isn't kept in the session.
 ///
 /// # Errors
 ///
@@ -1199,7 +1267,7 @@ pub async fn answer_on(
 /// five minutes or is stopped.
 pub async fn summarize(
     program: &Path,
-    cwd: &Path,
+    (cwd, project): (&Path, ProjectSettings),
     model: &ModelRef,
     resume: Option<&str>,
     prompt: &str,
@@ -1211,6 +1279,7 @@ pub async fn summarize(
         system: resume.is_none().then_some(SUMMARY_PROMPT),
         resume,
         cwd: cwd.to_path_buf(),
+        project,
         limit: SUMMARY_TIME,
     };
     once.ask(prompt, stop).await
@@ -1251,6 +1320,9 @@ pub async fn search(
             "--allowedTools",
             "WebSearch",
             "--no-session-persistence",
+            // (Everyone can write where it runs.)
+            "--setting-sources",
+            "user",
         ])
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())
@@ -1367,6 +1439,7 @@ pub async fn run(
             );
         }
     };
+    let group = child.id().and_then(|pid| i32::try_from(pid).ok());
     let (Some(mut stdin), Some(stdout), stderr) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -1405,7 +1478,7 @@ pub async fn run(
             () = tokio::time::sleep_until(late.unwrap_or_else(tokio::time::Instant::now)),
                 if late.is_some() => break Outcome::Succeeded,
             () = stop.cancelled() => {
-                let _ = child.start_kill();
+                crate::tools::shell::ask_to_end(group);
                 reading.close(Some(ErrorInfo { kind: "aborted".to_owned(), message: "Stopped.".to_owned() })).await;
                 break Outcome::Interrupted;
             }
@@ -1430,8 +1503,12 @@ pub async fn run(
             break outcome;
         }
     };
+    // It ends by itself once there's nothing more to hear, and writes down
+    // the end of its session first: killed at once, it could lose what the
+    // next turn continues from.
     drop(stdin);
-    let _ = child.start_kill();
+    let _ = tokio::time::timeout(LEAVES, child.wait()).await;
+    crate::tools::shell::kill_group(group);
     // A version that doesn't say what it took in is taken to have heard
     // what it was sent.
     let unheard = if reading.replays {
@@ -1691,8 +1768,8 @@ mod tests {
         std::fs::create_dir_all(&other).expect("other");
         std::os::unix::fs::symlink(&other, project.join("link")).expect("link");
         let real = other.canonicalize().expect("real");
-        let own = |action: &str, resource: &str| (action.to_owned(), resource.to_owned());
-        let outside = |resource: String| (OUTSIDE.to_owned(), resource);
+        let own = |action: &str, resource: &str| (action.to_owned(), vec![resource.to_owned()]);
+        let outside = |resource: String| (OUTSIDE.to_owned(), vec![resource]);
 
         // Inside the folder: the request's own action alone.
         let inside = project.join("src/a.rs");
@@ -1710,7 +1787,7 @@ mod tests {
         );
 
         // Outside it, by the real path: through a link, and a search of a folder.
-        let key = other.join("key");
+        let key = real.join("key");
         assert_eq!(
             decided_as(&project, "Edit", &json!({ "file_path": key })),
             [
@@ -1718,13 +1795,18 @@ mod tests {
                 own("edit", &key.display().to_string())
             ]
         );
+        // Named by a link, it's also decided by that name.
+        let whole = key.display().to_string();
         assert_eq!(
             decided_as(
                 &project,
                 "Read",
                 &json!({ "file_path": project.join("link/key") })
-            )[0],
-            outside(real.join("key").display().to_string())
+            ),
+            [
+                outside(whole.clone()),
+                ("read".to_owned(), vec![whole, "link/key".to_owned()])
+            ]
         );
         assert_eq!(
             decided_as(&project, "Glob", &json!({ "pattern": "*", "path": other }))[0],
@@ -1777,6 +1859,7 @@ mod tests {
             system: "Review, don't change.".into(),
             own: None,
             compact_at: None,
+            project: ProjectSettings::Used,
         };
         let command = command(&turn, None);
         let args: Vec<_> = command
@@ -1788,7 +1871,16 @@ mod tests {
         let settings: Value = serde_json::from_str(&args[at + 1]).expect("JSON");
         assert_eq!(
             settings["permissions"]["ask"],
-            json!(["Bash", "Read", "Glob", "Grep"])
+            json!([
+                "Bash",
+                "Read",
+                "Glob",
+                "Grep",
+                "Edit",
+                "Write",
+                "NotebookEdit",
+                "WebFetch"
+            ])
         );
         // The agent's own prompt goes with Claude Code's; with none of
         // Harlo's tools to offer, it's started with no server of them.
@@ -1798,6 +1890,7 @@ mod tests {
             .expect("its prompt");
         assert_eq!(args[at + 1], "Review, don't change.");
         assert!(!args.iter().any(|a| a == "--mcp-config"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--setting-sources"), "{args:?}");
         // Its own compaction setting stands, unless the model has a window.
         let window = |turn: &ClaudeTurn| {
             super::command(turn, None)

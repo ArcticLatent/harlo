@@ -115,6 +115,8 @@ pub fn read() -> Option<Registration> {
 async fn answers(registration: &Registration) -> bool {
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
+        // It's on this computer, which no proxy could reach.
+        .no_proxy()
         .build()
     else {
         return false;
@@ -164,11 +166,73 @@ fn start_lock(folder: &Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// How long a server waits for one that's stopping to let go of the data.
+const HOLD_WAIT: Duration = Duration::from_secs(10);
+
+/// How long until one that still answers isn't taken to be stopping: a
+/// little longer than a server takes to.
+const STOPPING: Duration = Duration::from_secs(3);
+
+/// Takes the data around `database` for this process: two servers on the
+/// same data would run the same sessions and schedules twice.
+///
+/// The data is let go when the returned file is dropped, or this process
+/// ends however it does. It's `None` where the disk has no locks.
+///
+/// # Errors
+///
+/// When another server still has it after a wait.
+pub async fn hold(database: &Path) -> Result<Option<std::fs::File>, String> {
+    hold_within(database, HOLD_WAIT).await
+}
+
+async fn hold_within(database: &Path, wait: Duration) -> Result<Option<std::fs::File>, String> {
+    let folder = database.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(folder)
+        .map_err(|e| format!("Couldn't make {}: {e}", folder.display()))?;
+    let path = folder.join("server.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
+    let asked = tokio::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) => {
+                tracing::warn!(name: "service.unlocked", error = %e, "the data can't be locked");
+                return Ok(None);
+            }
+        }
+        let waited = asked.elapsed();
+        if waited >= wait || (waited >= STOPPING && running().await.is_some()) {
+            return Err(format!(
+                "Another harlo-server is running on the data in {}.",
+                folder.display()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// What a service that ended as it started said last, from its log.
+fn last_words(folder: &Path) -> String {
+    let log = folder.join("server.log");
+    std::fs::read_to_string(&log)
+        .ok()
+        .and_then(|text| text.lines().next_back().map(str::to_owned))
+        .filter(|line| !line.trim().is_empty())
+        .unwrap_or_else(|| format!("The service stopped at once; see {}", log.display()))
+}
+
 /// Starts the service unless one already answers, and returns it.
 ///
 /// The new service runs on its own, with a random port and password; its
 /// output goes to `server.log` beside the registration. On macOS launchd
-/// runs it; elsewhere it's a process in its own process group.
+/// runs it; elsewhere it's a process in a session of its own.
 ///
 /// Starts asked for at the same moment (a window and its phone bridge
 /// both find no service as they open) bring up one service between them:
@@ -197,7 +261,7 @@ pub async fn start() -> Result<Registration, String> {
     if let Some(registration) = running().await {
         return Ok(registration);
     }
-    let started = {
+    let mut started = {
         let folder = folder.clone();
         tokio::task::spawn_blocking(move || begin(&program, &folder))
             .await
@@ -205,10 +269,16 @@ pub async fn start() -> Result<Registration, String> {
     };
     let deadline = tokio::time::Instant::now() + START_WAIT;
     while tokio::time::Instant::now() < deadline {
-        if let Some(registration) = read().filter(|r| started.is_none_or(|pid| r.pid == pid))
+        let its = |r: &Registration| started.as_ref().is_none_or(|child| r.pid == child.id());
+        if let Some(registration) = read().filter(its)
             && answers(&registration).await
         {
             return Ok(registration);
+        }
+        if let Some(child) = &mut started
+            && let Ok(Some(_ended)) = child.try_wait()
+        {
+            return Err(last_words(&folder));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -227,8 +297,8 @@ fn managed() -> bool {
 }
 
 /// Brings up `program` as the service that keeps its state in `folder`,
-/// and returns its process ID when this call started the process itself.
-fn begin(program: &Path, folder: &Path) -> Result<Option<u32>, String> {
+/// and returns the process when this call started it itself.
+fn begin(program: &Path, folder: &Path) -> Result<Option<std::process::Child>, String> {
     #[cfg(target_os = "macos")]
     if managed() {
         return launchd::start(program, folder).map(|()| None);
@@ -239,18 +309,34 @@ fn begin(program: &Path, folder: &Path) -> Result<Option<u32>, String> {
 /// What [`spawn`] starts the service with: a port of its own choosing, its
 /// password on standard input, registered for clients to find, with the
 /// login shell's `PATH`.
-const SPAWN_ARGUMENTS: [&str; 6] = [
+const SPAWN_ARGUMENTS: [&str; 7] = [
     "serve",
     "--port",
     "0",
     "--register",
     "--password-stdin",
     "--login-path",
+    DETACH_FLAG,
 ];
 
-/// Starts `program` as a process of its own that outlives this one, and
-/// returns its process ID.
-fn spawn(program: &Path, folder: &Path) -> Result<u32, String> {
+/// The `serve` flag that has the server leave the session it was started
+/// in, with its terminal.
+pub const DETACH_FLAG: &str = "--detach";
+
+/// Puts this process in a session of its own, without a terminal.
+///
+/// Closing the terminal the service was started from doesn't end it then,
+/// and an interactive shell it starts, as [`login_path`] does, doesn't
+/// stop to wait for that terminal. A process that leads a group already
+/// stays where it is.
+pub fn detach() {
+    // (The only failure is that of a group's leader.)
+    let _ = rustix::process::setsid();
+}
+
+/// Starts `program` as a process of its own that outlives this one:
+/// dropping what's returned leaves it running.
+fn spawn(program: &Path, folder: &Path) -> Result<std::process::Child, String> {
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -259,21 +345,20 @@ fn spawn(program: &Path, folder: &Path) -> Result<u32, String> {
     let errors = log
         .try_clone()
         .map_err(|e| format!("Couldn't open the log: {e}"))?;
-    let mut child = {
-        use std::os::unix::process::CommandExt as _;
-        std::process::Command::new(program)
-            // With the login shell's `PATH`: a window opened from the
-            // desktop's launcher hands down the session's, which on some
-            // systems lacks the user's own folders (`~/.local/bin`), so
-            // the programs they installed there wouldn't be found.
-            .args(SPAWN_ARGUMENTS)
-            .stdin(std::process::Stdio::piped())
-            .stdout(log)
-            .stderr(errors)
-            .process_group(0)
-            .spawn()
-            .map_err(|e| format!("Couldn't start the service: {e}"))?
-    };
+    let mut child = std::process::Command::new(program)
+        // With the login shell's `PATH`: a window opened from the
+        // desktop's launcher hands down the session's, which on some
+        // systems lacks the user's own folders (`~/.local/bin`), so
+        // the programs they installed there wouldn't be found.
+        //
+        // (It leaves this process's group itself, with its session: see
+        // [`detach`]. As a group's leader it couldn't.)
+        .args(SPAWN_ARGUMENTS)
+        .stdin(std::process::Stdio::piped())
+        .stdout(log)
+        .stderr(errors)
+        .spawn()
+        .map_err(|e| format!("Couldn't start the service: {e}"))?;
     // The password goes down a pipe, not into the service's environment,
     // where any program of this user could read it for as long as it runs.
     let mut input = child
@@ -283,8 +368,7 @@ fn spawn(program: &Path, folder: &Path) -> Result<u32, String> {
     std::io::Write::write_all(&mut input, format!("{}\n", password()?).as_bytes())
         .map_err(|e| format!("Couldn't start the service: {e}"))?;
     drop(input);
-    // Dropping the handle leaves the process running, which is the aim.
-    Ok(child.id())
+    Ok(child)
 }
 
 /// The `PATH` the user's login shell `shell` ends up with, start-up files
@@ -293,9 +377,16 @@ fn spawn(program: &Path, folder: &Path) -> Result<u32, String> {
 /// A server launchd starts has launchd's `PATH`, which lacks everything
 /// the user installed (Homebrew, language toolchains): the commands an
 /// agent runs need the one a terminal would have.
+///
+/// Whatever the start-up files leave running may keep the shell's output
+/// open, so it's read only up to the answer.
 #[must_use]
 pub fn login_path(shell: &Path) -> Option<String> {
-    use std::io::Read as _;
+    login_path_within(shell, LOGIN_SHELL_WAIT)
+}
+
+fn login_path_within(shell: &Path, wait: Duration) -> Option<String> {
+    use std::io::BufRead as _;
     // (Interactive too: many keep their `PATH` in the interactive file.)
     let mut child = std::process::Command::new(shell)
         .args(["-l", "-i", "-c"])
@@ -305,26 +396,24 @@ pub fn login_path(shell: &Path) -> Option<String> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
-    let mut output = child.stdout.take()?;
+    let output = std::io::BufReader::new(child.stdout.take()?);
     let (said, heard) = std::sync::mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        // (What was read before an error still counts.)
-        let _ = output.read_to_string(&mut text);
-        let _ = said.send(text);
+    // Not waited for: it may read on for as long as something the shell
+    // left running keeps the output open.
+    std::thread::spawn(move || {
+        let path = output
+            .split(b'\n')
+            .map_while(Result::ok)
+            .find_map(|line| line.strip_prefix(PATH_MARK.as_bytes()).map(<[u8]>::to_vec));
+        let _ = said.send(path);
     });
-    let text = heard.recv_timeout(LOGIN_SHELL_WAIT).ok();
-    if text.is_none() {
-        let _ = child.kill();
-    }
+    let path = heard.recv_timeout(wait).ok().flatten();
+    // It said all it was asked for, or it won't.
+    let _ = child.kill();
     let _ = child.wait();
-    let _ = reader.join();
-    text?
-        .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix(PATH_MARK))
+    String::from_utf8(path?)
+        .ok()
         .filter(|path| !path.is_empty())
-        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -336,9 +425,52 @@ mod tests {
     /// A stand-in shell in `folder` that runs `script` whatever it's asked.
     fn shell(folder: &Path, script: &str) -> PathBuf {
         let path = folder.join("shell");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("the shell");
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\n[ -n \"$HARLO_TEST_PROBE\" ] && exit\n{script}\n"),
+        )
+        .expect("the shell");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("runs");
+        // A program another test starts at this moment holds the file open
+        // for writing until it's running, and the system starts no such file.
+        while let Err(e) = std::process::Command::new(&path)
+            .env("HARLO_TEST_PROBE", "1")
+            .stdout(std::process::Stdio::null())
+            .status()
+        {
+            assert_eq!(e.kind(), std::io::ErrorKind::ExecutableFileBusy, "{e}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         path
+    }
+
+    #[tokio::test]
+    async fn one_server_has_the_data_at_a_time() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let database = folder.path().join("harlo/server.db");
+        let first = hold(&database).await.expect("free");
+        assert!(first.is_some(), "it's locked");
+        let second = hold_within(&database, Duration::from_millis(100)).await;
+        assert!(second.expect_err("taken").contains("Another harlo-server"));
+        // One that starts as the other stops waits for it.
+        let (freed, ()) = tokio::join!(hold(&database), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(first);
+        });
+        assert!(freed.expect("free again").is_some());
+    }
+
+    #[test]
+    fn a_shell_that_leaves_something_running_still_says_its_path() {
+        let folder = tempfile::tempdir().expect("a folder");
+        // The program left behind keeps the output open.
+        let leaves = shell(folder.path(), "sleep 20 & PATH=/opt/bin; eval \"$4\"");
+        let asked = std::time::Instant::now();
+        assert_eq!(login_path(&leaves).as_deref(), Some("/opt/bin"));
+        // One that never answers is given up on, whatever it left running.
+        let hangs = shell(folder.path(), "sleep 20 & sleep 20");
+        assert_eq!(login_path_within(&hangs, Duration::from_millis(200)), None);
+        assert!(asked.elapsed() < Duration::from_secs(10), "neither waits");
     }
 
     #[test]
@@ -361,6 +493,7 @@ mod tests {
         // `PATH`, which can lack `~/.local/bin`.
         assert!(SPAWN_ARGUMENTS.contains(&"--login-path"));
         assert!(SPAWN_ARGUMENTS.contains(&"--password-stdin"));
+        assert!(SPAWN_ARGUMENTS.contains(&DETACH_FLAG));
     }
 
     #[test]

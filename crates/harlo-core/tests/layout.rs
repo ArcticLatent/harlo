@@ -89,6 +89,49 @@ async fn saving_later_runs_off_the_calling_thread() {
     assert_eq!(store.load().expect("the saved layout"), sample());
 }
 
+/// The save asked for last is the one that stays, in whatever order their
+/// threads get to run.
+#[tokio::test]
+async fn an_older_save_never_replaces_a_newer_one() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let store = Store::new(scratch.path().join("harlo.db"));
+    let older = store.clone().save_draft_later("older".to_owned());
+    let newer = store.clone().save_draft_later("newer".to_owned());
+    let layout = store.clone().save_later(sample());
+    newer.await.expect("saved");
+    older.await.expect("passed over");
+    layout.await.expect("saved, as it's another row");
+    assert_eq!(store.load_draft().expect("a draft"), "newer");
+    assert_eq!(store.load().expect("a layout"), sample());
+
+    let late = store.clone().save_draft_later("late".to_owned());
+    store.save_draft("at once").expect("saved");
+    late.await.expect("passed over");
+    assert_eq!(store.load_draft().expect("a draft"), "at once");
+}
+
+/// A setting only a newer Harlo knows has its default; the others stay.
+#[test]
+fn a_setting_from_a_newer_harlo_costs_none_of_the_others() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let path = scratch.path().join("harlo.db");
+    let store = Store::new(&path);
+    let mut chosen = store.load_preferences().expect("no file is fine");
+    chosen.keep_in_tray = !chosen.keep_in_tray;
+    chosen.setup_done = true;
+    store.save_preferences(&chosen).expect("saved");
+    let changed = rusqlite::Connection::open(&path)
+        .expect("opened")
+        .execute(
+            "UPDATE settings SET value = json_set(value, '$.tray_icon', 'hologram')
+             WHERE key = 'preferences'",
+            [],
+        )
+        .expect("changed");
+    assert_eq!(changed, 1);
+    assert_eq!(store.load_preferences().expect("loaded"), chosen);
+}
+
 #[test]
 fn an_unreadable_layout_is_an_error() {
     let scratch = tempfile::tempdir().expect("a scratch folder");

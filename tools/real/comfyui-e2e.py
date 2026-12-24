@@ -1354,11 +1354,11 @@ class Player:
         return None
 
     def position(self):
-        """Where it is, in seconds, from its Position slider (a percentage of `length`), and when that was read."""
+        """Where it is, in seconds, from its Position slider, and when that was read."""
         slider = self.pick(self.run.h.find("Position", role="Slider", where=self.where))
         at = time.monotonic()
-        m = re.fullmatch(r"([\d.]+)%", (slider.value if slider else "") or "")
-        return (float(m[1]) / 100 * self.length, at) if m else (None, at)
+        m = re.fullmatch(r"[\d.]+", (slider.value if slider else "") or "")
+        return (float(m[0]), at) if m else (None, at)
 
     def clock(self):
         b = self.button()

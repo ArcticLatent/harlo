@@ -84,6 +84,20 @@ pub enum FileRead {
     TooLarge(Option<u64>),
 }
 
+/// Whether `url` names this computer itself.
+fn on_this_computer(url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    // (An IPv6 address comes in brackets.)
+    let host = url.host_str().unwrap_or_default();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
 /// A client for one server.
 ///
 /// Cheap to clone: clones share one connection pool. It never starts, stops or
@@ -98,10 +112,14 @@ impl Client {
     /// Creates a client for `endpoint`.
     #[must_use]
     pub fn new(endpoint: Endpoint) -> Self {
-        Self {
-            http: reqwest::Client::new(),
-            endpoint,
-        }
+        // A proxy set for the internet can't reach a server on this
+        // computer, nor the end of a tunnel on it.
+        let http = if on_this_computer(endpoint.url()) {
+            (reqwest::Client::builder().no_proxy().build()).unwrap_or_default()
+        } else {
+            reqwest::Client::new()
+        };
+        Self { http, endpoint }
     }
 
     /// Returns the server this client talks to.
@@ -1280,21 +1298,6 @@ impl Client {
         })
     }
 
-    /// Returns pending approvals for every session working in `directory`.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the server can't be reached.
-    pub async fn permissions_in(&self, directory: &str) -> Result<Vec<Permission>, Error> {
-        let req = self
-            .request(Method::GET, "/api/permission/request")
-            .query(&[("location[directory]", directory)]);
-        let v = Self::json(req).await?;
-        decode_list(&v["data"], |item| {
-            Ok(serde_json::from_value::<g::PermissionRequest>(item.clone())?.into())
-        })
-    }
-
     /// Answers an approval request, optionally telling the agent why.
     ///
     /// A `message` with [`PermissionReply::Reject`] tells the agent what to
@@ -1704,4 +1707,23 @@ const SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
 /// `name` as one segment of a request path.
 fn segment(name: &str) -> String {
     percent_encoding::utf8_percent_encode(name, SEGMENT).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_this_computer;
+
+    #[test]
+    fn this_computers_addresses_are_told_from_others() {
+        for own in [
+            "http://127.0.0.1:4096",
+            "http://localhost:1",
+            "http://[::1]:80",
+        ] {
+            assert!(on_this_computer(own), "{own}");
+        }
+        for other in ["https://example.org", "http://192.168.1.4:4096", "nowhere"] {
+            assert!(!on_this_computer(other), "{other}");
+        }
+    }
 }

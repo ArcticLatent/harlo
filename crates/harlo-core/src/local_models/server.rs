@@ -99,6 +99,12 @@ fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_owned()).collect()
 }
 
+/// What stops `engine`'s server when its program is run with it; `None` for
+/// one that stops with its process.
+fn stop_arguments(engine: Engine) -> Option<Vec<String>> {
+    (engine == Engine::Strata).then(|| args(&["launch", "--stop"]))
+}
+
 impl Ask<'_> {
     /// The model chosen.
     fn model(&self) -> Result<&Serving, String> {
@@ -264,7 +270,7 @@ impl Ask<'_> {
             "--yes",
             "--no-tui",
         ]));
-        launch.stop = Some(args(&["launch", "--stop"]));
+        launch.stop = stop_arguments(self.engine);
         Ok(())
     }
 
@@ -409,6 +415,18 @@ impl Launch {
             .map_err(|e| format!("Couldn't start {}: {e}", self.program.display()))
     }
 
+    /// The way to stop a server of `engine` that `program` started earlier,
+    /// where that takes a command: [`Launch::stop`] is all it does.
+    #[must_use]
+    pub fn stopping(engine: Engine, program: &Path) -> Option<Self> {
+        Some(Self {
+            program: program.to_owned(),
+            args: Vec::new(),
+            env: Vec::new(),
+            stop: Some(stop_arguments(engine)?),
+        })
+    }
+
     /// Runs the engine's own stop command, where it has one, and waits for
     /// it.
     pub async fn stop(&self) {
@@ -536,9 +554,12 @@ pub fn base_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-/// A client that gives up on a server that doesn't answer in `wait`.
+/// A client for a server on this computer, which no proxy could reach; it
+/// gives up on one that doesn't answer in `wait`.
 fn client(wait: Duration) -> Option<reqwest::Client> {
-    reqwest::Client::builder().timeout(wait).build().ok()
+    (reqwest::Client::builder().timeout(wait).no_proxy())
+        .build()
+        .ok()
 }
 
 /// Whether `engine`'s server on `port` answers and is ready.

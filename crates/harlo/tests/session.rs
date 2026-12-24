@@ -259,6 +259,7 @@ fn a_run_streams_in_and_its_tools_fold_up_when_done() {
             session_id: PI_UPDATE.into(),
             item_id: "msg_u".into(),
             delivered: true,
+            message_id: None,
         },
         2.0,
     ));

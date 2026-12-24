@@ -384,12 +384,7 @@ impl Config {
             .flatten()
             .filter_map(|(id, p)| provider(id, p))
             .collect();
-        let permissions = value["permissions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| serde_json::from_value(r.clone()).ok())
-            .collect();
+        let permissions = crate::rules::rules_in(&value["permissions"]);
         let cached_instructions = value["experimental"]["cachedInstructions"]
             .as_bool()
             .unwrap_or(false);
@@ -618,6 +613,25 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// The text of `file`, a Markdown file of a config folder: an agent, a
+/// command or a skill.
+///
+/// Such a file may be a link, to share it between projects, but only to
+/// another Markdown file: what it holds goes to the model, and a project
+/// could link it to a key.
+pub(crate) fn markdown(file: &Path) -> Option<String> {
+    let real = file.canonicalize().ok()?;
+    if real.extension().is_none_or(|e| e != "md") {
+        tracing::warn!(
+            name: "config.markdown.link",
+            file = %file.display(),
+            "{{file}} links to a file that isn't Markdown; it isn't read"
+        );
+        return None;
+    }
+    std::fs::read_to_string(real).ok()
 }
 
 /// Lays config document `over` on `base`: objects merge key by key, the

@@ -129,6 +129,16 @@ impl Message {
             Self::Shell(s) => &s.id,
         }
     }
+
+    /// Gives the message another ID, before it's stored.
+    pub fn set_id(&mut self, new: String) {
+        match self {
+            Self::User { id, .. } | Self::Synthetic { id, .. } | Self::Idle { id, .. } => *id = new,
+            Self::Assistant(a) => a.id = new,
+            Self::Compaction(c) => c.id = new,
+            Self::Shell(s) => s.id = new,
+        }
+    }
 }
 
 /// When something was made.

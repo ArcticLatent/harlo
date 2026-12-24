@@ -81,6 +81,7 @@ x11rb = { version = "0.14.0", default-features = false }
 harlo-client = { path = "crates/harlo-client" }
 harlo-core = { path = "crates/harlo-core" }
 harlo-engine = { path = "crates/harlo-engine" }
+harlo-git = { path = "crates/harlo-git" }
 harlo-video = { path = "crates/harlo-video" }
 
 # The UI toolkit for crates/harlo: Slint, under its Royalty-free 2.0
@@ -172,7 +173,7 @@ croner = { version = "5.0.0", default-features = false, features = ["std", "jiff
 # Code Mode: runs an agent's JavaScript against Harlo's tools (MIT).
 htmd = "0.5.6"
 markup5ever_rcdom = "=0.38.0"
-rquickjs = { version = "0.14.0", default-features = false, features = ["std"] }
+rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
 
 # Shared.
 # Word-level highlights inside changed diff lines (Apache-2.0).

@@ -336,6 +336,7 @@ fn stream() -> Vec<(EventKind, f64)> {
             session_id,
             item_id: "msg_u".into(),
             delivered: true,
+            message_id: None,
         }),
         1.0,
     );
@@ -463,8 +464,41 @@ fn a_delivered_server_note_never_becomes_a_user_prompt() {
         session_id,
         item_id: "job_result".into(),
         delivered: true,
+        message_id: None,
     });
     assert_eq!(live.apply(&delivered, 1.0), [Change::Reload]);
+}
+
+#[test]
+fn a_delivered_prompt_is_kept_under_its_new_id() {
+    let mut live = Live::new();
+    let item = InboxItem {
+        id: "msg_was".into(),
+        kind: "user".into(),
+        text: Some("And the docs".into()),
+        attachments: Vec::new(),
+        pictures: Vec::new(),
+        skills: Vec::new(),
+        delivery: Delivery::Queue,
+    };
+    live.apply(
+        &session(|session_id| EventKind::InboxAdded { session_id, item }),
+        0.0,
+    );
+    let changes = live.apply(
+        &session(|session_id| EventKind::InboxRemoved {
+            session_id,
+            item_id: "msg_was".into(),
+            delivered: true,
+            message_id: Some("msg_now".into()),
+        }),
+        1.0,
+    );
+    let [Change::Remove(gone), Change::Put(prompt)] = changes.as_slice() else {
+        panic!("the row as sent goes, the delivered one comes: {changes:?}");
+    };
+    assert_eq!(gone, "msg_was");
+    assert_eq!(prompt.key(), "msg_now");
 }
 
 #[test]
@@ -476,6 +510,7 @@ fn events_it_cannot_place_ask_for_a_reload() {
             session_id,
             item_id: "msg_old".into(),
             delivered: true,
+            message_id: None,
         }),
         0.0,
     );
@@ -503,6 +538,7 @@ fn events_it_cannot_place_ask_for_a_reload() {
             session_id,
             item_id: "msg_x".into(),
             delivered: false,
+            message_id: None,
         }),
         0.0,
     );
@@ -786,6 +822,7 @@ fn a_live_subagent_call_and_report_need_no_reload() {
             session_id,
             item_id: "msg_r".into(),
             delivered: true,
+            message_id: None,
         }),
         5.0,
     );

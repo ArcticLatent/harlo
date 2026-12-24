@@ -47,11 +47,12 @@ def run(h, s):
     h.wait_says("Every 30 minutes", timeout=15)
     h.shot("made")
 
+    # (Its own page opens once it's made.)
     s.step("paused and resumed")
-    h.click("Morning check", role=None, where=lambda e: e.x > 560)
     h.click("Pause")
-    h.wait_says("Paused", timeout=10)
+    h.wait("Resume", timeout=10)
     h.click("Resume")
+    h.wait("Pause", timeout=10)
     h.settle(1)
 
     s.step("deleted")

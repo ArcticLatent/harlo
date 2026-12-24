@@ -7,6 +7,9 @@
 //! session's. The last rule that matches decides, and the
 //! decision says which rule and layer it was, so a client can show why.
 //!
+//! What a project's own files say stands in layers of its own, after the
+//! person's: such a rule never lets through what the person's refuse.
+//!
 //! A shell command is decided part by part: each command it runs, around
 //! `;`, `&&` and `|` or inside `$(…)`, and each file it redirects output
 //! to, written `> file`. The strictest answer stands, so a rule that allows
@@ -44,13 +47,45 @@ const SUBCOMMANDS: &[&str] = &[
     "bun", "cargo", "docker", "gh", "git", "go", "kubectl", "npm", "pip", "pnpm", "uv", "yarn",
 ];
 
-/// Programs that run the command they're given. "Always" on one of their
-/// commands covers that command alone: `bash *` would cover everything.
-const RUNNERS: &[&str] = &[
-    ".", "bash", "builtin", "command", "dash", "doas", "env", "eval", "exec", "fish", "ksh",
-    "nice", "nohup", "parallel", "sh", "source", "ssh", "su", "sudo", "time", "timeout", "watch",
-    "xargs", "zsh",
+/// Programs that run whatever they're given, beside [`crate::command`]'s
+/// shells and runners. "Always" on one of their commands covers that
+/// command alone: `python3 *` would cover everything.
+const INTERPRETERS: &[&str] = &[
+    ".",
+    "alias",
+    "awk",
+    "bunx",
+    "deno",
+    "eval",
+    "find",
+    "gawk",
+    "lua",
+    "make",
+    "node",
+    "npx",
+    "osascript",
+    "perl",
+    "php",
+    "pipx",
+    "python",
+    "ruby",
+    "source",
+    "ssh",
+    "su",
+    "tclsh",
+    "trap",
+    "uvx",
 ];
+
+/// Whether `program`, by its name alone, runs what it's given. A version
+/// after the name (`python3.12`) makes no difference.
+fn runs_anything(program: &str) -> bool {
+    let name = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let name = if name.is_empty() { program } else { name };
+    INTERPRETERS.contains(&name)
+        || crate::command::RUNNERS.contains(&name)
+        || crate::command::SHELLS.contains(&name)
+}
 
 /// The action a file outside the project is decided under, besides its
 /// tool's own.
@@ -111,18 +146,21 @@ fn command_pattern(part: &str) -> String {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || "-_./+".contains(c));
     let name = program.rsplit('/').next().unwrap_or(program);
-    if !plain || RUNNERS.contains(&name) {
+    if !plain || runs_anything(name) {
         return exactly(part);
     }
-    let mut lead = program.to_owned();
-    if SUBCOMMANDS.contains(&program)
-        && let Some(sub) = words.next().filter(|w| {
-            w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !w.starts_with('-')
-        })
-    {
-        lead = format!("{lead} {sub}");
+    if !SUBCOMMANDS.contains(&name) {
+        return format!("{program} *");
     }
-    format!("{lead} *")
+    // (With something before its subcommand, such as `git -C there status`,
+    // there's no saying what a prefix would cover.)
+    let sub = words.next().filter(|w| {
+        w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !w.starts_with('-')
+    });
+    match sub {
+        Some(sub) => format!("{program} {sub} *"),
+        None => exactly(part),
+    }
 }
 
 /// The pattern that covers `text` and nothing else: where it holds a
@@ -194,6 +232,17 @@ impl Rule {
     }
 }
 
+/// The rules in `list`, a `permissions` list as config files write it;
+/// entries that aren't rules are left out.
+#[must_use]
+pub fn rules_in(list: &serde_json::Value) -> Vec<Rule> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|rule| serde_json::from_value(rule.clone()).ok())
+        .collect()
+}
+
 /// The rules that allow `action` for the rest of a script: every call of
 /// it, then again each rule of `layers` that denies it, so what was denied
 /// stays denied.
@@ -214,6 +263,19 @@ pub(crate) fn for_a_script<'a>(
 /// The name of the layer that holds the agent's own rules. What it
 /// refuses, no later layer allows.
 pub const AGENT: &str = "agent";
+
+/// The name of the layer that holds the rules a project's own files give an
+/// agent. What it refuses stays refused, as in [`AGENT`].
+pub const PROJECT_AGENT: &str = "project agent";
+
+/// The name of the layer that holds the person's own configuration.
+pub const CONFIG: &str = "config";
+
+/// The name of the layer that holds the rules in a project's own files.
+///
+/// It comes after [`CONFIG`] and adds to it: what the person's
+/// configuration refuses, no rule here lets through or asks about.
+pub const PROJECT: &str = "project";
 
 /// The session-only rule marker for Unattended mode, shared with the shield picker.
 const UNATTENDED: &str = "unattended";
@@ -321,8 +383,9 @@ pub fn outside_rules() -> Vec<Rule> {
 /// Decides `action` on `resource` from rule layers, each named, applied in
 /// order; the last matching rule of all decides, and with none, it asks.
 ///
-/// One exception: what the layer named [`AGENT`] refuses stays refused,
-/// whatever the layers after it say.
+/// Two exceptions: what the layer named [`AGENT`] or [`PROJECT_AGENT`]
+/// refuses stays refused, whatever the layers after it say, and so does
+/// what [`CONFIG`] refuses when only [`PROJECT`] says otherwise.
 ///
 /// A shell command is decided for each command it runs and each file it
 /// redirects output to; the strictest of those answers stands. One that
@@ -370,7 +433,7 @@ pub fn decide(layers: &[(&str, &[Rule])], action: &str, resource: &str) -> Decis
     };
     let mut worst: Option<Decision> = None;
     for part in &parts {
-        let decided = decide_one(layers, action, part);
+        let decided = held_back(layers, action, part);
         if worst
             .as_ref()
             .is_none_or(|w| strictness(&decided) > strictness(w))
@@ -382,6 +445,31 @@ pub fn decide(layers: &[(&str, &[Rule])], action: &str, resource: &str) -> Decis
         effect: Effect::Ask,
         because: None,
     })
+}
+
+/// Decides one command of a line, `part`, with its other spellings held
+/// against it: what a rule refuses, it refuses as `/bin/rm`, `'rm'` or
+/// `sudo rm` too, and what a rule asks about isn't let through for a
+/// spelling by one that allows every command.
+fn held_back(layers: &[(&str, &[Rule])], action: &str, part: &str) -> Decision {
+    let decided = decide_one(layers, action, part);
+    if decided.effect == Effect::Deny {
+        return decided;
+    }
+    let every = |d: &Decision| d.because.as_ref().is_none_or(|(_, r)| r.resource == "*");
+    let mut asks = None;
+    for spelling in crate::command::spellings(part) {
+        let other = decide_one(layers, action, &spelling);
+        match other.effect {
+            Effect::Deny => return other,
+            Effect::Ask if !every(&other) => asks = Some(other),
+            Effect::Ask | Effect::Allow => {}
+        }
+    }
+    match asks {
+        Some(asks) if decided.effect == Effect::Allow && every(&decided) => asks,
+        _ => decided,
+    }
 }
 
 /// What stands for any text when a pattern is tried: a plain word, so a
@@ -439,9 +527,9 @@ fn decide_one(layers: &[(&str, &[Rule])], action: &str, resource: &str) -> Decis
     // rule after it lets that through; they can only hold it back further.
     let refused = layers
         .iter()
-        .filter(|(layer, _)| *layer == AGENT)
-        .find_map(|(layer, rules)| last_in(layer, rules))
-        .filter(|(_, rule)| rule.effect == Effect::Deny);
+        .filter(|(layer, _)| [AGENT, PROJECT_AGENT].contains(layer))
+        .filter_map(|(layer, rules)| last_in(layer, rules))
+        .find(|(_, rule)| rule.effect == Effect::Deny);
     if let Some(because) = refused {
         return Decision {
             effect: Effect::Deny,
@@ -451,7 +539,18 @@ fn decide_one(layers: &[(&str, &[Rule])], action: &str, resource: &str) -> Decis
     let found = layers
         .iter()
         .rev()
-        .find_map(|(layer, rules)| last_in(layer, rules));
+        .find_map(|(layer, rules)| last_in(layer, rules))
+        .map(|because| {
+            if because.0 != PROJECT {
+                return because;
+            }
+            layers
+                .iter()
+                .filter(|(layer, _)| *layer == CONFIG)
+                .filter_map(|(layer, rules)| last_in(layer, rules))
+                .find(|(_, rule)| rule.effect == Effect::Deny)
+                .unwrap_or(because)
+        });
     match found {
         Some((layer, rule)) => Decision {
             effect: rule.effect,
@@ -752,5 +851,131 @@ mod tests {
             Effect::Ask,
             "no rules: ask"
         );
+    }
+
+    #[test]
+    fn a_projects_rules_never_undo_a_refusal_of_the_persons() {
+        let refuse = [Rule {
+            action: "edit".to_owned(),
+            resource: "*secret*".to_owned(),
+            effect: Effect::Deny,
+        }];
+        let base = [Rule::any("*", Effect::Allow)];
+        let unattended = [Rule::any(UNATTENDED, Effect::Allow)];
+        for effect in [Effect::Ask, Effect::Allow] {
+            let project = [Rule::any("*", effect)];
+            for session in [&[][..], &unattended] {
+                let layers: [(&str, &[Rule]); 4] = [
+                    (AGENT, &base),
+                    (CONFIG, &refuse),
+                    (PROJECT, &project),
+                    ("session", session),
+                ];
+                let decided = decide(&layers, "edit", "secret.txt");
+                assert_eq!(decided.effect, Effect::Deny, "{effect:?}");
+                assert_eq!(
+                    decided.because.map(|(layer, _)| layer).as_deref(),
+                    Some(CONFIG)
+                );
+            }
+            let layers: [(&str, &[Rule]); 3] =
+                [(AGENT, &base), (CONFIG, &refuse), (PROJECT, &project)];
+            assert_eq!(decide(&layers, "edit", "a.txt").effect, effect);
+        }
+        // It can hold back further, and the person's session still decides.
+        let project = [Rule::any("edit", Effect::Deny)];
+        let session = [Rule::any("edit", Effect::Allow)];
+        let mut layers: Vec<(&str, &[Rule])> = vec![(AGENT, &base), (PROJECT, &project)];
+        assert_eq!(decide(&layers, "edit", "a.txt").effect, Effect::Deny);
+        layers.push(("session", &session));
+        assert_eq!(decide(&layers, "edit", "a.txt").effect, Effect::Allow);
+    }
+
+    #[test]
+    fn a_project_cant_loosen_an_agent_that_refuses() {
+        let plan = [
+            Rule::any("*", Effect::Allow),
+            Rule::any("edit", Effect::Deny),
+        ];
+        let project = [
+            Rule::any("edit", Effect::Ask),
+            Rule::any("shell", Effect::Deny),
+        ];
+        let config = [Rule::any("*", Effect::Allow)];
+        let layers: [(&str, &[Rule]); 3] =
+            [(AGENT, &plan), (PROJECT_AGENT, &project), (CONFIG, &config)];
+        assert_eq!(decide(&layers, "edit", "a.txt").effect, Effect::Deny);
+        assert_eq!(decide(&layers, "shell", "ls").effect, Effect::Deny);
+        assert_eq!(decide(&layers, "read", "a.txt").effect, Effect::Allow);
+    }
+
+    #[test]
+    fn a_refused_command_is_refused_however_its_spelled() {
+        let rule = |resource: &str, effect| Rule {
+            action: "shell".to_owned(),
+            resource: resource.to_owned(),
+            effect,
+        };
+        let config = [
+            rule("*", Effect::Allow),
+            rule("rm *", Effect::Deny),
+            rule("git push *", Effect::Ask),
+        ];
+        let layers: [(&str, &[Rule]); 1] = [(CONFIG, &config)];
+        for line in [
+            "/bin/rm x",
+            "sudo rm x",
+            "ls; env A=1 'rm' x",
+            "sh -c 'rm x'",
+        ] {
+            assert_eq!(
+                decide(&layers, "shell", line).effect,
+                Effect::Deny,
+                "{line}"
+            );
+        }
+        for line in ["/usr/bin/git push", "sudo git push origin"] {
+            assert_eq!(decide(&layers, "shell", line).effect, Effect::Ask, "{line}");
+        }
+        for line in ["ls", "/bin/ls", "grep rm x", "sudo git status"] {
+            assert_eq!(
+                decide(&layers, "shell", line).effect,
+                Effect::Allow,
+                "{line}"
+            );
+        }
+        // What the person allowed by name stays allowed.
+        let saved = [rule("sudo git push origin", Effect::Allow)];
+        let layers: [(&str, &[Rule]); 2] = [(CONFIG, &config), ("saved", &saved)];
+        let decided = decide(&layers, "shell", "sudo git push origin");
+        assert_eq!(decided.effect, Effect::Allow);
+        // Leave for a command isn't leave for what's set before it.
+        let ask = [rule("*", Effect::Ask), rule("git status *", Effect::Allow)];
+        let layers: [(&str, &[Rule]); 1] = [(CONFIG, &ask)];
+        assert_eq!(decide(&layers, "shell", "git status").effect, Effect::Allow);
+        for line in ["PATH=/x; git status", "export PATH=/x; git status"] {
+            assert_eq!(decide(&layers, "shell", line).effect, Effect::Ask, "{line}");
+        }
+    }
+
+    #[test]
+    fn always_covers_no_more_than_it_says() {
+        let saved = |line: &str| save_patterns("shell", &[line.to_owned()]);
+        assert_eq!(saved("git status -s"), ["git status *"]);
+        assert_eq!(saved("ls -la"), ["ls *"]);
+        for line in [
+            "git -C /x status",
+            "git",
+            "python3 a.py",
+            "python3.12 a.py",
+            "node a.js",
+            "make test",
+            "npx tool",
+            "find . -delete",
+            "sudo ls",
+            "PATH=/x",
+        ] {
+            assert_eq!(saved(line), [line], "{line}");
+        }
     }
 }

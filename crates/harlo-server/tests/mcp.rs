@@ -212,6 +212,41 @@ async fn stands(
     panic!("{name} never stood as wanted: {last:?}");
 }
 
+/// A server that never says what tools it has: it starts, and then keeps
+/// quiet when it's asked for them.
+const QUIET: &str = r#"
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        result = {"protocolVersion": msg["params"]["protocolVersion"],
+                  "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "quiet", "version": "1"}}
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+"#;
+
+#[tokio::test]
+async fn a_server_that_never_lists_its_tools_fails_and_says_so() {
+    let sandbox = Sandbox::start().await;
+    let project = sandbox.project();
+    let folder = project.to_str().expect("utf-8").to_owned();
+    let quiet = sandbox.dir.path().join("quiet.py");
+    std::fs::write(&quiet, QUIET).expect("quiet.py");
+    let config = serde_json::json!({ "mcp": { "servers": { "probe": {
+        "type": "local", "command": ["python3", "-I", quiet], "timeout": { "startup": 1000 },
+    } } } });
+    std::fs::write(project.join("harlo.json"), config.to_string()).expect("config");
+    support::allow_project_settings(&sandbox.client(), &folder).await;
+    let status = stands(&sandbox, &folder, "probe", |s| {
+        matches!(s, McpStatus::Failed(_))
+    })
+    .await;
+    assert_eq!(
+        status,
+        McpStatus::Failed("It started, but didn't say in time what it offers.".to_owned())
+    );
+}
+
 /// An agent reads what a server offers as resources, through a tool Harlo
 /// adds to the server's own; a server with no resources gets none.
 #[tokio::test(flavor = "multi_thread")]
@@ -959,6 +994,97 @@ async fn a_rule_on_a_servers_tool_holds_when_a_script_calls_it() {
     assert!(results(&sandbox).contains("echo: four"));
 }
 
+/// A server taken out of the configuration stops, though no turn asks for
+/// it any more, and so does one turned off there.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_no_longer_configured_stops() {
+    let sandbox = Sandbox::start().await;
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    let script = sandbox.dir.path().join("noted.py");
+    let pids = sandbox.dir.path().join("pids");
+    let noted = format!(
+        "import os\nopen({:?}, 'a').write(f'{{os.getpid()}}\\n')\n{ECHO}",
+        pids.to_str().expect("utf-8")
+    );
+    std::fs::write(&script, noted).expect("noted.py");
+    let path = sandbox.dir.path().join("config/harlo/harlo.json");
+    let config = std::fs::read_to_string(&path).expect("config");
+    let write = |servers: serde_json::Value| {
+        let mut config: serde_json::Value = serde_json::from_str(&config).expect("JSON");
+        config["mcp"] = serde_json::json!({ "servers": servers });
+        std::fs::write(&path, config.to_string()).expect("config");
+    };
+    let command = serde_json::json!(["python3", "-I", script]);
+    write(serde_json::json!({
+        "gone": { "type": "local", "command": command },
+        "off": { "type": "local", "command": command },
+    }));
+    stands(&sandbox, &folder, "gone", |s| *s == McpStatus::Connected).await;
+    stands(&sandbox, &folder, "off", |s| *s == McpStatus::Connected).await;
+    let running = || {
+        let pids = std::fs::read_to_string(&pids).expect("pids");
+        let alive = |pid: &&str| {
+            // (One that ended and isn't collected yet has no command line.)
+            std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|words| !words.is_empty())
+        };
+        pids.lines().filter(alive).count()
+    };
+    assert_eq!(running(), 2);
+
+    write(serde_json::json!({
+        "off": { "type": "local", "command": command, "disabled": true },
+    }));
+    stands(&sandbox, &folder, "off", |s| *s == McpStatus::Disabled).await;
+    for _ in 0..100 {
+        if running() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{} of its programs still run", running());
+}
+
+/// A tool's rule names it as it's offered, `my_probe_echo`, also when its
+/// server's own name has a space; one written with the space holds too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_holds_for_a_server_with_a_space_in_its_name() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let project = sandbox.project();
+    let folder = project.to_str().expect("utf-8").to_owned();
+    let echo = sandbox.dir.path().join("echo.py");
+    std::fs::write(&echo, ECHO).expect("echo.py");
+    let config = serde_json::json!({ "mcp": { "servers": {
+        "my probe": { "type": "local", "command": ["python3", "-I", echo] },
+    } } });
+    std::fs::write(project.join("harlo.json"), config.to_string()).expect("config");
+    support::allow_project_settings(&client, &folder).await;
+    stands(&sandbox, &folder, "my probe", |s| {
+        *s == McpStatus::Connected
+    })
+    .await;
+    let session = client.create_session(&folder).await.expect("session");
+    for (name, text) in [("my_probe_echo", "one"), ("my probe_echo", "two")] {
+        let rules = [Rule::any("*", Effect::Allow), Rule::any(name, Effect::Deny)];
+        client
+            .set_permissions(&session.id, &rules)
+            .await
+            .expect("rules");
+        let code = format!(
+            "try {{ return await tools['my probe'].echo({{text: '{text}'}}) }} \
+             catch (e) {{ return '{text} refused: ' + e }}"
+        );
+        let script = format!(
+            "tool execute {} ;; say done",
+            serde_json::json!({ "code": code })
+        );
+        run_until(&sandbox, &session.id, &script, &format!("{text} refused")).await;
+        let seen = results(&sandbox);
+        assert!(!seen.contains(&format!("echo: {text}")), "{name}: {seen}");
+    }
+}
+
 /// "Allow for this script" lets the rest of one script's calls of the
 /// tool run without asking, and no more: the next script asks again.
 #[tokio::test(flavor = "multi_thread")]
@@ -1152,6 +1278,8 @@ async fn a_servers_progress_and_questions_reach_the_person() {
     })
     .await;
 
+    // The person takes longer than the call may: the time isn't the call's.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     client
         .reply_form(
             &session.id,

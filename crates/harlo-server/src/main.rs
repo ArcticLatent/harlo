@@ -6,7 +6,7 @@
 //!   `--new-password` is one the server makes up; clients send it as basic auth.
 //!   `--register` records it as the background service. `--login-path` takes `PATH`
 //!   from the user's login shell, for a server started by a service manager that
-//!   gives it next to none.
+//!   gives it next to none. `--detach` leaves the terminal it was started in.
 //! - `harlo-server service start` starts the background service unless one answers, and
 //!   prints where it is; `service status` only says.
 //! - `harlo-server --version` prints its version.
@@ -18,11 +18,17 @@
 use std::future::IntoFuture as _;
 use std::process::ExitCode;
 
+use harlo_server::service::DETACH_FLAG;
+
 /// The environment variable a password comes in.
 const PASSWORD_VAR: &str = "HARLO_SERVER_PASSWORD";
 
 fn main() -> ExitCode {
     let password = take_password();
+    // (Before the login shell is asked, which would wait for the terminal.)
+    if std::env::args_os().any(|argument| argument == DETACH_FLAG) {
+        harlo_server::service::detach();
+    }
     if std::env::args_os().any(|argument| argument == LOGIN_PATH_FLAG) {
         adopt_login_path();
     }
@@ -70,8 +76,9 @@ fn adopt_login_path() {
         .unwrap_or_else(|| USUAL_SHELL.into());
     if let Some(path) = harlo_server::service::login_path(std::path::Path::new(&shell)) {
         // SAFETY: `main` calls this before the runtime or any other thread
-        // exists (the thread that read the shell's answer has been joined),
-        // so nothing else reads or writes the environment at the same time.
+        // that touches the environment exists: the one that read the shell's
+        // answer only reads its output. So nothing else reads or writes the
+        // environment at the same time.
         unsafe { std::env::set_var("PATH", path) };
     }
 }
@@ -82,6 +89,20 @@ fn read_password() -> Option<String> {
     std::io::stdin().read_line(&mut line).ok()?;
     let line = line.trim_end_matches(['\r', '\n']);
     (!line.is_empty()).then(|| line.to_owned())
+}
+
+/// Starts what `server` does by itself, reached at `url` from this computer.
+fn begin(server: &std::sync::Arc<harlo_server::Server>, url: String) {
+    let phone = std::sync::Arc::clone(&server.phone);
+    let password = server.password().map(str::to_owned);
+    tokio::spawn(async move { phone.attach(url, password).await });
+    server.start_automations();
+    server.start_telegram();
+    server.start_catalog();
+    server.start_refreshing();
+    server.start_tidying();
+    server.refresh_claude();
+    server.start_local_models();
 }
 
 async fn run(mut password: Option<String>) -> ExitCode {
@@ -98,8 +119,8 @@ async fn run(mut password: Option<String>) -> ExitCode {
     }
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            // (The login shell's `PATH` was taken before anything else ran.)
-            "serve" | LOGIN_PATH_FLAG => {}
+            // (`main` did what these ask for before anything else ran.)
+            "serve" | LOGIN_PATH_FLAG | DETACH_FLAG => {}
             "--register" => register = true,
             "--password-stdin" => password = read_password(),
             "--new-password" => match harlo_server::service::password() {
@@ -113,7 +134,7 @@ async fn run(mut password: Option<String>) -> ExitCode {
             },
             other => {
                 return fail(&format!(
-                    "Unknown argument {other}. Usage: harlo-server serve [--hostname H] [--port P] [--register] [--password-stdin|--new-password] [--login-path] | service start|status"
+                    "Unknown argument {other}. Usage: harlo-server serve [--hostname H] [--port P] [--register] [--password-stdin|--new-password] [--login-path] [--detach] | service start|status"
                 ));
             }
         }
@@ -121,7 +142,13 @@ async fn run(mut password: Option<String>) -> ExitCode {
     // The other server events can contain raw provider errors. Only this
     // explicitly sanitized event goes to stderr and the service log.
     let _ = tracing::subscriber::set_global_default(reply_diagnostics(std::io::stderr));
-    let server = match harlo_server::open(&harlo_server::Places::from_env(), password) {
+    let places = harlo_server::Places::from_env();
+    // Kept until this process ends.
+    let _data = match harlo_server::service::hold(&places.database).await {
+        Ok(held) => held,
+        Err(e) => return fail(&e),
+    };
+    let server = match harlo_server::open(&places, password) {
         Ok(s) => s,
         Err(e) => return fail(&e),
     };
@@ -129,7 +156,13 @@ async fn run(mut password: Option<String>) -> ExitCode {
         Ok(l) => l,
         Err(e) => return fail(&format!("Couldn't listen on {hostname}:{port}: {e}")),
     };
-    let port = listener.local_addr().map_or(port, |a| a.port());
+    let address = listener.local_addr();
+    if server.password().is_none() && !address.as_ref().is_ok_and(|a| a.ip().is_loopback()) {
+        eprintln!(
+            "harlo-server has no password: anyone who can reach {hostname} can run commands here. Set {PASSWORD_VAR} to give it one."
+        );
+    }
+    let port = address.map_or(port, |a| a.port());
     println!("harlo-server listening on http://{hostname}:{port}");
     // Phone access and the registration reach this server through loopback.
     let me = if hostname == "0.0.0.0" || hostname == "::" {
@@ -148,18 +181,7 @@ async fn run(mut password: Option<String>) -> ExitCode {
             return fail(&e);
         }
     }
-    let phone = std::sync::Arc::clone(&server.phone);
-    let (url, pw) = (
-        format!("http://{me}:{port}"),
-        server.password().map(str::to_owned),
-    );
-    tokio::spawn(async move { phone.attach(url, pw).await });
-    server.start_automations();
-    server.start_telegram();
-    server.start_catalog();
-    server.start_refreshing();
-    server.refresh_claude();
-    server.start_local_models();
+    begin(&server, format!("http://{me}:{port}"));
     // Event streams never end by themselves, so a graceful stop alone would
     // wait for every client to leave. Requests get a moment to finish, then
     // the server exits and clients see their connections close.

@@ -33,6 +33,11 @@ pub const PICTURES: usize = 4;
 /// The most memory a script may use.
 const MEMORY: usize = 64 * 1024 * 1024;
 
+/// The most a script's logs keep, in bytes. The model sees less of them;
+/// they are held outside the script's own memory, whose limit doesn't
+/// cover them.
+const LOG_BYTES: usize = 1024 * 1024;
+
 /// A namespace with more tools than this lists them by name only.
 ///
 /// The list goes out with every request, so a server of a hundred tools
@@ -121,6 +126,28 @@ fn shown(args: &Value, depth: usize) -> Value {
         ),
         other => other.clone(),
     }
+}
+
+/// The longest name a provider takes for a tool.
+const LONGEST_NAME: usize = 64;
+
+/// The name tool `tool` of `namespace` is offered to the model under on its
+/// own: `<namespace>_<tool>`, only letters, digits, `_` and `-`.
+///
+/// It is also the name the permission rules know the tool by.
+#[must_use]
+pub fn offered_name(namespace: &str, tool: &str) -> String {
+    format!("{namespace}_{tool}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(LONGEST_NAME)
+        .collect()
 }
 
 /// A tool offered to the model on its own, outside scripts.
@@ -490,6 +517,34 @@ impl Clock {
     }
 }
 
+/// Hands the script's call of `tool` in `namespace`, with `args` as JSON, to
+/// `out` and waits for what it gives, as JSON.
+fn call_out(
+    out: &mpsc::UnboundedSender<FromScript>,
+    clock: &Clock,
+    (namespace, tool): (String, String),
+    args: &str,
+) -> String {
+    let stopped = || "The run was stopped.".to_owned();
+    let (reply, answer) = std::sync::mpsc::channel();
+    let asked = Instant::now();
+    let sent = out.send(FromScript::Call(Request {
+        namespace,
+        tool,
+        args: serde_json::from_str(args).unwrap_or(Value::Null),
+        reply,
+    }));
+    let got = match sent {
+        Ok(()) => answer.recv().unwrap_or_else(|_gone| Err(stopped())),
+        Err(_gone) => Err(stopped()),
+    };
+    clock.waited_since(asked);
+    match got {
+        Ok(v) => json!({ "ok": v }).to_string(),
+        Err(e) => json!({ "error": e }).to_string(),
+    }
+}
+
 /// Runs the script on its own thread; sends its calls and its end to
 /// `out`.
 fn script_thread(
@@ -519,26 +574,7 @@ fn script_thread(
             let call = Function::new(
                 ctx.clone(),
                 move |namespace: String, tool: String, args: String| -> String {
-                    let (reply, answer) = std::sync::mpsc::channel();
-                    let args = serde_json::from_str(&args).unwrap_or(Value::Null);
-                    let asked = Instant::now();
-                    let sent = sink.send(FromScript::Call(Request {
-                        namespace,
-                        tool,
-                        args,
-                        reply,
-                    }));
-                    let got = match sent {
-                        Ok(()) => answer
-                            .recv()
-                            .unwrap_or_else(|_| Err("The run was stopped.".to_owned())),
-                        Err(_) => Err("The run was stopped.".to_owned()),
-                    };
-                    waiting.waited_since(asked);
-                    match got {
-                        Ok(v) => json!({ "ok": v }).to_string(),
-                        Err(e) => json!({ "error": e }).to_string(),
-                    }
+                    call_out(&sink, &waiting, (namespace, tool), &args)
                 },
             )
             .map_err(|e| e.to_string())?;
@@ -546,7 +582,17 @@ fn script_thread(
                 .set("__harlo_call", call)
                 .map_err(|e| e.to_string())?;
             let kept = Arc::clone(&logs);
-            let log = Function::new(ctx.clone(), move |line: String| {
+            let room = std::cell::Cell::new(LOG_BYTES);
+            let log = Function::new(ctx.clone(), move |mut line: String| {
+                let left = room.get();
+                if left == 0 {
+                    return;
+                }
+                if line.len() > left {
+                    line.truncate(line.floor_char_boundary(left));
+                    line.push_str("… (the rest of the log was left out)");
+                }
+                room.set(left.saturating_sub(line.len() + 1));
                 if let Ok(mut logs) = kept.lock() {
                     logs.push(line);
                 }
@@ -759,6 +805,27 @@ mod tests {
                 .as_str()
                 .is_some_and(|s| s.contains("from: string"))
         );
+    }
+
+    #[tokio::test]
+    async fn a_script_cant_log_without_end() {
+        let code = "const line = 'é'.repeat(100_000);\n\
+                    for (let i = 0; i < 200; i++) console.log(line);\n\
+                    return 1;";
+        let ran = run(
+            &Sums,
+            code,
+            &json!({}),
+            Duration::from_secs(20),
+            &CancellationToken::new(),
+            &|_| {},
+        )
+        .await;
+        assert_eq!(ran.value, Ok(Some(json!(1))));
+        let kept: usize = ran.logs.iter().map(String::len).sum();
+        assert!((LOG_BYTES / 2..LOG_BYTES + 100).contains(&kept), "{kept}");
+        let last = ran.logs.last().expect("a line");
+        assert!(last.ends_with("(the rest of the log was left out)"));
     }
 
     #[tokio::test]

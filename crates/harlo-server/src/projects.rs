@@ -81,7 +81,14 @@ impl Server {
         let (Some(newest), Some(oldest)) = (sessions.first(), sessions.last()) else {
             return Err(Refusal::NotFound(format!("There's no project {id}.")));
         };
-        let canonical = git::canonical(&oldest.location.directory).await;
+        // (A worktree that was removed can't say where its repository is.)
+        let standing = sessions
+            .iter()
+            .rev()
+            .map(|s| s.location.directory.as_str())
+            .find(|folder| Path::new(folder).is_dir())
+            .unwrap_or(&oldest.location.directory);
+        let canonical = git::canonical(standing).await;
         let time = json!({
             "created": oldest.time.created, "updated": newest.time.updated,
             "active": newest.time.updated,

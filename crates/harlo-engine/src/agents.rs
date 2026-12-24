@@ -16,7 +16,7 @@ use gray_matter::engine::YAML;
 use serde_json::Value;
 
 use crate::config::{ModelRef, model_ref};
-use crate::rules::{Effect, OUTSIDE, Rule, agent_rules, outside_rules};
+use crate::rules::{Effect, OUTSIDE, Rule, agent_rules, outside_rules, rules_in};
 
 /// Whom an agent talks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +84,9 @@ pub struct Agent {
     pub mode: Mode,
     /// Its permission rules, applied before the configuration's.
     pub rules: Vec<Rule>,
+    /// The rules a project's own files add for it, a layer of their own:
+    /// see [`crate::rules::PROJECT_AGENT`].
+    pub project_rules: Vec<Rule>,
     /// Its own instructions, put before the project's.
     pub system: Option<String>,
     /// What the model is told when a session switches to it.
@@ -150,6 +153,7 @@ pub fn builtins(plans: &Path) -> Vec<Agent> {
             description: "The default agent. Runs tools as the permission rules allow.".into(),
             mode: Mode::Primary,
             rules: with(vec![rule("question", "*", Effect::Allow)]),
+            project_rules: Vec::new(),
             system: None,
             entered: None,
             left: None,
@@ -166,9 +170,11 @@ pub fn builtins(plans: &Path) -> Vec<Agent> {
                 rule("question", "*", Effect::Allow),
                 rule("edit", "*", Effect::Deny),
                 rule("edit", &format!("{plans}/*"), Effect::Allow),
+                rule("edit", &format!("{real_plans}/*"), Effect::Allow),
                 rule(OUTSIDE, &format!("{real_plans}/*"), Effect::Allow),
                 rule("subagent", "*", Effect::Deny),
             ]),
+            project_rules: Vec::new(),
             system: None,
             entered: Some(format!(
                 "<system-update>\nYou are in Plan mode. Work out the plan with the person here in the \
@@ -197,6 +203,7 @@ pub fn builtins(plans: &Path) -> Vec<Agent> {
                 rule("question", "*", Effect::Deny),
                 rule("subagent", "*", Effect::Deny),
             ]),
+            project_rules: Vec::new(),
             system: None,
             entered: None,
             left: None,
@@ -229,6 +236,7 @@ pub fn builtins(plans: &Path) -> Vec<Agent> {
                 ]
                 .concat(),
             ),
+            project_rules: Vec::new(),
             system: Some(
                 "You search and explain code; you never change it. Create, edit, move or delete \
                  no files, temporary ones included, and run only commands that change nothing. \
@@ -290,7 +298,24 @@ pub fn in_folder(folder: &Path) -> Vec<(String, Value)> {
 /// An entry for a known agent changes the settings it names, one for a
 /// new ID adds an agent, and `disabled: true` removes one.
 #[must_use]
-pub fn with_entries(mut agents: Vec<Agent>, found: Vec<(String, Value)>) -> Vec<Agent> {
+pub fn with_entries(agents: Vec<Agent>, found: Vec<(String, Value)>) -> Vec<Agent> {
+    applied(agents, found, |agent| &mut agent.rules)
+}
+
+/// As [`with_entries`], for the entries a project's own files make: the
+/// rules they give an agent are kept apart from its own.
+#[must_use]
+pub fn with_project_entries(agents: Vec<Agent>, found: Vec<(String, Value)>) -> Vec<Agent> {
+    applied(agents, found, |agent| &mut agent.project_rules)
+}
+
+/// `agents` with the entries `found` applied, their rules added where
+/// `rules` says.
+fn applied(
+    mut agents: Vec<Agent>,
+    found: Vec<(String, Value)>,
+    rules: fn(&mut Agent) -> &mut Vec<Rule>,
+) -> Vec<Agent> {
     for (id, entry) in found {
         if entry["disabled"] == true {
             agents.retain(|a| a.id != id);
@@ -298,6 +323,7 @@ pub fn with_entries(mut agents: Vec<Agent>, found: Vec<(String, Value)>) -> Vec<
         }
         if let Some(agent) = agents.iter_mut().find(|a| a.id == id) {
             apply(agent, &entry);
+            rules(agent).extend(rules_in(&entry["permissions"]));
         } else {
             let mut agent = Agent {
                 name: id.clone(),
@@ -305,6 +331,7 @@ pub fn with_entries(mut agents: Vec<Agent>, found: Vec<(String, Value)>) -> Vec<
                 description: String::new(),
                 mode: Mode::All,
                 rules: agent_rules(),
+                project_rules: Vec::new(),
                 system: None,
                 entered: None,
                 left: None,
@@ -313,6 +340,7 @@ pub fn with_entries(mut agents: Vec<Agent>, found: Vec<(String, Value)>) -> Vec<
                 hidden: false,
             };
             apply(&mut agent, &entry);
+            rules(&mut agent).extend(rules_in(&entry["permissions"]));
             agents.push(agent);
         }
     }
@@ -323,7 +351,7 @@ pub fn with_entries(mut agents: Vec<Agent>, found: Vec<(String, Value)>) -> Vec<
 /// body as `system`.
 fn from_file(file: &Path) -> Option<(String, Value)> {
     let id = file.file_stem()?.to_str()?.to_owned();
-    let source = std::fs::read_to_string(file).ok()?;
+    let source = crate::config::markdown(file)?;
     let parsed = Matter::<YAML>::new().parse::<Value>(&source).ok()?;
     let mut entry = parsed
         .data
@@ -336,7 +364,7 @@ fn from_file(file: &Path) -> Option<(String, Value)> {
     Some((id, entry))
 }
 
-/// Sets what `entry` names on `agent`.
+/// Sets what `entry` names on `agent`, but for its rules.
 fn apply(agent: &mut Agent, entry: &Value) {
     let text = |key: &str| entry[key].as_str().map(str::to_owned);
     if let Some(name) = text("name") {
@@ -362,13 +390,6 @@ fn apply(agent: &mut Agent, entry: &Value) {
     if let Some(hidden) = entry["hidden"].as_bool() {
         agent.hidden = hidden;
     }
-    agent.rules.extend(
-        entry["permissions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| serde_json::from_value::<Rule>(r.clone()).ok()),
-    );
 }
 
 #[cfg(test)]

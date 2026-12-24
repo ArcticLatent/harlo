@@ -450,6 +450,48 @@ fn all(turn: &Turn) -> Vec<Value> {
     definitions
 }
 
+/// When a turn's history is summarized to make room for its next step.
+///
+/// A long turn may need it more than once. A summary that failed isn't asked
+/// for again each step, though, nor is one that made too little room.
+#[derive(Debug, Default)]
+struct Room {
+    /// How many steps ran since the last summary, if there was one.
+    since: Option<usize>,
+    /// Whether the last summary failed.
+    failed: bool,
+    /// Whether the last summary left the context as good as full.
+    tight: bool,
+}
+
+impl Room {
+    /// Whether to summarize before the next step, with the context `full`.
+    fn makes_room(&mut self, full: bool) -> bool {
+        if !full || self.failed || self.tight {
+            return false;
+        }
+        // What the summary doesn't hold, such as the tools, fills it.
+        self.tight = self.since.is_some_and(|steps| steps <= 1);
+        !self.tight
+    }
+
+    /// Whether a summary may help a step refused as too long.
+    fn may_help(&self) -> bool {
+        !self.failed && self.since != Some(0)
+    }
+
+    /// A summary was asked for, and `written` or not.
+    fn summarized(&mut self, written: bool) {
+        self.since = Some(0);
+        self.failed = !written;
+    }
+
+    /// A step ran.
+    fn stepped(&mut self) {
+        self.since = self.since.map(|steps| steps + 1);
+    }
+}
+
 /// Runs a turn until the model answers, it fails, or `stop` is cancelled.
 pub async fn run(
     mut turn: Turn,
@@ -458,7 +500,7 @@ pub async fn run(
     stop: &CancellationToken,
 ) -> Outcome {
     let definitions = offered(&turn);
-    let mut compacted = false;
+    let mut room = Room::default();
     // Whether the model's server refused the last step as too long.
     let mut overflowed = false;
     for _ in 0..MAX_STEPS {
@@ -472,9 +514,7 @@ pub async fn run(
         let full = turn
             .compact_at
             .is_some_and(|limit| crate::compaction::is_full(&turn.history, limit));
-        if !compacted && (full || overflowed) {
-            // Tried once a turn: a failed summary isn't asked for again each step.
-            compacted = true;
+        if overflowed || room.makes_room(full) {
             let pending = crate::compaction::Compaction::pending(id::ascending_id("msg"), "auto");
             let done = crate::compaction::compact_with(
                 pending,
@@ -485,7 +525,9 @@ pub async fn run(
                 stop,
             )
             .await;
+            overflowed = false;
             let written = done.status == "completed";
+            room.summarized(written);
             turn.history.push(Message::Compaction(Box::new(done)));
             if written {
                 turn.history.push(Message::Synthetic {
@@ -501,12 +543,13 @@ pub async fn run(
             Ok(done) => done,
             Err(e) if e.is_stopped() => return Outcome::Interrupted,
             // Too long for the model: the next round summarizes, then asks again.
-            Err(e) if e.is_overflow() && !compacted => {
+            Err(e) if e.is_overflow() && room.may_help() => {
                 overflowed = true;
                 continue;
             }
             Err(e) => return Outcome::Failed(e),
         };
+        room.stepped();
         let found = instructions_met(&turn, &assistant);
         turn.history.push(Message::Assistant(Box::new(assistant)));
         note_instructions(&mut turn, found, sink);
@@ -1211,9 +1254,10 @@ pub(crate) async fn call_outside(
 /// to. `at` is the `execute` call the script runs for.
 ///
 /// The call is decided under the name the tool has when it is offered to
-/// the model on its own, `<namespace>_<tool>`, so a rule on a tool holds
-/// whichever way it is called. Leave to run scripts isn't leave for
-/// every tool a script can reach.
+/// the model on its own ([`crate::codemode::offered_name`]), so a rule on a
+/// tool holds whichever way it is called. One written with the names as the
+/// server has them, spaces and dots included, holds too when it's stricter.
+/// Leave to run scripts isn't leave for every tool a script can reach.
 pub(crate) async fn script_outside(
     turn: &mut Turn,
     namespace: &str,
@@ -1228,8 +1272,20 @@ pub(crate) async fn script_outside(
         _ => "The call didn't run.".to_owned(),
     };
     let input = args.as_object().cloned().unwrap_or_default();
+    let offered = crate::codemode::offered_name(namespace, tool);
+    let written = format!("{namespace}_{tool}");
+    let strict = |name: &str| match decided(turn, name, "*").effect {
+        Effect::Allow => 0,
+        Effect::Ask => 1,
+        Effect::Deny => 2,
+    };
+    let name = if strict(&written) > strict(&offered) {
+        written
+    } else {
+        offered
+    };
     let plan = Plan::External {
-        name: format!("{namespace}_{tool}"),
+        name,
         namespace: namespace.to_owned(),
         tool: tool.to_owned(),
         input: args.clone(),
@@ -1392,21 +1448,12 @@ fn planned(turn: &Turn, name: &str, input: &Map<String, Value>) -> Result<Plan, 
     match plan_for(turn, name, input) {
         // Not offered, so not done: a model that guesses the argument gets
         // the file.
-        Ok(Plan::Read {
-            path,
-            shown,
-            offset,
-            limit,
-            outline: true,
-            plain,
-        }) if !turn.outline => Ok(Plan::Read {
-            path,
-            shown,
-            offset,
-            limit,
-            outline: false,
-            plain,
-        }),
+        Ok(mut plan @ Plan::Read { outline: true, .. }) if !turn.outline => {
+            if let Plan::Read { outline, .. } = &mut plan {
+                *outline = false;
+            }
+            Ok(plan)
+        }
         Ok(Plan::TodoWrite { .. }) if !turn.todo => {
             Err(fail(format!("There is no tool called `{name}`.")))
         }
@@ -1471,17 +1518,14 @@ async fn admit(
         Ok(plan) => plan.guarded(&turn.rules),
         Err(why) => return Err(Called::Refused(failed(input.clone(), "denied", why))),
     };
+    let plan = open(turn, plan, input, message, call, gate, stop).await?;
     if let (Some(ledger), Some((path, shown, now))) = (&turn.files, changing(&plan))
         && let Err(why) = crate::stale::check(ledger.as_ref(), path, shown, now.as_bytes())
     {
         return Err(Called::Ran(failed(input.clone(), "stale", why), Vec::new()));
     }
     // Reaching outside the project is decided first, then the call itself.
-    let outside = {
-        let skills: Vec<&std::path::Path> =
-            turn.skills.iter().filter_map(|s| s.path.parent()).collect();
-        plan.outside(&turn.cwd, &skills)
-    };
+    let outside = reaching(turn, &plan);
     // (Searching one file's contents is reading it.)
     let leaves = leaving(turn, &plan);
     let own = plan.permission();
@@ -1499,17 +1543,70 @@ async fn admit(
     Ok(plan)
 }
 
-/// Whether the turn's rules refuse `permission` for one of its resources.
-fn denied(turn: &Turn, permission: &tools::Permission) -> bool {
+/// What `plan` needs permission for because it reaches outside the
+/// project; the skills' own folders may be read without it.
+fn reaching(turn: &Turn, plan: &Plan) -> Option<tools::Permission> {
+    let skills: Vec<&std::path::Path> =
+        turn.skills.iter().filter_map(|s| s.path.parent()).collect();
+    plan.outside(&turn.cwd, &skills)
+}
+
+/// Opens the file `plan` changes, unless the rules refuse the call: what is
+/// refused is refused by its name, and says nothing of what the file holds.
+/// The error is how the call ends when it can't go on.
+async fn open(
+    turn: &mut Turn,
+    plan: Plan,
+    input: &Map<String, Value>,
+    message: &str,
+    call: &str,
+    gate: &impl Gate,
+    stop: &CancellationToken,
+) -> Result<Plan, Called> {
+    if !matches!(plan, Plan::Write { .. } | Plan::Edit { .. }) {
+        return Ok(plan);
+    }
+    let own = plan.permission();
+    let outside = reaching(turn, &plan);
+    let allowed = |permission: &tools::Permission| {
+        permission
+            .resources
+            .iter()
+            .all(|r| decided(turn, &permission.action, r).effect == Effect::Allow)
+    };
+    // What an edit that doesn't fit is told is what a read would show.
+    let shows = outside.as_ref().is_none_or(allowed)
+        && allowed(&tools::Permission {
+            action: "read".into(),
+            resources: own.resources.clone(),
+            metadata: Map::new(),
+        });
+    for permission in outside.iter().chain([&own]) {
+        if denied(turn, permission) {
+            permit(turn, permission, input, message, call, gate, stop).await?;
+        }
+    }
+    plan.opened(shows)
+        .await
+        .map_err(|why| Called::Ran(failed(input.clone(), "tool", why), Vec::new()))
+}
+
+/// What the turn's rules say about `action` on `resource`.
+fn decided(turn: &Turn, action: &str, resource: &str) -> crate::rules::Decision {
     let layers: Vec<(&str, &[Rule])> = turn
         .rules
         .iter()
         .map(|(n, r)| (n.as_str(), r.as_slice()))
         .collect();
+    decide(&layers, action, resource)
+}
+
+/// Whether the turn's rules refuse `permission` for one of its resources.
+fn denied(turn: &Turn, permission: &tools::Permission) -> bool {
     permission
         .resources
         .iter()
-        .any(|r| decide(&layers, &permission.action, r).effect == Effect::Deny)
+        .any(|r| decided(turn, &permission.action, r).effect == Effect::Deny)
 }
 
 /// What a command that asks to run outside the turn's sandbox needs
@@ -1681,15 +1778,15 @@ fn changing(plan: &Plan) -> Option<(&std::path::Path, &str, &str)> {
         Plan::Edit {
             path,
             shown,
-            before,
+            made: Some(made),
             ..
-        }
-        | Plan::Write {
+        } => Some((path, shown, made.before())),
+        Plan::Write {
             path,
             shown,
             before: Some(before),
             ..
-        } => Some((path, shown, before)),
+        } => Some((path, shown, before.text()?)),
         _ => None,
     }
 }
@@ -2021,5 +2118,34 @@ fn translate(message: &str, piece: Piece) -> Event {
             call: id,
             text: arguments,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_turn_is_summarized_whenever_that_makes_room() {
+        let mut room = Room::default();
+        assert!(!room.makes_room(false));
+        assert!(room.makes_room(true));
+        room.summarized(true);
+        // Two steps with room, then it fills up again.
+        room.stepped();
+        assert!(!room.makes_room(false));
+        room.stepped();
+        assert!(room.makes_room(true), "a second time");
+        room.summarized(true);
+        assert!(!room.may_help(), "refused right after a summary");
+        // Full after the first step already: it can't be helped.
+        room.stepped();
+        assert!(!room.makes_room(true));
+        room.stepped();
+        assert!(!room.makes_room(true));
+        assert!(room.may_help(), "but for one refused as too long");
+        room.summarized(false);
+        room.stepped();
+        assert!(!room.makes_room(true) && !room.may_help());
     }
 }

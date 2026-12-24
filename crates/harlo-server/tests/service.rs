@@ -37,6 +37,18 @@ fn registration(home: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&text).ok()
 }
 
+/// The session, by its leader's process ID, that process `pid` is in.
+#[cfg(target_os = "linux")]
+fn session_of(pid: &str) -> String {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("stat");
+    let after_name = stat.rsplit_once(") ").expect("fields").1;
+    after_name
+        .split(' ')
+        .nth(3)
+        .expect("the session")
+        .to_owned()
+}
+
 #[test]
 fn the_service_starts_once_and_unregisters_when_stopped() {
     let home = tempfile::tempdir().expect("scratch");
@@ -66,6 +78,26 @@ fn the_service_starts_once_and_unregisters_when_stopped() {
             .contains(password),
         "the password went down a pipe"
     );
+
+    // It's in a session of its own: closing the terminal it was started
+    // from doesn't end it.
+    #[cfg(target_os = "linux")]
+    assert_eq!(session_of(&pid.to_string()), pid.to_string());
+
+    // A second one on the same data, started by hand, doesn't run.
+    let second = Command::new(env!("CARGO_BIN_EXE_harlo-server"))
+        .args(["serve", "--port", "0"])
+        .env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        .output()
+        .expect("harlo-server runs");
+    assert!(!second.status.success());
+    let why = String::from_utf8_lossy(&second.stderr).into_owned();
+    assert!(why.contains("Another harlo-server is running"), "{why}");
 
     let again = service(home, "start");
     assert!(again.status.success());

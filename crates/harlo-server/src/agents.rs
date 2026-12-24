@@ -93,11 +93,7 @@ impl Server {
                 Some(&directory),
                 Some(id),
             );
-            lock(&self.live)
-                .inbox
-                .entry(id.to_owned())
-                .or_default()
-                .push((message, "steer".to_owned()));
+            self.leave(id, message, "steer");
         }
         Ok(())
     }
@@ -105,7 +101,7 @@ impl Server {
     /// Takes session `id`'s messages sent to steer it, stores them and
     /// says they were delivered.
     pub(crate) fn take_steers(&self, id: &str, directory: &str) -> Vec<Message> {
-        let steers: Vec<Message> = {
+        let mut steers: Vec<Message> = {
             let mut live = lock(&self.live);
             let Some(queue) = live.inbox.get_mut(id) else {
                 return Vec::new();
@@ -117,16 +113,11 @@ impl Server {
             *queue = rest;
             steer.into_iter().map(|(m, _)| m).collect()
         };
-        for message in &steers {
-            if let Err(e) = self.store.put_message(id, message) {
-                tracing::error!(name: "message.store.failed", error = %e, "couldn't store a steer");
-            }
-            self.emit(
-                "session.inbox.delivered",
-                json!({ "sessionID": id, "inboxID": message.id() }),
-                Some(directory),
-                Some(id),
-            );
+        let waited: Vec<String> = steers.iter().map(|m| m.id().to_owned()).collect();
+        self.place(id, steers.iter_mut());
+        for (message, was) in steers.iter().zip(&waited) {
+            // (One that couldn't be stored is logged, and steers still.)
+            let _ = self.deliver(id, was, message, directory);
         }
         steers
     }

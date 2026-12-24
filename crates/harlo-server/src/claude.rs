@@ -5,10 +5,10 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use harlo_engine::claude::{ClaudeTurn, PROVIDER};
+use harlo_engine::claude::{ClaudeTurn, PROVIDER, ProjectSettings};
 use harlo_engine::{Message, ModelRef, ModelSpec, Outcome, ProviderSpec, Turn, VariantSpec};
 use serde_json::Map;
 use tokio_util::sync::CancellationToken;
@@ -111,10 +111,9 @@ fn conversation(history: &[Message]) -> String {
 /// delivers, and, when it has no session yet, the conversation before
 /// them, from its last summary on.
 ///
-/// A message that waited in the queue was written while an earlier run
-/// worked, so it sits in the history before that run's answers: what's new
-/// is told by name, not by where it is. With none named, it's what was
-/// said since the last answer.
+/// What's new is told by name, not by where it is: a message that steers a
+/// run sits among its answers. With none named, it's what was said since
+/// the last answer.
 fn prompt(history: &[Message], fresh: bool, told: &[String]) -> String {
     let history = harlo_engine::compaction::since_summary(history);
     let named = |m: &Message| {
@@ -286,6 +285,7 @@ impl Server {
             id: done.id.clone(),
             reason: done.reason.clone(),
         });
+        let project = self.claude_settings(session, stop).await;
         let resume = self.resume(&session.id);
         let asked = match &resume {
             Some(_) => harlo_engine::compaction::SUMMARIZE.to_owned(),
@@ -297,7 +297,7 @@ impl Server {
         };
         let wrote = harlo_engine::claude::summarize(
             &program(),
-            std::path::Path::new(&session.location.directory),
+            (Path::new(&session.location.directory), project),
             &model,
             resume.as_deref(),
             &asked,
@@ -331,6 +331,24 @@ impl Server {
         ended
     }
 
+    /// Whether Claude Code uses the settings of session `session`'s project,
+    /// after asking about them where the person hasn't said.
+    async fn claude_settings(
+        self: &Arc<Self>,
+        session: &Session,
+        stop: &CancellationToken,
+    ) -> ProjectSettings {
+        let directory = &session.location.directory;
+        let Some(held) = crate::trust::claude(Path::new(directory)) else {
+            return ProjectSettings::Used;
+        };
+        if self.trusted(&held.key) || self.ask_trust(&session.id, directory, &held, stop).await {
+            ProjectSettings::Used
+        } else {
+            ProjectSettings::Withheld
+        }
+    }
+
     /// Runs session `session`'s turn through Claude Code: `delivered` are
     /// the messages this run brought it, by ID.
     ///
@@ -346,6 +364,16 @@ impl Server {
         delivered: &[String],
         stop: &CancellationToken,
     ) -> (&'static str, Option<String>) {
+        let project = self.claude_settings(session, stop).await;
+        // It reads the project's instructions with its settings, or not at
+        // all.
+        let system = match project {
+            ProjectSettings::Used => system,
+            ProjectSettings::Withheld => {
+                let read = self.project_instructions(&session.location.directory).await;
+                [system, read].join("\n\n").trim().to_owned()
+            }
+        };
         let key = resume_key(&session.id);
         let resume = self.resume(&session.id);
         // What an earlier run handed it and it never took in is said again.
@@ -371,6 +399,7 @@ impl Server {
             steering: own.steering.clone(),
             shadow: own.shadow.clone(),
             system,
+            project,
             compact_at: self.compaction_window(PROVIDER, &model),
             own: Some(own),
         };

@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -135,10 +135,10 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(client);
 /// permission along: [`fetch`] says where it leads instead.
 fn client() -> reqwest::Client {
     let within_the_site = reqwest::redirect::Policy::custom(|attempt| {
-        let from = attempt.previous().first().and_then(|u| u.host_str());
+        let from = attempt.previous().first();
         if attempt.previous().len() > MAX_REDIRECTS {
             attempt.error("too many redirects")
-        } else if same_site(from, attempt.url().host_str()) {
+        } else if from.is_some_and(|from| same_site(from, attempt.url())) {
             attempt.follow()
         } else {
             attempt.stop()
@@ -149,21 +149,44 @@ fn client() -> reqwest::Client {
         .timeout(TIMEOUT)
         .connect_timeout(Duration::from_secs(10))
         .redirect(within_the_site)
+        .dns_resolver(Arc::new(Names))
         .build()
         .unwrap_or_default()
 }
 
-/// Whether hosts `a` and `b` are one site: the same name, with or without
-/// a leading `www.`.
-fn same_site(a: Option<&str>, b: Option<&str>) -> bool {
-    let bare = |host: &str| {
-        host.strip_prefix("www.")
-            .unwrap_or(host)
-            .to_ascii_lowercase()
+/// Whether a page at `from` that leads to `to` stays on its site: the same
+/// host, with or without a leading `www.`, and the same port. A page that
+/// moved from http to https did too.
+fn same_site(from: &reqwest::Url, to: &reqwest::Url) -> bool {
+    let bare = |url: &reqwest::Url| {
+        url.host_str()
+            .map(|host| host.strip_prefix("www.").unwrap_or(host).to_owned())
     };
-    match (a, b) {
-        (Some(a), Some(b)) => bare(a) == bare(b),
-        _ => false,
+    let usual = |url: &reqwest::Url| url.port().is_none();
+    let secured = usual(from) && usual(to) && to.scheme() == "https";
+    bare(from).is_some_and(|host| Some(host) == bare(to))
+        && (secured || from.port_or_known_default() == to.port_or_known_default())
+}
+
+/// Looks names up as the system does, and refuses the addresses
+/// [`refuse_link_local`] does.
+///
+/// It's what the connection itself goes by. A check before it asks the name
+/// once more, and whoever answers for the name can answer differently.
+#[derive(Debug)]
+struct Names;
+
+impl reqwest::dns::Resolve for Names {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            // (The port is the request's: 0 stands for it.)
+            let found: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            if found.iter().any(|at| is_link_local(at.ip())) {
+                return Err("the name leads to a link-local address".into());
+            }
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
     }
 }
 
@@ -220,6 +243,22 @@ async fn refuse_link_local(url: &reqwest::Url) -> Result<(), String> {
     }
 }
 
+/// What went wrong with a request, down to its cause and without its
+/// address: a search service's holds the person's key.
+fn why(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut said = error.to_string();
+    let mut cause = std::error::Error::source(&error);
+    while let Some(e) = cause {
+        let more = e.to_string();
+        if !said.contains(&more) {
+            said = format!("{said}: {more}");
+        }
+        cause = e.source();
+    }
+    said
+}
+
 /// `url` as one to fetch: http or https; a bare host gets https.
 fn parse(url: &str) -> Result<reqwest::Url, String> {
     let url = url.trim();
@@ -266,10 +305,58 @@ fn output(text: String) -> Output {
     }
 }
 
-/// Where long pages are saved for the agent to read the rest of.
+/// Where long pages are saved for the agent to read the rest of: a folder
+/// of this user's own among the temporary ones.
 #[must_use]
 pub fn saved_pages() -> PathBuf {
-    std::env::temp_dir().join("harlo-web")
+    #[cfg(unix)]
+    {
+        // SAFETY: `getuid` takes nothing, always succeeds and changes nothing.
+        let user = unsafe { libc::getuid() };
+        std::env::temp_dir().join(format!("harlo-web-{user}"))
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::temp_dir().join("harlo-web")
+    }
+}
+
+/// Makes `folder`, which only this user can open.
+///
+/// Everyone can write to the temporary folder, so another user may have
+/// made one of this name first: it's used only when it's this user's.
+///
+/// # Errors
+///
+/// Fails when it can't be made or isn't this user's own.
+pub(crate) fn private_folder(folder: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+        if let Some(above) = folder.parent() {
+            std::fs::create_dir_all(above)?;
+        }
+        match std::fs::DirBuilder::new().mode(0o700).create(folder) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        let found = std::fs::symlink_metadata(folder)?;
+        // SAFETY: as in `saved_pages`.
+        if !found.is_dir() || found.uid() != unsafe { libc::getuid() } {
+            return Err(std::io::Error::other(format!(
+                "{} isn't a folder of yours",
+                folder.display()
+            )));
+        }
+        if found.mode() & 0o077 != 0 {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(folder)
+    }
 }
 
 /// Fetches `url`; long pages are saved under `spill`.
@@ -288,7 +375,7 @@ pub async fn fetch(url: &str, spill: &Path) -> Result<Output, String> {
         )
         .send()
         .await
-        .map_err(|e| format!("Can't fetch {url}: {e}"))?;
+        .map_err(|e| format!("Can't fetch {url}: {}", why(e)))?;
     let status = response.status();
     let at = response.url().clone();
     if status.is_redirection() {
@@ -318,7 +405,7 @@ pub async fn fetch(url: &str, spill: &Path) -> Result<Output, String> {
     let mut stream = response.bytes_stream();
     let mut cut = false;
     while let Some(chunk) = stream.next().await {
-        body.extend_from_slice(&chunk.map_err(|e| format!("Fetching {at} broke off: {e}"))?);
+        body.extend_from_slice(&chunk.map_err(|e| format!("Fetching {at} broke off: {}", why(e)))?);
         if body.len() > MAX_BODY {
             body.truncate(MAX_BODY);
             cut = true;
@@ -418,7 +505,7 @@ fn shown(at: &reqwest::Url, title: Option<&str>, text: &str, cut: bool, spill: &
 
 /// Saves page `text` from `at` under `spill`; where it went.
 fn save(text: &str, spill: &Path, at: &reqwest::Url) -> Option<PathBuf> {
-    std::fs::create_dir_all(spill).ok()?;
+    private_folder(spill).ok()?;
     let name: String = at
         .path_segments()
         .and_then(|mut s| s.rfind(|p| !p.is_empty()))
@@ -503,9 +590,13 @@ fn markdown(html: &str, base: &reqwest::Url) -> (Option<String>, String) {
             "form", "button", "select", "iframe", "dialog", "head",
         ])
         .build();
+    if nests_without_end(html) {
+        return (None, untagged(html));
+    }
     let Ok(document) = converter.html_to_tree(html) else {
         return (None, String::new());
     };
+    flatten(&document);
     let title = find(&document, "title")
         .map(|t| text_of(&t).split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|t| !t.is_empty());
@@ -514,6 +605,89 @@ fn markdown(html: &str, base: &reqwest::Url) -> (Option<String>, String) {
         .filter(|m| text_of(m).trim().len() >= 200);
     let text = converter.tree_to_markdown(main.as_ref().unwrap_or(&document));
     (title, links(&tidy(&text), base))
+}
+
+/// Elements that never hold the ones after them when they aren't closed:
+/// those that have no end, and those the next of their kind ends.
+const NEVER_NEST: &[&str] = &[
+    "area", "base", "br", "col", "colgroup", "dd", "dt", "embed", "hr", "img", "input", "li",
+    "link", "meta", "optgroup", "option", "p", "param", "rp", "rt", "source", "tbody", "td",
+    "tfoot", "th", "thead", "tr", "track", "wbr",
+];
+
+/// How many elements left open make a page one to not parse: parsing looks
+/// through all of them for each one more, so the time grows with their
+/// square. Pages that forget to close theirs stay far below.
+const MOST_OPEN: usize = 5_000;
+
+/// Whether page `html` opens elements inside each other without end.
+fn nests_without_end(html: &str) -> bool {
+    let mut open = 0_usize;
+    for tag in html.split('<').skip(1) {
+        if tag.starts_with('/') {
+            open = open.saturating_sub(1);
+            continue;
+        }
+        let end = tag
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(tag.len());
+        let name = tag[..end].to_ascii_lowercase();
+        if name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && !NEVER_NEST.contains(&name.as_str())
+        {
+            open += 1;
+        }
+        if open > MOST_OPEN {
+            return true;
+        }
+    }
+    false
+}
+
+/// The text of page `html` without its tags, for a page that can't be read
+/// as one.
+fn untagged(html: &str) -> String {
+    let mut out = String::new();
+    for (at, piece) in html.split('<').enumerate() {
+        let text = if at == 0 {
+            piece
+        } else {
+            piece.split_once('>').map_or("", |(_, text)| text)
+        };
+        if !text.trim().is_empty() {
+            out.push_str(text);
+            out.push('\n');
+        }
+    }
+    tidy(&out)
+}
+
+/// How deep a page's elements may sit inside each other to be read as they
+/// are. Real pages stay under a hundred; reading takes stack for each
+/// level, and a page can be made to have a million.
+const DEEPEST: usize = 200;
+
+/// Leaves nothing in `document` deeper than [`DEEPEST`]: what is there is
+/// put as plain text where it's cut.
+fn flatten(document: &Rc<Node>) {
+    let mut waiting = vec![(Rc::clone(document), 0)];
+    while let Some((node, depth)) = waiting.pop() {
+        if depth < DEEPEST {
+            waiting.extend(
+                node.children
+                    .borrow()
+                    .iter()
+                    .map(|c| (Rc::clone(c), depth + 1)),
+            );
+        } else if !node.children.borrow().is_empty() {
+            let text = text_of(&node);
+            let text = Node::new(NodeData::Text {
+                contents: std::cell::RefCell::new(text.into()),
+            });
+            text.parent.set(Some(Rc::downgrade(&node)));
+            *node.children.borrow_mut() = vec![text];
+        }
+    }
 }
 
 /// The first element named `name`, depth first.
@@ -528,22 +702,21 @@ fn find(node: &Rc<Node>, name: &str) -> Option<Rc<Node>> {
 
 /// The text inside `node`, without scripts and styles.
 fn text_of(node: &Rc<Node>) -> String {
-    fn walk(node: &Rc<Node>, out: &mut String) {
+    let mut out = String::new();
+    // Walked with a list, not by recursion: see [`DEEPEST`].
+    let mut waiting = vec![Rc::clone(node)];
+    while let Some(node) = waiting.pop() {
         match &node.data {
             NodeData::Text { contents } => out.push_str(&contents.borrow()),
             NodeData::Element { name, .. }
                 if matches!(&*name.local, "script" | "style" | "noscript" | "template") =>
             {
-                return;
+                continue;
             }
             _ => {}
         }
-        for child in node.children.borrow().iter() {
-            walk(child, out);
-        }
+        waiting.extend(node.children.borrow().iter().rev().map(Rc::clone));
     }
-    let mut out = String::new();
-    walk(node, &mut out);
     out
 }
 
@@ -658,7 +831,7 @@ async fn send(
     let response = request
         .send()
         .await
-        .map_err(|e| SearchFailure::said(format!("Couldn't reach {service}: {e}")))?;
+        .map_err(|e| SearchFailure::said(format!("Couldn't reach {service}: {}", why(e))))?;
     let status = response.status();
     if status.is_success() {
         return Ok(response);
@@ -729,11 +902,10 @@ async fn call_tool(
         )
         .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": { "name": tool, "arguments": arguments } }));
-    let text = send(request, service)
-        .await?
-        .text()
-        .await
-        .map_err(|e| SearchFailure::said(format!("{service}'s answer broke off: {e}")))?;
+    let text =
+        send(request, service).await?.text().await.map_err(|e| {
+            SearchFailure::said(format!("{service}'s answer broke off: {}", why(e)))
+        })?;
     rpc_result(&text, service)
 }
 
@@ -1035,11 +1207,21 @@ mod tests {
 
     #[test]
     fn a_redirect_is_followed_within_its_site_only() {
-        assert!(same_site(Some("example.com"), Some("www.example.com")));
-        assert!(same_site(Some("Docs.rs"), Some("docs.rs")));
-        assert!(!same_site(Some("example.com"), Some("example.org")));
-        assert!(!same_site(Some("example.com"), Some("127.0.0.1")));
-        assert!(!same_site(Some("example.com"), None));
+        let same = |from: &str, to: &str| {
+            let url = |text: &str| reqwest::Url::parse(text).expect("an address");
+            same_site(&url(from), &url(to))
+        };
+        assert!(same("https://example.com/a", "https://www.example.com/b"));
+        assert!(same("https://Docs.rs", "https://docs.rs"));
+        assert!(same("http://example.com", "https://example.com"));
+        assert!(same("http://localhost:3000", "http://localhost:3000/a"));
+        assert!(!same("https://example.com", "http://example.com"));
+        assert!(!same("https://example.com", "https://example.org"));
+        assert!(!same("https://example.com", "https://127.0.0.1"));
+        // Another service on the same computer is another site.
+        assert!(!same("http://localhost:3000", "http://localhost:8080"));
+        assert!(!same("http://localhost:3000", "https://localhost"));
+        assert!(!same("https://example.com", "https://example.com:8443"));
     }
 
     /// Serves, on this computer: `/page`, a page; `/moved`, a redirect to
@@ -1155,5 +1337,67 @@ mod tests {
     fn only_web_addresses_are_fetched() {
         assert_eq!(parse("example.com").expect("https").scheme(), "https");
         parse("file:///etc/passwd").unwrap_err();
+    }
+
+    #[test]
+    fn a_page_nested_without_end_is_read_all_the_same() {
+        let base = reqwest::Url::parse("https://example.com").expect("an address");
+        for deep in [MOST_OPEN - 10, 1_000_000] {
+            let html = format!(
+                "<title>Deep</title><p>Before</p>{}inside{}<p>After</p>",
+                "<div>".repeat(deep),
+                "</div>".repeat(deep)
+            );
+            let (_, text) = markdown(&html, &base);
+            for word in ["Before", "inside", "After"] {
+                assert!(text.contains(word), "{word}");
+            }
+        }
+        // Items without an end follow each other, not nest.
+        let list = "<li>a".repeat(20_000);
+        assert!(!nests_without_end(&list));
+        // As deep as is read as it is, in what the stack of a server's
+        // thread has room for.
+        let list = "<ul><li>a".repeat(DEEPEST);
+        let (_, text) = markdown(&list, &base);
+        assert!(text.contains('a'));
+    }
+
+    #[tokio::test]
+    async fn a_failed_search_never_shows_the_key() {
+        // (Nothing listens on port 9.)
+        for service in ["exa", "firecrawl"] {
+            let search = Search {
+                service: service.to_owned(),
+                key: Some("hunter2".to_owned()),
+                base: Some("http://127.0.0.1:9".to_owned()),
+            };
+            let failed = results(&search, "tabs").await.err().expect("no one there");
+            let said = format!("{failed:?}");
+            assert!(!said.contains("hunter2"), "{said}");
+            assert!(said.contains("Couldn't reach"), "{said}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pages_are_saved_where_only_this_user_looks() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = dir.path().join("pages");
+        let mode = |path: &Path| {
+            let meta = std::fs::metadata(path).expect("there");
+            meta.permissions().mode() & 0o777
+        };
+        private_folder(&folder).expect("made");
+        assert_eq!(mode(&folder), 0o700);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        private_folder(&folder).expect("made private again");
+        assert_eq!(mode(&folder), 0o700);
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&folder, &link).expect("link");
+        private_folder(&link).expect_err("someone else could have put it there");
+        private_folder(Path::new("/proc")).expect_err("another user's");
     }
 }

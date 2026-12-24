@@ -795,16 +795,21 @@ fn parse(path: &Path) -> Result<Option<CstRootNode>, Error> {
 
 /// Replaces the file at `path` with `text` in one step, so the server never
 /// reads half of it, keeping the old file's permissions.
+///
+/// A link stays one, such as into a folder of the user's settings files:
+/// what it leads to is replaced.
 fn write(folder: &Path, path: &Path, text: &str) -> Result<(), Error> {
     let failed = |e: io::Error| Error {
         path: path.to_owned(),
         kind: Kind::Io(e),
     };
     fs::create_dir_all(folder).map_err(failed)?;
-    let pending = folder.join(PENDING);
+    // (It isn't there yet the first time.)
+    let real = fs::canonicalize(path).unwrap_or_else(|_missing| path.to_owned());
+    let pending = real.parent().unwrap_or(folder).join(PENDING);
     fs::write(&pending, text).map_err(failed)?;
-    if let Ok(meta) = fs::metadata(path) {
+    if let Ok(meta) = fs::metadata(&real) {
         fs::set_permissions(&pending, meta.permissions()).map_err(failed)?;
     }
-    fs::rename(&pending, path).map_err(failed)
+    fs::rename(&pending, &real).map_err(failed)
 }

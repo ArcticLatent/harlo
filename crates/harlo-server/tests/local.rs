@@ -641,8 +641,8 @@ async fn basalt_and_ninfer_are_built_and_serve_their_models() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn strata_gets_its_model_as_it_starts_and_stops_by_its_own_command() {
-    let local = Local::start(&standins::big_computer()).await;
-    let client = &local.client;
+    let mut local = Local::start(&standins::big_computer()).await;
+    let client = local.client.clone();
     let strata = local.install("strata").await;
     assert_eq!(
         strata.installed.map(|i| i.version).as_deref(),
@@ -685,6 +685,10 @@ async fn strata_gets_its_model_as_it_starts_and_stops_by_its_own_command() {
         "{line}"
     );
 
+    // Its launcher is gone with the Harlo server that ran it: the one that
+    // comes after stops it all the same.
+    local.sandbox.restart().await;
+    local.ready("strata").await;
     local.stop("strata").await;
     let started = Instant::now();
     while answers(&strata.server.address).await {

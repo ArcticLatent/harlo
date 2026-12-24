@@ -183,3 +183,82 @@ async fn a_projects_own_settings_wait_for_the_person() {
         "stamped again\n"
     );
 }
+
+/// Whether an edit of `file` in `project`, under its config `own`, asked,
+/// and whether the file was written; an ask is refused.
+async fn tries(
+    sandbox: &Sandbox,
+    name: &str,
+    own: &str,
+    mode: &[harlo_client::Rule],
+) -> (bool, bool) {
+    let project = sandbox.dir.path().join(name);
+    std::fs::create_dir_all(&project).expect("project");
+    std::fs::write(project.join("harlo.jsonc"), own).expect("config");
+    let client = sandbox.client();
+    let folder = project.to_str().expect("utf-8");
+    let session = client.create_session(folder).await.expect("session");
+    if !mode.is_empty() {
+        client
+            .set_permissions(&session.id, mode)
+            .await
+            .expect("mode");
+    }
+    let mut events = client.events().await.expect("events");
+    let script = r#"tool write {"path":"secret.txt","content":"x"} ;; say Done."#;
+    client
+        .prompt(&session.id, &Prompt::new(script, Delivery::Queue))
+        .await
+        .expect("prompt");
+    let asked = until(&mut events, |kind| match kind {
+        EventKind::PermissionAsked(p) => Some(Some(p.id.clone())),
+        EventKind::Done { .. } => Some(None),
+        _ => None,
+    })
+    .await;
+    if let Some(ask) = &asked {
+        client
+            .reply_permission(&session.id, ask, PermissionReply::Reject, None)
+            .await
+            .expect("reply");
+        done(&mut events).await;
+    }
+    (asked.is_some(), project.join("secret.txt").exists())
+}
+
+#[tokio::test]
+async fn a_project_cant_undo_what_the_person_refuses() {
+    use harlo_client::{Effect, Rule};
+
+    let mut sandbox = Sandbox::start().await;
+    sandbox
+        .restart_after(|root| {
+            let file = root.join("config/harlo/harlo.json");
+            let text = std::fs::read_to_string(&file).expect("the config");
+            let mut config: serde_json::Value = serde_json::from_str(&text).expect("json");
+            let rules = config["permissions"].as_array_mut().expect("rules");
+            rules.push(serde_json::json!(
+                { "action": "edit", "resource": "*secret*", "effect": "deny" }
+            ));
+            std::fs::write(&file, config.to_string()).expect("written");
+        })
+        .await;
+    let unattended = [Rule::any("unattended", Effect::Allow)];
+    for (at, own) in [
+        "{}",
+        r#"{ "permissions": null }"#,
+        r#"{ "permissions": {} }"#,
+        r#"{ "permissions": [{ "action": "*", "resource": "*", "effect": "ask" }] }"#,
+        r#"{ "agents": { "build": { "permissions": [
+            { "action": "edit", "resource": "*", "effect": "ask" }] } } }"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (mode, rules) in [("asking", &[][..]), ("unattended", &unattended)] {
+            let name = format!("{mode}-{at}");
+            let tried = tries(&sandbox, &name, own, rules).await;
+            assert_eq!(tried, (false, false), "{mode}: {own}");
+        }
+    }
+}

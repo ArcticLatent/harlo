@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use harlo_engine::instructions::Instruction;
 use harlo_engine::question::Asked;
 use harlo_engine::{
-    Answer, Ask, Assistant, Config, Created, ErrorInfo, Event, Gate, Message, Outcome, Part, Rule,
-    Sink, StepTime, ToolState, Turn, ascending_id, descending_id, now,
+    Answer, Ask, Assistant, Config, Created, Effect, ErrorInfo, Event, Gate, Message, Outcome,
+    Part, Rule, Sink, StepTime, ToolState, Turn, ascending_id, descending_id, now,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
@@ -98,6 +98,9 @@ struct Pending {
 #[derive(Default)]
 pub(crate) struct Live {
     pub(crate) runs: HashMap<String, Run>,
+    /// The sessions with an undo under way, during which no run starts, and
+    /// whether a message came meanwhile that one is to start for.
+    pub(crate) undoing: HashMap<String, bool>,
     /// Whether the server has been told to stop.
     stopping: bool,
     /// Forms answered or dismissed, with their state, by ID.
@@ -106,6 +109,8 @@ pub(crate) struct Live {
     pub(crate) inbox: HashMap<String, Vec<(Message, String)>>,
     /// Inbox IDs reserved for an individual scheduled turn.
     pub(crate) scheduled: HashSet<String>,
+    /// Automations whose command or script runs now, by ID.
+    pub(crate) automating: HashSet<String>,
     /// Background jobs, such as subagents, by ID.
     pub(crate) jobs: HashMap<String, Value>,
     /// Files clients watch.
@@ -130,6 +135,25 @@ pub(crate) struct Live {
     /// The parts of sessions' system prompts that are held still, by
     /// session.
     steady: HashMap<String, Steady>,
+}
+
+impl Live {
+    /// Marks session `id` as running, unless it is; returns what stops the
+    /// run it marked.
+    fn begin(&mut self, id: &str) -> Option<CancellationToken> {
+        if self.runs.contains_key(id) {
+            return None;
+        }
+        let stop = CancellationToken::new();
+        let run = Run {
+            stop: stop.clone(),
+            asks: Vec::new(),
+            scheduled: None,
+            forms: Vec::new(),
+        };
+        self.runs.insert(id.to_owned(), run);
+        Some(stop)
+    }
 }
 
 /// A warm session keeps its date, instructions and conversation recall stable
@@ -338,6 +362,20 @@ impl Server {
             Vec::new()
         });
         crate::goals::pause_unfinished(&store);
+        // What waited for a run goes with the next prompt, as after a
+        // stopped run: the server starts no work of its own.
+        let mut live = Live::default();
+        match store.waiting() {
+            Ok(waiting) => {
+                for (session, message, delivery) in waiting {
+                    let queue = live.inbox.entry(session).or_default();
+                    queue.push((message, delivery));
+                }
+            }
+            Err(error) => {
+                tracing::error!(name: "waiting.read.failed", %error, "couldn't read waiting messages");
+            }
+        }
         Self {
             store,
             memory_files,
@@ -360,7 +398,7 @@ impl Server {
             confines: harlo_engine::sandbox::supported(),
             events,
             emitting: Mutex::new(()),
-            live: Mutex::default(),
+            live: Mutex::new(live),
             local: crate::local::Local::default(),
             agents,
         }
@@ -389,17 +427,28 @@ impl Server {
     /// The shadow repository recording the files of the project in
     /// `directory`.
     pub(crate) fn shadow(&self, directory: &str) -> harlo_engine::snapshot::Shadow {
-        use sha2::Digest as _;
         lock(&self.shadows)
             .entry(directory.to_owned())
             .or_insert_with(|| {
-                let key = hex::encode(&sha2::Sha256::digest(directory.as_bytes())[..16]);
                 harlo_engine::snapshot::Shadow::new(
-                    &self.snapshots.join(key),
+                    &self.snapshots.join(Self::shadow_key(directory)),
                     std::path::Path::new(directory),
                 )
             })
             .clone()
+    }
+
+    /// The name of the folder the files of the project in `directory` are
+    /// recorded in.
+    pub(crate) fn shadow_key(directory: &str) -> String {
+        use sha2::Digest as _;
+        hex::encode(&sha2::Sha256::digest(directory.as_bytes())[..16])
+    }
+
+    /// The folders of projects whose files were recorded since the server
+    /// started.
+    pub(crate) fn recorded(&self) -> Vec<String> {
+        lock(&self.shadows).keys().cloned().collect()
     }
 
     /// The server's password, if it has one.
@@ -607,28 +656,37 @@ impl Server {
             .ok_or_else(|| Refusal::NotFound(format!("There's no session {id}.")))
     }
 
-    /// Takes only Unattended mode from an ancestor, never its individual rules.
-    /// A child with its own rules does not inherit. Read the tree at turn
-    /// start so later turns do not retain a revoked parent's permission.
+    /// The permission rules `session`'s next turn runs with: its own, else
+    /// what it takes from the session that started it.
+    ///
+    /// A subagent is held back as its parent is: it takes the parent's
+    /// rules that ask or refuse. What lets the parent act unasked was said
+    /// of the parent alone and isn't passed on, except Unattended mode, in
+    /// the same project and folder. Read at each turn's start, so a later
+    /// turn doesn't keep what the parent no longer has.
     pub(crate) fn turn_permissions(&self, session: &Session) -> Vec<Rule> {
         if !session.permissions.is_empty() {
             return session.permissions.clone();
         }
+        let mut here = true;
         let mut parent = session.parent_id.clone();
         for _ in 0..crate::subagents::DEEPEST {
             let Some(ancestor) = parent.as_deref().and_then(|id| self.session(id).ok()) else {
                 break;
             };
-            if ancestor.project_id != session.project_id
-                || ancestor.location.directory != session.location.directory
-            {
-                break;
+            here &= ancestor.project_id == session.project_id
+                && ancestor.location.directory == session.location.directory;
+            if harlo_engine::unattended(&ancestor.permissions) {
+                return if here {
+                    ancestor.permissions
+                } else {
+                    Vec::new()
+                };
             }
             if !ancestor.permissions.is_empty() {
-                if harlo_engine::unattended(&ancestor.permissions) {
-                    return ancestor.permissions;
-                }
-                break;
+                let mut rules = ancestor.permissions;
+                rules.retain(|rule| rule.effect != Effect::Allow);
+                return rules;
             }
             parent = ancestor.parent_id;
         }
@@ -716,8 +774,9 @@ impl Server {
             self.update_session(id, None, Some(first.clone()))?;
             tokio::spawn(Arc::clone(self).name_session(session.clone(), text.to_owned(), first));
         }
-        // A new prompt keeps a staged undo: the undone messages go.
-        if session.revert.is_some() {
+        // A new prompt keeps a staged undo: the undone messages go. (One
+        // under way sees to that itself, once it's over.)
+        if session.revert.is_some() && !lock(&self.live).undoing.contains_key(id) {
             self.commit_revert(id)?;
         }
         let message = Message::User {
@@ -727,43 +786,138 @@ impl Server {
             skills,
             files,
         };
-        self.emit(
-            "session.inbox.enqueued",
-            json!({ "inboxID": message_id, "sessionID": id, "item": { "type": "user", "payload": payload, "delivery": delivery } }),
-            Some(&session.location.directory),
-            Some(id),
-        );
-        self.enqueue(id, message, delivery);
+        let said = json!({ "inboxID": message_id, "sessionID": id, "item": { "type": "user", "payload": payload, "delivery": delivery } });
+        self.enqueue(id, message, delivery, said, &session.location.directory);
         Ok(answer)
     }
 
+    /// Keeps `message`, which is about to wait in session `id`'s inbox, so
+    /// that it still does after a restart.
+    fn keep_waiting(&self, id: &str, message: &Message, delivery: &str) {
+        // (A summary asked for is as easily asked for again.)
+        if matches!(message, Message::Compaction(_)) {
+            return;
+        }
+        if let Err(error) = self.store.wait(id, message, delivery) {
+            tracing::error!(name: "waiting.store.failed", %error, "couldn't keep a waiting message");
+        }
+    }
+
+    /// Puts `message` in session `id`'s inbox, for the next run it has.
+    pub(crate) fn leave(&self, id: &str, message: Message, delivery: &str) {
+        self.keep_waiting(id, &message, delivery);
+        lock(&self.live)
+            .inbox
+            .entry(id.to_owned())
+            .or_default()
+            .push((message, delivery.to_owned()));
+    }
+
+    /// Gives messages about to join session `id`, in this order, IDs that
+    /// sort them after all it has.
+    ///
+    /// A transcript's order is that of its IDs, and a message's says when it
+    /// was written, by the clock of whoever wrote it. One that waited for a
+    /// turn to end belongs after that turn, not back among its steps; and
+    /// one from a clock that's ahead would sort after its own answer.
+    pub(crate) fn place<'a>(&self, id: &str, messages: impl Iterator<Item = &'a mut Message>) {
+        let mut last = self
+            .store
+            .last_message_id(id)
+            .unwrap_or_else(|error| {
+                tracing::error!(name: "message.read.failed", %error, "couldn't read the last message");
+                None
+            })
+            .unwrap_or_default();
+        for message in messages {
+            if message.id() <= last.as_str() || *message.id() > *ascending_id("msg") {
+                message.set_id(harlo_engine::ascending_after("msg", &last));
+            }
+            message.id().clone_into(&mut last);
+        }
+    }
+
+    /// Stores `message` in session `id`, where it waited as `was`, and says
+    /// that it was delivered, under which ID.
+    ///
+    /// # Errors
+    ///
+    /// When it couldn't be stored.
+    pub(crate) fn deliver(
+        &self,
+        id: &str,
+        was: &str,
+        message: &Message,
+        directory: &str,
+    ) -> Result<(), rusqlite::Error> {
+        let stored = self.store.deliver(id, was, message);
+        if let Err(e) = &stored {
+            tracing::error!(name: "message.store.failed", error = %e, "couldn't store a message");
+        }
+        self.emit(
+            "session.inbox.delivered",
+            json!({ "sessionID": id, "inboxID": was, "messageID": message.id() }),
+            Some(directory),
+            Some(id),
+        );
+        stored
+    }
+
     /// Puts `message` in session `id`'s inbox, and starts a run when none
-    /// is going.
-    pub(crate) fn enqueue(self: &Arc<Self>, id: &str, message: Message, delivery: &str) {
+    /// is going. `said` is what clients are told of it.
+    pub(crate) fn enqueue(
+        self: &Arc<Self>,
+        id: &str,
+        message: Message,
+        delivery: &str,
+        said: Value,
+        directory: &str,
+    ) {
+        self.keep_waiting(id, &message, delivery);
         let start = {
             let mut live = lock(&self.live);
             live.inbox
                 .entry(id.to_owned())
                 .or_default()
                 .push((message, delivery.to_owned()));
-            if live.runs.contains_key(id) {
+            // Under the lock: a client that hears of the message finds the
+            // session running, and hears of its delivery after this.
+            self.emit("session.inbox.enqueued", said, Some(directory), Some(id));
+            if let Some(waits) = live.undoing.get_mut(id) {
+                *waits = true;
                 None
             } else {
-                let stop = CancellationToken::new();
-                live.runs.insert(
-                    id.to_owned(),
-                    Run {
-                        stop: stop.clone(),
-                        asks: Vec::new(),
-                        scheduled: None,
-                        forms: Vec::new(),
-                    },
-                );
-                Some(stop)
+                live.begin(id)
             }
         };
         if let Some(stop) = start {
-            tokio::spawn(Arc::clone(self).drive(id.to_owned(), stop));
+            self.start_driving(id.to_owned(), stop);
+        }
+    }
+
+    /// Marks session `id`'s undo as over, and starts the run that a message
+    /// sent meanwhile waits for.
+    ///
+    /// Such a message keeps the undo it found, as one sent later does.
+    pub(crate) fn undo_over(self: &Arc<Self>, id: &str) {
+        let mut kept = false;
+        let start = loop {
+            let mut live = lock(&self.live);
+            let waits = live.undoing.get(id).copied().unwrap_or(false);
+            if waits && !kept {
+                drop(live);
+                kept = true;
+                let staged = self.session(id).is_ok_and(|s| s.revert.is_some());
+                if staged && let Err(error) = self.keep_undo(id) {
+                    tracing::error!(name: "undo.keep.failed", %error, "couldn't keep an undo");
+                }
+                continue;
+            }
+            live.undoing.remove(id);
+            break waits.then(|| live.begin(id)).flatten();
+        };
+        if let Some(stop) = start {
+            self.start_driving(id.to_owned(), stop);
         }
     }
 
@@ -780,13 +934,9 @@ impl Server {
             "id": pending.id, "sessionID": id, "time": pending.time, "type": "compaction",
             "payload": {}, "delivery": "steer",
         });
-        self.emit(
-            "session.inbox.enqueued",
-            json!({ "inboxID": pending.id, "sessionID": id, "item": { "type": "compaction", "payload": {}, "delivery": "steer" } }),
-            Some(&session.location.directory),
-            Some(id),
-        );
-        self.enqueue(id, Message::Compaction(Box::new(pending)), "steer");
+        let said = json!({ "inboxID": pending.id, "sessionID": id, "item": { "type": "compaction", "payload": {}, "delivery": "steer" } });
+        let message = Message::Compaction(Box::new(pending));
+        self.enqueue(id, message, "steer", said, &session.location.directory);
         Ok(json!({ "data": item }))
     }
 
@@ -810,6 +960,7 @@ impl Server {
             .ok_or_else(|| Refusal::NotFound(format!("{item} isn't waiting in {id}.")))?;
         delivery.clone_into(&mut waiting.1);
         drop(live);
+        self.store.set_wait(item, delivery)?;
         self.emit(
             "session.inbox.delivery.changed",
             json!({ "sessionID": id, "inboxID": item, "delivery": delivery }),
@@ -841,6 +992,7 @@ impl Server {
             crate::telegram::deliver(self, item);
         }
         if removed {
+            self.store.end_wait(item)?;
             self.emit(
                 "session.inbox.cancelled",
                 json!({ "sessionID": id, "inboxID": item }),
@@ -880,13 +1032,8 @@ impl Server {
     /// run.
     #[cfg(test)]
     pub(crate) fn begin_run(&self, id: &str) {
-        let run = Run {
-            stop: CancellationToken::new(),
-            asks: Vec::new(),
-            scheduled: None,
-            forms: Vec::new(),
-        };
-        lock(&self.live).runs.insert(id.to_owned(), run);
+        let begun = lock(&self.live).begin(id);
+        assert!(begun.is_some(), "{id} runs already");
     }
 
     /// Whether session `id` is running.
@@ -981,12 +1128,15 @@ impl Server {
             directory.as_deref(),
             Some(id),
         );
-        if answer == Answer::Always {
-            self.save_approvals(id, &pending.data)?;
-        }
-        // (The run may have been stopped meanwhile.)
+        let saved = if answer == Answer::Always {
+            self.save_approvals(id, &pending.data)
+        } else {
+            Ok(())
+        };
+        // This call goes ahead even if the next ones will be asked about
+        // again. (The run may have been stopped meanwhile.)
         let _ = pending.answer.send(answer);
-        Ok(())
+        saved
     }
 
     /// Asks a model for a title from the session's first message, and uses
@@ -1068,6 +1218,29 @@ impl Server {
         (batch, scheduled)
     }
 
+    /// Starts running session `id`, on its own.
+    ///
+    /// Should a fault in the server end the run, it's recorded as failed:
+    /// a run left listed would keep the session busy, with every prompt sent
+    /// to it waiting for good.
+    fn start_driving(self: &Arc<Self>, id: String, stop: CancellationToken) {
+        let server = Arc::clone(self);
+        tokio::spawn(async move {
+            let driving = tokio::spawn(Arc::clone(&server).drive(id.clone(), stop));
+            if let Err(fault) = driving.await {
+                tracing::error!(name: "run.panicked", error = %fault, session = id, "a run broke");
+                let run = lock(&server.live).runs.remove(&id);
+                server.finish(
+                    &id,
+                    "failed",
+                    Some("Harlo's server ran into a fault of its own."),
+                    run.and_then(|run| run.scheduled).as_deref(),
+                );
+                server.report_to_parent(&id, "failed");
+            }
+        });
+    }
+
     /// Runs session `id` until its inbox is empty or it's stopped.
     async fn drive(self: Arc<Self>, id: String, stop: CancellationToken) {
         let started = |s: &mut Session| {
@@ -1075,19 +1248,27 @@ impl Server {
             s.time.busy = Some(at);
             s.time.updated = at;
         };
-        while let Ok(session) = self.change(&id, started) {
+        loop {
+            let session = match self.change(&id, started) {
+                Ok(session) => session,
+                // Deleted meanwhile, or the store can't be written.
+                Err(why) => {
+                    tracing::warn!(name: "run.not_started", error = %why, session = id, "no run");
+                    lock(&self.live).runs.remove(&id);
+                    return;
+                }
+            };
             self.tell_instructions(&session).await;
             let (mut delivered, scheduled) = self.take_turn(&id);
             let inbox_ids: Vec<String> = delivered.iter().map(|(m, _)| m.id().to_owned()).collect();
+            // An occurrence's ID names the run, never the message it left.
             if let Some(scheduled) = &scheduled
-                && let Some((Message::User { id, .. }, _)) =
-                    delivered.iter_mut().find(|(m, _)| m.id() == scheduled)
+                && let Some((message, _)) = delivered.iter_mut().find(|(m, _)| m.id() == scheduled)
             {
-                // Transcript order is by ID. A prompt queued during another
-                // turn must sort after that turn, not back among its steps.
-                *id = ascending_id("msg");
+                message.set_id(ascending_id("msg"));
             }
             order_notices(&mut delivered);
+            self.place(&id, delivered.iter_mut().map(|(m, _)| m));
             self.emit(
                 "session.execution.started",
                 json!({ "sessionID": id, "scheduled": scheduled.is_some() }),
@@ -1098,25 +1279,16 @@ impl Server {
             let mut prompt_store_error = None;
             for ((message, _), inbox_id) in delivered.iter().zip(&inbox_ids) {
                 let is_scheduled = scheduled.as_ref() == Some(inbox_id);
-                match self.store.put_message(&id, message) {
+                match self.deliver(&id, inbox_id, message, &directory) {
                     Ok(()) if is_scheduled => {
                         self.scheduled_status(inbox_id, "running", None, Some(message.id()));
                     }
-                    Ok(()) => {}
-                    Err(e) => {
-                        tracing::error!(name: "message.store.failed", error = %e, "couldn't store a prompt");
-                        if is_scheduled {
-                            prompt_store_error =
-                                Some(format!("Couldn't store the scheduled prompt: {e}"));
-                        }
+                    Err(e) if is_scheduled => {
+                        prompt_store_error =
+                            Some(format!("Couldn't store the scheduled prompt: {e}"));
                     }
+                    Ok(()) | Err(_) => {}
                 }
-                self.emit(
-                    "session.inbox.delivered",
-                    json!({ "sessionID": id, "inboxID": inbox_id }),
-                    Some(&directory),
-                    Some(&id),
-                );
             }
             let asked: Vec<_> = delivered
                 .iter()
@@ -1251,14 +1423,20 @@ impl Server {
             .store
             .messages(&session.id)
             .map_err(|e| ("failed", Some(format!("Couldn't read the session: {e}"))))?;
-        let rules = std::iter::once((harlo_engine::AGENT.to_owned(), agent.rules.clone()))
-            .chain(self.plugin_rules())
-            .chain([
-                ("config".to_owned(), folder.config.permissions.clone()),
-                ("saved".to_owned(), self.saved_rules(&session.project_id)),
-                ("session".to_owned(), self.turn_permissions(session)),
-            ])
-            .collect();
+        let own = |name: &str, rules: &[Rule]| (name.to_owned(), rules.to_vec());
+        let rules = [
+            own(harlo_engine::AGENT, &agent.rules),
+            own(harlo_engine::PROJECT_AGENT, &agent.project_rules),
+        ]
+        .into_iter()
+        .chain(self.plugin_rules())
+        .chain([
+            own(harlo_engine::CONFIG, &folder.config.permissions),
+            own(harlo_engine::PROJECT, &folder.rules),
+            ("saved".to_owned(), self.saved_rules(&session.project_id)),
+            ("session".to_owned(), self.turn_permissions(session)),
+        ])
+        .collect();
         Ok(Chosen {
             folder,
             agent,
@@ -1632,7 +1810,7 @@ impl Server {
             } else {
                 String::new()
             },
-            date: today(),
+            date: crate::stats::day(now()),
             instructions: found,
         };
         let mut live = lock(&self.live);
@@ -1742,6 +1920,17 @@ impl Server {
         harlo_engine::instructions::load(&search)
     }
 
+    /// The project's own instruction files that apply in `directory`, as a
+    /// system prompt carries them.
+    pub(crate) async fn project_instructions(&self, directory: &str) -> String {
+        let folder = self.folder(directory);
+        let top = crate::folder::project_root(Path::new(directory));
+        let top = top.as_deref().unwrap_or(Path::new(directory));
+        let mut found = self.instructions(directory, &folder).await;
+        found.retain(|file| file.source.starts_with(top));
+        harlo_engine::instructions::render(&found)
+    }
+
     /// Lets session `id`'s next turn read the notes and the date afresh:
     /// its conversation starts over (a summary), or it is gone.
     pub(crate) fn refresh_prompt(&self, id: &str) {
@@ -1824,6 +2013,10 @@ impl Server {
         scheduled: Option<&str>,
     ) {
         let time = now();
+        // (Nothing is written for a session deleted while it ran.)
+        if let Ok(None) = self.store.session(id) {
+            return;
+        }
         let idle = Message::Idle {
             id: ascending_id("msg"),
             time: Created { created: time },
@@ -2341,22 +2534,6 @@ const BASE_PROMPT: &str = "You are a coding agent.\n\
     Use the tools to read and change files and to run commands. Paths are relative to the \
     project's folder.\n\
     Change only what the task needs. When you're done, say briefly what you did.";
-
-/// Today's date, `YYYY-MM-DD`, in UTC.
-fn today() -> String {
-    let days = now().div_euclid(86_400_000);
-    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
-}
 
 /// A config file's text as JSON (comments allowed).
 fn jsonc_value(text: &str) -> Option<Value> {

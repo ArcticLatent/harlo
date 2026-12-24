@@ -473,3 +473,72 @@ async fn a_subagent_inherits_unattended_and_loses_it_on_the_next_turn_after_revo
         .await
         .expect("settle the scratch run");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_asks_and_is_refused_where_its_parent_is() {
+    use harlo_client::{Effect, Rule};
+
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let folder = sandbox.project();
+    let write = r#"tool write {"path":"made.txt","content":"x"}"#;
+    let call = serde_json::json!({ "agent": "general", "description": "Write", "prompt": write });
+    let script = format!("tool subagent {call} ;; say Parent done.");
+    let deny = Rule::any("edit", Effect::Deny);
+    let modes: [(&[Rule], bool, bool); 3] = [
+        // (Its rules, whether the subagent's edit asks, whether it's made.)
+        (&[], false, true),
+        (
+            &[
+                Rule::any("edit", Effect::Ask),
+                Rule::any("shell", Effect::Ask),
+            ],
+            true,
+            false,
+        ),
+        // What lets the parent through isn't passed on.
+        (&[Rule::any("shell", Effect::Allow), deny], false, false),
+    ];
+    // The parents so far: each goes on once its subagent has reported.
+    let mut parents = Vec::new();
+    for (rules, asks, made) in modes {
+        let session = client
+            .create_session(folder.to_str().expect("utf-8"))
+            .await
+            .expect("session");
+        client
+            .set_permissions(&session.id, rules)
+            .await
+            .expect("rules");
+        parents.push(session.id.clone());
+        let mut events = client.events().await.expect("events");
+        client
+            .prompt(&session.id, &Prompt::new(script.clone(), Delivery::Queue))
+            .await
+            .expect("prompt");
+        let (child, asked) = until(&mut events, |kind| match kind {
+            EventKind::PermissionAsked(p) => Some((p.session_id.clone(), Some(p.id.clone()))),
+            EventKind::Done { session_id, .. } if !parents.contains(&session_id) => {
+                Some((session_id, None))
+            }
+            _ => None,
+        })
+        .await;
+        assert_ne!(child, session.id);
+        assert_eq!(asked.is_some(), asks, "{rules:?}");
+        if let Some(ask) = asked {
+            let no = harlo_client::PermissionReply::Reject;
+            client
+                .reply_permission(&child, &ask, no, None)
+                .await
+                .expect("reply");
+            until(&mut events, |kind| match kind {
+                EventKind::Done { session_id, .. } if session_id == child => Some(()),
+                _ => None,
+            })
+            .await;
+        }
+        assert_eq!(folder.join("made.txt").exists(), made, "{rules:?}");
+        let _ = std::fs::remove_file(folder.join("made.txt"));
+    }
+}

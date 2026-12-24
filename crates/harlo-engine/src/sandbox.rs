@@ -124,32 +124,40 @@ const DEVICES: &str = "/dev";
 /// The folders anything may write to.
 const TEMPORARY: &[&str] = &["/tmp", "/var/tmp", "/dev/shm"];
 
-/// Under the home folder: the caches build tools write. Of Cargo's
-/// folder only what it fills, since its sign-in is kept beside them.
+/// Under the home folder: the caches build tools write.
+///
+/// Of each tool's folder only what it fills. Beside it may be a sign-in
+/// (Cargo's), settings its next run obeys (Gradle's, Maven's), or programs
+/// the person runs by name (`~/.cargo/bin`, `~/go/bin`): a command that
+/// could change those would act outside the sandbox later. Installing a
+/// program for the person so asks to leave the sandbox.
 const CACHES: &[&str] = &[
     ".cache",
     ".cargo/registry",
     ".cargo/git",
-    ".cargo/bin",
     ".cargo/.package-cache",
     ".cargo/.package-cache-mutate",
     ".cargo/.global-cache",
-    ".cargo/.crates.toml",
-    ".cargo/.crates2.json",
-    ".rustup",
+    ".rustup/downloads",
+    ".rustup/tmp",
     ".npm",
-    ".yarn",
-    ".local/share/pnpm",
+    ".yarn/berry",
+    ".local/share/pnpm/store",
     ".local/share/uv",
-    "go",
-    ".m2",
-    ".gradle",
+    "go/pkg",
+    ".m2/repository",
+    ".m2/wrapper",
+    ".gradle/caches",
+    ".gradle/daemon",
+    ".gradle/native",
+    ".gradle/notifications",
+    ".gradle/wrapper",
+    ".gradle/.tmp",
     ".nuget",
-    ".bun",
-    ".deno",
+    ".bun/install/cache",
     // On macOS: where tools keep their caches, and what Xcode builds.
     "Library/Caches",
-    "Library/pnpm",
+    "Library/pnpm/store",
     "Library/org.swift.swiftpm",
     "Library/Developer/Xcode/DerivedData",
 ];
@@ -161,34 +169,53 @@ const CACHES: &[&str] = &[
 const MADE: &[(&str, &str)] = &[
     (".cache", ""),
     (".npm", "npm"),
-    (".yarn", "yarn"),
-    (".local/share/pnpm", "pnpm"),
+    (".yarn/berry", "yarn"),
+    (".local/share/pnpm/store", "pnpm"),
     (".local/share/uv", "uv"),
-    (".m2", "mvn"),
-    (".gradle", "gradle"),
+    (".m2/repository", "mvn"),
+    (".m2/wrapper", "mvnw"),
+    (".gradle/caches", "gradle"),
+    (".gradle/daemon", "gradle"),
+    (".gradle/native", "gradle"),
+    (".gradle/notifications", "gradle"),
+    (".gradle/wrapper", "gradle"),
+    (".gradle/.tmp", "gradle"),
     (".nuget", "dotnet"),
-    (".bun", "bun"),
+    (".bun/install/cache", "bun"),
 ];
 
 /// Variables that name caches kept elsewhere.
-const CACHE_VARS: &[&str] = &[
-    "XDG_CACHE_HOME",
-    "CARGO_TARGET_DIR",
-    "RUSTUP_HOME",
-    "GOPATH",
-    "GOMODCACHE",
-    "GOCACHE",
-    "npm_config_cache",
-    "PNPM_HOME",
-    "YARN_CACHE_FOLDER",
-    "UV_CACHE_DIR",
-    "UV_TOOL_DIR",
-    "UV_PYTHON_INSTALL_DIR",
-    "PIP_CACHE_DIR",
-    "GRADLE_USER_HOME",
-    "BUN_INSTALL",
-    "DENO_DIR",
+const CACHE_VARS: &[(&str, &[&str])] = &[
+    ("XDG_CACHE_HOME", WHOLE),
+    ("CARGO_TARGET_DIR", WHOLE),
+    ("RUSTUP_HOME", &["downloads", "tmp"]),
+    ("GOPATH", &["pkg"]),
+    ("GOMODCACHE", WHOLE),
+    ("GOCACHE", WHOLE),
+    ("npm_config_cache", WHOLE),
+    ("PNPM_HOME", &["store"]),
+    ("YARN_CACHE_FOLDER", WHOLE),
+    ("UV_CACHE_DIR", WHOLE),
+    ("UV_TOOL_DIR", WHOLE),
+    ("UV_PYTHON_INSTALL_DIR", WHOLE),
+    ("PIP_CACHE_DIR", WHOLE),
+    (
+        "GRADLE_USER_HOME",
+        &[
+            "caches",
+            "daemon",
+            "native",
+            "notifications",
+            "wrapper",
+            ".tmp",
+        ],
+    ),
+    ("BUN_INSTALL", &["install/cache"]),
+    ("DENO_DIR", WHOLE),
 ];
+
+/// The folder a variable names, all of it.
+const WHOLE: &[&str] = &[""];
 
 /// How a turn's commands are confined.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,8 +317,12 @@ impl Sandbox {
             }
             write.extend(CACHES.iter().map(|folder| home.join(folder)));
         }
-        let named = CACHE_VARS.iter().filter_map(|name| (places.var)(name));
-        write.extend(named.map(PathBuf::from).filter(|path| path.is_absolute()));
+        for (name, folders) in CACHE_VARS {
+            let named = (places.var)(name).map(PathBuf::from);
+            if let Some(path) = named.filter(|path| path.is_absolute()) {
+                write.extend(folders.iter().map(|folder| path.join(folder)));
+            }
+        }
         write.extend(self.writable.iter().cloned());
 
         let mut hide: Vec<PathBuf> = HIDDEN_ELSEWHERE.iter().map(PathBuf::from).collect();
@@ -371,25 +402,53 @@ fn project(cwd: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-/// The project `cwd` is in and, for a linked worktree, where git keeps
-/// what that worktree commits to: its own folder in the main repository,
-/// and that repository's shared one.
+/// The project `cwd` is in and, for a linked worktree or a submodule,
+/// where git keeps what is committed there.
+///
+/// That place is named by the project's `.git` file, which a command may
+/// write, so it counts only when it is git's own and git ties it to this
+/// project: see [`kept_in`].
 fn repository(cwd: &Path) -> Vec<PathBuf> {
     let project = project(cwd);
-    let mut folders = vec![project.clone()];
-    // A worktree's `.git` is a file that names its folder.
+    // (Inside a `.git` folder there is no such file, and nothing to add.)
     let named = std::fs::read_to_string(project.join(".git")).ok();
     let own = named
         .as_deref()
         .and_then(|text| text.trim().strip_prefix("gitdir:"))
-        .map(|path| project.join(path.trim()));
-    if let Some(own) = own {
-        if let Ok(shared) = std::fs::read_to_string(own.join("commondir")) {
-            folders.push(own.join(shared.trim()));
-        }
-        folders.push(own);
+        .and_then(|path| std::fs::canonicalize(project.join(path.trim())).ok());
+    let kept = own
+        .and_then(|own| kept_in(&project, &own))
+        .unwrap_or_default();
+    core::iter::once(project).chain(kept).collect()
+}
+
+/// Where git keeps the checkout `project`, whose `.git` file names the
+/// folder `own`; none when `own` isn't a place git made for it.
+///
+/// - A linked worktree's is `<repository>/worktrees/<name>`, and a file
+///   `gitdir` in it names the worktree back. Git keeps the commits in the
+///   repository, so that is the other folder.
+/// - A submodule's is under `.git/modules` of a repository the project
+///   lies in.
+///
+/// Both are checked against what stands outside the project, where a
+/// command can't have written it.
+fn kept_in(project: &Path, own: &Path) -> Option<Vec<PathBuf>> {
+    let project = std::fs::canonicalize(project).ok()?;
+    let above = own.parent()?;
+    if above.ends_with("worktrees") {
+        let back = std::fs::read_to_string(own.join("gitdir")).ok()?;
+        let back = std::fs::canonicalize(own.join(back.trim())).ok()?;
+        let repository = above.parent()?;
+        let whole = repository.join("HEAD").is_file() && repository.join("objects").is_dir();
+        return (whole && back == project.join(".git"))
+            .then(|| vec![repository.to_path_buf(), own.to_path_buf()]);
     }
-    folders
+    let inside = project
+        .ancestors()
+        .skip(1)
+        .any(|folder| above.starts_with(folder.join(".git/modules")));
+    (inside && own.join("HEAD").is_file()).then(|| vec![own.to_path_buf()])
 }
 
 /// The real paths of those of `paths` that exist, each once.
@@ -978,23 +1037,75 @@ mod tests {
     #[test]
     fn a_worktree_commits_to_the_repository_it_belongs_to() {
         let dir = scratch(&[
+            "main/.git/HEAD",
+            "main/.git/objects/",
             "main/.git/worktrees/side/commondir",
             "side/src/",
             "side/.git",
         ]);
         let root = real_root(&dir);
         let own = root.join("main/.git/worktrees/side");
-        std::fs::write(own.join("commondir"), "../..\n").expect("written");
-        std::fs::write(
-            root.join("side/.git"),
-            format!("gitdir: {}\n", own.display()),
-        )
-        .expect("written");
+        let named = format!("gitdir: {}\n", own.display());
+        std::fs::write(root.join("side/.git"), named).expect("written");
+        let back = format!("{}\n", root.join("side/.git").display());
+        std::fs::write(own.join("gitdir"), back).expect("written");
         let folders = real(repository(&root.join("side/src")));
         assert_eq!(
             folders,
             [root.join("side"), root.join("main/.git"), own.clone()]
         );
+    }
+
+    #[test]
+    fn a_submodule_commits_to_the_repository_it_lies_in() {
+        let dir = scratch(&["main/.git/modules/lib/HEAD", "main/lib/.git"]);
+        let root = real_root(&dir);
+        std::fs::write(root.join("main/lib/.git"), "gitdir: ../.git/modules/lib\n")
+            .expect("written");
+        assert_eq!(
+            real(repository(&root.join("main/lib"))),
+            [root.join("main/lib"), root.join("main/.git/modules/lib")]
+        );
+    }
+
+    #[test]
+    fn a_forged_git_file_opens_nothing() {
+        let dir = scratch(&[
+            "home/.ssh/id",
+            "home/proj/",
+            "home/other/.git/HEAD",
+            "home/other/.git/objects/",
+            "home/other/.git/worktrees/side/commondir",
+            "home/other/.git/worktrees/side/HEAD",
+            "home/other/side/.git",
+        ]);
+        let root = real_root(&dir);
+        let (home, proj) = (root.join("home"), root.join("home/proj"));
+        let side = home.join("other/.git/worktrees/side");
+        let back = home.join("other/side/.git").display().to_string();
+        std::fs::write(side.join("gitdir"), back).expect("written");
+        // A place a command can fill itself, naming home as the repository.
+        let made = proj.join("fake/worktrees/x");
+        std::fs::create_dir_all(&made).expect("made");
+        std::fs::write(made.join("commondir"), &*home.to_string_lossy()).expect("written");
+        std::fs::write(made.join("gitdir"), &*proj.join(".git").to_string_lossy())
+            .expect("written");
+        for forged in [
+            home.clone(),
+            home.join(".ssh"),
+            home.join("other/.git"),
+            side,
+            made,
+        ] {
+            let named = format!("gitdir: {}\n", forged.display());
+            std::fs::write(proj.join(".git"), named).expect("written");
+            let opened = real(repository(&proj));
+            assert!(
+                opened.iter().all(|folder| folder.starts_with(&proj)),
+                "{} opened {opened:?}",
+                forged.display()
+            );
+        }
     }
 
     #[test]

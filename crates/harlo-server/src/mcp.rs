@@ -26,15 +26,15 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use harlo_engine::codemode::{Direct, Namespace, ToolInfo};
+use harlo_engine::codemode::{Direct, Namespace, ToolInfo, offered_name};
 use rmcp::handler::client::progress::ProgressDispatcher;
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientConfig,
@@ -51,6 +51,7 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use rmcp::{ClientHandler, ServiceExt as _};
 use serde_json::{Map, Value, json};
+use tokio::time::error::Elapsed;
 use tokio_util::sync::CancellationToken;
 
 use crate::server::{Refusal, Server, lock};
@@ -151,6 +152,10 @@ pub(crate) struct Link {
     callers: Mutex<Vec<(u64, String)>>,
     /// Numbers calls, for their progress tokens.
     numbered: AtomicU64,
+    /// How many questions of the server wait for a person's answer, and
+    /// what tells its calls that one was answered.
+    asked: AtomicUsize,
+    answered: tokio::sync::Notify,
     /// Ends the connection.
     cancel: CancellationToken,
 }
@@ -185,6 +190,8 @@ impl Link {
             progress: ProgressDispatcher::new(),
             callers: Mutex::new(Vec::new()),
             numbered: AtomicU64::new(0),
+            asked: AtomicUsize::new(0),
+            answered: tokio::sync::Notify::new(),
             cancel: CancellationToken::new(),
         }
     }
@@ -262,38 +269,52 @@ impl Link {
     }
 
     /// Asks the server for its tools and resources again.
-    async fn refresh(&self, peer: &Peer<RoleClient>) {
-        let tools = peer
-            .list_all_tools()
-            .await
-            .map(|l| values(&l))
-            .unwrap_or_default();
-        let resources = peer
-            .list_all_resources()
-            .await
-            .map(|l| values(&l))
-            .unwrap_or_default();
-        let templates = peer
-            .list_all_resource_templates()
-            .await
-            .map(|l| values(&l))
-            .unwrap_or_default();
+    ///
+    /// A list it can't give now stays as it was. Fails when it hasn't
+    /// answered within its startup time.
+    async fn refresh(&self, peer: &Peer<RoleClient>) -> Result<(), Elapsed> {
+        /// A list as JSON, unless the server refused it.
+        fn listed<T: serde::Serialize>(
+            what: &str,
+            server: &str,
+            list: Result<Vec<T>, ServiceError>,
+        ) -> Option<Vec<Value>> {
+            list.map(|l| values(&l))
+                .inspect_err(|e| {
+                    tracing::info!(name: "mcp.unlisted", server, what, error = %e, "an MCP server gave no list");
+                })
+                .ok()
+        }
         let offers_prompts = peer
             .peer_info()
             .is_some_and(|info| info.capabilities.prompts.is_some());
-        let prompts = if offers_prompts {
-            peer.list_all_prompts()
-                .await
-                .map(|l| values(&l))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let name = self.name.as_str();
+        let (tools, resources, templates, prompts) = tokio::time::timeout(self.startup, async {
+            let tools = listed("tools", name, peer.list_all_tools().await);
+            let resources = listed("resources", name, peer.list_all_resources().await);
+            let templates = listed("templates", name, peer.list_all_resource_templates().await);
+            let prompts = if offers_prompts {
+                listed("prompts", name, peer.list_all_prompts().await)
+            } else {
+                None
+            };
+            (tools, resources, templates, prompts)
+        })
+        .await?;
         let mut state = lock(&self.state);
-        state.tools = tools;
-        state.resources = resources;
-        state.templates = templates;
-        state.prompts = prompts;
+        if let Some(tools) = tools {
+            state.tools = tools;
+        }
+        if let Some(resources) = resources {
+            state.resources = resources;
+        }
+        if let Some(templates) = templates {
+            state.templates = templates;
+        }
+        if let Some(prompts) = prompts {
+            state.prompts = prompts;
+        }
+        Ok(())
     }
 
     /// Calls tool `tool` with `args`, for session `session`; returns the
@@ -323,14 +344,10 @@ impl Link {
             .map_err(|e| format!("The arguments don't fit {tool}: {e}"))?;
         let number = self.numbered.fetch_add(1, Ordering::Relaxed);
         let _caller = session.map(|session| Caller::new(self, number, session));
-        // A call that says how it's going has its full time again after
-        // each notice: a long render or download isn't cut off while it
-        // still makes progress.
-        let mut options = PeerRequestOptions::with_timeout(self.execution);
-        options.reset_timeout_on_progress = true;
         let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
+        // (Its time is counted below.)
         let handle = peer
-            .send_request_with_option(request, options)
+            .send_request_with_option(request, PeerRequestOptions::no_options())
             .await
             .map_err(|e| format!("{}.{tool} failed: {e}", self.name))?;
         // The client picks the call's progress token as it sends it; a
@@ -343,10 +360,23 @@ impl Link {
         };
         let response = handle.await_response();
         tokio::pin!(response);
+        // A call that says how it's going has its full time again after
+        // each notice: a long render or download isn't cut off while it
+        // still makes progress. So does one whose question a person
+        // answers, as the time they take isn't the call's.
+        let mut late = Instant::now() + self.execution;
         let response = loop {
             tokio::select! {
                 done = &mut response => break done,
+                () = self.answered.notified() => late = Instant::now() + self.execution,
+                () = tokio::time::sleep_until(late.into()) => {
+                    if self.asked.load(Ordering::Relaxed) == 0 {
+                        return Err(format!("{}.{tool} took too long.", self.name));
+                    }
+                    late = Instant::now() + self.execution;
+                }
                 Some(notice) = notices.next() => {
+                    late = Instant::now() + self.execution;
                     if let Some(report) = report {
                         report(progress_said(&notice));
                     }
@@ -362,9 +392,6 @@ impl Link {
                 "{}.{tool} answered with something else.",
                 self.name
             )),
-            Err(ServiceError::Timeout { .. }) => {
-                Err(format!("{}.{tool} took too long.", self.name))
-            }
             Err(e) => Err(format!("{}.{tool} failed: {e}", self.name)),
         }
     }
@@ -456,6 +483,24 @@ impl Drop for Abandoned {
                 let _ = peer.notify_cancelled(cancelled).await;
             });
         }
+    }
+}
+
+/// A question of a server's that waits for a person: the server's calls
+/// aren't late meanwhile.
+struct Asked<'a>(&'a Link);
+
+impl<'a> Asked<'a> {
+    fn new(link: &'a Link) -> Self {
+        link.asked.fetch_add(1, Ordering::Relaxed);
+        Self(link)
+    }
+}
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        self.0.asked.fetch_sub(1, Ordering::Relaxed);
+        self.0.answered.notify_waiters();
     }
 }
 
@@ -831,22 +876,6 @@ pub(crate) fn object_type(schema: &Value) -> String {
     format!("{{{}}}", fields.join(", "))
 }
 
-/// The name a tool is offered under on its own: `<server>_<tool>`, only
-/// letters, digits, `_` and `-`, at most 64 characters.
-fn direct_name(server: &str, tool: &str) -> String {
-    format!("{server}_{tool}")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(64)
-        .collect()
-}
-
 /// The Code Mode namespaces `links` offer.
 pub(crate) fn namespaces(links: &[Arc<Link>]) -> Vec<Namespace> {
     links
@@ -877,15 +906,29 @@ pub(crate) fn namespaces(links: &[Arc<Link>]) -> Vec<Namespace> {
         .collect()
 }
 
-/// The tools `links` offer on their own.
+/// The tools `links` offer on their own, each under a name of its own:
+/// providers refuse a request that names two tools alike.
 pub(crate) fn direct(links: &[Arc<Link>]) -> Vec<Direct> {
+    let mut taken = HashSet::new();
+    let mut tools = offered(links);
+    tools.retain(|tool| {
+        let new = taken.insert(tool.name.clone());
+        if !new {
+            tracing::warn!(name: "mcp.tool.twice", tool = %tool.name, server = %tool.namespace, "two MCP tools have one name; the later one is left out");
+        }
+        new
+    });
+    tools
+}
+
+fn offered(links: &[Arc<Link>]) -> Vec<Direct> {
     links
         .iter()
         .filter(|l| !l.codemode && l.status() == Status::Connected)
         .flat_map(|l| {
             let state = lock(&l.state);
             let reader = resource_tool(&state).map(|description| Direct {
-                name: direct_name(&l.name, READ_RESOURCE),
+                name: offered_name(&l.name, READ_RESOURCE),
                 description,
                 parameters: json!({ "type": "object", "properties": { "uri": { "type": "string" } } }),
                 namespace: l.name.clone(),
@@ -897,7 +940,7 @@ pub(crate) fn direct(links: &[Arc<Link>]) -> Vec<Direct> {
                 .map(|t| {
                     let tool = t["name"].as_str().unwrap_or_default().to_owned();
                     Direct {
-                        name: direct_name(&l.name, &tool),
+                        name: offered_name(&l.name, &tool),
                         description: t["description"].as_str().unwrap_or_default().to_owned(),
                         parameters: t["inputSchema"].clone(),
                         namespace: l.name.clone(),
@@ -967,7 +1010,10 @@ impl Watch {
         let Some(answered) = server.ask_form(&session, &directory, &id, form) else {
             return declined;
         };
-        match answered.await {
+        let waiting = Asked::new(&link);
+        let answered = answered.await;
+        drop(waiting);
+        match answered {
             Ok(Some(answers)) => ElicitResult::new(ElicitationAction::Accept)
                 .with_content(elicited_content(&request, &answers)),
             Ok(None) => declined,
@@ -981,7 +1027,10 @@ impl Watch {
         let (Some(link), Some(server)) = (self.link.upgrade(), self.server.upgrade()) else {
             return;
         };
-        link.refresh(peer).await;
+        if link.refresh(peer).await.is_err() {
+            tracing::warn!(name: "mcp.relist.late", server = %link.name, "an MCP server changed its lists and didn't give them in time");
+            return;
+        }
         server.emit(kind, json!({ "server": link.name }), None, None);
     }
 }
@@ -1367,7 +1416,19 @@ impl Server {
             }
         };
         let peer = service.peer().clone();
-        link.refresh(&peer).await;
+        if link.refresh(&peer).await.is_err() {
+            let why = "It started, but didn't say in time what it offers.";
+            link.set_status(Status::Failed(why.to_owned()));
+            self.emit(
+                "mcp.status.changed",
+                json!({ "server": link.name }),
+                None,
+                None,
+            );
+            // (That it ended is no news worth more than why.)
+            let _ = service.cancel().await;
+            return;
+        }
         link.connected(peer);
         self.emit(
             "mcp.status.changed",
@@ -1388,9 +1449,44 @@ impl Server {
         }
     }
 
+    /// Ends the connections of the servers that no longer apply where they
+    /// did: taken out of the configuration, turned off there, brought by a
+    /// plugin that's gone, or used in a folder that is.
+    fn mcp_sweep(&self) {
+        let used: BTreeSet<String> = lock(&self.mcp.links)
+            .values()
+            .flat_map(|held| held.folders.iter().cloned())
+            .collect();
+        // (Reading a folder's configuration takes other locks.)
+        let named: HashMap<String, HashSet<Key>> = used
+            .into_iter()
+            .map(|directory| {
+                let entries = if std::path::Path::new(&directory).is_dir() {
+                    self.mcp_entries(&directory)
+                } else {
+                    BTreeMap::new()
+                };
+                let keys = entries
+                    .iter()
+                    .filter(|(_, spec)| !disabled(spec))
+                    .map(|(name, spec)| Key::new(&directory, name, spec))
+                    .collect();
+                (directory, keys)
+            })
+            .collect();
+        let mut links = lock(&self.mcp.links);
+        for (key, held) in links.iter_mut() {
+            // (A folder that began to use one meanwhile keeps it.)
+            held.folders
+                .retain(|folder| named.get(folder).is_none_or(|keys| keys.contains(key)));
+        }
+        stop(&mut links, |_, held| held.folders.is_empty());
+    }
+
     /// The servers `directory` names and how each stands; starts those
     /// not yet started.
     pub(crate) fn mcp_servers(self: &Arc<Self>, directory: &str) -> Vec<Value> {
+        self.mcp_sweep();
         let off = lock(&self.mcp.off).clone();
         self.mcp_entries(directory)
             .iter()
@@ -1412,6 +1508,7 @@ impl Server {
     /// The connected servers a turn in `directory` can use, after waiting
     /// for those still starting.
     pub(crate) async fn mcp_ready(self: &Arc<Self>, directory: &str) -> Vec<Arc<Link>> {
+        self.mcp_sweep();
         let off = lock(&self.mcp.off).clone();
         let mut links: Vec<Arc<Link>> = self
             .mcp_entries(directory)
@@ -1735,7 +1832,10 @@ mod tests {
             "properties": { "path": { "type": "string" }, "lines": { "type": "array", "items": { "type": "integer" } } },
         });
         assert_eq!(object_type(&schema), "{lines?: number[], path: string}");
-        assert_eq!(direct_name("my server", "read.file"), "my_server_read_file");
+        assert_eq!(
+            offered_name("my server", "read.file"),
+            "my_server_read_file"
+        );
     }
 
     #[test]

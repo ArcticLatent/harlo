@@ -255,6 +255,9 @@ pub enum Kind {
         session_id: String,
         item_id: String,
         delivered: bool,
+        /// The ID a delivered one has as a message, when it's another: one
+        /// that waited gets a new one, to sort after what came before it.
+        message_id: Option<String>,
     },
     /// A waiting item will now be delivered differently.
     InboxDeliveryChanged {
@@ -787,6 +790,10 @@ fn decode(kind: &str, data: Value) -> Result<Kind, serde_json::Error> {
             session_id: session_of(&data),
             item_id: text_of(&data, "inboxID"),
             delivered: kind == "session.inbox.delivered",
+            message_id: data["messageID"]
+                .as_str()
+                .filter(|id| data["inboxID"] != **id)
+                .map(str::to_owned),
         },
         "session.revert.staged" => {
             let d: g::SessionRevertStagedData = from(data)?;

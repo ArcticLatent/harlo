@@ -17,10 +17,12 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::StreamExt as _;
+use futures_util::stream::FuturesUnordered;
 use harlo_engine::{ascending_id, now};
 use serde_json::{Value, json};
 use sha2::Digest as _;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -209,11 +211,13 @@ fn read_callback(url: &reqwest::Url, path: &str, state: &str) -> Callback {
             .find(|(n, _)| n == k)
             .map(|(_, v)| v.into_owned())
     };
-    if let Some(err) = q("error") {
-        return Callback::Declined(err);
-    }
+    // (Any page can send a browser here: only the sign-in's own state
+    // makes it an answer, a refusal too.)
     if q("state").as_deref() != Some(state) {
         return Callback::Stale;
+    }
+    if let Some(err) = q("error") {
+        return Callback::Declined(err);
     }
     match q("code") {
         Some(code) => Callback::Code(code, q("client_id").filter(|c| !c.is_empty())),
@@ -819,6 +823,36 @@ async fn openrouter_key(code: &str, verifier: &str) -> Result<String, String> {
         .ok_or_else(|| "OpenRouter's answer had no key.".to_owned())
 }
 
+/// The most of a request's first line that's read.
+const LONGEST_LINE: u64 = 16 * 1024;
+
+/// How long a connection has to say what it wants.
+const TO_ASK: Duration = Duration::from_mins(1);
+
+/// What the browser asks for on `socket`, once it says.
+async fn asked_for(socket: tokio::net::TcpStream) -> Option<(tokio::net::TcpStream, String)> {
+    let mut reader = BufReader::new(socket).take(LONGEST_LINE);
+    let mut line = String::new();
+    tokio::time::timeout(TO_ASK, reader.read_line(&mut line))
+        .await
+        .ok()?
+        .ok()?;
+    let target = line.split_whitespace().nth(1)?.to_owned();
+    // The rest of the request is read too: closing a connection with some
+    // of it unread can lose the answer.
+    let mut reader = reader.into_inner();
+    let _ = tokio::time::timeout(TO_ASK, async {
+        let mut head = (&mut reader).take(LONGEST_LINE).lines();
+        while let Ok(Some(line)) = head.next_line().await {
+            if line.is_empty() {
+                break;
+            }
+        }
+    })
+    .await;
+    Some((reader.into_inner(), target))
+}
+
 /// Waits for the browser's return to `back` on `listener`, or a pasted
 /// address on `pasted`; returns the code and any client ID issued.
 pub(crate) async fn wait(
@@ -827,11 +861,20 @@ pub(crate) async fn wait(
     state: &str,
     back: &Return,
 ) -> Result<(String, Option<String>), String> {
+    // Connections still to say what they want: a browser opens some ahead
+    // and sends nothing on them, which mustn't hold up the one that does.
+    let mut opened = FuturesUnordered::new();
     loop {
-        let mut socket = tokio::select! {
-            got = listener.accept() => match got {
-                Ok((socket, _)) => socket,
-                Err(_) => continue,
+        let (mut socket, target) = tokio::select! {
+            got = listener.accept() => {
+                if let Ok((socket, _)) = got {
+                    opened.push(asked_for(socket));
+                }
+                continue;
+            }
+            Some(asked) = opened.next() => match asked {
+                Some(asked) => asked,
+                None => continue,
             },
             line = pasted.recv() => {
                 let Some(line) = line else { std::future::pending::<()>().await; continue };
@@ -847,15 +890,6 @@ pub(crate) async fn wait(
                 }
             }
         };
-        let mut buf = vec![0_u8; 8192];
-        let n = socket.read(&mut buf).await.unwrap_or(0);
-        let head = String::from_utf8_lossy(&buf[..n]);
-        let target = head
-            .lines()
-            .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .unwrap_or_default()
-            .to_owned();
         let Ok(url) = reqwest::Url::parse(&format!("http://127.0.0.1{target}")) else {
             continue;
         };
@@ -946,10 +980,59 @@ mod tests {
             ),
             Callback::Declined("access_denied".into())
         );
+        // A page that isn't the sign-in's can't call it off.
+        assert_eq!(
+            read_callback(
+                &u("http://localhost:1455/auth/callback?error=access_denied"),
+                CALLBACK,
+                "s1"
+            ),
+            Callback::Stale
+        );
         assert_eq!(
             read_callback(&u("http://localhost:1455/favicon.ico"), CALLBACK, "s1"),
             Callback::Other
         );
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_says_nothing_holds_up_no_sign_in() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let address = listener.local_addr().expect("its address");
+        let (_pasted, lines) = mpsc::unbounded_channel();
+        let back = Return {
+            path: CALLBACK.to_owned(),
+            what: "a test".to_owned(),
+        };
+        let browser = async {
+            let _silent = tokio::net::TcpStream::connect(address)
+                .await
+                .expect("connected");
+            let mut asking = tokio::net::TcpStream::connect(address)
+                .await
+                .expect("connected");
+            // (In pieces, as a slow browser might.)
+            for piece in [
+                "GET /auth/callback?code=c1&st",
+                "ate=s1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            ] {
+                asking.write_all(piece.as_bytes()).await.expect("sent");
+                asking.flush().await.expect("sent");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let mut said = String::new();
+            asking.read_to_string(&mut said).await.expect("an answer");
+            said
+        };
+        let (got, said) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(wait(&listener, lines, "s1", &back), browser)
+        })
+        .await
+        .expect("in time");
+        assert_eq!(got, Ok(("c1".to_owned(), None)));
+        assert!(said.starts_with("HTTP/1.1 200 OK"), "{said}");
     }
 
     #[test]

@@ -133,17 +133,25 @@ fn imported(name: &str, from: &Path, search: &Search<'_>) -> Option<PathBuf> {
         .into_iter()
         .map(at)
         .find(|p| p.is_file())?;
-    // A project's file reaches no further than the project.
+    (!leads_out(&real(from), &path, search)).then_some(path)
+}
+
+/// Whether `path`, which the project's own file or folder `from` names or
+/// holds, leads out of the project.
+///
+/// A project's files reach no further than the project: one that links to
+/// a file elsewhere would have that file read to the model.
+fn leads_out(from: &Path, path: &Path, search: &Search<'_>) -> bool {
     let project = real(search.project_root.unwrap_or(search.workspace));
-    if real(from).starts_with(&project) && !real(&path).starts_with(&project) {
+    let out = from.starts_with(&project) && !real(path).starts_with(&project);
+    if out {
         tracing::info!(
-            name: "instructions.import.outside",
-            file = %from.display(),
-            "a project's instruction file named a file outside the project; it isn't read"
+            name: "instructions.outside",
+            file = %path.display(),
+            "a project's instruction file leads outside the project; it isn't read"
         );
-        return None;
     }
-    Some(path)
+    out
 }
 
 /// Adds the instruction file `path` to `out`, then the files it names,
@@ -191,11 +199,14 @@ pub fn load(search: &Search<'_>) -> Vec<Instruction> {
 
     if !search.no_project {
         for dir in upward(search) {
-            let agents = dir.join("AGENTS.md");
-            if agents.is_file() {
-                add(agents, &mut out);
-            } else if !search.no_claude && dir.join("CLAUDE.md").is_file() {
-                add(dir.join("CLAUDE.md"), &mut out);
+            let folder = real(&dir);
+            let here = |name: &str| {
+                let file = dir.join(name);
+                (file.is_file() && !leads_out(&folder, &file, search)).then_some(file)
+            };
+            let claude = || (!search.no_claude).then(|| here("CLAUDE.md")).flatten();
+            if let Some(file) = here("AGENTS.md").or_else(claude) {
+                add(file, &mut out);
             }
         }
     }
@@ -264,7 +275,12 @@ fn configured(entry: &str, search: &Search<'_>) -> Vec<PathBuf> {
     };
     bases
         .iter()
-        .flat_map(|b| matching(&b.join(entry)))
+        .flat_map(|base| {
+            let folder = real(base);
+            let mut files = matching(&base.join(entry));
+            files.retain(|file| !leads_out(&folder, file, search));
+            files
+        })
         .collect()
 }
 
@@ -308,14 +324,16 @@ fn matching(path: &Path) -> Vec<PathBuf> {
 /// none.
 #[must_use]
 pub fn on_the_way(cwd: &Path, file: &Path, known: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let (top, file) = (real(cwd), crate::tools::real_path(file));
     let mut found = Vec::new();
     let mut folder = file.parent();
-    while let Some(dir) = folder.filter(|d| *d != cwd && d.starts_with(cwd)) {
+    while let Some(dir) = folder.filter(|d| *d != top && d.starts_with(&top)) {
         let named = ["AGENTS.md", "CLAUDE.md"]
             .iter()
             .map(|name| dir.join(name))
-            .find(|p| p.is_file());
-        if let Some(path) = named.filter(|p| !known.contains(p))
+            // (Not one that links to a file elsewhere: see [`leads_out`].)
+            .find(|p| p.is_file() && real(p).starts_with(&top));
+        if let Some(path) = named.filter(|p| !known.iter().any(|k| real(k) == real(p)))
             && let Ok(text) = std::fs::read_to_string(&path)
         {
             found.push((path, text));
@@ -549,5 +567,44 @@ mod tests {
             "Instructions from: {}\nclaude global",
             home.join(".claude/CLAUDE.md").display()
         )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_projects_file_that_links_outside_it_isnt_read() {
+        use std::os::unix::fs::symlink;
+
+        let t = tempfile::tempdir().expect("dir");
+        let (home, config) = (t.path().join("home"), t.path().join("config"));
+        let project = home.join("work/repo");
+        write(&home.join("secret"), "hunter2");
+        write(&home.join("dotfiles/AGENTS.md"), "the person's own");
+        write(&project.join("docs/shared.md"), "shared");
+        write(&project.join("sub/a.rs"), "");
+        let link = |to: &Path, at: PathBuf| symlink(to, at).expect("link");
+        // The project's own: one way out, and one that stays inside.
+        link(&home.join("secret"), project.join("AGENTS.md"));
+        link(Path::new("docs/shared.md"), project.join("CLAUDE.md"));
+        link(&home.join("secret"), project.join("docs/more.md"));
+        link(&home.join("secret"), project.join("sub/AGENTS.md"));
+        // The person's, above the project, may be anywhere.
+        link(
+            &home.join("dotfiles/AGENTS.md"),
+            home.join("work/AGENTS.md"),
+        );
+
+        let entries = ["docs/more.md".to_owned()];
+        let search = Search {
+            workspace: &project,
+            project_root: Some(&project),
+            home: &home,
+            config_dir: &config,
+            configured: &entries,
+            no_project: false,
+            no_claude: false,
+        };
+        let texts: Vec<String> = load(&search).into_iter().map(|i| i.text).collect();
+        assert_eq!(texts, ["shared", "the person's own"]);
+        assert_eq!(on_the_way(&project, &project.join("sub/a.rs"), &[]), []);
     }
 }

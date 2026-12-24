@@ -13,9 +13,14 @@
 //! engine can name (a shell command the step ran, or a person in an editor
 //! at the same moment): it's left as it is and reported, never guessed at. A push, a database write or a
 //! call to another service can't be undone this way at all.
+//!
+//! Recording happens unasked and outside the sandbox, so git runs through
+//! `harlo_git` and leaves repositories inside the project alone: comparing
+//! one would start the programs its own settings name.
 
 // Rust guideline compliant 2026-10-09
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -85,14 +90,13 @@ impl Shadow {
     }
 
     async fn git(&self, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-        let mut cmd = Command::new("git");
+        let mut cmd = harlo_git::quiet(&self.work, &[]);
         cmd.arg("--git-dir")
             .arg(&self.git_dir)
             .arg("--work-tree")
             .arg(&self.work)
             .args(["-c", "core.autocrlf=false", "-c", "core.quotepath=false"])
             .args(args)
-            .current_dir(&self.work)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .stdin(if input.is_some() {
                 Stdio::piped()
@@ -102,21 +106,31 @@ impl Shadow {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("couldn't run git: {e}"))?;
-        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        let stdin = child.stdin.take();
+        let ask = async move {
             use tokio::io::AsyncWriteExt as _;
-            stdin
-                .write_all(input)
-                .await
-                .map_err(|e| format!("couldn't write to git: {e}"))?;
+            match (input, stdin) {
+                (Some(input), Some(mut stdin)) => stdin.write_all(input).await,
+                _ => Ok(()),
+            }
+        };
+        // (Together: git answers while it reads, and waits when nobody
+        // takes the answers.)
+        let (asked, out) = tokio::join!(ask, child.wait_with_output());
+        let out = out.map_err(|e| format!("git failed: {e}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
         }
-        let out = child
-            .wait_with_output()
-            .await
-            .map_err(|e| format!("git failed: {e}"))?;
-        if out.status.success() {
-            Ok(out.stdout)
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+        asked.map_err(|e| format!("couldn't write to git: {e}"))?;
+        Ok(out.stdout)
+    }
+
+    /// Keeps the repository still: nothing is recorded until what's
+    /// returned is dropped.
+    pub async fn hold(&self) -> Held<'_> {
+        Held {
+            shadow: self,
+            _still: self.lock.lock().await,
         }
     }
 
@@ -129,7 +143,7 @@ impl Shadow {
     pub async fn track(&self) -> Result<String, String> {
         let _one_at_a_time = self.lock.lock().await;
         if !self.git_dir.join("HEAD").exists() {
-            std::fs::create_dir_all(&self.git_dir)
+            private(&self.git_dir)
                 .map_err(|e| format!("couldn't make {}: {e}", self.git_dir.display()))?;
             let made = Command::new("git")
                 .args(["init", "-q", "--bare"])
@@ -147,9 +161,26 @@ impl Shadow {
             let _ = std::fs::create_dir_all(&exclude);
             let _ = std::fs::write(exclude.join("exclude"), ".git\n");
         }
-        self.git(&["add", "-A", "--", "."], None).await?;
+        let nested = self.nested().await?;
+        let mut args = vec!["add", "-A", "--", "."];
+        args.extend(nested.iter().map(String::as_str));
+        self.git(&args, None).await?;
         let tree = self.git(&["write-tree"], None).await?;
         Ok(String::from_utf8_lossy(&tree).trim().to_owned())
+    }
+
+    /// What leaves out the repositories inside the project, as paths for
+    /// `add`: git would look inside those it has recorded before.
+    async fn nested(&self) -> Result<Vec<String>, String> {
+        let listed = self.git(&["ls-files", "--stage", "-z"], None).await?;
+        Ok(listed
+            .split(|byte| *byte == 0)
+            // (A repository's mode: a commit, not a file.)
+            .filter_map(|entry| entry.strip_prefix(b"160000 "))
+            .filter_map(|entry| std::str::from_utf8(entry).ok()?.split_once('\t'))
+            .filter(|(_, path)| self.work.join(path).join(".git").exists())
+            .map(|(_, path)| format!(":(exclude,literal){path}"))
+            .collect())
     }
 
     /// The files that differ between snapshots `from` and `to`.
@@ -186,21 +217,31 @@ impl Shadow {
     ///
     /// When either isn't a snapshot.
     pub async fn patch(&self, from: &str, to: &str) -> Result<String, String> {
-        let out = self
-            .git(
-                &[
-                    "diff-tree",
-                    "-p",
-                    "-r",
-                    "--no-color",
-                    "--no-renames",
-                    "--no-ext-diff",
-                    from,
-                    to,
-                ],
-                None,
-            )
-            .await?;
+        self.patch_of(from, to, &[]).await
+    }
+
+    /// As [`Self::patch`], of `files` alone, named from the project's
+    /// folder; of every file when there are none.
+    ///
+    /// # Errors
+    ///
+    /// When either isn't a snapshot.
+    pub async fn patch_of(&self, from: &str, to: &str, files: &[String]) -> Result<String, String> {
+        // (Paths as they are: `[id].tsx` names one file, not a pattern.)
+        let mut args = vec![
+            "--literal-pathspecs",
+            "diff-tree",
+            "-p",
+            "-r",
+            "--no-color",
+            "--no-renames",
+            "--no-ext-diff",
+            from,
+            to,
+            "--",
+        ];
+        args.extend(files.iter().map(String::as_str));
+        let out = self.git(&args, None).await?;
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
@@ -246,6 +287,11 @@ impl Shadow {
         let before = self.blob(start, path).await;
         let after = self.blob(end, path).await;
         let full = self.work.join(path);
+        // What stands there now may be a link, put there since: restoring
+        // through it would change a file somewhere else.
+        if leads_away(&self.work, path) {
+            return Restored::Conflict;
+        }
         let now = std::fs::read(&full).ok();
         if now == after {
             return match &before {
@@ -279,6 +325,72 @@ impl Shadow {
     }
 }
 
+/// A shadow repository in which nothing is recorded meanwhile.
+#[derive(Debug)]
+pub struct Held<'a> {
+    shadow: &'a Shadow,
+    _still: tokio::sync::MutexGuard<'a, ()>,
+}
+
+/// How long what no snapshot holds stays, as git reads it. A step that has
+/// just begun isn't in any message yet.
+const LEFT_FOR: &str = "--expire=1.day.ago";
+
+impl Held<'_> {
+    /// Removes the recorded files that none of the snapshots `kept` hold;
+    /// returns how many of those snapshots this repository has.
+    ///
+    /// What was recorded in the last day stays, and so does the newest
+    /// snapshot.
+    ///
+    /// # Errors
+    ///
+    /// When git can't be run, or can't read the repository.
+    pub async fn prune(&self, kept: &HashSet<String>) -> Result<usize, String> {
+        let asked: String = kept.iter().flat_map(|id| [id.as_str(), "\n"]).collect();
+        let answers = self
+            .shadow
+            .git(&["cat-file", "--batch-check"], Some(asked.as_bytes()))
+            .await?;
+        // One tree that holds them all: git takes what to keep as
+        // arguments, and there can be too many for those.
+        let held: Vec<String> = String::from_utf8_lossy(&answers)
+            .lines()
+            .filter_map(|answer| answer.split_once(" tree "))
+            .map(|(id, _)| format!("040000 tree {id}\t{id}\n"))
+            .collect();
+        let entries = held.concat();
+        let all = self
+            .shadow
+            .git(&["mktree"], Some(entries.as_bytes()))
+            .await?;
+        let all = String::from_utf8_lossy(&all);
+        self.shadow
+            .git(&["prune", LEFT_FOR, all.trim()], None)
+            .await?;
+        Ok(held.len())
+    }
+}
+
+/// Whether a link stands at `path` in `work`, or on the way to it.
+fn leads_away(work: &Path, path: &str) -> bool {
+    let mut at = work.to_path_buf();
+    Path::new(path).components().any(|part| {
+        at.push(part);
+        at.symlink_metadata().is_ok_and(|meta| meta.is_symlink())
+    })
+}
+
+/// Makes `folder`, and those above it, for this user only: it holds copies
+/// of the project's files.
+fn private(folder: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+}
+
 /// `current` with the change from `base` to `other` applied, when the two
 /// don't clash.
 async fn merge(current: &[u8], base: &[u8], other: &[u8]) -> Option<Vec<u8>> {
@@ -310,7 +422,7 @@ async fn merge(current: &[u8], base: &[u8], other: &[u8]) -> Option<Vec<u8>> {
 /// A fresh private folder for merge inputs.
 fn tempfile_dir() -> Option<PathBuf> {
     let dir = std::env::temp_dir().join(format!("harlo-merge-{}", crate::ascending_id("m")));
-    std::fs::create_dir_all(&dir).ok().map(|()| dir)
+    private(&dir).ok().map(|()| dir)
 }
 
 #[cfg(test)]
@@ -323,6 +435,75 @@ mod tests {
             .current_dir(dir)
             .status()
             .expect("git");
+    }
+
+    /// A program that leaves the file `mark` when it runs.
+    fn program(path: &Path, mark: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(path, format!("#!/bin/sh\n: > '{}'\ncat\n", mark.display()))
+            .expect("written");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("made");
+    }
+
+    #[tokio::test]
+    async fn a_repository_in_the_project_starts_no_program_of_its_own() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (work, inner) = (dir.path().join("work"), dir.path().join("work/inner"));
+        std::fs::create_dir_all(&inner).expect("made");
+        git_init(&work);
+        git_init(&inner);
+        put(&inner, "a.txt", "alpha\n");
+        put(&inner, ".gitattributes", "*.txt filter=x\n");
+        let (hook, mark) = (dir.path().join("hook"), dir.path().join("ran"));
+        program(&hook, &mark);
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&inner)
+                .status()
+                .expect("git");
+            assert!(done.success(), "git {args:?}");
+        };
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        let hook = hook.to_str().expect("utf-8");
+        git(&["config", "core.fsmonitor", hook]);
+        git(&["config", "filter.x.clean", hook]);
+
+        let shadow = Shadow::new(&dir.path().join("shadow"), &work);
+        put(&work, "b.txt", "one\n");
+        let before = shadow.track().await.expect("tracked");
+        put(&inner, "a.txt", "omega\n");
+        put(&work, "b.txt", "two\n");
+        let after = shadow.track().await.expect("tracked");
+        assert!(!mark.exists(), "a program of the inner repository ran");
+        let changed = shadow.changed(&before, &after).await.expect("changed");
+        assert_eq!(changed, ["b.txt"]);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_became_a_link_is_left_alone() {
+        let dir = tempfile::tempdir().expect("dir");
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).expect("made");
+        let shadow = Shadow::new(&dir.path().join("shadow"), &work);
+        put(&work, "a.txt", "one\n");
+        let before = shadow.track().await.expect("tracked");
+        put(&work, "a.txt", "two\n");
+        let after = shadow.track().await.expect("tracked");
+        put(dir.path(), "outside.txt", "two\n");
+        std::fs::remove_file(work.join("a.txt")).expect("removed");
+        std::os::unix::fs::symlink(dir.path().join("outside.txt"), work.join("a.txt"))
+            .expect("linked");
+        let who = Attribution {
+            own: vec!["a.txt".to_owned()],
+            ..Attribution::default()
+        };
+        let done = shadow.undo(&before, &after, &who).await.expect("undone");
+        assert_eq!(done[0].outcome, Restored::Conflict);
+        let outside = std::fs::read_to_string(dir.path().join("outside.txt")).expect("read");
+        assert_eq!(outside, "two\n");
     }
 
     fn put(dir: &Path, name: &str, text: &str) {
@@ -433,5 +614,56 @@ mod tests {
         let outcome = |p: &str| done.iter().find(|f| f.path == p).map(|f| f.outcome.clone());
         assert_eq!(outcome("b.txt"), Some(Restored::OtherSession));
         assert_eq!(outcome("c.txt"), Some(Restored::Ambiguous));
+    }
+
+    /// Makes everything recorded in `folder` two days old.
+    fn age(folder: &Path) {
+        let then = std::time::SystemTime::now() - std::time::Duration::from_hours(48);
+        for entry in std::fs::read_dir(folder).expect("listed").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                age(&path);
+            } else {
+                let file = std::fs::File::open(&path).expect("opened");
+                file.set_modified(then).expect("aged");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn what_no_snapshot_holds_goes_a_day_later() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (work, store) = (dir.path().join("work"), dir.path().join("shadow"));
+        std::fs::create_dir_all(&work).expect("made");
+        let shadow = Shadow::new(&store, &work);
+        let mut taken = Vec::new();
+        for text in ["one\n", "two\n", "three\n", "four\n"] {
+            put(&work, "a.txt", text);
+            taken.push(shadow.track().await.expect("tracked"));
+        }
+        let left = async || {
+            let mut left = Vec::new();
+            for tree in &taken {
+                left.push(shadow.blob(tree, "a.txt").await.is_some());
+            }
+            left
+        };
+        // More names than one answer of git's holds, most of them another
+        // project's.
+        let mut kept: HashSet<String> = (0..5_000).map(|n| format!("{n:040x}")).collect();
+        kept.insert(taken[1].clone());
+
+        assert_eq!(shadow.hold().await.prune(&kept).await, Ok(1));
+        assert_eq!(left().await, [true; 4], "all are new");
+
+        age(&store);
+        assert_eq!(shadow.hold().await.prune(&kept).await, Ok(1));
+        // (The last is how the files are now.)
+        assert_eq!(left().await, [false, true, false, true]);
+        assert_eq!(shadow.track().await.as_ref(), Ok(&taken[3]));
+        assert_eq!(
+            shadow.changed(&taken[1], &taken[3]).await,
+            Ok(vec!["a.txt".to_owned()])
+        );
     }
 }

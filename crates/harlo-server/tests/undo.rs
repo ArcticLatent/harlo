@@ -260,3 +260,60 @@ async fn an_edit_made_during_a_long_step_survives_and_is_reported() {
         "{revert}"
     );
 }
+
+/// The changes of one turn, or of a run of them, are the agent's own: not
+/// those of other turns, nor what the person did to the files since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turns_changes_are_the_agents_own() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let project = sandbox.project();
+    std::fs::write(project.join("a.txt"), "alpha\nmine\n").expect("a");
+    let id = session(&client, &sandbox, &[]).await;
+    for script in [
+        r#"tool edit {"path":"a.txt","oldString":"alpha","newString":"beta"} ;; say one"#,
+        r#"tool edit {"path":"a.txt","oldString":"beta","newString":"gamma"} | tool write {"path":"[b].txt","content":"b\n"} ;; say two"#,
+        "say three",
+    ] {
+        turn(&client, &id, script).await;
+    }
+    std::fs::write(project.join("a.txt"), "gamma\nmine, changed\nadded\n").expect("a");
+    let prompts = prompts(&client, &id).await;
+    let changed = async |from: &str, to: Option<&str>| {
+        let diffs = client.diff_since(&id, from, to).await.expect("diff");
+        diffs
+            .into_iter()
+            .map(|d| {
+                let lines: Vec<String> = d
+                    .patch
+                    .lines()
+                    .skip_while(|l| !l.starts_with("@@"))
+                    .filter(|l| l.starts_with(['+', '-']))
+                    .map(str::to_owned)
+                    .collect();
+                (d.file, lines.join(" "))
+            })
+            .collect::<Vec<_>>()
+    };
+    let one = |file: &str, lines: &str| (file.to_owned(), lines.to_owned());
+    assert_eq!(
+        changed(&prompts[0], None).await,
+        [one("a.txt", "-alpha +beta")]
+    );
+    assert_eq!(
+        changed(&prompts[1], None).await,
+        [one("a.txt", "-beta +gamma"), one("[b].txt", "+b")]
+    );
+    assert_eq!(changed(&prompts[2], None).await, []);
+    assert_eq!(
+        changed(&prompts[0], Some(&prompts[2])).await,
+        [one("a.txt", "-alpha +gamma"), one("[b].txt", "+b")]
+    );
+    for (from, to) in [
+        (prompts[1].as_str(), Some(prompts[0].as_str())),
+        ("msg_elsewhere", None),
+    ] {
+        let refused = client.diff_since(&id, from, to).await;
+        assert_eq!(refused.expect_err("refused").http_status(), Some(400));
+    }
+}

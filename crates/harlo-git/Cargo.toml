@@ -1,0 +1,19 @@
+[package]
+name = "harlo-git"
+description = "How Harlo runs git to read a repository, without starting programs the repository names"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["process", "io-util"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "process"] }
+
+[lints]
+workspace = true

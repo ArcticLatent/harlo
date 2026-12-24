@@ -827,6 +827,33 @@ async fn a_step_refused_as_too_long_is_summarized_and_asked_again() {
     );
 }
 
+/// A stream that ends with no word that the reply is over was cut off: what
+/// came of it isn't the answer, and a call in it isn't run.
+#[tokio::test]
+async fn a_reply_that_stops_short_fails_the_turn() {
+    for script in [
+        "say Half an ans | short",
+        r#"tool write {"path":"made.txt","content":"half"} | short"#,
+    ] {
+        let dir = tempfile::tempdir().expect("dir");
+        let model = Model::start(dir.path());
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).expect("project");
+        let events = Events::default();
+        let person = Person {
+            answer: Answer::Once,
+            asked: Mutex::default(),
+        };
+        let turn = turn(&model, &project, script, false);
+        let outcome = run(turn, &events, &person, &CancellationToken::new()).await;
+        let Outcome::Failed(why) = outcome else {
+            panic!("{script}: {outcome:?}");
+        };
+        assert!(why.to_string().contains("before the model had finished"));
+        assert!(!project.join("made.txt").exists());
+    }
+}
+
 #[tokio::test]
 async fn a_full_context_is_summarized_before_the_next_step() {
     let dir = tempfile::tempdir().expect("dir");

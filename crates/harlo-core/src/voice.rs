@@ -20,8 +20,10 @@ pub const SAMPLE_RATE: u32 = 16_000;
 /// zeros or a bit of noise below this; quiet speech is far above it.
 const SILENCE: f32 = 0.0001;
 
-/// Where the models download from, unless a test points elsewhere.
-const SOURCE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+/// Where the models download from, unless a test points elsewhere: one
+/// revision of them, which [`Model::sha256`] goes with.
+const SOURCE: &str =
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1";
 
 /// A Whisper speech model Harlo offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -67,6 +69,14 @@ impl Model {
         match self {
             Self::Base => 147_951_465,
             Self::Small => 487_601_967,
+        }
+    }
+
+    /// The checksum of its file.
+    fn sha256(self) -> &'static str {
+        match self {
+            Self::Base => "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+            Self::Small => "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
         }
     }
 
@@ -154,13 +164,16 @@ impl Models {
     }
 
     /// Downloads `model`, telling how far it got; dropping the stream stops
-    /// it, and the next download starts over.
+    /// it, and the next download goes on from there.
+    ///
+    /// Only the published file is taken. From another source than Harlo's
+    /// own, any is, and a download that was stopped starts over.
     pub fn download(&self, model: Model) -> impl Stream<Item = Download> + Send + 'static {
         Fetch {
             url: format!("{}/{}", self.source, model.file()),
             path: self.path(model),
             size: model.size(),
-            sha256: None,
+            sha256: (self.source == SOURCE).then(|| model.sha256().to_owned()),
         }
         .download()
     }

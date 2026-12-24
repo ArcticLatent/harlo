@@ -30,9 +30,8 @@ def run(h, s):
     h.resize(832, 740)
     command = 'sleep 1; echo "' + 'long command ' * 10 + '" > log;\necho checked; exit 7'
     send(h, 'tool shell ' + json.dumps({"command": command, "background": True}) + ' ;; say Started.')
-    h.wait("Background command failed", timeout=30)
-    status = h.wait("Exit 7")
-    s.expect(status.x + status.w <= h.size[0], "the exit status fits beside the command")
+    row = h.wait("Background command failed", timeout=30)
+    s.expect(row.x + row.w <= h.size[0], "the result fits beside its command")
     output = f"$ {command}\n\nchecked"
     s.expect(not h.find(output) and not h.says("<background-result"), "no raw result in the chat")
     h.shot("result")

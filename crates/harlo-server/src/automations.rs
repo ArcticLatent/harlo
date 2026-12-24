@@ -357,6 +357,48 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Moves `automation` on from `due` to its next time without running it.
+    fn leave_out(&self, automation: &Value, due: i64) -> Result<(), Error> {
+        let next = next_due(automation, due).unwrap_or_else(now);
+        self.conn().execute(
+            "UPDATE automation SET data = json_set(data, '$.nextDueAt', ?3)
+             WHERE id = ?1 AND json_extract(data, '$.nextDueAt') = ?2",
+            rusqlite::params![automation["id"].as_str(), due, next],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps how automation `id`'s run went. All else it says may have been
+    /// changed during the run, and stays as it is now.
+    fn end_run(&self, id: &str, late: bool, went: &Went) -> Result<(), Error> {
+        let outcome = match (went.ok, late) {
+            (false, _) => "failed",
+            (true, true) => "late",
+            (true, false) => "fired",
+        };
+        let conn = self.conn();
+        conn.execute(
+            "UPDATE automation SET data = json_set(data, '$.lastOutcome', ?2,
+                 '$.lastOutput', ?3, '$.time.updated', ?4) WHERE id = ?1",
+            rusqlite::params![id, outcome, kept(&went.output), now()],
+        )?;
+        if let Some(state) = &went.state {
+            conn.execute(
+                "UPDATE automation SET data = json_set(data, '$.state', json(?2)) WHERE id = ?1",
+                [id, &state.to_string()],
+            )?;
+        }
+        if went.done {
+            // One paused meanwhile is done too: it says so itself.
+            conn.execute(
+                "UPDATE automation SET data = json_remove(json_set(data, '$.status', 'done'),
+                     '$.nextDueAt') WHERE id = ?1",
+                [id],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Marks in-flight prompt runs interrupted after a server restart;
     /// returns their IDs.
     pub(crate) fn end_scheduled_prompts(&self) -> Result<Vec<String>, Error> {
@@ -396,6 +438,45 @@ fn prompt_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "messageID": row.get::<_, Option<String>>(7)?, "detail": row.get::<_, Option<String>>(8)?,
     }))
 }
+/// How a schedule's command or script went.
+struct Went {
+    ok: bool,
+    /// What it printed, or why it failed.
+    output: String,
+    /// What a script wants to be given the next time.
+    state: Option<Value>,
+    /// Whether a script says that it needn't run again.
+    done: bool,
+}
+
+impl Went {
+    /// A run that keeps nothing for the next one.
+    fn plainly(ok: bool, output: String) -> Self {
+        Self {
+            ok,
+            output,
+            state: None,
+            done: false,
+        }
+    }
+}
+
+/// Marks an automation as running until it's dropped.
+struct Going(Arc<Server>, String);
+
+impl Going {
+    fn start(server: &Arc<Server>, id: &str) -> Self {
+        lock(&server.live).automating.insert(id.to_owned());
+        Self(Arc::clone(server), id.to_owned())
+    }
+}
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        lock(&self.0.live).automating.remove(&self.1);
+    }
+}
+
 impl Server {
     /// The automations, of project `project` or all.
     ///
@@ -528,7 +609,11 @@ impl Server {
             .plugin_rules()
             .into_iter()
             .chain([
-                ("config".to_owned(), folder.config.permissions.clone()),
+                (
+                    harlo_engine::CONFIG.to_owned(),
+                    folder.config.permissions.clone(),
+                ),
+                (harlo_engine::PROJECT.to_owned(), folder.rules.clone()),
                 ("saved".to_owned(), self.saved_rules(&session.project_id)),
                 ("session".to_owned(), own),
             ])
@@ -789,29 +874,18 @@ impl Server {
 
     /// Runs marked automation `automation`, which was due at `due`, and
     /// keeps how it went.
-    async fn fire(self: &Arc<Self>, mut automation: Value, due: i64) {
+    async fn fire(self: &Arc<Self>, automation: Value, due: i64) {
         let runs = automation["runCount"].as_u64().unwrap_or(1) - 1;
         let late = automation["lastRunAt"].as_i64().unwrap_or_else(now) - due > 60_000;
-        let (ok, output) = self.run_action(&mut automation, runs).await;
-        automation["lastOutcome"] = json!(match (ok, late) {
-            (false, _) => "failed",
-            (true, true) => "late",
-            (true, false) => "fired",
-        });
-        automation["lastOutput"] = json!(kept(&output));
-        automation["time"]["updated"] = json!(now());
-        // A pause, a removal or a status the run set meanwhile is kept.
-        if let Ok(kept_now) = self.automation(automation["id"].as_str().unwrap_or_default()) {
-            if kept_now["status"] == "paused" {
-                automation["status"] = json!("paused");
-            }
-            let _ = self.store.put_automation(&automation);
+        let ran = self.run_action(&automation, runs).await;
+        let id = automation["id"].as_str().unwrap_or_default();
+        if let Err(error) = self.store.end_run(id, late, &ran) {
+            tracing::error!(%error, id, "couldn't keep how a schedule's run went");
         }
     }
 
-    /// Does what `automation` does; returns whether it worked, and what it
-    /// printed or where it went.
-    async fn run_action(self: &Arc<Self>, automation: &mut Value, runs: u64) -> (bool, String) {
+    /// Does what `automation` does.
+    async fn run_action(self: &Arc<Self>, automation: &Value, runs: u64) -> Went {
         let directory = automation["directory"]
             .as_str()
             .unwrap_or_default()
@@ -830,7 +904,7 @@ impl Server {
                     &CancellationToken::new(),
                 )
                 .await;
-                match ran.ended {
+                let (ok, output) = match ran.ended {
                     Ended::Exited(Some(0)) => (true, ran.output),
                     Ended::Exited(code) => (
                         false,
@@ -839,10 +913,11 @@ impl Server {
                     Ended::TimedOut => (false, format!("{}\n\nIt ran out of time.", ran.output)),
                     Ended::Stopped => (false, ran.output),
                     Ended::NotStarted(why) => (false, why),
-                }
+                };
+                Went::plainly(ok, output)
             }
             Some("code") => self.run_code(automation, runs).await,
-            _ => (false, "It has no action.".to_owned()),
+            _ => Went::plainly(false, "It has no action.".to_owned()),
         }
     }
 
@@ -871,9 +946,8 @@ impl Server {
         Some(sandbox.confine(Path::new(directory), command))
     }
 
-    /// Runs `automation`'s Code Mode script; keeps the state it returns,
-    /// stops it when it says it's done, and sends what it asks to send.
-    async fn run_code(self: &Arc<Self>, automation: &mut Value, runs: u64) -> (bool, String) {
+    /// Runs `automation`'s Code Mode script, and sends what it asks to send.
+    async fn run_code(self: &Arc<Self>, automation: &Value, runs: u64) -> Went {
         let session = automation["sessionID"].as_str().map(str::to_owned);
         let directory = session
             .as_deref()
@@ -903,25 +977,54 @@ impl Server {
         .await;
         let (text, _) = ran.text();
         let Ok(value) = &ran.value else {
-            return (false, text);
+            return Went::plainly(false, text);
         };
         let value = value.clone().unwrap_or(Value::Null);
-        if let Some(state) = value.get("state") {
-            automation["state"] = state.clone();
-        }
-        if value["done"] == true {
-            automation["status"] = json!("done");
-        }
-        let mut output = text;
+        let mut went = Went {
+            ok: true,
+            output: text,
+            state: value.get("state").cloned(),
+            done: value["done"] == true,
+        };
         if let Some(prompt) = value["send"]["prompt"].as_str()
             && let Some(session) = automation["sessionID"].as_str()
         {
             match self.prompt(session, None, prompt, "queue", Vec::new(), Vec::new()) {
-                Ok(_) => output = format!("Sent to session {session}.\n\n{output}"),
-                Err(why) => return (false, why.to_string()),
+                Ok(_) => went.output = format!("Sent to session {session}.\n\n{}", went.output),
+                Err(why) => {
+                    went.ok = false;
+                    went.output = why.to_string();
+                }
             }
         }
-        (true, output)
+        went
+    }
+
+    /// Runs `automation`, which was due at `due`, unless its command or
+    /// script still runs from the last time: this occurrence is then left
+    /// out.
+    ///
+    /// Two at once would work on the same files, and a script's would each
+    /// return a state that knows nothing of the other's. A prompt waits for
+    /// its turn instead.
+    fn occur(self: &Arc<Self>, automation: Value, due: i64) -> Result<(), Error> {
+        let id = automation["id"].as_str().unwrap_or_default();
+        if lock(&self.live).automating.contains(id) {
+            return self.store.leave_out(&automation, due);
+        }
+        match self.mark(automation, due)? {
+            Some((marked, Some(id))) => self.fire_prompt(&marked, &id, due),
+            Some((marked, None)) => {
+                let going = Going::start(self, marked["id"].as_str().unwrap_or_default());
+                let server = Arc::clone(self);
+                tokio::spawn(async move {
+                    server.fire(marked, due).await;
+                    drop(going);
+                });
+            }
+            None => {}
+        }
+        Ok(())
     }
 
     /// Fires the automations that are due.
@@ -933,16 +1036,9 @@ impl Server {
             let due = automation["nextDueAt"].as_i64();
             if automation["status"] == "active"
                 && let Some(due) = due.filter(|d| *d <= now())
+                && let Err(error) = self.occur(automation, due)
             {
-                match self.mark(automation, due) {
-                    Ok(Some((marked, Some(id)))) => self.fire_prompt(&marked, &id, due),
-                    Ok(Some((marked, None))) => {
-                        let server = Arc::clone(self);
-                        tokio::spawn(async move { server.fire(marked, due).await });
-                    }
-                    Ok(None) => {}
-                    Err(error) => tracing::error!(%error, "couldn't start a scheduled run"),
-                }
+                tracing::error!(%error, "couldn't start a scheduled run");
             }
         }
     }
@@ -963,6 +1059,50 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runs_end_keeps_what_changed_meanwhile() {
+        let store = crate::Store::in_memory().expect("a store");
+        let kept = |store: &Store| store.automations().expect("the list")[0].clone();
+        store
+            .put_automation(&json!({
+                "id": "aut_1", "name": "Renamed", "status": "paused", "runCount": 7,
+                "nextDueAt": 99, "time": { "created": 1, "updated": 1 },
+            }))
+            .expect("kept");
+        let went = |state: Option<Value>, done| Went {
+            ok: true,
+            output: "Counted.".to_owned(),
+            state,
+            done,
+        };
+        store
+            .end_run("aut_1", false, &went(Some(json!({ "seen": ["a"] })), false))
+            .expect("ended");
+        let now = kept(&store);
+        assert_eq!(
+            (&now["name"], &now["status"], &now["runCount"]),
+            (&json!("Renamed"), &json!("paused"), &json!(7))
+        );
+        assert_eq!(now["lastOutcome"], "fired");
+        assert_eq!(now["lastOutput"], "Counted.");
+        assert_eq!(now["state"], json!({ "seen": ["a"] }));
+        assert_eq!(now["nextDueAt"], 99);
+
+        // Without a state of its own, it keeps the one before.
+        store
+            .end_run("aut_1", true, &went(None, true))
+            .expect("ended");
+        let now = kept(&store);
+        assert_eq!(now["state"], json!({ "seen": ["a"] }));
+        assert_eq!(
+            (&now["status"], &now["lastOutcome"]),
+            (&json!("done"), &json!("late"))
+        );
+        assert!(now.get("nextDueAt").is_none(), "{now}");
+        let gone = store.end_run("aut_gone", false, &went(None, false));
+        gone.expect("nothing to end");
+    }
 
     #[test]
     fn only_a_schedules_newest_ended_runs_are_kept() {

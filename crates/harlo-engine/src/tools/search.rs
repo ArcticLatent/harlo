@@ -13,6 +13,8 @@ use globset::GlobBuilder;
 use ignore::WalkBuilder;
 use regex::Regex;
 
+use super::file::within;
+
 /// The most files, or matching lines, a search lists for a model.
 pub(super) const MAX_FILES: usize = 100;
 /// The longest line `grep` shows whole.
@@ -99,7 +101,7 @@ pub fn glob(
                 .ok()
                 .and_then(|m| m.modified().ok())
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            found.push((changed, shown(path, cwd)));
+            found.push((changed, within(path, cwd)));
         }
     }
     if found.is_empty() {
@@ -171,13 +173,13 @@ pub fn grep(
         }
         if entry.depth() > 0
             && let Some(may_read) = may_read
-            && !may_read(&shown(path, cwd))
+            && !may_read(&within(path, cwd))
         {
             left_out += 1;
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(path) else {
-            // Not text.
+        let Ok(text) = super::file::text(path, "", MAX_BYTES) else {
+            // Not text, or too large.
             continue;
         };
         if files_only {
@@ -189,7 +191,7 @@ pub fn grep(
                 more = true;
                 break;
             }
-            let _ = writeln!(out, "{} ({lines})", shown(path, cwd));
+            let _ = writeln!(out, "{} ({lines})", within(path, cwd));
             count += 1;
             continue;
         }
@@ -203,7 +205,7 @@ pub fn grep(
                 break;
             }
             if !header {
-                let _ = writeln!(out, "{}:", shown(path, cwd));
+                let _ = writeln!(out, "{}:", within(path, cwd));
                 header = true;
             }
             let line: String = line.chars().take(MAX_LINE).collect();
@@ -229,13 +231,9 @@ pub fn grep(
     Ok(out.trim_end().to_owned())
 }
 
-/// `path` relative to the project when it's inside it.
-fn shown(path: &Path, cwd: &Path) -> String {
-    path.strip_prefix(cwd)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .into_owned()
-}
+/// The largest file a search looks in, in bytes: past any source file, and
+/// small enough to hold.
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[cfg(test)]
 mod tests {

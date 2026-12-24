@@ -351,3 +351,70 @@ async fn unattended_mode_doesnt_let_an_agent_schedule_a_command() {
     assert!(refused.to_string().contains("without asking"), "{refused}");
     assert_eq!(client.automations().await.expect("the list"), []);
 }
+
+/// Two runs at once would work on the same files: an occurrence due while
+/// the last run is going is left out. And a run's end changes nothing of
+/// the schedule but how it went.
+#[tokio::test]
+async fn a_schedules_command_never_runs_twice_at_once() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let session = client
+        .create_session(sandbox.project().to_str().expect("UTF-8 path"))
+        .await
+        .expect("session");
+    client
+        .set_permissions(
+            &session.id,
+            &[harlo_client::Rule::any(
+                "shell",
+                harlo_client::Effect::Allow,
+            )],
+        )
+        .await
+        .expect("commands allowed");
+    let automation = client
+        .create_automation_in_zone(
+            &NewAutomation {
+                name: "Every second".into(),
+                session_id: Some(session.id.clone()),
+                directory: None,
+                trigger: AutomationTrigger::Cron("* * * * * *".into()),
+                action: NewAction::Shell(
+                    "echo start >> runs.txt; sleep 1.5; echo end >> runs.txt".into(),
+                ),
+            },
+            Some("UTC"),
+        )
+        .await
+        .expect("schedule");
+    let log = sandbox.project().join("runs.txt");
+    let runs = || std::fs::read_to_string(&log).unwrap_or_default();
+    let until = async |ready: &dyn Fn(&str) -> bool| {
+        let limit = Instant::now() + Duration::from_secs(20);
+        while !ready(&runs()) {
+            assert!(Instant::now() < limit, "{}", runs());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    until(&|said| said.matches("end").count() == 2).await;
+    // Paused during a run, which then ends.
+    until(&|said| said.matches("start").count() == 3).await;
+    client
+        .pause_automation(&automation.id)
+        .await
+        .expect("pause");
+    until(&|said| said.matches("end").count() == 3).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let said = runs();
+    assert_eq!(said, "start\nend\n".repeat(3), "one at a time");
+    let kept = client
+        .automations()
+        .await
+        .expect("the list")
+        .into_iter()
+        .find(|a| a.id == automation.id)
+        .expect("the schedule");
+    assert_eq!(kept.status, harlo_client::AutomationStatus::Paused);
+    assert_eq!(kept.last_outcome.as_deref(), Some("fired"), "{kept:?}");
+}

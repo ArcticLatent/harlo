@@ -255,15 +255,10 @@ impl Server {
             metadata: Some(metadata.clone()),
         };
         self.job_updated(&child, state, Some(now()));
-        self.emit(
-            "session.inbox.enqueued",
-            json!({
-                "inboxID": message.id(), "sessionID": parent,
-                "item": { "type": "synthetic", "payload": { "text": text, "description": description, "metadata": metadata }, "delivery": "queue" },
-            }),
-            Some(&child.location.directory),
-            Some(&parent),
-        );
-        self.enqueue(&parent, message, "queue");
+        let said = json!({
+            "inboxID": message.id(), "sessionID": parent,
+            "item": { "type": "synthetic", "payload": { "text": text, "description": description, "metadata": metadata }, "delivery": "queue" },
+        });
+        self.enqueue(&parent, message, "queue", said, &child.location.directory);
     }
 }

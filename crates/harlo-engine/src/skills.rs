@@ -248,7 +248,7 @@ struct Front {
 
 /// Reads the skill in `file`.
 fn read(file: &Path) -> Option<Skill> {
-    let source = std::fs::read_to_string(file).ok()?;
+    let source = crate::config::markdown(file)?;
     let id = if file.file_name().is_some_and(|n| n == "SKILL.md") {
         file.parent()?.file_name()?.to_str()?.to_owned()
     } else {

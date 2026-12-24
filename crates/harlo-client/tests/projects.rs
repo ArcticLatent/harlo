@@ -171,3 +171,27 @@ async fn an_archived_session_leaves_the_list_and_comes_back() {
         .expect("restored");
     assert!(listed(&client, &session.id).await);
 }
+
+/// A project whose first session was in a worktree that's gone is still
+/// the repository it was made from.
+#[tokio::test]
+async fn a_removed_worktree_isnt_taken_for_the_project() {
+    let sandbox = Sandbox::start().await;
+    let client = sandbox.client();
+    let main = sandbox.project_str();
+    let away = sandbox.root().join("away");
+    let folder = away.to_str().expect("utf-8").to_owned();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&main)
+            .output()
+            .expect("git");
+        assert!(done.status.success(), "{done:?}");
+    };
+    git(&["worktree", "add", "-q", "--detach", &folder]);
+    client.create_session(&folder).await.expect("a session");
+    git(&["worktree", "remove", "--force", &folder]);
+    let project = project(&sandbox, &client).await;
+    assert_eq!(project.directory, main);
+}

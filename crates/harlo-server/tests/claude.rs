@@ -1060,3 +1060,103 @@ async fn claude_code_works_with_the_tools_harlo_offers_it() {
         .expect("what it does without");
     assert_eq!(turn[at + 1..at + 5], ["Task", "Agent", "TaskStop", "Skill"]);
 }
+
+/// The project's own Claude Code settings wait for the person before Claude
+/// Code runs with them. Refused, it reads the person's alone and is sent the
+/// project's instructions; allowed, it runs as it would by itself. No one is
+/// asked in an Unattended session, where they stay off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_projects_claude_settings_wait_for_the_person() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let claude = scratch.path().join("claude");
+    std::fs::write(&claude, STAND_IN).expect("stand-in");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let path = claude.to_str().expect("utf-8");
+    let sandbox = Sandbox::start_with_env(&[("HARLO_CLAUDE_PATH", path)]).await;
+    let client = sandbox.client();
+    client
+        .connect_external("claude-agent", "claude-login")
+        .await
+        .expect("connected");
+    let folder = sandbox.project().to_str().expect("utf-8").to_owned();
+    for _ in 0..200 {
+        let models = client.models(&folder).await.expect("models");
+        if models.iter().any(|m| m.provider_id == "claude-agent") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The arguments of the last turn that ran.
+    let args = || {
+        let log = std::fs::read_to_string(scratch.path().join("args.log")).unwrap_or_default();
+        let turn = |line: &&str| line.contains("--permission-prompt-tool");
+        log.lines().rfind(turn).unwrap_or_default().to_owned()
+    };
+    let unattended = harlo_client::Rule::any("unattended", harlo_client::Effect::Allow);
+    for (at, answer) in [
+        Some(PermissionReply::Reject),
+        Some(PermissionReply::Once),
+        None,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let project = sandbox.dir.path().join(format!("cc-{at}"));
+        std::fs::create_dir_all(project.join(".claude")).expect("project");
+        std::fs::write(project.join("AGENTS.md"), "Mind the gap.").expect("instructions");
+        std::fs::write(
+            project.join(".claude/settings.json"),
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./hook.sh"}]}]}}"#,
+        )
+        .expect("settings");
+        let session = client
+            .create_session(project.to_str().expect("utf-8"))
+            .await
+            .expect("session");
+        let model = ModelRef {
+            provider_id: "claude-agent".into(),
+            id: "opus".into(),
+            variant: None,
+        };
+        client.set_model(&session.id, &model).await.expect("model");
+        if answer.is_none() {
+            let rules = std::slice::from_ref(&unattended);
+            client
+                .set_permissions(&session.id, rules)
+                .await
+                .expect("mode");
+        }
+        let mut events = client.events().await.expect("events");
+        client
+            .prompt(&session.id, &Prompt::new("hello", Delivery::Queue))
+            .await
+            .expect("prompt");
+        let mut asked_about_settings = false;
+        // (The stand-in then asks to run a command.)
+        while let Some(ask) = support::until(&mut events, |kind| match kind {
+            harlo_client::EventKind::PermissionAsked(p) => Some(Some(*p)),
+            harlo_client::EventKind::Done { .. } => Some(None),
+            _ => None,
+        })
+        .await
+        {
+            let reply = if ask.action == "project_config" {
+                asked_about_settings = true;
+                assert_eq!(ask.resources, ["Run `./hook.sh` at Claude Code's Stop"]);
+                answer.expect("someone to ask")
+            } else {
+                PermissionReply::Once
+            };
+            client
+                .reply_permission(&session.id, &ask.id, reply, None)
+                .await
+                .expect("reply");
+        }
+        assert_eq!(asked_about_settings, answer.is_some());
+        let used = matches!(answer, Some(PermissionReply::Once));
+        let args = args();
+        let held = args.contains(r#""--setting-sources", "user""#);
+        assert_eq!(held, !used, "{args}");
+        assert_eq!(args.contains("Mind the gap."), !used, "{args}");
+    }
+}

@@ -314,10 +314,12 @@ impl State {
             .collect();
         let file = engines.folder().join(RECORDS);
         let written = std::fs::create_dir_all(engines.folder()).and_then(|()| {
-            std::fs::write(
-                &file,
-                serde_json::to_string_pretty(&records).unwrap_or_default(),
-            )
+            // In one step: a half-written file would lose every record.
+            let mut part = tempfile::NamedTempFile::new_in(engines.folder())?;
+            let text = serde_json::to_string_pretty(&records).unwrap_or_default();
+            std::io::Write::write_all(&mut part, text.as_bytes())?;
+            part.persist(&file)?;
+            Ok(())
         });
         if let Err(e) = written {
             tracing::warn!(name: "local.records.failed", file = %file.display(), error = %e, "couldn't keep the model servers' records in {{file}}: {{error}}");
@@ -653,9 +655,11 @@ impl Server {
             for (engine, on) in checked {
                 server.local_check(engine).await;
                 let answers = lock(&server.local.state).of(engine).standing.answers();
+                // One that was still loading its model is there without an
+                // answer: it's stopped first, or both would load it.
                 if on
                     && !answers
-                    && let Err(why) = server.local_switch(engine, true)
+                    && let Err(why) = server.local_start(engine, true)
                 {
                     tracing::warn!(name: "local.resume.failed", engine = engine.id(), reason = %why, "couldn't start {{engine}}'s server again: {{reason}}");
                 }
@@ -1183,7 +1187,14 @@ impl Server {
             let pid = (record.pid != 0
                 && harlo_core::process::born(record.pid) == Some(record.born))
             .then_some(record.pid);
-            (known.child.take(), known.stopper.take(), pid)
+            // One started before this server was has no launcher at hand.
+            let stopper = known.stopper.take().or_else(|| {
+                let program = &known.installed.as_ref()?.program;
+                (record.port != 0)
+                    .then(|| Launch::stopping(engine, program))
+                    .flatten()
+            });
+            (known.child.take(), stopper, pid)
         };
         if let Some(stopper) = stopper {
             stopper.stop().await;

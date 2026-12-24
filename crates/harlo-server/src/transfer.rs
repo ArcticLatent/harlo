@@ -86,12 +86,8 @@ impl Server {
         session.fork = boundary
             .clone()
             .map(|b| json!({ "sessionID": id, "boundary": b }));
-        self.store.put_session(&session)?;
-        for message in kept {
-            if let Some(copy) = renumbered(message) {
-                self.store.put_message(&session.id, &copy)?;
-            }
-        }
+        let copies: Vec<Message> = kept.iter().filter_map(renumbered).collect();
+        self.store.import(&session, &copies)?;
         self.created(&session);
         self.emit(
             "session.forked",
@@ -185,6 +181,7 @@ impl Server {
             }
         }
         self.interrupt(id);
+        self.stop_shells(id);
         let scheduled = {
             let mut live = lock(&self.live);
             live.inbox
@@ -251,16 +248,22 @@ impl Server {
             .map(serde_json::from_value::<Message>)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| Refusal::Bad(format!("A message didn't read: {e}")))?;
+        // Storing one again would change the session it's in.
+        for message in &messages {
+            if self.store.has_message(message.id())? {
+                return Err(Refusal::Exists(format!(
+                    "A message of that session is in another one already: {}",
+                    message.id()
+                )));
+            }
+        }
         session.location = Location {
             directory: directory.to_owned(),
         };
         session.project_id = git::project_id(directory).await;
         clear_unattended(&mut session);
         session.time.updated = now();
-        self.store.put_session(&session)?;
-        for message in &messages {
-            self.store.put_message(&session.id, message)?;
-        }
+        self.store.import(&session, &messages)?;
         self.created(&session);
         Ok(session)
     }

@@ -918,8 +918,19 @@ impl Live {
                 }
                 Vec::new()
             }
-            // A report already shown needs nothing more once the agent reads it.
-            EventKind::InboxRemoved { item_id, .. } if self.reported.remove(item_id) => Vec::new(),
+            // A report already shown needs nothing more once the agent reads
+            // it, unless it has moved.
+            EventKind::InboxRemoved {
+                item_id,
+                message_id,
+                ..
+            } if self.reported.remove(item_id) => {
+                if message_id.is_some() {
+                    vec![Change::Remove(item_id.clone()), Change::Reload]
+                } else {
+                    Vec::new()
+                }
+            }
             EventKind::SubagentReported { id, report, .. } => {
                 self.reported.insert(id.clone());
                 vec![Change::Put(Entry::Report {
@@ -928,20 +939,30 @@ impl Live {
                 })]
             }
             EventKind::InboxRemoved {
-                item_id, delivered, ..
-            } => match (self.waiting.remove(item_id), delivered) {
-                (Some(waiting), true) => vec![Change::Put(Entry::Prompt {
-                    key: item_id.clone(),
-                    text: waiting.text,
-                    attachments: waiting.attachments,
-                    pictures: waiting.pictures,
-                    skills: waiting.skills,
-                    agent: None,
-                    model: None,
-                })],
-                (None, true) => vec![Change::Reload],
-                (_, false) => Vec::new(),
-            },
+                item_id,
+                delivered,
+                message_id,
+                ..
+            } => {
+                let shown = match (self.waiting.remove(item_id), delivered) {
+                    (Some(waiting), true) => Change::Put(Entry::Prompt {
+                        key: message_id.as_ref().unwrap_or(item_id).clone(),
+                        text: waiting.text,
+                        attachments: waiting.attachments,
+                        pictures: waiting.pictures,
+                        skills: waiting.skills,
+                        agent: None,
+                        model: None,
+                    }),
+                    (None, true) => Change::Reload,
+                    (_, false) => return Vec::new(),
+                };
+                // Under a new ID, the row shown while it was sent goes.
+                let old = message_id
+                    .is_some()
+                    .then(|| Change::Remove(item_id.clone()));
+                old.into_iter().chain([shown]).collect()
+            }
             EventKind::TextDelta {
                 message_id,
                 ordinal,

@@ -41,6 +41,7 @@ mod stats;
 mod store;
 mod subagents;
 mod telegram;
+mod tidy;
 mod transfer;
 mod trust;
 mod undo;

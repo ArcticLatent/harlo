@@ -267,16 +267,12 @@ impl Server {
         if let Some(description) = description {
             payload["description"] = json!(description);
         }
-        self.emit(
-            "session.inbox.enqueued",
-            json!({
-                "inboxID": message.id(), "sessionID": session.id,
-                "item": { "type": "synthetic", "delivery": delivery, "payload": payload },
-            }),
-            Some(&session.location.directory),
-            Some(&session.id),
-        );
-        self.enqueue(&session.id, message, delivery);
+        let said = json!({
+            "inboxID": message.id(), "sessionID": session.id,
+            "item": { "type": "synthetic", "delivery": delivery, "payload": payload },
+        });
+        let directory = &session.location.directory;
+        self.enqueue(&session.id, message, delivery, said, directory);
     }
 
     /// Runs `/goal <words>` in session `id`: a new objective, or `pause`,

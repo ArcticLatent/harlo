@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::Stream;
 use futures_util::future::try_join_all;
@@ -48,6 +48,27 @@ pub use harlo_client::{
 
 /// The longest wait between reconnection attempts.
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
+
+/// How long after starting a service that isn't there it may be started
+/// again: long enough that one which can't run isn't started over and over.
+const START_AGAIN: Duration = Duration::from_secs(60);
+
+/// When the service was last started from here, if it was.
+#[derive(Debug, Default)]
+struct Started(Option<Instant>);
+
+impl Started {
+    /// Whether the service may be started now; if so, it counts as started.
+    fn again(&mut self, now: Instant) -> bool {
+        let may = self
+            .0
+            .is_none_or(|last| now.duration_since(last) >= START_AGAIN);
+        if may {
+            self.0 = Some(now);
+        }
+        may
+    }
+}
 
 /// Which server to follow.
 ///
@@ -224,13 +245,13 @@ struct Detached;
 
 async fn run(location: Location, tx: mpsc::UnboundedSender<Update>) {
     let mut attempt = 0_u32;
-    let mut started_service = false;
+    let mut started = Started::default();
     loop {
         attempt += 1;
         if tx.send(Update::Connecting { attempt }).is_err() {
             return;
         }
-        let (reason, absent) = match session(&location, &tx, &mut started_service).await {
+        let (reason, absent) = match session(&location, &tx, &mut started).await {
             Ok(Ok(reason)) => {
                 // It was connected, so the next loss starts the backoff over.
                 attempt = 1;
@@ -278,10 +299,10 @@ impl From<String> for Unreached {
 async fn session(
     location: &Location,
     tx: &mpsc::UnboundedSender<Update>,
-    started_service: &mut bool,
+    started: &mut Started,
 ) -> Result<Result<String, Unreached>, Detached> {
     // A tunnel to another computer stays open while the connection lasts.
-    let (client, _tunnel) = match reach(location, started_service).await {
+    let (client, _tunnel) = match reach(location, started).await {
         Ok(reached) => reached,
         Err(why) => return Ok(Err(why)),
     };
@@ -335,7 +356,7 @@ async fn session(
 /// reaches it on another computer.
 async fn reach(
     location: &Location,
-    started_service: &mut bool,
+    started: &mut Started,
 ) -> Result<(Client, Option<ssh::Tunnel>), Unreached> {
     match location {
         Location::Server { url, password } => Ok((
@@ -346,9 +367,8 @@ async fn reach(
             if let Some(client) = local().await? {
                 return Ok((client, None));
             }
-            // Started once when none answers; never stopped.
-            if !*started_service {
-                *started_service = true;
+            // Started when none answers; never stopped.
+            if started.again(Instant::now()) {
                 start_local().await?;
                 if let Some(client) = local().await? {
                     return Ok((client, None));
@@ -358,8 +378,8 @@ async fn reach(
         }
         Location::Ssh { target } => {
             let mut service = ssh::registered(target).await?;
-            // Started there as here, once; never stopped.
-            if service.is_none() && !*started_service {
+            // Started there as here; never stopped.
+            if service.is_none() {
                 // Asked on every try: it may be put there meanwhile.
                 if !ssh::installed(target).await? {
                     return Err(Unreached {
@@ -371,9 +391,10 @@ async fn reach(
                         absent: true,
                     });
                 }
-                *started_service = true;
-                ssh::start_service(target).await?;
-                service = ssh::registered(target).await?;
+                if started.again(Instant::now()) {
+                    ssh::start_service(target).await?;
+                    service = ssh::registered(target).await?;
+                }
             }
             let Some(service) = service else {
                 return Err(format!(
@@ -387,19 +408,6 @@ async fn reach(
             Ok((client, Some(tunnel)))
         }
     }
-}
-
-/// A client for Harlo's server on this computer, started when none runs,
-/// as following it would.
-///
-/// # Errors
-///
-/// When it isn't running and can't be started.
-pub async fn reach_local() -> Result<Client, String> {
-    reach(&Location::Local, &mut false)
-        .await
-        .map(|(client, _)| client)
-        .map_err(|why| why.reason)
 }
 
 /// Returns a client for Harlo's registered server, if it answers.
@@ -508,16 +516,6 @@ pub fn server_copy(bundled: &Path, folder: &Path, version: &str) -> std::io::Res
         let _ = std::fs::remove_file(&part);
     })?;
     Ok(copy)
-}
-
-/// The version of Harlo's server running on this computer, when one is
-/// registered.
-#[must_use]
-pub fn local_version() -> Option<String> {
-    read_registration(&registration())
-        .ok()
-        .flatten()
-        .and_then(|s| s.version)
 }
 
 /// Whether process `pid` runs `harlo-server`, an old copy replaced on disk
@@ -772,4 +770,20 @@ async fn load_catalog(client: &Client, directory: &str) -> Result<Catalog, Error
         resources: resources.unwrap_or_default(),
         todo_tool: setup.todo_tool,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_that_goes_is_started_again_but_not_over_and_over() {
+        let mut started = Started::default();
+        let now = Instant::now();
+        assert!(started.again(now));
+        assert!(!started.again(now + Duration::from_secs(5)));
+        assert!(!started.again(now + START_AGAIN / 2));
+        assert!(started.again(now + START_AGAIN), "a minute later");
+        assert!(!started.again(now + START_AGAIN + Duration::from_secs(5)));
+    }
 }

@@ -241,6 +241,31 @@ pub(crate) fn searched(message: &Message) -> String {
     }
 }
 
+/// Writes `message` of session `session`, new or changed, and its text for
+/// searching.
+fn write_message(
+    conn: &rusqlite::Connection,
+    session: &str,
+    message: &Message,
+) -> Result<(), Error> {
+    let body = serde_json::to_string(message).map_err(json_error)?;
+    let old: Option<i64> = conn
+        .query_row(
+            "SELECT text_row FROM message WHERE id = ?1",
+            [message.id()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let row = index(conn, old, session, message)?;
+    conn.execute(
+        "INSERT INTO message (id, session, body, text_row) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (id) DO UPDATE SET body = excluded.body, text_row = excluded.text_row",
+        params![message.id(), session, body, row],
+    )?;
+    Ok(())
+}
+
 /// Indexes `message`'s text for search in place of the index's row `old`,
 /// the one it had before; returns its row now, none when it has no text.
 ///
@@ -319,6 +344,11 @@ impl Store {
                  message TEXT, time INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS project (id TEXT PRIMARY KEY, settings TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS waiting (
+                 place INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                 session TEXT NOT NULL, delivery TEXT NOT NULL, body TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS renamed (
+                 was TEXT PRIMARY KEY, session TEXT NOT NULL, id TEXT NOT NULL);
              CREATE VIRTUAL TABLE IF NOT EXISTS message_text
                  USING fts5(text, session UNINDEXED, message UNINDEXED);
              CREATE VIRTUAL TABLE IF NOT EXISTS message_words
@@ -625,6 +655,25 @@ impl Store {
         Ok(())
     }
 
+    /// Stores `session` with `messages`, all or nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the write fails, or the session is here already.
+    pub fn import(&self, session: &Session, messages: &[Message]) -> Result<(), Error> {
+        let info = serde_json::to_string(session).map_err(json_error)?;
+        let conn = self.conn();
+        let all = conn.unchecked_transaction()?;
+        all.execute(
+            "INSERT INTO session (id, info) VALUES (?1, ?2)",
+            params![session.id, info],
+        )?;
+        for message in messages {
+            write_message(&all, &session.id, message)?;
+        }
+        all.commit()
+    }
+
     /// The session with ID `id`.
     ///
     /// # Errors
@@ -641,16 +690,23 @@ impl Store {
 
     /// Every session, most recently changed first.
     ///
+    /// One that can't be read is left out, so the others still show.
+    ///
     /// # Errors
     ///
     /// Fails when the read fails.
     pub fn sessions(&self) -> Result<Vec<Session>, Error> {
         let conn = self.reader();
         let mut stmt = conn.prepare("SELECT info FROM session")?;
-        let mut out = stmt
-            .query_map([], |r| r.get::<_, String>(0))?
-            .map(|i| serde_json::from_str::<Session>(&i?).map_err(json_error))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = Vec::new();
+        for info in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            match serde_json::from_str::<Session>(&info?) {
+                Ok(session) => out.push(session),
+                Err(error) => {
+                    tracing::error!(name: "session.unreadable", %error, "left a session out");
+                }
+            }
+        }
         out.sort_by_key(|s| std::cmp::Reverse(s.time.updated));
         Ok(out)
     }
@@ -678,6 +734,8 @@ impl Store {
             [id],
         )?;
         all.execute("DELETE FROM message WHERE session = ?1", [id])?;
+        all.execute("DELETE FROM waiting WHERE session = ?1", [id])?;
+        all.execute("DELETE FROM renamed WHERE session = ?1", [id])?;
         all.execute("DELETE FROM event WHERE aggregate = ?1", [id])?;
         all.execute("DELETE FROM session WHERE id = ?1", [id])?;
         // Remove its goal, checkpoint and any legacy review cursors.
@@ -727,37 +785,164 @@ impl Store {
     ///
     /// Fails when the write fails.
     pub fn put_message(&self, session: &str, message: &Message) -> Result<(), Error> {
-        let body = serde_json::to_string(message).map_err(json_error)?;
         let conn = self.conn();
         let both = conn.unchecked_transaction()?;
-        let old: Option<i64> = both
-            .query_row(
-                "SELECT text_row FROM message WHERE id = ?1",
-                [message.id()],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
-        let row = index(&both, old, session, message)?;
-        both.execute(
-            "INSERT INTO message (id, session, body, text_row) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (id) DO UPDATE SET body = excluded.body, text_row = excluded.text_row",
-            params![message.id(), session, body, row],
-        )?;
+        write_message(&both, session, message)?;
         both.commit()?;
         Ok(())
     }
 
-    /// Whether message `id` is stored.
+    /// The snapshots of files that session `session` names: those around
+    /// its steps, and those an undo there would go back to.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the read fails.
+    pub(crate) fn snapshots(&self, session: &str) -> Result<Vec<String>, Error> {
+        let conn = self.conn();
+        let mut found = conn.prepare(
+            "WITH named AS (
+                 SELECT json_extract(body, '$.snapshot.start') AS one,
+                        json_extract(body, '$.snapshot.end') AS other
+                 FROM message WHERE session = ?1
+                 UNION ALL
+                 SELECT json_extract(info, '$.revert.snapshot'),
+                        json_extract(info, '$.revert.restored')
+                 FROM session WHERE id = ?1)
+             SELECT one FROM named WHERE one IS NOT NULL
+             UNION SELECT other FROM named WHERE other IS NOT NULL",
+        )?;
+        found.query_map([session], |row| row.get(0))?.collect()
+    }
+
+    /// Whether message `id` came to a session: stored, under this ID or the
+    /// one it got when it was delivered, or waiting still.
     ///
     /// # Errors
     ///
     /// Fails when the read fails.
     pub fn has_message(&self, id: &str) -> Result<bool, Error> {
         self.conn()
-            .query_row("SELECT 1 FROM message WHERE id = ?1", [id], |_| Ok(()))
+            .query_row(
+                "SELECT 1 FROM message WHERE id = ?1
+                 UNION ALL SELECT 1 FROM renamed WHERE was = ?1
+                 UNION ALL SELECT 1 FROM waiting WHERE id = ?1",
+                [id],
+                |_| Ok(()),
+            )
             .optional()
             .map(|found| found.is_some())
+    }
+
+    /// The ID of session `session`'s last message.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the read fails.
+    pub fn last_message_id(&self, session: &str) -> Result<Option<String>, Error> {
+        self.conn().query_row(
+            "SELECT MAX(id) FROM message WHERE session = ?1",
+            [session],
+            |r| r.get(0),
+        )
+    }
+
+    /// Keeps `message`, which waits for session `session`'s run, until it's
+    /// delivered ([`Self::deliver`]) or taken back ([`Self::end_wait`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the write fails.
+    pub fn wait(&self, session: &str, message: &Message, delivery: &str) -> Result<(), Error> {
+        let body = serde_json::to_string(message).map_err(json_error)?;
+        self.conn().execute(
+            "INSERT OR REPLACE INTO waiting (id, session, delivery, body) VALUES (?1, ?2, ?3, ?4)",
+            params![message.id(), session, delivery, body],
+        )?;
+        Ok(())
+    }
+
+    /// Changes how waiting message `id` reaches its run.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the write fails.
+    pub fn set_wait(&self, id: &str, delivery: &str) -> Result<(), Error> {
+        self.conn().execute(
+            "UPDATE waiting SET delivery = ?2 WHERE id = ?1",
+            [id, delivery],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets waiting message `id`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the write fails.
+    pub fn end_wait(&self, id: &str) -> Result<(), Error> {
+        self.conn()
+            .execute("DELETE FROM waiting WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Stores `message` in session `session`, where it waited as `was`
+    /// until now.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the write fails: it's then still waiting.
+    pub fn deliver(&self, session: &str, was: &str, message: &Message) -> Result<(), Error> {
+        let conn = self.conn();
+        let all = conn.unchecked_transaction()?;
+        write_message(&all, session, message)?;
+        all.execute("DELETE FROM waiting WHERE id = ?1", [was])?;
+        if was != message.id() {
+            all.execute(
+                "INSERT OR REPLACE INTO renamed (was, session, id) VALUES (?1, ?2, ?3)",
+                [was, session, message.id()],
+            )?;
+        }
+        all.commit()?;
+        Ok(())
+    }
+
+    /// The messages that waited when the server last stopped, with their
+    /// sessions and how they're to be delivered, in the order they came.
+    ///
+    /// Those of a schedule are dropped: their occurrences ended with the
+    /// server. So is one that can't be read.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store does.
+    pub fn waiting(&self) -> Result<Vec<(String, Message, String)>, Error> {
+        let conn = self.conn();
+        conn.execute(
+            "DELETE FROM waiting WHERE id IN (SELECT id FROM scheduled_prompt)
+                 OR session NOT IN (SELECT id FROM session)",
+            [],
+        )?;
+        let mut stmt =
+            conn.prepare("SELECT session, body, delivery FROM waiting ORDER BY place")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut all = Vec::new();
+        for row in rows {
+            let (session, body, delivery) = row?;
+            match serde_json::from_str(&body) {
+                Ok(message) => all.push((session, message, delivery)),
+                Err(e) => {
+                    tracing::warn!(name: "waiting.unreadable", error = %e, "dropping a message");
+                }
+            }
+        }
+        Ok(all)
     }
 
     /// Records the decision on permission request `request`, once: false
@@ -1081,6 +1266,29 @@ mod tests {
             skills: Vec::new(),
             files: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_session_that_cant_be_read_leaves_the_others_listed() {
+        let store = Store::in_memory().expect("store");
+        let whole = [prompt("msg_1", "one"), prompt("msg_2", "two")];
+        store.import(&session("ses_1"), &whole).expect("stored");
+        store.put_session(&session("ses_2")).expect("stored");
+        store
+            .conn()
+            .execute(
+                "UPDATE session SET info = '{\"id\": 5}' WHERE id = 'ses_2'",
+                [],
+            )
+            .expect("spoiled");
+        let listed = store.sessions().expect("listed");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "ses_1");
+        assert_eq!(store.messages("ses_1").expect("messages").len(), 2);
+        // It's there already: nothing of it is written again.
+        let again = store.import(&session("ses_1"), &[prompt("msg_3", "three")]);
+        assert!(again.is_err());
+        assert_eq!(store.messages("ses_1").expect("messages").len(), 2);
     }
 
     /// The messages search finds for `word`, and how many rows its index has.

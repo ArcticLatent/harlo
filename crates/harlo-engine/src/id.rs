@@ -25,6 +25,29 @@ pub fn ascending_id(prefix: &str) -> String {
     make(prefix, false)
 }
 
+/// A new ascending ID that also sorts after `last`, and so do those made
+/// later.
+///
+/// `last` may have been made by another computer, or before this one's
+/// clock was set back.
+#[must_use]
+pub fn ascending_after(prefix: &str, last: &str) -> String {
+    let fresh = ascending_id(prefix);
+    if fresh.as_str() > last {
+        return fresh;
+    }
+    let value = last
+        .split_once('_')
+        .and_then(|(_, body)| u64::from_str_radix(body.get(..TIME_DIGITS)?, 16).ok());
+    if let Some(value) = value {
+        let mut kept = LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *kept = (*kept).max((value / 0x1000, value % 0x1000));
+    }
+    ascending_id(prefix)
+}
+
 /// A new ID that sorts before every earlier one, such as `ses_df38…`.
 #[must_use]
 pub fn descending_id(prefix: &str) -> String {
@@ -65,17 +88,18 @@ fn now_millis() -> u64 {
 }
 
 fn make(prefix: &str, descending: bool) -> String {
-    let millis = now_millis();
-    let counter = {
+    let (millis, counter) = {
+        let now = now_millis();
         let mut last = LAST
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if last.0 == millis {
+        // (Not before the last one's time, should the clock be set back.)
+        if last.0 >= now {
             last.1 += 1;
         } else {
-            *last = (millis, 1);
+            *last = (now, 1);
         }
-        last.1
+        *last
     };
     let mut value = millis.wrapping_mul(0x1000).wrapping_add(counter) & 0xffff_ffff_ffff;
     if descending {
@@ -113,6 +137,18 @@ mod tests {
         let before = just_before(&b).expect("before");
         assert!(before < b && before.len() == b.len(), "{before} before {b}");
         assert_eq!(just_before("msg_000000000000abc"), None);
+    }
+
+    #[test]
+    fn an_id_sorts_after_one_from_a_clock_that_is_ahead() {
+        let now = ascending_id("msg");
+        assert!(ascending_after("msg", &now) > now);
+        // Two seconds ahead.
+        let ahead = with_value("msg", (now_millis() + 2_000) * 0x1000 + 7);
+        let next = ascending_after("msg", &ahead);
+        assert!(next > ahead, "{next} after {ahead}");
+        assert!(ascending_id("msg") > next, "and those made later follow it");
+        assert!(ascending_after("msg", "not an ID") > next);
     }
 
     #[test]

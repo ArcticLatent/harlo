@@ -7,6 +7,10 @@
 //! only when it is. Reading what changed works anywhere, through the server
 //! (see `harlo_client::Client::working_changes`).
 //!
+//! Reading a repository happens on its own, whenever the window shows it, so
+//! it goes through `harlo_git` and starts no program the repository names.
+//! What the user asks for runs its hooks and filters, as in a terminal.
+//!
 //! `git` never prompts: `GIT_TERMINAL_PROMPT=0` makes a push that needs a
 //! password fail with a message instead of waiting on a terminal nobody sees.
 
@@ -166,16 +170,18 @@ impl Repo {
     ///
     /// Fails when the folder isn't in a Git repository or `git` can't run.
     pub async fn status(&self) -> Result<Status, Error> {
-        let out = self
-            .git(&[
+        let mut command = harlo_git::reading(&self.dir, &self.env).await;
+        command
+            .args([
                 "status",
                 "--porcelain=v2",
                 "--branch",
                 "-z",
                 "--untracked-files=all",
             ])
-            .await?;
-        let prefix = self.git(&["rev-parse", "--show-prefix"]).await?;
+            .args(harlo_git::STATUS);
+        let out = finished(command).await?.0;
+        let prefix = self.read(&["rev-parse", "--show-prefix"]).await?;
         Ok(Status {
             prefix: prefix.trim().to_owned(),
             ..parse_status(&out)
@@ -283,14 +289,11 @@ impl Repo {
         let cant_run = |e: std::io::Error| Error {
             message: format!("Couldn't run git: {e}"),
         };
-        let mut child = Command::new("git")
+        let mut child = harlo_git::quiet(&self.dir, &self.env)
             .args(["check-ignore", "-z", "--stdin"])
-            .current_dir(&self.dir)
-            .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
             .spawn()
             .map_err(cant_run)?;
         let mut input = Vec::new();
@@ -328,7 +331,7 @@ impl Repo {
     /// Fails when the folder isn't in a Git repository or `git` can't run.
     pub async fn branches(&self) -> Result<Branches, Error> {
         let out = self
-            .git(&[
+            .read(&[
                 "for-each-ref",
                 "--sort=-committerdate",
                 "--format=%(refname)%00%(refname:short)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)",
@@ -336,7 +339,7 @@ impl Repo {
                 "refs/remotes",
             ])
             .await?;
-        let current = self.git(&["branch", "--show-current"]).await?;
+        let current = self.read(&["branch", "--show-current"]).await?;
         let mut branches = Branches {
             current: Some(current.trim().to_owned()).filter(|c| !c.is_empty()),
             ..Branches::default()
@@ -391,24 +394,57 @@ impl Repo {
             });
         }
         let mut said = Vec::new();
+        let mut stashed = false;
         if stash {
             let note = format!("Harlo: before switching to {name}");
+            let before = self.newest_stash().await;
             let (out, err) = self
                 .run(&["stash", "push", "--include-untracked", "-m", &note])
                 .await?;
+            stashed = self.newest_stash().await != before;
             said.push(format!("{}{}", out.trim(), err.trim()));
         }
-        let (out, err) = if remote {
-            self.run(&["switch", "--track", name]).await?
+        let args: &[&str] = if remote {
+            &["switch", "--track", name]
         } else {
-            self.run(&["switch", name]).await?
+            &["switch", name]
+        };
+        let (out, err) = match self.run(args).await {
+            Ok(done) => done,
+            Err(error) if stashed => return Err(self.put_back(error).await),
+            Err(error) => return Err(error),
         };
         said.push(format!("{}{}", out.trim(), err.trim()));
+        if stashed {
+            said.push(
+                "Your changes are in the stash; “git stash pop” brings them back.".to_owned(),
+            );
+        }
         Ok(said
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\n"))
+    }
+
+    /// The commit of the newest stash, if there's one.
+    async fn newest_stash(&self) -> Option<String> {
+        let args = ["rev-parse", "--verify", "--quiet", "refs/stash"];
+        self.read(&args).await.ok()
+    }
+
+    /// Takes the changes just stashed out again, after the switch they were
+    /// stashed for failed with `error`; returns what to say about it all.
+    async fn put_back(&self, error: Error) -> Error {
+        match self.run(&["stash", "pop", "--index"]).await {
+            Ok(_) => error,
+            Err(why) => Error {
+                message: format!(
+                    "{}\nYour changes are in the stash; “git stash pop” brings them back. Harlo couldn't: {}",
+                    error.message, why.message
+                ),
+            },
+        }
     }
 
     /// Returns the unified diff of `path` (relative to the repository's
@@ -420,8 +456,12 @@ impl Repo {
     /// Fails when the folder isn't in a Git repository or `git` can't run.
     pub async fn diff_file(&self, path: &str) -> Result<String, Error> {
         let spec = format!(":(top,literal){path}");
-        self.git(&["diff", "HEAD", "--no-color", "--no-ext-diff", "--", &spec])
-            .await
+        let mut command = harlo_git::reading(&self.dir, &self.env).await;
+        command
+            .arg("diff")
+            .args(harlo_git::DIFF)
+            .args(["HEAD", "--", &spec]);
+        finished(command).await.map(|(out, _)| out)
     }
 
     /// Returns the repository's root folder.
@@ -430,8 +470,15 @@ impl Repo {
     ///
     /// Fails when the folder isn't in a Git repository or `git` can't run.
     pub async fn root(&self) -> Result<PathBuf, Error> {
-        let out = self.git(&["rev-parse", "--show-toplevel"]).await?;
+        let out = self.read(&["rev-parse", "--show-toplevel"]).await?;
         Ok(PathBuf::from(out.trim_end_matches(['\n', '\r'])))
+    }
+
+    /// Runs `git` with `args`, which only read, and returns what it printed.
+    async fn read(&self, args: &[&str]) -> Result<String, Error> {
+        let mut command = harlo_git::quiet(&self.dir, &self.env);
+        command.args(args);
+        finished(command).await.map(|(out, _)| out)
     }
 
     /// Runs `git` with `args` and returns what it printed.
@@ -442,30 +489,39 @@ impl Repo {
     /// Runs `git` with `args` and returns what it printed to its output and
     /// to its errors, which some commands use for what they did.
     async fn run(&self, args: &[&str]) -> Result<(String, String), Error> {
-        let output = Command::new("git")
+        let mut command = Command::new("git");
+        command
             .args(args)
             .current_dir(&self.dir)
             .env("GIT_TERMINAL_PROMPT", "0")
             .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .kill_on_drop(true)
-            .output()
-            .await
-            .map_err(|e| Error {
-                message: format!("Couldn't run git: {e}"),
-            })?;
-        if output.status.success() {
-            return Ok((
-                String::from_utf8_lossy(&output.stdout).into_owned(),
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-            ));
-        }
-        let said = String::from_utf8_lossy(&output.stderr);
-        let message = match said.trim() {
-            "" => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-            said => said.to_owned(),
-        };
-        Err(Error { message })
+            .kill_on_drop(true);
+        finished(command).await
     }
+}
+
+/// Runs `command` to its end and returns what it printed to its output and
+/// to its errors.
+///
+/// # Errors
+///
+/// What `git` said when it failed, or why it couldn't run.
+async fn finished(mut command: Command) -> Result<(String, String), Error> {
+    let output = command.output().await.map_err(|e| Error {
+        message: format!("Couldn't run git: {e}"),
+    })?;
+    if output.status.success() {
+        return Ok((
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    let message = match said.trim() {
+        "" => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        said => said.to_owned(),
+    };
+    Err(Error { message })
 }
 
 /// Parses `git status --porcelain=v2 --branch -z`.

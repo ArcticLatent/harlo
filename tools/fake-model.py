@@ -26,6 +26,8 @@ by " | " and run in order:
     pace <ms>             delay between streamed chunks from here on
     cut                   the connection breaks off there, mid-reply, as a
                           network that drops does (chat completions only)
+    short                 the reply ends there with nothing more: no reason,
+                          no closing word (chat completions only)
     fail <code> <text>    an HTTP error with that status and message instead;
                           with `stream <kind>` for the code, an error of that
                           kind reported inside a stream that began with 200
@@ -215,7 +217,7 @@ def plan(messages):
     ):
         return [("say", SUMMARY)]
     steps = [s.strip() for s in script.split(";;") if s.strip()]
-    known = ("think ", "say ", "tool ", "long ", "pace ", "fail ", "flaky ", "cut", "nonotes")
+    known = ("think ", "say ", "tool ", "long ", "pace ", "fail ", "flaky ", "cut", "short", "nonotes")
     if not steps or not any(steps[0].startswith(k) for k in known):
         return [("say", "ok.")]
     done = sum(1 for m in messages[last_user + 1 :] if m.get("role") == "tool")
@@ -409,6 +411,9 @@ class Handler(BaseHTTPRequestHandler):
                         self.send(chunk({"content": p}), pace)
                 elif word == "cut":
                     self.cut()
+                    return
+                elif word == "short":
+                    self.wfile.flush()
                     return
                 elif word == "tool":
                     call = self.call(calls, rest)

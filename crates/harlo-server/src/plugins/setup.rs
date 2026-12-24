@@ -30,7 +30,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::io::AsyncBufReadExt;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt as _};
 use tokio_util::sync::CancellationToken;
 
 use super::code::SettingSpec;
@@ -741,12 +741,9 @@ impl Server {
 
     /// Adds each line `reader` gives to run `id`'s output, until it ends.
     async fn task_output<R: tokio::io::AsyncRead + Unpin>(&self, id: &str, reader: Option<R>) {
-        let Some(reader) = reader else {
-            return;
-        };
-        let mut lines = tokio::io::BufReader::new(reader).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            self.task_line(id, line);
+        if let Some(reader) = reader {
+            let reader = tokio::io::BufReader::new(reader);
+            each_line(reader, |line| self.task_line(id, line)).await;
         }
     }
 
@@ -772,9 +769,53 @@ impl Server {
     }
 }
 
+/// Gives `on` each line of `reader`, until it ends.
+///
+/// Whatever the program writes: bytes that aren't text become `�`, and what
+/// a line has past the most that's shown is dropped as it comes.
+async fn each_line(mut reader: impl AsyncBufRead + Unpin, mut on: impl FnMut(String)) {
+    /// More than [`LINE`] characters take.
+    const MOST: usize = 4 * (LINE + 1);
+    let mut line: Vec<u8> = Vec::new();
+    let text = |line: &[u8]| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        String::from_utf8_lossy(line).into_owned()
+    };
+    while let Ok(read) = reader.fill_buf().await
+        && !read.is_empty()
+    {
+        let end = read.iter().position(|b| *b == b'\n');
+        let part = &read[..end.unwrap_or(read.len())];
+        line.extend(part.iter().take(MOST.saturating_sub(line.len())));
+        let used = part.len() + usize::from(end.is_some());
+        reader.consume(used);
+        if end.is_some() {
+            on(text(&line));
+            line.clear();
+        }
+    }
+    if !line.is_empty() {
+        on(text(&line));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_tasks_output_is_read_to_its_end_whatever_it_holds() {
+        let long = "x".repeat(20_000);
+        let mut output = b"one\r\n50% \xff\xfe done\n\n".to_vec();
+        output.extend(long.as_bytes());
+        output.extend(b"\nlast");
+        let mut lines = Vec::new();
+        each_line(output.as_slice(), |line| lines.push(line)).await;
+        assert_eq!(lines.len(), 5, "{}", lines.len());
+        assert_eq!(lines[..3], ["one", "50% \u{fffd}\u{fffd} done", ""]);
+        assert!(lines[3].len() > LINE && lines[3].len() < long.len());
+        assert_eq!(lines[4], "last");
+    }
 
     fn places<'a>(
         settings: &'a BTreeMap<String, String>,

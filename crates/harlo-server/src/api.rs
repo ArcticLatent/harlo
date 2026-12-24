@@ -147,6 +147,29 @@ fn integration_routes() -> Router<Arc<Server>> {
         )
 }
 
+/// The routes for one session's prompts and what waits for the person.
+fn waiting_routes() -> Router<Arc<Server>> {
+    Router::new()
+        .route("/api/session/{id}/form", get(forms))
+        .route(
+            "/api/session/{id}/form/{form}",
+            get(form).delete(dismiss_form),
+        )
+        .route("/api/session/{id}/form/{form}/reply", post(answer_form))
+        .route("/api/form", get(forms_in))
+        .route("/api/session/{id}/inbox", get(inbox))
+        .route(
+            "/api/session/{id}/inbox/{item}",
+            axum::routing::patch(set_delivery).delete(cancel_inbox),
+        )
+        .route("/api/session/{id}/permission", get(permissions))
+        .route("/api/session/{id}/permission/{request}/reply", post(reply))
+        .route(
+            "/api/session/{id}/prompt",
+            post(prompt).layer(DefaultBodyLimit::max(MAX_PROMPT)),
+        )
+}
+
 /// The routes, behind the password check.
 pub fn router(server: Arc<Server>) -> Router {
     Router::new()
@@ -154,6 +177,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .merge(crate::telegram::routes())
         .merge(integration_routes())
         .merge(file_and_harlo_routes())
+        .merge(waiting_routes())
         .route("/api/info", get(info))
         .route("/api/event", get(events))
         .route("/api/project", get(projects))
@@ -165,7 +189,10 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/session/{id}/fork", post(fork_session))
         .route("/api/session/{id}/move", post(move_session))
         .route("/api/experimental/session/{id}/export", get(export_session))
-        .route("/api/experimental/session/import", post(import_session))
+        .route(
+            "/api/experimental/session/import",
+            post(import_session).layer(DefaultBodyLimit::max(MAX_IMPORT)),
+        )
         .route("/api/session", get(sessions).post(create_session))
         .route("/api/session/active", get(active))
         .route(
@@ -174,22 +201,7 @@ pub fn router(server: Arc<Server>) -> Router {
         )
         .route("/api/session/{id}/message", get(messages))
         .route("/api/session/{id}/diff", get(session_diff))
-        .route("/api/session/{id}/form", get(forms))
-        .route(
-            "/api/session/{id}/form/{form}",
-            get(form).delete(dismiss_form),
-        )
-        .route("/api/session/{id}/form/{form}/reply", post(answer_form))
-        .route("/api/form", get(forms_in))
-        .route("/api/session/{id}/inbox", get(inbox))
         .route("/api/session/{id}/context", get(context))
-        .route(
-            "/api/session/{id}/inbox/{item}",
-            axum::routing::patch(set_delivery).delete(cancel_inbox),
-        )
-        .route("/api/session/{id}/permission", get(permissions))
-        .route("/api/session/{id}/permission/{request}/reply", post(reply))
-        .route("/api/session/{id}/prompt", post(prompt))
         .route("/api/session/{id}/model", post(set_model))
         .route("/api/session/{id}/agent", post(set_agent))
         .route("/api/session/{id}/interrupt", post(interrupt))
@@ -250,8 +262,46 @@ pub fn router(server: Arc<Server>) -> Router {
         .with_state(server)
 }
 
-/// Lets a request through when the server has no password or it carries it.
+/// Whether a web page may have sent a request with `headers`.
+///
+/// It matters to a server without a password. A browser lets a page of any
+/// site send requests to this computer, and one whose own name leads here
+/// read the answers too, so a name that could be a site's isn't answered.
+fn from_a_page(headers: &HeaderMap) -> bool {
+    let text = |name: header::HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
+    let host = text(header::HOST).unwrap_or_default();
+    if let Some(origin) = text(header::ORIGIN) {
+        let from = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+        if from != host {
+            return true;
+        }
+    }
+    let site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    if site.is_some_and(|site| !["same-origin", "none"].contains(&site)) {
+        return true;
+    }
+    let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
+        return !host.is_empty();
+    };
+    let name = authority.host().trim_matches(['[', ']']);
+    let on_this_network = |name: &str| {
+        name.rsplit_once('.').is_none_or(|(_, last)| {
+            ["localhost", "local"]
+                .iter()
+                .any(|own| last.eq_ignore_ascii_case(own))
+        })
+    };
+    name.parse::<std::net::IpAddr>().is_err() && !on_this_network(name)
+}
+
+/// Lets a request through when it carries the server's password, or when
+/// there's none and no web page sent it.
 async fn password(State(server): Shared, request: Request, next: Next) -> Response {
+    if server.password.is_none() && from_a_page(request.headers()) {
+        let why = "This server has no password, so it answers no web pages, and no name that \
+                   could be a web site's. Start it with HARLO_SERVER_PASSWORD set to use it so.";
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
     if let Some(password) = &server.password {
         let given = request
             .headers()
@@ -669,7 +719,11 @@ async fn messages(State(server): Shared, Path(id): Path<String>, Query(q): Param
     ok(page)
 }
 
-async fn session_diff(State(server): Shared, Path(id): Path<String>) -> Answer {
+async fn session_diff(State(server): Shared, Path(id): Path<String>, Query(q): Params) -> Answer {
+    if let Some(from) = q.get("from") {
+        let to = q.get("to").map(String::as_str);
+        return ok(json!({ "data": server.changes_between(&id, from, to).await? }));
+    }
     let session = server.session(&id)?;
     let mut files: Vec<String> = Vec::new();
     for message in server.store.messages(&id)? {
@@ -854,6 +908,13 @@ struct FileRef {
 
 /// The largest file a prompt may carry.
 const FILE_LIMIT: u64 = 20 * 1024 * 1024;
+
+/// The largest prompt with its files, whose bytes come as text a third
+/// longer: a few of the largest, or many photos.
+const MAX_PROMPT: usize = 128 * 1024 * 1024;
+
+/// The largest session to import, with the pictures and files in it.
+const MAX_IMPORT: usize = 512 * 1024 * 1024;
 
 impl FileRef {
     /// The file, read; a resource is read from the server of `directory`
@@ -1206,7 +1267,11 @@ async fn providers(State(server): Shared, Query(q): Params) -> Answer {
 
 async fn stats(State(server): Shared, Query(q): Params) -> Answer {
     let from = q.get("from").and_then(|f| f.parse().ok());
-    ok(json!({ "data": server.stats(from)? }))
+    // It reads every message of every session.
+    let data = tokio::task::spawn_blocking(move || server.stats(from))
+        .await
+        .map_err(|e| Refusal::Bad(format!("Couldn't count: {e}")))??;
+    ok(json!({ "data": data }))
 }
 
 async fn pty_list(State(server): Shared, Query(q): Params) -> Answer {
@@ -1976,4 +2041,74 @@ async fn test_phone(State(server): Shared) -> Answer {
 async fn read_goal(State(server): Shared, axum::Json(body): axum::Json<Value>) -> Answer {
     let session = body["input"]["sessionID"].as_str().unwrap_or_default();
     ok(json!({ "output": server.goal(session) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How a server with password `password` answers a request with
+    /// `headers`.
+    async fn answered(password: Option<&str>, headers: &[(&str, &str)]) -> StatusCode {
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let folder = scratch.path();
+        let config = harlo_engine::Config::load(folder).expect("no configuration is a valid one");
+        let server = Arc::new(Server::new(
+            crate::Store::in_memory().expect("a store"),
+            config,
+            folder,
+            password.map(str::to_owned),
+            crate::PhoneHost::new(None, folder.join("phone.json")),
+            folder.join("snapshot"),
+            Vec::new(),
+        ));
+        let mut request = Request::get("/api/project");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request.body(axum::body::Body::empty()).expect("a request");
+        let answer = router(server).oneshot(request).await;
+        answer.expect("an answer").status()
+    }
+
+    #[tokio::test]
+    async fn without_a_password_no_web_page_is_answered() {
+        for host in [
+            "127.0.0.1:4096",
+            "[::1]:4096",
+            "localhost:4096",
+            "studio:4096",
+            "studio.local:4096",
+        ] {
+            assert_eq!(answered(None, &[("host", host)]).await, StatusCode::OK);
+        }
+        let here = ("host", "127.0.0.1:4096");
+        for from in [
+            // A page of another site, or of another program here.
+            [here, ("origin", "https://example.com")],
+            [here, ("origin", "http://127.0.0.1:3000")],
+            [here, ("origin", "null")],
+            [here, ("sec-fetch-site", "cross-site")],
+            // A site's own name that was made to lead here.
+            [
+                ("host", "example.com:4096"),
+                ("origin", "http://example.com:4096"),
+            ],
+        ] {
+            let status = answered(None, &from).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{from:?}");
+        }
+        let named = [("host", "example.com:4096")];
+        assert_eq!(answered(None, &named).await, StatusCode::FORBIDDEN);
+
+        // With one, the password alone decides, whatever the name.
+        let encoded = base64::engine::general_purpose::STANDARD.encode("harlo:secret");
+        let basic = format!("Basic {encoded}");
+        let told = [("host", "example.com"), ("authorization", basic.as_str())];
+        assert_eq!(answered(Some("secret"), &told).await, StatusCode::OK);
+        assert_eq!(
+            answered(Some("secret"), &named).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
 }

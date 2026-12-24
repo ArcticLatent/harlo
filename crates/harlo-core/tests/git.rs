@@ -465,6 +465,77 @@ fn branches_are_listed_switched_and_a_files_diff_read() {
         rt.block_on(repo.status()).expect("status").files,
         [] as [harlo_core::git::FileState; 0]
     );
+    assert!(said.contains("git stash pop"), "{said}");
     rt.block_on(repo.switch("-x", false, false))
         .expect_err("not a branch");
+}
+
+#[test]
+fn a_switch_that_fails_puts_the_stashed_changes_back() {
+    let scratch = Scratch::new();
+    let repo = scratch.repo();
+    let rt = runtime();
+    scratch.write("a.txt", "one\n");
+    rt.block_on(repo.stage(&["a.txt".to_owned()]))
+        .expect("staged");
+    rt.block_on(repo.commit("Add a")).expect("commit");
+    let stashes = || {
+        let listed = std::process::Command::new("git")
+            .args(["stash", "list"])
+            .current_dir(&scratch.work)
+            .output()
+            .expect("git");
+        String::from_utf8_lossy(&listed.stdout).lines().count()
+    };
+    let read = |name: &str| std::fs::read_to_string(scratch.work.join(name)).expect("read");
+
+    // Nothing to stash, and no such branch: nothing of the user's moves.
+    scratch.write("a.txt", "earlier\n");
+    scratch.run(&scratch.work, &["stash", "push", "-m", "the user's own"]);
+    rt.block_on(repo.switch("gone", false, true))
+        .expect_err("no such branch");
+    assert_eq!(stashes(), 1, "the user's own stays");
+    assert_eq!(read("a.txt"), "one\n");
+
+    scratch.write("a.txt", "two\n");
+    scratch.write("new.txt", "new\n");
+    let error = rt
+        .block_on(repo.switch("gone", false, true))
+        .expect_err("no such branch");
+    assert!(!error.message.contains("stash"), "{error}");
+    assert_eq!(read("a.txt"), "two\n");
+    assert_eq!(read("new.txt"), "new\n");
+    assert_eq!(stashes(), 1);
+}
+
+#[test]
+fn showing_a_repository_starts_no_program_it_names() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new();
+    let rt = runtime();
+    scratch.write("a.txt", "one\n");
+    scratch.run(&scratch.work, &["add", "."]);
+    scratch.run(&scratch.work, &["commit", "-qm", "first"]);
+    scratch.write("a.txt", "two\n");
+    let mark = scratch.home.join("ran");
+    let program = scratch.home.join("program");
+    let script = format!("#!/bin/sh\n: > '{}'\ncat\n", mark.display());
+    std::fs::write(&program, script).expect("written");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("made");
+    scratch.write(".gitattributes", "*.txt filter=x diff=x\n");
+    let program = program.display().to_string();
+    for setting in ["core.fsmonitor", "filter.x.clean", "diff.x.textconv"] {
+        scratch.run(&scratch.work, &["config", setting, &program]);
+    }
+    let _ = std::fs::remove_file(&mark);
+
+    let repo = scratch.repo();
+    let status = rt.block_on(repo.status()).expect("status");
+    assert!(status.file("a.txt").is_some_and(|file| file.unstaged));
+    let patch = rt.block_on(repo.diff_file("a.txt")).expect("diff");
+    assert!(patch.contains("-one\n+two"), "{patch}");
+    rt.block_on(repo.branches()).expect("branches");
+    rt.block_on(repo.ignored(&["a.txt".to_owned()]))
+        .expect("ignored");
+    assert!(!mark.exists(), "a program the repository names ran");
 }

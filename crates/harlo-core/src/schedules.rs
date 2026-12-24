@@ -192,12 +192,6 @@ pub fn moment(ms: f64, now: &ZonedDateTime) -> String {
     }
 }
 
-/// [`moment`] in this computer's time zone.
-#[must_use]
-pub fn moment_now(ms: f64) -> String {
-    moment(ms, &now())
-}
-
 /// Whether `zone` names a time zone this computer knows, such as
 /// `America/Toronto`; empty means the server's own, which is always known.
 #[must_use]

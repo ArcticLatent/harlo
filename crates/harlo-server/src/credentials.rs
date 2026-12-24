@@ -148,15 +148,18 @@ impl Store {
     ) -> Result<String, Error> {
         let id = ascending_id("cred");
         let conn = self.conn();
-        conn.execute(
+        // (Both or neither: a write that fails must not sign anyone out.)
+        let both = conn.unchecked_transaction()?;
+        both.execute(
             "DELETE FROM credential WHERE integration = ?1",
             [integration],
         )?;
-        conn.execute(
+        both.execute(
             "INSERT INTO credential (id, integration, label, active, value, created)
              VALUES (?1, ?2, ?3, 1, ?4, ?5)",
             rusqlite::params![id, integration, label, value.to_string(), now()],
         )?;
+        both.commit()?;
         Ok(id)
     }
 

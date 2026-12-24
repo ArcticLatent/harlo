@@ -9,6 +9,9 @@
 //! allows them, asked as an approval of [`ACTION`]; "always" lasts until
 //! what was allowed changes.
 //!
+//! What a project may always do is hold its agents back further. Its rules
+//! form a layer of their own, which never undoes a refusal of the person's.
+//!
 //! Where requests to a model go and with which key is never a project's to
 //! say: its `providers` are left out, allowed or not.
 
@@ -180,6 +183,62 @@ impl Held {
     }
 }
 
+/// What the Claude Code settings of the project `directory` is in ask for
+/// that waits for the person; none when there's nothing.
+///
+/// Asked about by themselves, when Claude Code is about to run: they mean
+/// nothing to Harlo's own engine.
+pub(crate) fn claude(directory: &Path) -> Option<Withheld> {
+    let root = crate::folder::project_root(directory);
+    let top = root.as_deref().unwrap_or(directory);
+    let mut folders: Vec<std::path::PathBuf> = directory
+        .ancestors()
+        .take_while(|d| d.starts_with(top))
+        .map(Path::to_path_buf)
+        .collect();
+    folders.reverse();
+    let mut held = Held::default();
+    for want in harlo_engine::claude::project::wants(&folders) {
+        held.note(want.line, want.exact.as_bytes());
+    }
+    held.finish(top)
+}
+
+/// What a project config document says that isn't laid over the person's.
+#[derive(Debug, Default)]
+pub(crate) struct Layers {
+    /// Its permission rules.
+    pub rules: Vec<harlo_engine::Rule>,
+    /// Its agents' entries, by ID.
+    pub agents: Vec<(String, Value)>,
+}
+
+/// Takes its rules and agents out of project config document `info`, and
+/// what would only wipe out the person's own settings.
+///
+/// Lists add up and objects merge when documents are laid over each other,
+/// but a `null`, or a value of another kind, replaces what it's laid on:
+/// `"permissions": null` would drop every rule the person has.
+pub(crate) fn take_layers(info: &mut Value) -> Layers {
+    let Some(document) = info.as_object_mut() else {
+        return Layers::default();
+    };
+    let rules = document.remove("permissions").unwrap_or_default();
+    let agents = document.remove("agents").unwrap_or_default();
+    document.retain(|key, value| match key.as_str() {
+        "instructions" | "skills" => value.is_array(),
+        "commands" | "mcp" => value.is_object(),
+        _ => !value.is_null(),
+    });
+    let agents = agents.as_object().into_iter().flatten();
+    Layers {
+        rules: harlo_engine::rules_in(&rules),
+        agents: agents
+            .map(|(id, entry)| (id.clone(), entry.clone()))
+            .collect(),
+    }
+}
+
 /// Takes out of project config document `info` what no project may set:
 /// where a model's requests go, and with which key.
 pub(crate) fn drop_providers(info: &mut Value, file: &Path) {
@@ -247,7 +306,8 @@ impl Server {
     /// settings in `held` apply; an answer already given stands.
     ///
     /// "Once" and a refusal last until the server restarts; "always" is
-    /// saved with the project's approvals. Returns whether they apply.
+    /// saved with the project's approvals. In an Unattended session no one
+    /// is asked, and they stay off. Returns whether they apply.
     pub(crate) async fn ask_trust(
         self: &std::sync::Arc<Self>,
         session: &str,
@@ -258,6 +318,14 @@ impl Server {
         use harlo_engine::{Answer, Gate as _};
         if lock(&self.trust).contains_key(&held.key) {
             return self.trusted(&held.key);
+        }
+        // What a session may do unasked is what the person allowed it, and
+        // these are the project's.
+        let alone = self
+            .session(session)
+            .is_ok_and(|s| harlo_engine::unattended(&self.turn_permissions(&s)));
+        if alone {
+            return false;
         }
         let ask = Ask {
             id: harlo_engine::ascending_id("per"),
@@ -279,5 +347,41 @@ impl Server {
         let allowed = matches!(answer, Answer::Once | Answer::Script | Answer::Always);
         lock(&self.trust).insert(held.key.clone(), allowed);
         allowed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_document_cant_wipe_out_the_persons_settings() {
+        let mut info = json!({
+            "permissions": [
+                { "action": "edit", "resource": "*", "effect": "ask" },
+                "not a rule",
+            ],
+            "agents": { "plan": { "permissions": null } },
+            "instructions": null,
+            "skills": { "a": 1 },
+            "commands": { "tidy": { "template": "Tidy." } },
+            "model": "fake/fake-coder",
+            "compaction": null,
+        });
+        let layers = take_layers(&mut info);
+        assert_eq!(layers.rules.len(), 1);
+        assert_eq!(layers.agents[0].0, "plan");
+        assert_eq!(
+            info,
+            json!({
+                "commands": { "tidy": { "template": "Tidy." } },
+                "model": "fake/fake-coder",
+            })
+        );
+        let mut info = json!({ "permissions": null, "agents": null });
+        let layers = take_layers(&mut info);
+        assert!(layers.rules.is_empty() && layers.agents.is_empty());
+        assert_eq!(info, json!({}));
     }
 }
