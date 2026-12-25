@@ -302,8 +302,16 @@ async fn a_subagent_runs_in_a_child_session_and_reports_back() {
         "children aren't roots"
     );
 
-    wait_idle(&client, &parent.id).await;
-    let history = client.messages(&parent.id).await.expect("history");
+    // The parent may be done before it gets to the report, which waits in its
+    // inbox and wakes it again.
+    let history = wait_for("the report, by the same ID, in the parent's history", || async {
+        let history = client.messages(&parent.id).await.ok()?;
+        history
+            .iter()
+            .any(|m| matches!(m, Message::Report { id, report: r } if r.child == child && *id == report_id))
+            .then_some(history)
+    })
+    .await;
     let called = history.iter().find_map(|m| match m {
         Message::Assistant { parts, .. } => parts.iter().find_map(|p| match p {
             Part::Tool(call) if call.name == "subagent" => call.child.clone(),
@@ -312,12 +320,6 @@ async fn a_subagent_runs_in_a_child_session_and_reports_back() {
         _ => None,
     });
     assert_eq!(called.as_deref(), Some(child.as_str()));
-    assert!(
-        history
-            .iter()
-            .any(|m| matches!(m, Message::Report { id, report: r } if r.child == child && *id == report_id)),
-        "the report is in the parent's history, by the same ID"
-    );
 }
 
 /// Files through the server: a folder's children, reading and writing a
