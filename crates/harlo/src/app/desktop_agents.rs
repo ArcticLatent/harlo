@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
 use harlo_core::server::{Person, ToolAnswer, ToolHost, ToolOutcome, ToolRun, ToolSpec};
-use harlo_desktop::{Access, Action, AppInfo, AppKind, Ask, Helper, Stopper, Tell};
+use harlo_desktop::{Access, Action, AppInfo, AppKind, Ask, Helper, How, Over, Stopper, Tell};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -252,16 +252,13 @@ impl Shared {
 /// hidden desktop is asked.
 fn app_of(ask: &Ask) -> Option<&str> {
     match ask {
-        Ask::Apps
-        | Ask::Screen
-        | Ask::Point { .. }
-        | Ask::Press { .. }
-        | Ask::Write { .. }
-        | Ask::Scroll { .. } => None,
+        Ask::Apps | Ask::Screen | Ask::Point { .. } | Ask::Press { .. } | Ask::Write { .. } => None,
         Ask::Read { app, .. }
         | Ask::Act { app, .. }
         | Ask::Picture { app, .. }
         | Ask::Click { app, .. }
+        | Ask::Drag { app, .. }
+        | Ask::Scroll { app, .. }
         | Ask::Keys { app, .. } => Some(app),
     }
 }
@@ -508,7 +505,12 @@ enum Doing {
     /// A picture of its window.
     Picture,
     /// A real click on a control.
-    Click { control: u32 },
+    Click { control: u32, how: How },
+    /// A control dragged onto another.
+    Drag { from: u32, to: u32 },
+    /// The mouse wheel turned over a control, or in the middle of its
+    /// window.
+    Scroll { over: Option<u32>, up: bool },
     /// Real keys into its window.
     Keys(String),
 }
@@ -527,11 +529,26 @@ impl Doing {
                 action,
             },
             Self::Picture => Ask::Picture { app, allowed },
-            Self::Click { control } => Ask::Click {
+            Self::Click { control, how } => Ask::Click {
                 chat,
                 app,
                 allowed,
                 control,
+                how,
+            },
+            Self::Drag { from, to } => Ask::Drag {
+                chat,
+                app,
+                allowed,
+                from,
+                to,
+            },
+            Self::Scroll { over, up } => Ask::Scroll {
+                chat,
+                app,
+                allowed,
+                over: over.map_or(Over::Window, Over::Control),
+                up,
             },
             Self::Keys(keys) => Ask::Keys {
                 chat,
@@ -658,7 +675,7 @@ fn question(app: &AppInfo) -> String {
     match app.kind {
         AppKind::Ordinary if sees() => format!(
             "Let the agent use {name} on your desktop? It can read and see its windows, bring \
-             them to the front, click and type in them. It never sees passwords."
+             them to the front, and use the mouse and keys in them. It never sees passwords."
         ),
         AppKind::Ordinary => format!(
             "Let the agent use {name} on your desktop? It can read its windows, press its \
@@ -734,22 +751,46 @@ fn wanted(name: &str, input: &Value) -> Result<Want, String> {
             .map(str::to_owned)
             .ok_or_else(|| "app is missing: an app's name, as apps gives it.".to_owned())
     };
-    let control = || {
+    let number = |key: &str| {
         // Some write it as the outline shows it, or as a text.
-        let given = &input["ref"];
+        let given = &input[key];
         given
             .as_u64()
             .and_then(|number| u32::try_from(number).ok())
             .or_else(|| given.as_str()?.trim_matches(['[', ']', ' ']).parse().ok())
-            .ok_or("ref is missing: the number in [ ] that read gives.")
     };
+    let control = || number("ref").ok_or("ref is missing: the number in [ ] that read gives.");
     let doing = match name {
         "apps" => return Ok(Want::Apps),
         "read" => Doing::Read,
         "picture" => Doing::Picture,
-        "click" => Doing::Click {
-            control: control()?,
-        },
+        "click" => {
+            let click = |how| {
+                Ok::<_, &str>(Doing::Click {
+                    control: control()?,
+                    how,
+                })
+            };
+            match input["how"].as_str().unwrap_or("left") {
+                "left" => click(How::Once)?,
+                "double" => click(How::Twice)?,
+                "right" => click(How::Right)?,
+                "drag" => Doing::Drag {
+                    from: control()?,
+                    to: number("to").ok_or("to is missing: the number to drop it on.")?,
+                },
+                way @ ("scroll_up" | "scroll_down") => Doing::Scroll {
+                    over: number("ref"),
+                    up: way == "scroll_up",
+                },
+                other => {
+                    return Err(format!(
+                        "There's no click {other}. One of: {}.",
+                        CLICKS.join(", ")
+                    ));
+                }
+            }
+        }
         "keys" => Doing::Keys(
             input["keys"]
                 .as_str()
@@ -805,6 +846,16 @@ const ACTIONS: [&str; 10] = [
     "scroll_into_view",
     "increment",
     "decrement",
+];
+
+/// What `click` does, by name.
+const CLICKS: [&str; 6] = [
+    "left",
+    "double",
+    "right",
+    "drag",
+    "scroll_up",
+    "scroll_down",
 ];
 
 /// Whether pictures, clicks and keys work on this desktop, looked up once.
@@ -867,10 +918,15 @@ fn specs(sees: bool) -> Vec<ToolSpec> {
             ),
             spec(
                 "click",
-                "A real click on a thing by its number from read, for what act can't do. Brings \
-                 the window to the front.",
-                json!({ "app": app, "ref": reference }),
-                &["app", "ref"],
+                "The mouse, for what act can't do: a click on a thing by its number from read, or \
+                 a drag, or the wheel. Brings the window to the front.",
+                json!({
+                    "app": app,
+                    "ref": reference,
+                    "how": { "type": "string", "enum": CLICKS },
+                    "to": { "type": "integer", "description": "For drag: the number to drop on" },
+                }),
+                &["app"],
             ),
             spec(
                 "keys",
@@ -922,7 +978,13 @@ mod tests {
         assert_eq!(wanted("apps", &json!({})), Ok(Want::Apps));
         assert_eq!(
             wanted("click", &json!({ "app": "gedit", "ref": "[3]" })),
-            Ok(Want::On("gedit".to_owned(), Doing::Click { control: 3 }))
+            Ok(Want::On(
+                "gedit".to_owned(),
+                Doing::Click {
+                    control: 3,
+                    how: How::Once
+                }
+            ))
         );
         assert_eq!(
             wanted("keys", &json!({ "app": "gedit", "keys": "ctrl+s" })),
@@ -933,6 +995,41 @@ mod tests {
         );
         wanted("keys", &json!({ "app": "gedit" })).unwrap_err();
         wanted("click", &json!({ "app": "gedit" })).unwrap_err();
+    }
+
+    #[test]
+    fn the_mouse_does_more_than_click() {
+        let click = |more: Value| {
+            let mut input = json!({ "app": "gedit" });
+            for (key, value) in more.as_object().expect("an object") {
+                input[key] = value.clone();
+            }
+            wanted("click", &input)
+        };
+        let does = |doing| Ok(Want::On("gedit".to_owned(), doing));
+        let right = Doing::Click {
+            control: 3,
+            how: How::Right,
+        };
+        assert_eq!(click(json!({ "ref": 3, "how": "right" })), does(right));
+        let twice = Doing::Click {
+            control: 3,
+            how: How::Twice,
+        };
+        assert_eq!(click(json!({ "ref": 3, "how": "double" })), does(twice));
+        assert_eq!(
+            click(json!({ "ref": 3, "how": "drag", "to": "[9]" })),
+            does(Doing::Drag { from: 3, to: 9 })
+        );
+        for (input, over, up) in [
+            (json!({ "how": "scroll_down" }), None, false),
+            (json!({ "how": "scroll_up", "ref": 4 }), Some(4), true),
+        ] {
+            assert_eq!(click(input), does(Doing::Scroll { over, up }));
+        }
+        click(json!({ "ref": 3, "how": "drag" })).unwrap_err();
+        click(json!({ "how": "right" })).unwrap_err();
+        click(json!({ "ref": 3, "how": "middle" })).unwrap_err();
     }
 
     #[test]

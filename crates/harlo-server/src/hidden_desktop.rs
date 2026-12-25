@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use harlo_desktop_wire::{Action, AppInfo, Ask, Helper, Outline, Over, Refusal, Tell};
+use harlo_desktop_wire::{Action, AppInfo, Ask, Helper, How, Outline, Over, Refusal, Tell};
 use harlo_engine::attachment::File;
 use harlo_engine::hidden_desktop::{Act, Call, HiddenDesktop, Spot};
 use harlo_engine::sandbox::Confined;
@@ -557,6 +557,7 @@ fn asked_for(act: Act, app: &AppInfo) -> Option<Ask> {
             app: name,
             allowed,
             control,
+            how: How::Once,
         },
         Act::Click(Spot::Point { x, y }) => Ask::Point { x, y },
         Act::Fill {
@@ -581,7 +582,9 @@ fn asked_for(act: Act, app: &AppInfo) -> Option<Ask> {
         },
         Act::Keys { keys } => Ask::Press { keys },
         Act::Scroll { at, up } => Ask::Scroll {
+            chat,
             app: name,
+            allowed,
             over: match at {
                 Some(Spot::Control(control)) => Over::Control(control),
                 Some(Spot::Point { x, y }) => Over::Point(x, y),

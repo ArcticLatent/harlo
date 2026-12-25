@@ -12,6 +12,9 @@ const OFFSET: u32 = 8;
 /// The most ways to reach one symbol of a key that are looked at.
 const WAYS: usize = 16;
 
+/// The modifier that reaches a key's third symbol.
+const LEVEL_THREE: &str = "Mod5";
+
 /// A key to press: its code, and what must be held for the symbol meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stroke {
@@ -67,6 +70,30 @@ impl Keymap {
         (0..self.keymap.num_layouts()).find_map(|layout| self.on_layout(wanted, layout))
     }
 
+    /// How `key` is pressed on `layout`, if that has it.
+    pub(crate) fn stroke_on(&self, key: &Key, layout: u32) -> Option<Stroke> {
+        self.on_layout(symbol(key)?, layout)
+    }
+
+    /// The keys to hold down on `layout` for the modifiers `held`, each with
+    /// its own; `None` when a key is missing for one.
+    pub(crate) fn holders(&self, held: u32, layout: u32) -> Option<Vec<(Stroke, u32)>> {
+        let mut left = held;
+        let mut keys = Vec::new();
+        for (name, symbol) in [
+            (xkb::MOD_NAME_SHIFT, keysyms::KEY_Shift_L),
+            // What AltGr is, wherever a layout puts it.
+            (LEVEL_THREE, keysyms::KEY_ISO_Level3_Shift),
+        ] {
+            let bit = self.modifier(name);
+            if left & bit != 0 {
+                keys.push((self.on_layout(symbol.into(), layout)?, bit));
+                left &= !bit;
+            }
+        }
+        (left == 0).then_some(keys)
+    }
+
     /// How the symbol `wanted` is pressed on `layout`, the way that holds
     /// the least first.
     fn on_layout(&self, wanted: xkb::Keysym, layout: u32) -> Option<Stroke> {
@@ -75,14 +102,16 @@ impl Keymap {
         let mut found: Option<Stroke> = None;
         for raw in first..=last {
             let code = xkb::Keycode::new(raw);
-            if layout >= self.keymap.num_layouts_for_key(code) {
+            // A key with fewer layouts than the keyboard, as Shift and Enter
+            // have, starts over with its first.
+            let Some(own) = layout.checked_rem(self.keymap.num_layouts_for_key(code)) else {
                 continue;
-            }
-            for level in 0..self.keymap.num_levels_for_key(code, layout) {
-                if self.keymap.key_get_syms_by_level(code, layout, level) != [wanted] {
+            };
+            for level in 0..self.keymap.num_levels_for_key(code, own) {
+                if self.keymap.key_get_syms_by_level(code, own, level) != [wanted] {
                     continue;
                 }
-                let Some(held) = self.held_for(code, layout, level) else {
+                let Some(held) = self.held_for(code, own, level) else {
                     continue;
                 };
                 if found.is_none_or(|best| held.count_ones() < best.held.count_ones()) {
@@ -195,6 +224,16 @@ mod tests {
         let at = german.stroke(&Key::Char('@')).expect("a stroke");
         assert_eq!(at.code, Q);
         assert!(at.held != 0 && at.held != german.holding(&Key::Shift));
+    }
+
+    #[test]
+    fn a_second_layout_has_the_keys_all_layouts_share() {
+        let both = Keymap::named("us,de");
+        let at = both.stroke_on(&Key::Char('@'), 1).expect("AltGr and Q");
+        assert_eq!(both.holders(at.held, 1).map(|keys| keys.len()), Some(1));
+        let upper = both.stroke_on(&Key::Char('B'), 1).expect("Shift and B");
+        assert_eq!(both.holders(upper.held, 1).map(|keys| keys.len()), Some(1));
+        both.stroke_on(&Key::Enter, 1).expect("Enter");
     }
 
     #[test]

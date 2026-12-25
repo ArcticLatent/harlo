@@ -58,6 +58,24 @@ pub enum Ask {
         allowed: Vec<String>,
         /// The control's number in the app's last outline.
         control: u32,
+        /// Which button, and how often.
+        #[serde(default)]
+        how: How,
+    },
+    /// One control dragged onto another of the same window with the
+    /// pointer, the window brought to the front first. Not on a hidden
+    /// desktop.
+    Drag {
+        /// The chat that asks: the numbers of an outline are its own.
+        chat: String,
+        /// The app's name, as [`AppInfo::name`] gives it.
+        app: String,
+        /// The apps this chat may use. The helper refuses any other.
+        allowed: Vec<String>,
+        /// The number of the control to drag.
+        from: u32,
+        /// The number of the control to drop it on.
+        to: u32,
     },
     /// Real key presses into the app's window, brought to the front first.
     Keys {
@@ -92,15 +110,35 @@ pub enum Ask {
         /// The text.
         text: String,
     },
-    /// A real turn of the mouse wheel.
+    /// A real turn of the mouse wheel, the app's window brought to the
+    /// front first. On any desktop.
     Scroll {
+        /// The chat that asks: the numbers of an outline are its own.
+        #[serde(default)]
+        chat: String,
         /// The app, as [`AppInfo::name`] gives it.
         app: String,
+        /// The apps this chat may use. The helper refuses any other.
+        #[serde(default)]
+        allowed: Vec<String>,
         /// What the pointer is over.
         over: Over,
         /// Whether towards the start of what is scrolled, else its end.
         up: bool,
     },
+}
+
+/// How an [`Ask::Click`] presses the mouse.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    /// The left button, once.
+    #[default]
+    Once,
+    /// The left button, twice: a double click.
+    Twice,
+    /// The right button, once.
+    Right,
 }
 
 /// What the pointer is over while the mouse wheel turns.
@@ -109,7 +147,8 @@ pub enum Ask {
 pub enum Over {
     /// The control with this number in the app's last outline.
     Control(u32),
-    /// The point this far from the left and the top of the screen.
+    /// The point this far from the left and the top of the screen. On a
+    /// hidden desktop only.
     Point(i32, i32),
     /// The middle of the app's window.
     Window,
@@ -150,8 +189,9 @@ pub enum Tell {
         /// The apps, in the order the system lists them.
         apps: Vec<AppInfo>,
     },
-    /// The reply to [`Ask::Read`], and to [`Ask::Act`], [`Ask::Click`] and
-    /// [`Ask::Keys`] once done: the app as it is now.
+    /// The reply to [`Ask::Read`], and to [`Ask::Act`], [`Ask::Click`],
+    /// [`Ask::Drag`], [`Ask::Scroll`] and [`Ask::Keys`] once done: the app as
+    /// it is now.
     Outline(Outline),
     /// The reply to [`Ask::Picture`].
     Picture {
@@ -172,7 +212,8 @@ pub enum Tell {
         /// What went wrong, in a sentence for the agent.
         message: String,
     },
-    /// The reply to [`Ask::Point`], [`Ask::Press`] and [`Ask::Write`].
+    /// The reply to [`Ask::Point`], [`Ask::Press`] and [`Ask::Write`], and
+    /// to [`Ask::Scroll`] on a hidden desktop.
     Done,
     /// The first thing a hidden desktop's helper says, unasked: the desktop
     /// is there.
@@ -275,7 +316,7 @@ impl fmt::Display for Refusal {
                 "No control has that number in the app's last outline: read the app again."
             }
             Self::NotHere => {
-                "Pictures, clicks and keys aren't available on this desktop yet. Use read and \
+                "Pictures, the mouse and keys aren't available on this desktop. Use read and \
                  act instead."
             }
             Self::Covered => {
@@ -309,6 +350,33 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Action>(r#"{"do":"press"}"#).ok(),
             Some(Action::Press)
+        );
+    }
+
+    /// A server and a helper of two versions still understand each other.
+    #[test]
+    fn asks_of_an_older_version_mean_what_they_did() {
+        let click = r#"{"ask":"click","chat":"c","app":"a","allowed":["a"],"control":2}"#;
+        assert_eq!(
+            serde_json::from_str::<Ask>(click).ok(),
+            Some(Ask::Click {
+                chat: "c".to_owned(),
+                app: "a".to_owned(),
+                allowed: vec!["a".to_owned()],
+                control: 2,
+                how: How::Once,
+            })
+        );
+        let scroll = r#"{"ask":"scroll","app":"a","over":"window","up":true}"#;
+        assert_eq!(
+            serde_json::from_str::<Ask>(scroll).ok(),
+            Some(Ask::Scroll {
+                chat: String::new(),
+                app: "a".to_owned(),
+                allowed: Vec::new(),
+                over: Over::Window,
+                up: true,
+            })
         );
     }
 

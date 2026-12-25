@@ -10,13 +10,9 @@
 
 // Rust guideline compliant 2026-10-09
 
-#[expect(
-    dead_code,
-    reason = "each test program uses part of the shared helpers"
-)]
 mod common;
 
-use harlo_desktop::{Action, Ask, Refusal, Tell};
+use harlo_desktop::{Action, Ask, How, Refusal, Tell};
 
 use common::{CHAT, Link, PROBE, allowed, number, outline};
 
@@ -142,7 +138,8 @@ fn pictures_clicks_and_keys(link: &mut Link) {
     let sees = harlo_desktop::sees();
     assert_eq!(
         sees,
-        ["x11", "umbriel"].contains(&std::env::var("MODE").expect("private.sh sets it").as_str())
+        // GNOME, which "wayland" is, tells too little for it.
+        std::env::var("MODE").expect("private.sh sets it") != "wayland"
     );
     let picture = link.ask(&Ask::Picture {
         app: PROBE.to_owned(),
@@ -150,12 +147,7 @@ fn pictures_clicks_and_keys(link: &mut Link) {
     });
     let read = link.read();
     let press = number(&read, "button \"Press me\"");
-    let click = Ask::Click {
-        chat: CHAT.to_owned(),
-        app: PROBE.to_owned(),
-        allowed: allowed(),
-        control: press,
-    };
+    let click = common::click(press, How::Once);
     let keys = |keys: &str| Ask::Keys {
         chat: CHAT.to_owned(),
         app: PROBE.to_owned(),
@@ -179,12 +171,8 @@ fn pictures_clicks_and_keys(link: &mut Link) {
         }
         let clicked = outline(link.ask(&click));
         assert!(clicked.contains("Clicked 2 times"), "{clicked}");
-        outline(link.ask(&Ask::Click {
-            chat: CHAT.to_owned(),
-            app: PROBE.to_owned(),
-            allowed: allowed(),
-            control: number(&clicked, "text_field"),
-        }));
+        let name = number(&clicked, "text_field");
+        outline(link.ask(&common::click(name, How::Once)));
         let typed = outline(link.ask(&keys("ctrl+a b y e")));
         assert!(typed.contains("Typed: bye"), "{typed}");
         // Tab moves to the password field, where keys are never typed.
@@ -206,9 +194,11 @@ fn pictures_clicks_and_keys(link: &mut Link) {
                 refusal: Refusal::NotAllowed
             }
         );
+        common::uses_the_mouse(link);
     } else {
         assert_eq!(picture, not_here);
         assert_eq!(link.ask(&click), not_here);
         assert_eq!(link.ask(&keys("enter")), not_here);
+        assert_eq!(link.ask(&common::drag(press, press)), not_here);
     }
 }

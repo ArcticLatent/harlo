@@ -21,7 +21,7 @@ const IN_WINDOW: u32 = 1;
 const SLACK: u32 = 2;
 
 /// A control or window by its name on the accessibility bus.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Address {
     bus: String,
     path: String,

@@ -4,7 +4,7 @@
 //! one it can act on numbered, and acts on a control by its number: press,
 //! focus, set text and so on, through the system's accessibility API rather
 //! than a mouse or keyboard. Where [`sees`] says so, it can also take a
-//! picture of an app's window and click or press keys in it, once the
+//! picture of an app's window and use the mouse and keys in it, once the
 //! window is in front: on X11 through `XTest`, on Wayland through the
 //! compositor's own protocols, when the compositor also says which window is
 //! where. Never through `/dev/uinput`, which would reach every app and the
@@ -35,6 +35,8 @@
 
 mod access;
 #[cfg(target_os = "linux")]
+mod desk;
+#[cfg(target_os = "linux")]
 mod desktop;
 #[cfg(target_os = "linux")]
 mod extents;
@@ -45,13 +47,19 @@ mod helper;
 #[cfg(target_os = "linux")]
 mod hidden;
 #[cfg(target_os = "linux")]
+mod hyprland;
+#[cfg(target_os = "linux")]
 mod keymap;
+#[cfg(target_os = "linux")]
+mod kwin;
 #[cfg(target_os = "linux")]
 mod outline;
 #[cfg(target_os = "linux")]
 mod rules;
 #[cfg(target_os = "linux")]
 mod screen;
+#[cfg(target_os = "linux")]
+mod sway;
 #[cfg(target_os = "linux")]
 mod umbriel;
 #[cfg(target_os = "linux")]
@@ -63,7 +71,7 @@ pub use access::{access, turn_on_access};
 #[cfg(target_os = "linux")]
 pub use desktop::{Desktop, sees};
 #[doc(inline)]
-pub use harlo_desktop_wire::{Action, AppInfo, AppKind, Ask, Outline, Over, Refusal, Tell};
+pub use harlo_desktop_wire::{Action, AppInfo, AppKind, Ask, How, Outline, Over, Refusal, Tell};
 #[cfg(unix)]
 #[doc(inline)]
 pub use harlo_desktop_wire::{Helper, HelperError, Stopper};

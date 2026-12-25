@@ -289,6 +289,15 @@ def run(h, out):
         must(agent.call("keys", app=APP, keys="super+q"), "the desktop's own")
     ok("the agent sees the window, clicks and types, never into the password")
 
+    read = agent.call("read", app=APP)
+    spot, card, tray = (ref(read, f'button "{name}"') for name in ("Spot", "Card", "Tray"))
+    must(agent.call("click", app=APP, ref=spot, how="right"), "Mouse: right click")
+    must(agent.call("click", app=APP, ref=spot, how="double"), "Mouse: double click")
+    must(agent.call("click", app=APP, ref=card, how="drag", to=tray), "Mouse: card dropped")
+    must(agent.call("click", app=APP, how="scroll_down"), "Mouse: scrolled to")
+    must(agent.call("click", app=APP, ref=card, how="drag"), "to is missing")
+    ok("the agent right-clicks, double-clicks, drags and scrolls")
+
     # What the helper costs: its memory after all that, and its processor
     # time while nobody asks it anything.
     pid = helpers(h)[0]

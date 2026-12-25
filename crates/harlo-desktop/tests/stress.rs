@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use harlo_desktop::{Ask, Refusal, Tell};
+use harlo_desktop::{Ask, How, Refusal, Tell};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, InputFocus, Window,
@@ -176,12 +176,7 @@ fn clicks_keys_and_pictures_hold_up() {
     }
     let read = link.read();
     let before = clicks(&read);
-    let click = Ask::Click {
-        chat: CHAT.to_owned(),
-        app: PROBE.to_owned(),
-        allowed: allowed(),
-        control: number(&read, "button \"Press me\""),
-    };
+    let click = common::click(number(&read, "button \"Press me\""), How::Once);
     match link.ask(&click) {
         Tell::Outline(after) => assert_eq!(clicks(&after.text), before + 1, "{}", after.text),
         Tell::Refused {
@@ -195,12 +190,7 @@ fn clicks_keys_and_pictures_hold_up() {
     // stop as soon as it does.
     let name = number(&link.read(), "text_field");
     // Under a window manager the cover may keep this click off too.
-    let _ = link.ask(&Ask::Click {
-        chat: CHAT.to_owned(),
-        app: PROBE.to_owned(),
-        allowed: allowed(),
-        control: name,
-    });
+    let _ = link.ask(&common::click(name, How::Once));
     let stop = Arc::new(AtomicBool::new(false));
     let typed = thread::scope(|scope| {
         scope.spawn(|| cover.steal_keyboard(&stop));
@@ -229,12 +219,8 @@ fn clicks_keys_and_pictures_hold_up() {
     move_probe(probe, 700, 380);
     let read = link.read();
     let before = clicks(&read);
-    let moved = outline(link.ask(&Ask::Click {
-        chat: CHAT.to_owned(),
-        app: PROBE.to_owned(),
-        allowed: allowed(),
-        control: number(&read, "button \"Press me\""),
-    }));
+    let press = number(&read, "button \"Press me\"");
+    let moved = outline(link.ask(&common::click(press, How::Once)));
     assert_eq!(clicks(&moved), before + 1, "{moved}");
     match link.ask(&picture) {
         Tell::Picture { png, width, .. } => {

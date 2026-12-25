@@ -15,12 +15,14 @@ use std::os::unix::fs::FileExt as _;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use harlo_desktop_wire::How;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{MemfdFlags, memfd_create};
 use wayland_client::globals::{BindError, GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
-use wayland_client::protocol::wl_pointer::ButtonState;
+use wayland_client::protocol::wl_output::{self, WlOutput};
+use wayland_client::protocol::wl_pointer::{Axis, AxisSource, ButtonState};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_shm::{self, WlShm};
@@ -37,6 +39,7 @@ use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_tople
 };
 use wayland_protocols::ext::image_capture_source::v1::client::ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1;
 use wayland_protocols::ext::image_capture_source::v1::client::ext_image_capture_source_v1::ExtImageCaptureSourceV1;
+use wayland_protocols::ext::image_capture_source::v1::client::ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::{
     self, ExtImageCopyCaptureFrameV1, FailureReason,
 };
@@ -48,11 +51,13 @@ use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_captu
 };
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
+use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 use xa11y::{Key, Point, Rect, Screenshot};
 
 use crate::keymap::{Keymap, Stroke};
+use crate::kwin;
 use crate::screen::Combo;
 
 /// How long the compositor has to answer: many frames, so this only ends
@@ -67,14 +72,42 @@ const HOVER: Duration = Duration::from_millis(80);
 /// it takes a key to repeat.
 const DOWN: Duration = Duration::from_millis(25);
 
-/// The kernel's code of the left mouse button.
+/// The kernel's codes of the left and the right mouse button.
 const LEFT: u32 = 0x110;
+const RIGHT: u32 = 0x111;
+
+/// How long after a click the second of a double click comes: longer than a
+/// frame, much shorter than the quickest setting people choose.
+const AGAIN: Duration = Duration::from_millis(60);
+
+/// How long a drag is on its way, and how often it moves on. Apps take the
+/// first moves for the start of a drag and follow the rest.
+const CARRY: Duration = Duration::from_millis(320);
+const STEP: Duration = Duration::from_millis(16);
+
+/// How long a drag rests over its end before it is let go, for the app to
+/// say it takes what is dropped.
+const REST: Duration = Duration::from_millis(200);
+
+/// How long apps go on scrolling after the wheel stops. The pointer stays
+/// until then: where there is no other, some crash when it goes meanwhile.
+const GLIDE: Duration = Duration::from_millis(300);
+
+/// How far a wheel turns with one notch, as compositors tell apps.
+const NOTCH: f64 = 15.0;
+
+/// The version of KDE's input that presses keys and can be taken away. Any
+/// Plasma 6 has it.
+const FAKE_INPUT: u32 = 5;
+
+/// The version of a monitor that tells its name.
+const NAMED: u32 = 4;
 
 /// How often a picture is tried when the window's size changes meanwhile.
 const TRIES: usize = 3;
 
-/// The bytes of one pixel in every format a picture is taken in.
-const PIXEL: u32 = 4;
+/// What a row of a picture's bytes comes in whole numbers of: a word.
+const WORD: u32 = 4;
 
 /// A connection to the session's compositor.
 pub(crate) struct Wayland {
@@ -90,6 +123,8 @@ pub(crate) struct Wayland {
 struct Seen {
     /// The open windows, each with its name once that is told.
     windows: Vec<(ExtForeignToplevelHandleV1, Option<String>)>,
+    /// The monitors, each with its name.
+    outputs: Vec<(WlOutput, String)>,
     /// What a picture's buffer must be like.
     size: Option<(u32, u32)>,
     formats: Vec<wl_shm::Format>,
@@ -137,7 +172,7 @@ impl Wayland {
 
     /// Whether the compositor has all that pictures, clicks and keys take.
     pub(crate) fn able(&self) -> bool {
-        let needed = [
+        self.offers(&[
             WlShm::interface().name,
             WlSeat::interface().name,
             ExtForeignToplevelListV1::interface().name,
@@ -145,7 +180,22 @@ impl Wayland {
             ExtImageCopyCaptureManagerV1::interface().name,
             ZwlrVirtualPointerManagerV1::interface().name,
             ZwpVirtualKeyboardManagerV1::interface().name,
-        ];
+        ])
+    }
+
+    /// Whether the compositor gives pictures of a whole monitor.
+    pub(crate) fn shows_screens(&self) -> bool {
+        self.offers(&[ExtOutputImageCaptureSourceManagerV1::interface().name])
+    }
+
+    /// Whether the compositor is KDE's and lets Harlo move the pointer and
+    /// press keys.
+    pub(crate) fn has_fake_input(&self) -> bool {
+        self.offers(&[OrgKdeKwinFakeInput::interface().name])
+    }
+
+    /// Whether the compositor has all of `needed`.
+    fn offers(&self, needed: &[&str]) -> bool {
         self.globals.contents().with_list(|offered| {
             needed
                 .iter()
@@ -153,14 +203,23 @@ impl Wayland {
         })
     }
 
-    /// The compositor's `I`, at version 1: all this needs of any.
+    /// The compositor's `I`, at version 1: all this needs of most.
     fn bind<I>(&self) -> Result<I, String>
     where
         I: Proxy + 'static,
         Seen: Dispatch<I, ()>,
     {
+        self.bind_at(1)
+    }
+
+    /// The compositor's `I`, at `version`.
+    fn bind_at<I>(&self, version: u32) -> Result<I, String>
+    where
+        I: Proxy + 'static,
+        Seen: Dispatch<I, ()>,
+    {
         self.globals
-            .bind(&self.queue.handle(), 1..=1, ())
+            .bind(&self.queue.handle(), version..=version, ())
             .map_err(|error: BindError| lacking(I::interface().name, &error))
     }
 
@@ -217,10 +276,8 @@ impl Wayland {
     /// A picture of the window the compositor calls `id`, wherever it is
     /// and whatever covers it.
     pub(crate) fn picture(&mut self, id: &str) -> Result<Screenshot, Unseen> {
-        let shm: WlShm = self.bind()?;
         let _list: ExtForeignToplevelListV1 = self.bind()?;
         let sources: ExtForeignToplevelImageCaptureSourceManagerV1 = self.bind()?;
-        let captures: ExtImageCopyCaptureManagerV1 = self.bind()?;
         // The windows come in one answer, their names in the next.
         self.settle()?;
         self.settle()?;
@@ -231,9 +288,46 @@ impl Wayland {
             .find(|(_, name)| name.as_deref() == Some(id))
             .map(|(window, _)| window.clone())
             .ok_or(Unseen::Withheld)?;
+        let source = sources.create_source(&window, &self.queue.handle(), ());
+        self.capture(&source)
+    }
+
+    /// A picture of all that shows on the monitor `name`.
+    pub(crate) fn screen(&mut self, name: &str) -> Result<Screenshot, String> {
+        let sources: ExtOutputImageCaptureSourceManagerV1 = self.bind()?;
+        let numbers: Vec<u32> = self.globals.contents().with_list(|offered| {
+            offered
+                .iter()
+                .filter(|global| {
+                    global.interface == WlOutput::interface().name && global.version >= NAMED
+                })
+                .map(|global| global.name)
+                .collect()
+        });
         let handle = self.queue.handle();
-        let source = sources.create_source(&window, &handle, ());
-        let session = captures.create_session(&source, Options::empty(), &handle, ());
+        for number in numbers {
+            let _output: WlOutput = self.globals.registry().bind(number, NAMED, &handle, ());
+        }
+        self.settle()?;
+        let output = self
+            .seen
+            .outputs
+            .iter()
+            .find(|(_, told)| told == name)
+            .map(|(output, _)| output.clone())
+            .ok_or("The desktop's compositor doesn't show that monitor.")?;
+        let source = sources.create_source(&output, &handle, ());
+        self.capture(&source).map_err(|unseen| match unseen {
+            Unseen::Withheld => "The desktop's compositor shows no pictures of it.".to_owned(),
+            Unseen::Failed(message) => message,
+        })
+    }
+
+    /// A picture of `source`.
+    fn capture(&mut self, source: &ExtImageCaptureSourceV1) -> Result<Screenshot, Unseen> {
+        let shm: WlShm = self.bind()?;
+        let captures: ExtImageCopyCaptureManagerV1 = self.bind()?;
+        let session = captures.create_session(source, Options::empty(), &self.queue.handle(), ());
         for _ in 0..TRIES {
             if !self.wait(|seen| seen.ready || seen.stopped)? {
                 break;
@@ -261,14 +355,17 @@ impl Wayland {
             .seen
             .size
             .ok_or_else(|| "The compositor didn't say how large the window is.".to_owned())?;
-        let (format, order) = self
+        let (format, pixel) = self
             .seen
             .formats
             .iter()
-            .find_map(|&format| Some((format, order(format)?)))
+            .find_map(|&format| Some((format, Pixel::of(format)?)))
             .ok_or_else(|| "The compositor gives pictures in no form Harlo reads.".to_owned())?;
         let too_large = || "The window is too large for a picture.".to_owned();
-        let row = width.checked_mul(PIXEL).ok_or_else(too_large)?;
+        let row = width
+            .checked_mul(pixel.bytes)
+            .and_then(|row| row.checked_next_multiple_of(WORD))
+            .ok_or_else(too_large)?;
         let bytes = row.checked_mul(height).ok_or_else(too_large)?;
         let number = |value: u32| i32::try_from(value).map_err(|_error| too_large());
 
@@ -307,55 +404,28 @@ impl Wayland {
         memory
             .read_exact_at(&mut pixels, 0)
             .map_err(|error| error.to_string())?;
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            let [red, green, blue] = order;
-            *pixel = [pixel[red], pixel[green], pixel[blue], u8::MAX];
-        }
+        let pixels = pixel.rgba(&pixels, width, row).ok_or_else(too_large)?;
         Ok(Some(Screenshot::new(width, height, pixels, 1.0)))
     }
 
-    /// A left click at `point` of a desktop that spans `span`, unless
-    /// `clear` says, once the pointer is there, that it would go elsewhere.
-    /// Says whether it clicked.
-    pub(crate) fn click(
-        &mut self,
-        point: Point,
-        span: Rect,
-        clear: impl FnOnce() -> bool,
-    ) -> Result<bool, String> {
-        let manager: ZwlrVirtualPointerManagerV1 = self.bind()?;
-        let pointer = manager.create_virtual_pointer(None, &self.queue.handle(), ());
-        let along = |at: i32, start: i32, length: u32| {
-            // Halves of a pixel, for the middle of one and not its edge.
-            u32::try_from((i64::from(at) - i64::from(start)) * 2 + 1)
-                .ok()
-                .filter(|&at| length.checked_mul(2).is_some_and(|end| at < end))
-                .ok_or("That point isn't on the desktop.")
+    /// A pointer of Harlo's own, on a desktop that spans `span`.
+    pub(crate) fn pointer(self, span: Rect) -> Result<Pointer, String> {
+        let device = if self.has_fake_input() {
+            let input: OrgKdeKwinFakeInput = self.bind_at(FAKE_INPUT)?;
+            input.authenticate(
+                "Harlo".to_owned(),
+                "An agent clicks in an app you allowed".to_owned(),
+            );
+            Device::Plasma(input)
+        } else {
+            let manager: ZwlrVirtualPointerManagerV1 = self.bind()?;
+            Device::Wlr(manager.create_virtual_pointer(None, &self.queue.handle(), ()))
         };
-        let x = along(point.x, span.x, span.width)?;
-        let y = along(point.y, span.y, span.height)?;
-        let aim = |time: u32| {
-            pointer.motion_absolute(time, x, y, span.width * 2, span.height * 2);
-            pointer.frame();
-        };
-        aim(self.time());
-        self.settle()?;
-        thread::sleep(HOVER);
-        let clear = clear();
-        if clear {
-            // The person may have moved the mouse meanwhile. The compositor
-            // takes these in one go, so the press is where the aim is.
-            aim(self.time());
-            pointer.button(self.time(), LEFT, ButtonState::Pressed);
-            pointer.frame();
-            self.settle()?;
-            thread::sleep(DOWN);
-            pointer.button(self.time(), LEFT, ButtonState::Released);
-            pointer.frame();
-        }
-        pointer.destroy();
-        self.settle()?;
-        Ok(clear)
+        Ok(Pointer {
+            wayland: self,
+            device,
+            span,
+        })
     }
 
     /// A keyboard to press keys with, laid out as the person's.
@@ -371,6 +441,18 @@ impl Wayland {
             }
         }
         let keymap = Keymap::new(text)?;
+        if self.has_fake_input() {
+            let input: OrgKdeKwinFakeInput = self.bind_at(FAKE_INPUT)?;
+            input.authenticate(
+                "Harlo".to_owned(),
+                "An agent types in an app you allowed".to_owned(),
+            );
+            return Ok(Keyboard {
+                wayland: self,
+                keys: Keys::Plasma(input, kwin::layout()),
+                keymap,
+            });
+        }
         self.keyboard_with(&seat, keymap)
     }
 
@@ -392,16 +474,227 @@ impl Wayland {
         self.settle()?;
         Ok(Keyboard {
             wayland: self,
-            device,
+            keys: Keys::Virtual(device),
             keymap,
         })
     }
 }
 
+/// How a compositor takes the moves of a pointer.
+enum Device {
+    /// A pointer that is a device of its own.
+    Wlr(ZwlrVirtualPointerV1),
+    /// The person's pointer, moved for them.
+    Plasma(OrgKdeKwinFakeInput),
+}
+
+/// A pointer of Harlo's own, which the compositor takes away when dropped.
+///
+/// Each of its uses says whether it was done: not when `clear` says, once
+/// the pointer is there, that it would go to something else.
+pub(crate) struct Pointer {
+    wayland: Wayland,
+    device: Device,
+    span: Rect,
+}
+
+impl Pointer {
+    /// A click at `point`.
+    pub(crate) fn click(
+        &mut self,
+        point: Point,
+        how: How,
+        clear: impl Fn() -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        if !self.ready(point, clear)? {
+            return Ok(false);
+        }
+        let (button, times) = match how {
+            How::Once => (LEFT, 1),
+            How::Twice => (LEFT, 2),
+            How::Right => (RIGHT, 1),
+        };
+        for time in 0..times {
+            if time > 0 {
+                thread::sleep(AGAIN);
+            }
+            // The person may have moved the mouse meanwhile. The compositor
+            // takes these in one go, so the press is where the aim is.
+            self.aim(point)?;
+            self.button(button, ButtonState::Pressed);
+            self.wayland.settle()?;
+            thread::sleep(DOWN);
+            self.button(button, ButtonState::Released);
+            self.wayland.settle()?;
+        }
+        Ok(true)
+    }
+
+    /// Drags what is at `from` to `to` and drops it there, if it is `clear`
+    /// before and `still` is at the end.
+    pub(crate) fn drag(
+        &mut self,
+        from: Point,
+        to: Point,
+        clear: impl Fn() -> Result<bool, String>,
+        still: impl Fn() -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        if !self.ready(from, clear)? {
+            return Ok(false);
+        }
+        self.aim(from)?;
+        self.button(LEFT, ButtonState::Pressed);
+        let carried = self.carry(from, to, still);
+        if !matches!(carried, Ok(true)) {
+            // Back to where it was, not dropped on something else.
+            drop(self.aim(from));
+            drop(self.wayland.settle());
+            thread::sleep(HOVER);
+        }
+        // In any case no button stays down.
+        self.button(LEFT, ButtonState::Released);
+        self.wayland.settle()?;
+        carried
+    }
+
+    /// Moves from `from` to `to` with the button down, and says whether what
+    /// it holds can be dropped there.
+    fn carry(
+        &mut self,
+        from: Point,
+        to: Point,
+        clear: impl Fn() -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        self.wayland.settle()?;
+        thread::sleep(DOWN);
+        let steps = i64::try_from(CARRY.as_millis() / STEP.as_millis()).unwrap_or(1);
+        for step in 1..=steps {
+            let along = |from: i32, to: i32| {
+                let way = (i64::from(to) - i64::from(from)) * step / steps;
+                i32::try_from(i64::from(from) + way).unwrap_or(to)
+            };
+            self.aim(Point::new(along(from.x, to.x), along(from.y, to.y)))?;
+            self.wayland.settle()?;
+            thread::sleep(STEP);
+        }
+        thread::sleep(REST);
+        let clear = clear()?;
+        self.aim(to)?;
+        self.wayland.settle()?;
+        Ok(clear)
+    }
+
+    /// Turns the wheel at `point`: `notches` down, or up when negative.
+    pub(crate) fn turn(
+        &mut self,
+        point: Point,
+        notches: i32,
+        clear: impl Fn() -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        if !self.ready(point, clear)? {
+            return Ok(false);
+        }
+        self.aim(point)?;
+        for _ in 0..notches.unsigned_abs() {
+            self.notch(notches.signum());
+            self.wayland.settle()?;
+            // One turn, not one jump.
+            thread::sleep(STEP);
+        }
+        thread::sleep(GLIDE);
+        Ok(true)
+    }
+
+    /// Rests beside `point`, so the app has seen the pointer come, and says
+    /// whether it is still `clear`.
+    fn ready(
+        &mut self,
+        point: Point,
+        clear: impl Fn() -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        // One to the side, so that what comes next moves the pointer: where
+        // there was none before, an app learns only by a move where it is.
+        let aside = if point.x > self.span.x { -1 } else { 1 };
+        self.aim(Point::new(point.x.saturating_add(aside), point.y))?;
+        self.wayland.settle()?;
+        thread::sleep(HOVER);
+        clear()
+    }
+
+    /// Moves to `point`.
+    fn aim(&self, point: Point) -> Result<(), String> {
+        let span = self.span;
+        let along = |at: i32, start: i32, length: u32| {
+            // Halves of a pixel, for the middle of one and not its edge.
+            u32::try_from((i64::from(at) - i64::from(start)) * 2 + 1)
+                .ok()
+                .filter(|&at| length.checked_mul(2).is_some_and(|end| at < end))
+                .ok_or("That point isn't on the desktop.")
+        };
+        let x = along(point.x, span.x, span.width)?;
+        let y = along(point.y, span.y, span.height)?;
+        match &self.device {
+            Device::Wlr(pointer) => {
+                let time = self.wayland.time();
+                pointer.motion_absolute(time, x, y, span.width * 2, span.height * 2);
+                pointer.frame();
+            }
+            Device::Plasma(input) => {
+                input.pointer_motion_absolute(f64::from(point.x) + 0.5, f64::from(point.y) + 0.5);
+            }
+        }
+        Ok(())
+    }
+
+    /// Presses or lets go of the button `code`.
+    fn button(&self, code: u32, state: ButtonState) {
+        match &self.device {
+            Device::Wlr(pointer) => {
+                pointer.button(self.wayland.time(), code, state);
+                pointer.frame();
+            }
+            Device::Plasma(input) => input.button(code, state.into()),
+        }
+    }
+
+    /// Turns the wheel by one notch: down for 1, up for -1.
+    fn notch(&self, way: i32) {
+        let axis = Axis::VerticalScroll;
+        let far = NOTCH * f64::from(way);
+        match &self.device {
+            Device::Wlr(pointer) => {
+                pointer.axis_source(AxisSource::Wheel);
+                pointer.axis_discrete(self.wayland.time(), axis, far, way);
+                pointer.frame();
+            }
+            Device::Plasma(input) => input.axis(axis.into(), far),
+        }
+    }
+}
+
+impl Drop for Pointer {
+    fn drop(&mut self) {
+        match &self.device {
+            Device::Wlr(pointer) => pointer.destroy(),
+            Device::Plasma(input) => input.destroy(),
+        }
+        // The compositor takes it away with the connection in any case.
+        drop(self.wayland.settle());
+    }
+}
+
+/// How a compositor takes key presses.
+enum Keys {
+    /// A keyboard that is a device of its own.
+    Virtual(ZwpVirtualKeyboardV1),
+    /// The person's keyboard, pressed for them, with this layout in use.
+    Plasma(OrgKdeKwinFakeInput, u32),
+}
+
 /// A keyboard of Harlo's own, which the compositor takes away when dropped.
 pub(crate) struct Keyboard {
     wayland: Wayland,
-    device: ZwpVirtualKeyboardV1,
+    keys: Keys,
     keymap: Keymap,
 }
 
@@ -409,9 +702,11 @@ impl Keyboard {
     /// How `combo` is pressed: the keys held down first, then the key.
     fn strokes(&self, combo: &Combo) -> Result<(Vec<(Stroke, u32)>, Stroke), String> {
         let find = |key: &Key| {
-            self.keymap
-                .stroke(key)
-                .ok_or_else(|| format!("The person's keyboard has no key for {key:?}."))
+            match &self.keys {
+                Keys::Virtual(_) => self.keymap.stroke(key),
+                Keys::Plasma(_, layout) => self.keymap.stroke_on(key, *layout),
+            }
+            .ok_or_else(|| format!("The person's keyboard has no key for {key:?}."))
         };
         let key = find(&combo.key)?;
         let mut held: Vec<Key> = combo.held.clone();
@@ -419,10 +714,21 @@ impl Keyboard {
         if key.held & self.keymap.holding(&Key::Shift) != 0 && !held.contains(&Key::Shift) {
             held.push(Key::Shift);
         }
-        let held = held
+        let mut held = held
             .iter()
             .map(|held| Ok((find(held)?, self.keymap.holding(held))))
-            .collect::<Result<_, String>>()?;
+            .collect::<Result<Vec<_>, String>>()?;
+        if let Keys::Plasma(_, layout) = &self.keys {
+            // A real keyboard has no way to tell of what isn't pressed.
+            let down = held.iter().fold(0, |down, &(_, bit)| down | bit);
+            held.extend(
+                self.keymap
+                    .holders(key.held & !down, *layout)
+                    .ok_or_else(|| {
+                        format!("The person's keyboard has no key for {:?}.", combo.key)
+                    })?,
+            );
+        }
         Ok((held, key))
     }
 
@@ -441,11 +747,11 @@ impl Keyboard {
         for &(stroke, bit) in &held {
             self.key(stroke, true);
             down |= bit;
-            self.device.modifiers(down, 0, 0, key.layout);
+            self.holding(down, key.layout);
         }
         // (AltGr and its like are only told of, not pressed: which key they
         // are differs, and apps go by what is held.)
-        self.device.modifiers(down | key.held, 0, 0, key.layout);
+        self.holding(down | key.held, key.layout);
         self.key(key, true);
         self.wayland.settle()?;
         thread::sleep(DOWN);
@@ -453,9 +759,9 @@ impl Keyboard {
         for &(stroke, bit) in held.iter().rev() {
             self.key(stroke, false);
             down &= !bit;
-            self.device.modifiers(down, 0, 0, key.layout);
+            self.holding(down, key.layout);
         }
-        self.device.modifiers(0, 0, 0, 0);
+        self.holding(0, 0);
         self.wayland.settle()
     }
 
@@ -466,14 +772,27 @@ impl Keyboard {
         } else {
             wl_keyboard::KeyState::Released
         };
-        self.device
-            .key(self.wayland.time(), stroke.code, state.into());
+        match &self.keys {
+            Keys::Virtual(device) => device.key(self.wayland.time(), stroke.code, state.into()),
+            Keys::Plasma(input, _) => input.keyboard_key(stroke.code, state.into()),
+        }
+    }
+
+    /// Tells what is `held` and which layout is meant, where that isn't
+    /// told by the keys pressed.
+    fn holding(&self, held: u32, layout: u32) {
+        if let Keys::Virtual(device) = &self.keys {
+            device.modifiers(held, 0, 0, layout);
+        }
     }
 }
 
 impl Drop for Keyboard {
     fn drop(&mut self) {
-        self.device.destroy();
+        match &self.keys {
+            Keys::Virtual(device) => device.destroy(),
+            Keys::Plasma(input, _) => input.destroy(),
+        }
         // The compositor takes it away with the connection in any case.
         drop(self.wayland.settle());
     }
@@ -505,14 +824,46 @@ fn keymap_text(file: OwnedFd, length: u32) -> std::io::Result<String> {
     String::from_utf8(text).map_err(std::io::Error::other)
 }
 
-/// Where red, green and blue are in a pixel of `format`, if it is one of
-/// those with a byte for each.
-fn order(format: wl_shm::Format) -> Option<[usize; 3]> {
-    // (The names give a little-endian number's bytes from the last.)
-    match format {
-        wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888 => Some([2, 1, 0]),
-        wl_shm::Format::Xbgr8888 | wl_shm::Format::Abgr8888 => Some([0, 1, 2]),
-        _ => None,
+/// How a pixel's colors are stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pixel {
+    /// Where its red, green and blue are.
+    pub(crate) order: [usize; 3],
+    /// How many bytes it takes.
+    pub(crate) bytes: u32,
+}
+
+impl Pixel {
+    /// How `format` stores one, if it has a byte for each color.
+    fn of(format: wl_shm::Format) -> Option<Self> {
+        // (The names give a little-endian number's bytes from the last.)
+        let (order, bytes) = match format {
+            wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888 => ([2, 1, 0], 4),
+            wl_shm::Format::Xbgr8888 | wl_shm::Format::Abgr8888 => ([0, 1, 2], 4),
+            // What some graphics cards read back quickest.
+            wl_shm::Format::Rgb888 => ([2, 1, 0], 3),
+            wl_shm::Format::Bgr888 => ([0, 1, 2], 3),
+            _ => return None,
+        };
+        Some(Self { order, bytes })
+    }
+
+    /// The red, green, blue and alpha of the picture `raw`, `width` such
+    /// pixels wide with `row` bytes a row; `None` when they don't fit.
+    pub(crate) fn rgba(self, raw: &[u8], width: u32, row: u32) -> Option<Vec<u8>> {
+        let row = usize::try_from(row).ok()?;
+        let bytes = usize::try_from(self.bytes).ok()?;
+        let used = usize::try_from(width).ok()?.checked_mul(bytes)?;
+        if used == 0 || row < used {
+            return None;
+        }
+        let [red, green, blue] = self.order;
+        Some(
+            raw.chunks_exact(row)
+                .flat_map(|line| line[..used].chunks_exact(bytes))
+                .flat_map(|pixel| [pixel[red], pixel[green], pixel[blue], u8::MAX])
+                .collect(),
+        )
     }
 }
 
@@ -616,6 +967,21 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for Seen {
     }
 }
 
+impl Dispatch<WlOutput, ()> for Seen {
+    fn event(
+        state: &mut Self,
+        proxy: &WlOutput,
+        event: wl_output::Event,
+        (): &(),
+        _connection: &Connection,
+        _handle: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event {
+            state.outputs.push((proxy.clone(), name));
+        }
+    }
+}
+
 impl Dispatch<WlSeat, ()> for Seen {
     fn event(
         state: &mut Self,
@@ -658,12 +1024,14 @@ delegate_noop!(Seen: ignore WlShm);
 delegate_noop!(Seen: ignore WlBuffer);
 delegate_noop!(Seen: WlShmPool);
 delegate_noop!(Seen: ExtForeignToplevelImageCaptureSourceManagerV1);
+delegate_noop!(Seen: ExtOutputImageCaptureSourceManagerV1);
 delegate_noop!(Seen: ExtImageCaptureSourceV1);
 delegate_noop!(Seen: ExtImageCopyCaptureManagerV1);
 delegate_noop!(Seen: ZwlrVirtualPointerManagerV1);
 delegate_noop!(Seen: ZwlrVirtualPointerV1);
 delegate_noop!(Seen: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(Seen: ZwpVirtualKeyboardV1);
+delegate_noop!(Seen: OrgKdeKwinFakeInput);
 
 #[cfg(test)]
 mod tests {
@@ -713,8 +1081,24 @@ mod tests {
 
     #[test]
     fn colors_are_found_in_the_formats_compositors_give() {
+        let order = |format| Pixel::of(format).map(|pixel| pixel.order);
         assert_eq!(order(wl_shm::Format::Xrgb8888), Some([2, 1, 0]));
         assert_eq!(order(wl_shm::Format::Abgr8888), Some([0, 1, 2]));
         assert_eq!(order(wl_shm::Format::Rgb565), None);
+    }
+
+    #[test]
+    fn a_picture_is_read_whatever_its_rows() {
+        // Two pixels a row, and two bytes nobody uses.
+        let raw = [1, 2, 3, 4, 5, 6, 0, 0, 7, 8, 9, 10, 11, 12, 0, 0];
+        let small = Pixel::of(wl_shm::Format::Bgr888).expect("a known format");
+        let red_first = [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255];
+        assert_eq!(small.rgba(&raw, 2, 8).as_deref(), Some(&red_first[..]));
+        let whole = Pixel::of(wl_shm::Format::Xrgb8888).expect("a known format");
+        assert_eq!(
+            whole.rgba(&raw[..8], 2, 8).as_deref(),
+            Some(&[3, 2, 1, 255, 0, 6, 5, 255][..])
+        );
+        assert_eq!(whole.rgba(&raw, 3, 8), None);
     }
 }

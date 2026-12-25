@@ -7,18 +7,18 @@ use std::collections::{HashMap, HashSet};
 use std::thread;
 use std::time::Duration;
 
-use harlo_desktop_wire::{Action, AppInfo, AppKind, Ask, Outline, Over, Refusal, Tell};
+use harlo_desktop_wire::{Action, AppInfo, AppKind, Ask, How, Outline, Over, Refusal, Tell};
 use xa11y::{
-    App, AppExt as _, Capture, CaptureOptions, Element, ElementData, Key, NodeIdentity, Point,
-    Rect, Role,
+    App, AppExt as _, Capture, CaptureOptions, Element, ElementData, Key, MouseButton,
+    NodeIdentity, Point, Rect, Role,
 };
 
+use crate::desk::Desk;
 use crate::extents::Address;
-use crate::front::{self, Front, Target};
+use crate::front::{self, Deed, Front, Target};
 use crate::outline::{self, Control};
 use crate::rules;
-use crate::screen::{self, Combo, Screen};
-use crate::umbriel::Umbriel;
+use crate::screen::{self, Combo, Screen, middle};
 use crate::wayland::Wayland;
 
 /// How long an app has after an action before it is read again. Read at
@@ -27,6 +27,18 @@ const SETTLE: Duration = Duration::from_millis(400);
 
 /// How far the mouse wheel turns for one ask, in notches: most of a window.
 const NOTCHES: i32 = 5;
+
+/// How long the pointer rests beside a spot on X11 before it is used there.
+const HOVER: Duration = Duration::from_millis(80);
+
+/// How long a drag is on its way on X11, and how often it moves on. Apps
+/// take the first moves for the start of a drag and follow the rest.
+const CARRY: Duration = Duration::from_millis(320);
+const STEP: Duration = Duration::from_millis(16);
+
+/// How long a drag rests over its end before it is let go, for the app to
+/// say it takes what is dropped.
+const REST: Duration = Duration::from_millis(200);
 
 /// The name the one session of a hidden desktop goes by.
 const CHAT: &str = "";
@@ -65,6 +77,29 @@ struct Found {
     window: Window,
 }
 
+impl Found {
+    /// Where it is told to be, for a compositor's pointer.
+    fn target<'a>(&'a self, control: Option<&'a Address>) -> Result<Target<'a>, Tell> {
+        let (Some(control), Some(window)) = (control, &self.window.address) else {
+            return Err(unplaced());
+        };
+        Ok(Target {
+            control,
+            window,
+            parts: &self.window.parts,
+        })
+    }
+}
+
+/// What the pointer does to a control, or in an app's window.
+enum Move {
+    Click(How),
+    /// Drags it onto the control with this number.
+    Drag(u32),
+    /// Turns the wheel this many notches down, or up when negative.
+    Turn(i32),
+}
+
 /// An app's window as accessibility tells of it.
 struct Window {
     title: Option<String>,
@@ -76,7 +111,7 @@ struct Window {
 /// How this desktop's screen, pointer and keyboard are reached.
 enum Way {
     X11,
-    Wayland(Umbriel),
+    Wayland(Desk),
 }
 
 /// The way of the desktop this process is on, if there is one that reaches
@@ -90,11 +125,11 @@ fn way() -> Option<Way> {
 
 /// The compositor of a Wayland desktop that offers pictures, clicks and
 /// keys and tells which window is where.
-fn wayland() -> Option<Umbriel> {
+fn wayland() -> Option<Desk> {
     if screen::x11() {
         return None;
     }
-    Umbriel::here().filter(|_| Wayland::connect().is_ok_and(|wayland| wayland.able()))
+    Desk::here().filter(Desk::able)
 }
 
 /// Whether agents can see and click in apps on the desktop this process is
@@ -167,7 +202,30 @@ impl Desktop {
                 app,
                 allowed,
                 control,
-            } => self.click(&chat, &app, &allowed, control),
+                how,
+            } => self.point(&chat, &app, &allowed, Some(control), &Move::Click(how)),
+            Ask::Drag {
+                chat,
+                app,
+                allowed,
+                from,
+                to,
+            } => self.point(&chat, &app, &allowed, Some(from), &Move::Drag(to)),
+            Ask::Scroll {
+                chat,
+                app,
+                allowed,
+                over,
+                up,
+            } if !self.hidden => {
+                let turn = Move::Turn(if up { -NOTCHES } else { NOTCHES });
+                match over {
+                    Over::Control(number) => self.point(&chat, &app, &allowed, Some(number), &turn),
+                    Over::Window => self.point(&chat, &app, &allowed, None, &turn),
+                    // A point of the person's screen may be any app's.
+                    Over::Point(..) => refused(Refusal::NotHere),
+                }
+            }
             Ask::Keys {
                 chat,
                 app,
@@ -184,7 +242,7 @@ impl Desktop {
                 refused(Refusal::NotHere)
             }
             Ask::Screen => whole(),
-            Ask::Scroll { app, over, up } => self.scroll(&app, over, up),
+            Ask::Scroll { app, over, up, .. } => self.scroll(&app, over, up),
             Ask::Point { x, y } => point(Point::new(x, y)),
             Ask::Press { keys } => press(&keys),
             Ask::Write { text } => write(&text),
@@ -378,8 +436,8 @@ impl Desktop {
         }
         let shown = match self.way() {
             Some(Way::X11) => self.picture_in_front(app),
-            Some(Way::Wayland(umbriel)) => self.pids(app).and_then(|pids| {
-                screen::pictured(&front::picture(umbriel, &pids)?)
+            Some(Way::Wayland(desk)) => self.pids(app).and_then(|pids| {
+                screen::pictured(&front::picture(desk, &pids)?)
                     .map_err(|message| Tell::Failed { message })
             }),
             None => Err(refused(Refusal::NotHere)),
@@ -399,54 +457,162 @@ impl Desktop {
         screen::picture(place).map_err(|message| Tell::Failed { message })
     }
 
-    /// A real click on control `number` of the last outline of `app` that
-    /// `chat` read, then the app read again.
-    fn click(&mut self, chat: &str, app: &str, allowed: &[String], number: u32) -> Tell {
+    /// Points at control `number` of the last outline of `app` that `chat`
+    /// read, or at the middle of its window, and does `what` there; then the
+    /// app is read again.
+    fn point(
+        &mut self,
+        chat: &str,
+        app: &str,
+        allowed: &[String],
+        number: Option<u32>,
+        what: &Move,
+    ) -> Tell {
         if let Some(refusal) = self.gate(app, allowed) {
             return refused(refusal);
         }
         let Some(way) = self.way() else {
             return refused(Refusal::NotHere);
         };
-        let clicked = self
-            .control(chat, app, allowed, number)
-            .and_then(|found| match way {
-                Way::X11 => self.click_at(app, &found),
-                Way::Wayland(umbriel) => self.click_in(umbriel, app, &found),
-            });
-        if let Err(tell) = clicked {
+        let control = |number| self.control(chat, app, allowed, number);
+        let done = number.map(control).transpose().and_then(|found| {
+            let end = match (what, &found) {
+                (Move::Drag(to), Some(from)) => Some(together(from, control(*to)?)?),
+                _ => None,
+            };
+            match way {
+                Way::X11 => self.point_at(app, found.as_ref(), end.as_ref(), what),
+                Way::Wayland(desk) => self.point_in(desk, app, found.as_ref(), end.as_ref(), what),
+            }
+        });
+        if let Err(tell) = done {
             return tell;
         }
         thread::sleep(SETTLE);
         self.read(chat, app, allowed)
     }
 
-    /// A real click on `found`, a control of `app`, on X11.
-    fn click_at(&self, app: &str, found: &Found) -> Result<(), Tell> {
-        match self.aim(app, found) {
-            Ok(point) => xa11y::input_sim().and_then(|input| input.mouse().click(point)),
-            // Out of sight, or its place isn't told: pressed all the same.
-            Err(_) if self.hidden => found.element.press(),
-            Err(tell) => return Err(tell),
+    /// Does `what` at `found`, a control of `app`, on X11.
+    fn point_at(
+        &self,
+        app: &str,
+        found: Option<&Found>,
+        end: Option<&Found>,
+        what: &Move,
+    ) -> Result<(), Tell> {
+        let at = match found {
+            Some(found) => match self.aim(app, found) {
+                Ok(at) => at,
+                // Out of sight, or its place isn't told: pressed all the same.
+                Err(_) if self.hidden && matches!(what, Move::Click(How::Once)) => {
+                    return found.element.press().map_err(|error| failed(&error));
+                }
+                Err(tell) => return Err(tell),
+            },
+            None => self.center(app)?,
+        };
+        let input = xa11y::input_sim().map_err(|error| failed(&error))?;
+        let mouse = input.mouse();
+        // In from the side, as a person's hand is: an app that was just
+        // dropped on takes no wheel until the pointer moves in it.
+        let beside = Point::new(if at.x > 0 { at.x - 1 } else { at.x + 1 }, at.y);
+        mouse.move_to(beside).map_err(|error| failed(&error))?;
+        thread::sleep(HOVER);
+        match what {
+            Move::Click(How::Once) => mouse.click(at),
+            Move::Click(How::Twice) => mouse.double_click(at),
+            Move::Click(How::Right) => mouse.right_click(at),
+            Move::Turn(notches) => mouse.scroll(at, xa11y::ScrollDelta::vertical(*notches)),
+            Move::Drag(_) => {
+                let end = end.ok_or_else(unplaced)?;
+                return self.drag(app, &mouse, at, end);
+            }
         }
         .map_err(|error| failed(&error))
     }
 
-    /// A real click on `found`, a control of `app`, on Wayland.
-    fn click_in(&self, umbriel: Umbriel, app: &str, found: &Found) -> Result<(), Tell> {
-        let (Some(control), Some(window)) =
-            (Address::of(found.element.data()), &found.window.address)
-        else {
-            return Err(Tell::Failed {
-                message: "The app doesn't say where that control is: use act instead.".to_owned(),
-            });
+    /// Drags what is at `from` onto `end`, a control of the same window of
+    /// `app`, on X11.
+    fn drag(
+        &self,
+        app: &str,
+        mouse: &xa11y::Mouse<'_>,
+        from: Point,
+        end: &Found,
+    ) -> Result<(), Tell> {
+        let to = self.aim(app, end)?;
+        let carry = || -> xa11y::Result<()> {
+            mouse.down(MouseButton::Left)?;
+            let steps = i64::try_from(CARRY.as_millis() / STEP.as_millis()).unwrap_or(1);
+            for step in 1..=steps {
+                let along = |from: i32, to: i32| {
+                    let way = (i64::from(to) - i64::from(from)) * step / steps;
+                    i32::try_from(i64::from(from) + way).unwrap_or(to)
+                };
+                mouse.move_to(Point::new(along(from.x, to.x), along(from.y, to.y)))?;
+                thread::sleep(STEP);
+            }
+            thread::sleep(REST);
+            mouse.move_to(to)
         };
-        let title = found.window.title.as_deref().unwrap_or_default();
-        Front::bring(umbriel, &self.pids(app)?, Some(title))?.click(&Target {
-            control: &control,
-            window,
-            parts: &found.window.parts,
-        })
+        mouse.move_to(from).map_err(|error| failed(&error))?;
+        let carried = carry();
+        // Something may have come up over the end meanwhile. (What is
+        // dragged may be a window of its own under the pointer.)
+        let clear = Screen::connect().is_ok_and(|screen| {
+            screen
+                .owner_at(to)
+                .is_none_or(|owner| self.pids(app).is_ok_and(|pids| pids.contains(&owner)))
+        });
+        if carried.is_err() || !clear {
+            // Back to where it was, not dropped on something else.
+            drop(mouse.move_to(from));
+            thread::sleep(STEP);
+        }
+        // In any case no button stays down.
+        let released = mouse.up(MouseButton::Left);
+        carried.and(released).map_err(|error| failed(&error))?;
+        if clear {
+            Ok(())
+        } else {
+            Err(refused(Refusal::Covered))
+        }
+    }
+
+    /// The middle of `app`'s window, once that is in front, on X11.
+    fn center(&self, app: &str) -> Result<Point, Tell> {
+        let (screen, pid, place) = self.front(app, None)?;
+        let point = middle(place);
+        if screen.reaches(point) && screen.owner_at(point) == Some(pid) {
+            Ok(point)
+        } else {
+            Err(refused(Refusal::Covered))
+        }
+    }
+
+    /// Does `what` at `found`, a control of `app`, on Wayland.
+    fn point_in(
+        &self,
+        desk: Desk,
+        app: &str,
+        found: Option<&Found>,
+        end: Option<&Found>,
+        what: &Move,
+    ) -> Result<(), Tell> {
+        let address = |found: Option<&Found>| found.and_then(|it| Address::of(it.element.data()));
+        let (control, onto) = (address(found), address(end));
+        let target = found
+            .map(|found| found.target(control.as_ref()))
+            .transpose()?;
+        let title = found.map(|found| found.window.title.as_deref().unwrap_or_default());
+        let end = end.map(|end| end.target(onto.as_ref())).transpose()?;
+        let deed = match (what, &end) {
+            (Move::Click(how), _) => Deed::Click(*how),
+            (Move::Turn(notches), _) => Deed::Turn(*notches),
+            (Move::Drag(_), Some(end)) => Deed::Drop(end),
+            (Move::Drag(_), None) => return Err(unplaced()),
+        };
+        Front::bring(desk, &self.pids(app)?, title)?.point(target.as_ref(), &deed)
     }
 
     /// Turns the mouse wheel over a part of `app`, `up` or down.
@@ -483,16 +649,14 @@ impl Desktop {
     /// window is brought to the front first.
     fn aim(&self, app: &str, found: &Found) -> Result<Point, Tell> {
         let Some(bounds) = found.element.data().bounds else {
-            return Err(Tell::Failed {
-                message: "The app doesn't say where that control is: use act instead.".to_owned(),
-            });
+            return Err(unplaced());
         };
         let (screen, pid, place) = self.front(app, found.window.title.as_deref())?;
         let point = on_screen(bounds, place, screen.scale(pid));
         if !screen::contains(place, point) || !screen.reaches(point) {
             return Err(Tell::Failed {
                 message: "Harlo couldn't tell where that control is on the screen, so nothing \
-                          was clicked. Use act instead."
+                          was done. Use act instead."
                     .to_owned(),
             });
         }
@@ -516,7 +680,7 @@ impl Desktop {
         };
         let typed = match way {
             Way::X11 => self.keys_at(app, &combos),
-            Way::Wayland(umbriel) => self.keys_in(umbriel, app, &combos),
+            Way::Wayland(desk) => self.keys_in(desk, app, &combos),
         };
         if let Err(tell) = typed {
             return tell;
@@ -538,7 +702,7 @@ impl Desktop {
     }
 
     /// Presses `combos` in `app`'s window on Wayland.
-    fn keys_in(&self, umbriel: Umbriel, app: &str, combos: &[Combo]) -> Result<(), Tell> {
+    fn keys_in(&self, desk: Desk, app: &str, combos: &[Combo]) -> Result<(), Tell> {
         let say = |message| Tell::Failed { message };
         // A compositor keeps these for itself: they'd close windows, start
         // programs or end the session, whichever app is in front.
@@ -550,7 +714,7 @@ impl Desktop {
             ));
         }
         let pids = self.pids(app)?;
-        let front = Front::bring(umbriel, &pids, None)?;
+        let front = Front::bring(desk, &pids, None)?;
         let mut keyboard = Wayland::connect()
             .and_then(Wayland::keyboard)
             .map_err(say)?;
@@ -988,13 +1152,29 @@ fn refused(refusal: Refusal) -> Tell {
     Tell::Refused { refusal }
 }
 
-/// The point in the middle of `place`.
-fn middle(place: Rect) -> Point {
-    let half = |long: u32| i32::try_from(long / 2).unwrap_or(i32::MAX);
-    Point::new(
-        place.x.saturating_add(half(place.width)),
-        place.y.saturating_add(half(place.height)),
-    )
+/// The reply when an app doesn't tell where a control is.
+fn unplaced() -> Tell {
+    Tell::Failed {
+        message: "The app doesn't say where that control is: use act instead.".to_owned(),
+    }
+}
+
+/// `end` as what `from` is dragged onto: another control of its window.
+fn together(from: &Found, end: Found) -> Result<Found, Tell> {
+    let same = |a: &Option<Address>, b: &Option<Address>| a.is_some() && a == b;
+    let message = if !same(&from.window.address, &end.window.address) {
+        "Both have to be in the same window, so nothing was dragged."
+    } else if same(
+        &Address::of(from.element.data()),
+        &Address::of(end.element.data()),
+    ) {
+        "That would drag it onto itself, so nothing was done."
+    } else {
+        return Ok(end);
+    };
+    Err(Tell::Failed {
+        message: message.to_owned(),
+    })
 }
 
 /// The apps that tell of their controls.

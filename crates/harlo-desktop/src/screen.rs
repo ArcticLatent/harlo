@@ -173,24 +173,41 @@ impl Screen {
         })
     }
 
-    /// The top-level window of process `pid` highest up, with its app's own
-    /// window under it: the one titled `title` when one is.
-    fn top_of(&self, pid: u32, title: Option<&str>) -> Option<(Window, Window)> {
-        let windows: Vec<(Window, Window)> = self
-            .children(self.root)
+    /// The top-level windows of process `pid`, from the top down, each with
+    /// its app's own window under it.
+    fn tops_of(&self, pid: u32) -> Vec<(Window, Window)> {
+        self.children(self.root)
             .into_iter()
             .rev()
             .filter(|&top| self.shown(top))
             .filter_map(|top| Some((top, self.owned_under(top, Some(pid), FRAMES)?.0)))
-            .collect();
+            .collect()
+    }
+
+    /// Which of an app's `windows` is meant: the one titled `title` when one
+    /// is, and else the highest one.
+    ///
+    /// A menu, a tooltip or what is left of a drag isn't, unless the app has
+    /// no other.
+    fn meant(&self, windows: &[(Window, Window)], title: Option<&str>) -> Option<usize> {
         title
             .and_then(|title| {
                 windows
                     .iter()
-                    .find(|&&(_, own)| self.title(own).as_deref() == Some(title))
+                    .position(|&(_, own)| self.title(own).as_deref() == Some(title))
             })
-            .or_else(|| windows.first())
-            .copied()
+            .or_else(|| windows.iter().position(|&(_, own)| !self.passing(own)))
+            .or_else(|| (!windows.is_empty()).then_some(0))
+    }
+
+    /// Whether `window` is one an app puts up for a moment, past any window
+    /// manager.
+    fn passing(&self, window: Window) -> bool {
+        self.conn
+            .get_window_attributes(window)
+            .ok()
+            .and_then(|asked| asked.reply().ok())
+            .is_some_and(|attributes| attributes.override_redirect)
     }
 
     /// How many windows are above process `pid`'s highest one.
@@ -204,8 +221,9 @@ impl Screen {
             .filter(|&top| self.shown(top))
             .position(|top| {
                 self.owned_under(top, Some(pid), FRAMES)
-                    .is_some_and(|(own, _)| {
-                        title.is_none_or(|title| self.title(own).as_deref() == Some(title))
+                    .is_some_and(|(own, _)| match title {
+                        Some(title) => self.title(own).as_deref() == Some(title),
+                        None => !self.passing(own),
                     })
             })
             .unwrap_or(usize::MAX)
@@ -254,9 +272,11 @@ impl Screen {
     /// the one titled `title`, else its highest. Through the window manager
     /// when one runs, else directly. Returns where the app's window is.
     pub(crate) fn raise(&self, pid: u32, title: Option<&str>) -> Result<Rect, String> {
-        let (top, own) = self
-            .top_of(pid, title)
+        let windows = self.tops_of(pid);
+        let meant = self
+            .meant(&windows, title)
             .ok_or("The app has no window showing on this screen.")?;
+        let (_, own) = windows[meant];
         if self.managed() {
             let event = ClientMessageEvent::new(
                 32,
@@ -275,9 +295,14 @@ impl Screen {
                 .map_err(|error| error.to_string())?;
         } else {
             let above = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
-            self.conn
-                .configure_window(top, &above)
-                .map_err(|error| error.to_string())?;
+            for (at, &(top, own)) in windows.iter().enumerate().take(meant + 1).rev() {
+                // Its open menus stay over it.
+                if at == meant || self.passing(own) {
+                    self.conn
+                        .configure_window(top, &above)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
             self.conn
                 .set_input_focus(InputFocus::PARENT, own, x11rb::CURRENT_TIME)
                 .map_err(|error| error.to_string())?;
@@ -554,6 +579,15 @@ fn fitted(place: Rect, room: (u16, u16)) -> Option<Rect> {
         height,
     };
     (fitting != place).then_some(fitting)
+}
+
+/// The point in the middle of `place`.
+pub(crate) fn middle(place: Rect) -> Point {
+    let half = |long: u32| i32::try_from(long / 2).unwrap_or(i32::MAX);
+    Point::new(
+        place.x.saturating_add(half(place.width)),
+        place.y.saturating_add(half(place.height)),
+    )
 }
 
 /// Whether `point` is inside `rect`.

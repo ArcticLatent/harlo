@@ -20,4 +20,4 @@ mod messages;
 #[doc(inline)]
 pub use helper::{Helper, HelperError, Stopper};
 #[doc(inline)]
-pub use messages::{Action, AppInfo, AppKind, Ask, Outline, Over, Refusal, Tell};
+pub use messages::{Action, AppInfo, AppKind, Ask, How, Outline, Over, Refusal, Tell};

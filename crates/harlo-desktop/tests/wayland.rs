@@ -3,9 +3,10 @@
 //! holding the keyboard, the app minimized or on another workspace, and a
 //! window kept out of pictures.
 //!
-//! Runs only on the desktop `tools/desktop/private.sh umbriel` makes, with
-//! `HARLO_DESKTOP_LIVE=1`; anywhere else it passes without looking. Each
-//! test wants a desktop to itself, so name one:
+//! Runs only on the desktops `tools/desktop/private.sh` makes, with
+//! `HARLO_DESKTOP_LIVE=1`; anywhere else it passes without looking. Some
+//! tests move windows about, which they know how to on Umbriel only. Each
+//! wants a desktop to itself, so name one:
 //!
 //! ```sh
 //! tools/desktop/private.sh umbriel env HARLO_DESKTOP_LIVE=1 target/debug/…/wayland-… NAME
@@ -28,17 +29,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use harlo_desktop::{Ask, Refusal, Tell};
+use harlo_desktop::{Ask, How, Over, Refusal, Tell};
 use serde_json::Value;
 
 use common::{CHAT, Link, PROBE, allowed, clicks, number, outline, wait_for_probe};
 
-/// Whether this is a private desktop to test on.
-fn live() -> bool {
+/// The Wayland desktops that let an agent click.
+const ABLE: [&str; 4] = ["umbriel", "hyprland", "sway", "kwin"];
+
+/// Whether this is a private desktop to test on, one of `desktops`.
+fn live(desktops: &[&str]) -> bool {
     let live = std::env::var_os("HARLO_DESKTOP_LIVE").is_some()
-        && std::env::var("MODE").as_deref() == Ok("umbriel");
+        && std::env::var("MODE").is_ok_and(|mode| desktops.contains(&mode.as_str()));
     if !live {
-        eprintln!("skipped: run inside tools/desktop/private.sh umbriel with HARLO_DESKTOP_LIVE=1");
+        eprintln!(
+            "skipped: run inside tools/desktop/private.sh {} with HARLO_DESKTOP_LIVE=1",
+            desktops.join("|")
+        );
     }
     live
 }
@@ -117,12 +124,7 @@ fn id(title: &str) -> String {
 
 fn click(link: &mut Link, control: &str) -> Tell {
     let read = link.read();
-    link.ask(&Ask::Click {
-        chat: CHAT.to_owned(),
-        app: PROBE.to_owned(),
-        allowed: allowed(),
-        control: number(&read, control),
-    })
+    link.ask(&common::click(number(&read, control), How::Once))
 }
 
 fn keys(link: &mut Link, keys: &str) -> Tell {
@@ -153,9 +155,107 @@ fn failed(tell: &Tell, part: &str) {
     }
 }
 
+/// Locks the screen as KDE does.
+fn lock_kde() {
+    let ask = |method: &str| {
+        let answer = Command::new("busctl")
+            .args(["--user", "call", "org.freedesktop.ScreenSaver"])
+            .args(["/ScreenSaver", "org.freedesktop.ScreenSaver", method])
+            .output()
+            .expect("busctl runs");
+        assert!(answer.status.success(), "{answer:?}");
+        String::from_utf8_lossy(&answer.stdout).into_owned()
+    };
+    ask("Lock");
+    for _ in 0..100 {
+        if ask("GetActive").contains("true") {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the screen never locked");
+}
+
+/// What every desktop that lets an agent click has to get right.
+#[test]
+fn a_desktop_is_used_only_where_the_app_is() {
+    if !live(&ABLE) {
+        return;
+    }
+    assert!(harlo_desktop::sees());
+    let mut link = Link::new(Vec::new());
+    wait_for_probe(&mut link);
+    common::uses_the_mouse(&mut link);
+    outline(click(&mut link, "text_field"));
+    let typed = outline(keys(&mut link, "h i ! shift+a B @ ~"));
+    assert!(typed.contains("Typed: hi!AB@~"), "{typed}");
+    failed(&keys(&mut link, "tab q q q"), "After 1 of 4");
+    eprintln!("the mouse and the keys: right");
+
+    // Under a sheet over everything nothing is done; the window's own
+    // picture is still taken.
+    let read = link.read();
+    let before = clicks(&read);
+    let on = |name: &str| number(&read, &format!("button \"{name}\""));
+    let panel = Scene::new("panel");
+    for ask in [
+        common::click(on("Press me"), How::Once),
+        common::drag(on("Card"), on("Tray")),
+        common::scroll(Over::Window, false),
+    ] {
+        assert_eq!(link.ask(&ask), COVERED, "{ask:?}");
+    }
+    assert!(matches!(picture(&mut link), Tell::Picture { .. }));
+    assert_eq!(clicks(&link.read()), before);
+    drop(panel);
+    eprintln!("a panel: handled");
+
+    // A launcher that takes every key, unless the desktop gives the app the
+    // keyboard back.
+    outline(click(&mut link, "text_field"));
+    let launcher = Scene::new("launcher");
+    let pressed = keys(&mut link, "ctrl+a z");
+    drop(launcher);
+    let text = match pressed {
+        Tell::Outline(_) => "Typed: z",
+        COVERED => "Typed: hi!AB@~",
+        other => panic!("{other:?}"),
+    };
+    assert!(link.read().contains(text), "{text}: {}", link.read());
+    eprintln!("a launcher: handled, {text}");
+
+    // Behind a window of another app: brought to the front.
+    let cover = Scene::new("cover");
+    let after = click(&mut link, "\"Press me\"");
+    assert_eq!(clicks(&outline(after)), before + 1);
+    assert!(matches!(picture(&mut link), Tell::Picture { .. }));
+    drop(cover);
+    eprintln!("another window: handled");
+
+    // Nothing is done, or seen, behind a locked screen. (KDE has a lock of
+    // its own, which stays.)
+    let lock = if std::env::var("MODE").as_deref() == Ok("kwin") {
+        lock_kde();
+        None
+    } else {
+        Some(Scene::new("lock"))
+    };
+    assert_eq!(picture(&mut link), COVERED);
+    assert_eq!(click(&mut link, "\"Press me\""), COVERED);
+    assert_eq!(keys(&mut link, "a"), COVERED);
+    if let Some(mut lock) = lock {
+        lock.unlock();
+        thread::sleep(Duration::from_millis(500));
+    }
+    eprintln!("a locked screen: handled");
+    let read = link.read();
+    assert!(read.contains(text), "{read}");
+    assert_eq!(clicks(&read), before + 1);
+}
+
 #[test]
 fn a_covered_control_is_not_clicked() {
-    if !live() {
+    if !live(&["umbriel"]) {
         return;
     }
     let mut link = Link::new(Vec::new());
@@ -189,7 +289,7 @@ fn a_covered_control_is_not_clicked() {
 
 #[test]
 fn keys_go_nowhere_else() {
-    if !live() {
+    if !live(&["umbriel"]) {
         return;
     }
     let mut link = Link::new(Vec::new());
@@ -242,7 +342,7 @@ fn keys_go_nowhere_else() {
 
 #[test]
 fn nothing_happens_behind_a_locked_screen() {
-    if !live() {
+    if !live(&["umbriel"]) {
         return;
     }
     let mut link = Link::new(Vec::new());
@@ -260,9 +360,75 @@ fn nothing_happens_behind_a_locked_screen() {
     assert!(!clicked.contains("Typed: a"), "{clicked}");
 }
 
+/// Puts the probe out of sight as a person would: on another workspace, or
+/// minimized where there is only one.
+fn hide_probe() {
+    let run = |program: &str, args: &[&str]| {
+        let said = Command::new(program).args(args).output().expect(program);
+        assert!(said.status.success(), "{program} {args:?}: {said:?}");
+        String::from_utf8(said.stdout).expect("text")
+    };
+    match std::env::var("MODE").as_deref() {
+        Ok("sway") => {
+            let away = "[title=\"Probe Target\"] move container to workspace 2";
+            run("swaymsg", &[away]);
+        }
+        Ok("hyprland") => {
+            let away = "hl.dsp.window.move({ workspace = '2', follow = false, \
+                        window = 'title:Probe Target' })";
+            assert_eq!(run("hyprctl", &["dispatch", away]).trim(), "ok");
+        }
+        Ok("kwin") => {
+            let home = std::env::var("HOME").expect("a scratch home");
+            let script = format!("{home}/away.js");
+            let away = "workspace.windowList().filter(w => w.caption === 'Probe Target')\
+                        .forEach(w => { w.minimized = true; });";
+            std::fs::write(&script, away).expect("the script is written");
+            let kwin = ["--user", "call", "org.kde.KWin"];
+            let load = ["/Scripting", "org.kde.kwin.Scripting", "loadScript"];
+            let said = run(
+                "busctl",
+                &[&kwin[..], &load, &["ss", &script, "away"]].concat(),
+            );
+            let object = format!("/Scripting/Script{}", said.trim().trim_start_matches("i "));
+            for ask in [
+                [&object, "org.kde.kwin.Script", "run"].as_slice(),
+                &load[..2],
+            ] {
+                let unload = ["unloadScript", "s", "away"];
+                let rest: &[&str] = if ask.len() == 2 { &unload } else { &[] };
+                run("busctl", &[&kwin[..], ask, rest].concat());
+            }
+        }
+        other => panic!("{other:?} is no desktop this knows"),
+    }
+    thread::sleep(Duration::from_millis(500));
+}
+
+#[test]
+fn an_app_out_of_sight_is_seen_and_brought_back() {
+    if !live(&["sway", "hyprland", "kwin"]) {
+        return;
+    }
+    let mut link = Link::new(Vec::new());
+    wait_for_probe(&mut link);
+    outline(click(&mut link, "text_field"));
+    hide_probe();
+    let _cover = Scene::new("cover");
+    let Tell::Picture { png, .. } = picture(&mut link) else {
+        panic!("no picture");
+    };
+    // (One of nothing but a background is far smaller.)
+    assert!(png.len() > 8_000, "an empty picture: {png}");
+    let typed = outline(keys(&mut link, "b a c k"));
+    assert!(typed.contains("Typed: back"), "{typed}");
+    hide_probe();
+    assert_eq!(clicks(&outline(click(&mut link, "\"Press me\""))), 1);
+}
+
 #[test]
 fn an_app_out_of_sight_is_seen_where_it_is_and_brought_back_to_click() {
-    if !live() {
+    if !live(&["umbriel"]) {
         return;
     }
     let mut link = Link::new(Vec::new());
@@ -308,7 +474,7 @@ fn an_app_out_of_sight_is_seen_where_it_is_and_brought_back_to_click() {
 /// Wants `HARLO_DESKTOP_RULES` to keep the probe out of pictures.
 #[test]
 fn a_window_kept_out_of_pictures_stays_out() {
-    if !live() || std::env::var_os("HARLO_DESKTOP_RULES").is_none() {
+    if !live(&["umbriel"]) || std::env::var_os("HARLO_DESKTOP_RULES").is_none() {
         return;
     }
     let mut link = Link::new(Vec::new());
@@ -320,7 +486,7 @@ fn a_window_kept_out_of_pictures_stays_out() {
 /// An app that draws its own title bar and shadow, and one from X11.
 #[test]
 fn a_window_with_a_shadow_of_its_own_is_clicked_where_it_shows() {
-    if !live() {
+    if !live(&["umbriel"]) {
         return;
     }
     let pid = std::env::var("PROBE_PID").expect("private.sh sets PROBE_PID");

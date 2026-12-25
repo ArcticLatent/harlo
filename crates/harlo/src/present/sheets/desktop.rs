@@ -39,11 +39,11 @@ pub(super) fn desktop_rows(app: &App) -> Vec<SheetRow> {
     rows.push(pair("Session", session_kind(), 3));
     access_rows(app, &mut rows);
     rows.push(note(if sees() {
-        "Agents can also see an app's window, click and press keys in it. Its window comes to \
-         the front first, and keys never go into password fields."
+        "Agents can also see an app's window, and use the mouse and keys in it. Its window \
+         comes to the front first, and keys never go into password fields."
     } else {
-        "Agents read apps and use their controls. Pictures, clicks and keys don't work on this \
-         desktop yet: they do on X11 and Umbriel."
+        "Agents read apps and use their controls. Pictures, the mouse and keys don't work on \
+         this desktop: they do on X11, KDE Plasma, Hyprland, Sway and Umbriel."
     }));
     hidden_rows(app, &mut rows);
     rows

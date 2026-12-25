@@ -7,22 +7,15 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use xa11y::{Point, Rect};
+use xa11y::Rect;
 
-use crate::screen::contains;
-
-/// How long the compositor has to answer. It answers between two frames, so
-/// this only ends the wait for one that hangs.
-const ANSWER: Duration = Duration::from_secs(2);
+use crate::desk::{self, EVERYWHERE, View, Window, rect};
 
 /// How far a window's borders and shadow reach past its contents.
 const BORDER: i32 = 8;
@@ -43,19 +36,19 @@ pub(crate) struct Umbriel {
     clippy::struct_excessive_bools,
     reason = "each is a key of the compositor's own list"
 )]
-pub(crate) struct Window {
+struct Listed {
     /// Its name in the compositor's own protocols, too.
-    pub(crate) id: String,
+    id: String,
     /// The process it is of; negative when that isn't known.
     pid: i64,
     #[serde(default)]
-    pub(crate) title: String,
+    title: String,
     /// Whether it has the keyboard. No window does while the screen is
     /// locked or a panel has it.
-    pub(crate) active: bool,
+    active: bool,
     /// Whether it shows: on a workspace on screen, not minimized or behind
     /// another tab.
-    pub(crate) visible: bool,
+    visible: bool,
     x: i32,
     y: i32,
     w: i32,
@@ -112,12 +105,10 @@ struct Size {
     height: i32,
 }
 
-/// Where an Umbriel whose Wayland display is `display` listens. A display
-/// is a name in the folder `runtime`, or the whole path of its socket.
-fn socket_of(runtime: &Path, display: &Path) -> Option<PathBuf> {
-    let name = display.file_name().and_then(OsStr::to_str)?;
-    let beside = runtime.join(display);
-    Some(beside.with_file_name(format!("umbriel-{name}.sock")))
+/// Where an Umbriel whose Wayland display is the socket `display` listens.
+fn socket_of(display: &Path) -> Option<PathBuf> {
+    let name = desk::name_of(display)?;
+    Some(display.with_file_name(format!("umbriel-{name}.sock")))
 }
 
 /// The compositor's answer to a request.
@@ -136,20 +127,16 @@ impl Umbriel {
     /// be another compositor's, around this one, where the same place on the
     /// screen is another app's.
     pub(crate) fn here() -> Option<Self> {
-        let display = std::env::var_os("WAYLAND_DISPLAY")?;
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
-        let socket = socket_of(Path::new(&runtime), Path::new(&display))?;
+        let socket = socket_of(&desk::display()?)?;
         // One that ended without cleaning up leaves its socket behind.
-        UnixStream::connect(&socket).ok()?;
+        desk::connect(&socket).ok()?;
         Some(Self { socket })
     }
 
     /// What the compositor answers to `request`.
     fn ask<T: DeserializeOwned>(&self, request: &Value) -> Result<T, String> {
         let answer = || -> std::io::Result<String> {
-            let mut stream = UnixStream::connect(&self.socket)?;
-            stream.set_read_timeout(Some(ANSWER))?;
-            stream.set_write_timeout(Some(ANSWER))?;
+            let mut stream = desk::connect(&self.socket)?;
             stream.write_all(format!("{request}\n").as_bytes())?;
             let mut line = String::new();
             BufReader::new(stream).read_line(&mut line)?;
@@ -166,12 +153,13 @@ impl Umbriel {
         }
     }
 
-    /// The windows, panels and monitors there are now.
-    pub(crate) fn desk(&self) -> Result<Desk, String> {
+    /// The desktop now, as seen from the window `id`.
+    pub(crate) fn view(&self, id: &str) -> Result<View, String> {
         let outputs: Vec<Output> = self.ask(&json!({ "cmd": "outputs" }))?;
-        Ok(Desk {
-            windows: self.windows()?,
-            panels: self.ask(&json!({ "cmd": "layers" }))?,
+        let (listed, panels) = (self.listed()?, self.panels()?);
+        Ok(View {
+            over: over(&listed, &panels, id),
+            windows: listed.into_iter().map(Window::from).collect(),
             screens: outputs
                 .into_iter()
                 .filter(|output| output.enabled)
@@ -189,7 +177,21 @@ impl Umbriel {
 
     /// The windows there are now.
     pub(crate) fn windows(&self) -> Result<Vec<Window>, String> {
+        Ok(self.listed()?.into_iter().map(Window::from).collect())
+    }
+
+    fn listed(&self) -> Result<Vec<Listed>, String> {
         self.ask(&json!({ "cmd": "windows" }))
+    }
+
+    fn panels(&self) -> Result<Vec<Panel>, String> {
+        self.ask(&json!({ "cmd": "layers" }))
+    }
+
+    /// Whether something has the keyboard, as nothing does while the screen
+    /// is locked.
+    pub(crate) fn awake(&self) -> Result<bool, String> {
+        Ok(awake(&self.listed()?, &self.panels()?))
     }
 
     /// Brings the window `id` to the front with the keyboard, from wherever
@@ -199,55 +201,31 @@ impl Umbriel {
     }
 }
 
-/// The windows, panels and monitors of a moment.
-#[derive(Debug)]
-pub(crate) struct Desk {
-    pub(crate) windows: Vec<Window>,
-    panels: Vec<Panel>,
-    screens: Vec<Rect>,
+/// Whether one of `windows` or `panels` has the keyboard.
+fn awake(windows: &[Listed], panels: &[Panel]) -> bool {
+    windows.iter().any(|window| window.active) || panels.iter().any(|panel| panel.focused)
 }
 
-impl Desk {
-    /// Whether something has the keyboard, as nothing does while the screen
-    /// is locked.
-    pub(crate) fn awake(&self) -> bool {
-        self.windows.iter().any(|window| window.active)
-            || self.panels.iter().any(|panel| panel.focused)
-    }
-
-    /// Whether something other than `window` shows, or may, at `point`.
-    pub(crate) fn covered(&self, window: &Window, point: Point) -> bool {
-        let panel = self
-            .panels
-            .iter()
-            .filter(|panel| panel.mapped && panel.above(window))
-            .filter_map(|panel| rect(panel.x, panel.y, panel.w, panel.h))
-            .any(|place| contains(place, point));
-        panel
-            || self
-                .windows
-                .iter()
-                .filter(|other| other.id != window.id && other.visible && other.above(window))
-                .filter_map(Window::reach)
-                .any(|place| contains(place, point))
-    }
-
-    /// The area all monitors span, when `point` is on one of them.
-    pub(crate) fn span_at(&self, point: Point) -> Option<Rect> {
-        if !self.screens.iter().any(|&screen| contains(screen, point)) {
-            return None;
-        }
-        let left = self.screens.iter().map(|screen| screen.x).min()?;
-        let top = self.screens.iter().map(|screen| screen.y).min()?;
-        let right = self.screens.iter().map(|&screen| far(screen).0).max()?;
-        let bottom = self.screens.iter().map(|&screen| far(screen).1).max()?;
-        rect(left, top, right - left, bottom - top)
-    }
+/// Where something shows, or may, over the window `id`: everywhere when
+/// that window is gone.
+fn over(windows: &[Listed], panels: &[Panel], id: &str) -> Vec<Rect> {
+    let Some(window) = windows.iter().find(|window| window.id == id) else {
+        return vec![EVERYWHERE];
+    };
+    let panels = panels
+        .iter()
+        .filter(|panel| panel.mapped && panel.above(window))
+        .filter_map(|panel| rect(panel.x, panel.y, panel.w, panel.h));
+    let others = windows
+        .iter()
+        .filter(|other| other.id != window.id && other.visible && other.above(window))
+        .filter_map(Listed::reach);
+    panels.chain(others).collect()
 }
 
 impl Panel {
     /// Whether it is drawn over `window`.
-    fn above(&self, window: &Window) -> bool {
+    fn above(&self, window: &Listed) -> bool {
         match self.layer.as_str() {
             "background" | "bottom" => false,
             "top" => !window.fullscreen && !window.pinned,
@@ -257,23 +235,22 @@ impl Panel {
     }
 }
 
-impl Window {
-    /// Whether it is a window of process `pid`.
-    pub(crate) fn is_of(&self, pid: u32) -> bool {
-        self.pid == i64::from(pid)
+impl From<Listed> for Window {
+    fn from(listed: Listed) -> Self {
+        Self {
+            capture: listed.id.clone(),
+            pid: u32::try_from(listed.pid).ok(),
+            active: listed.active,
+            visible: listed.visible,
+            place: rect(listed.x, listed.y, listed.w, listed.h),
+            stretched: listed.xwayland,
+            title: listed.title,
+            id: listed.id,
+        }
     }
+}
 
-    /// Whether the compositor may show it at another size than the app
-    /// drew it.
-    pub(crate) fn stretched(&self) -> bool {
-        self.xwayland
-    }
-
-    /// Where its contents are on the desktop.
-    pub(crate) fn place(&self) -> Option<Rect> {
-        rect(self.x, self.y, self.w, self.h)
-    }
-
+impl Listed {
     /// Where it may be drawn: its contents with the borders and title bar
     /// the compositor puts around them.
     fn reach(&self) -> Option<Rect> {
@@ -299,31 +276,16 @@ impl Window {
     }
 }
 
-/// The rectangle at `x`, `y`, unless it is empty.
-fn rect(x: i32, y: i32, width: i32, height: i32) -> Option<Rect> {
-    Some(Rect {
-        x,
-        y,
-        width: u32::try_from(width).ok().filter(|&width| width > 0)?,
-        height: u32::try_from(height).ok().filter(|&height| height > 0)?,
-    })
-}
-
-/// The corner of `rect` away from its origin.
-fn far(rect: Rect) -> (i32, i32) {
-    (
-        rect.x.saturating_add_unsigned(rect.width),
-        rect.y.saturating_add_unsigned(rect.height),
-    )
-}
-
 #[cfg(test)]
 mod tests {
+    use xa11y::Point;
+
     use super::*;
+    use crate::screen::contains;
 
     #[test]
     fn the_socket_is_the_one_of_the_display_in_use() {
-        let of = |display: &str| socket_of(Path::new("/run/user/1000"), Path::new(display));
+        let of = |display: &str| socket_of(&Path::new("/run/user/1000").join(display));
         let found = |path: &str| Some(PathBuf::from(path));
         assert_eq!(
             of("wayland-1"),
@@ -333,11 +295,10 @@ mod tests {
             of("/tmp/inner/wayland-1"),
             found("/tmp/inner/umbriel-wayland-1.sock")
         );
-        assert_eq!(of(""), None);
     }
 
     /// A window as the compositor lists one, with `more` said of it.
-    fn window(id: &str, place: [i32; 4], more: &Value) -> Window {
+    fn window(id: &str, place: [i32; 4], more: &Value) -> Listed {
         let [x, y, w, h] = place;
         let mut said = json!({
             "id": id, "pid": 7, "title": id, "active": false, "visible": true,
@@ -362,20 +323,19 @@ mod tests {
         }
     }
 
-    fn desk(windows: Vec<Window>, panels: Vec<Panel>) -> Desk {
-        let screen = |x| rect(x, 0, 1000, 800).expect("a screen");
-        Desk {
-            windows,
-            panels,
-            screens: vec![screen(-1000), screen(0)],
-        }
+    /// Whether `other` or `panels` are over `window` at `point`.
+    fn covered(window: &Listed, other: Option<Listed>, panels: &[Panel], point: Point) -> bool {
+        let windows: Vec<Listed> = [window.clone()].into_iter().chain(other).collect();
+        over(&windows, panels, &window.id)
+            .into_iter()
+            .any(|place| contains(place, point))
     }
 
     #[test]
     fn a_point_is_covered_by_what_is_drawn_over_it() {
         let tile = window("tile", [0, 40, 500, 760], &json!({}));
         let middle = Point::new(250, 400);
-        let over = |other: Window| desk(vec![tile.clone(), other], vec![]).covered(&tile, middle);
+        let over = |other: Listed| covered(&tile, Some(other), &[], middle);
         let floating = json!({ "floating": true });
         assert!(!over(window("beside", [500, 40, 500, 760], &json!({}))));
         assert!(over(window("float", [200, 300, 300, 300], &floating)));
@@ -387,7 +347,7 @@ mod tests {
         assert!(over(window("bar", [200, 420, 300, 300], &barred)));
 
         // Panels cover it, wallpapers don't.
-        let under = |panel: Panel| desk(vec![tile.clone()], vec![panel]).covered(&tile, middle);
+        let under = |panel: Panel| covered(&tile, None, &[panel], middle);
         let whole = [0, 0, 1000, 800];
         assert!(!under(panel("background", whole)));
         assert!(under(panel("top", whole)));
@@ -401,7 +361,7 @@ mod tests {
         let at = Point::new(100, 100);
         let over = |more: &Value| {
             let other = window("other", [0, 0, 500, 500], more);
-            desk(vec![float.clone(), other], vec![]).covered(&float, at)
+            covered(&float, Some(other), &[], at)
         };
         assert!(!over(&json!({ "floating": true })));
         assert!(!over(&json!({})));
@@ -412,24 +372,13 @@ mod tests {
     }
 
     #[test]
-    fn a_point_off_every_monitor_is_nowhere() {
-        let desk = desk(vec![], vec![]);
-        assert_eq!(
-            desk.span_at(Point::new(10, 10)),
-            rect(-1000, 0, 2000, 800),
-            "the whole desktop, which starts left of the first monitor"
-        );
-        assert_eq!(desk.span_at(Point::new(10, 900)), None);
-    }
-
-    #[test]
     fn nothing_is_awake_while_the_screen_is_locked() {
         let window_with = |active| window("w", [0, 0, 9, 9], &json!({ "active": active }));
-        assert!(!desk(vec![window_with(false)], vec![]).awake());
-        assert!(desk(vec![window_with(true)], vec![]).awake());
+        assert!(!awake(&[window_with(false)], &[]));
+        assert!(awake(&[window_with(true)], &[]));
         let mut launcher = panel("top", [0, 0, 9, 9]);
         launcher.focused = true;
-        assert!(desk(vec![window_with(false)], vec![launcher]).awake());
+        assert!(awake(&[window_with(false)], &[launcher]));
     }
 
     #[test]
