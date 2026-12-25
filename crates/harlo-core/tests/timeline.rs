@@ -843,6 +843,29 @@ fn a_live_subagent_call_and_report_need_no_reload() {
     assert!(read.is_empty(), "{read:?}");
 }
 
+#[test]
+fn a_report_that_waited_is_shown_once_under_its_new_id() {
+    let mut live = Live::new();
+    live.apply(
+        &session(|session_id| EventKind::SubagentReported {
+            session_id,
+            id: "msg_was".into(),
+            report: report("ses_child"),
+        }),
+        0.0,
+    );
+    let changes = live.apply(
+        &session(|session_id| EventKind::InboxRemoved {
+            session_id,
+            item_id: "msg_was".into(),
+            delivered: true,
+            message_id: Some("msg_now".into()),
+        }),
+        1.0,
+    );
+    assert_eq!(changes, [Change::Remove("msg_was".into()), Change::Reload]);
+}
+
 fn todos(items: &[(&str, &str)]) -> serde_json::Value {
     let items: Vec<_> = items
         .iter()

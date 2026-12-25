@@ -9,8 +9,8 @@
 mod support;
 
 use harlo_client::{
-    CommandSetup, Delivery, EventKind, FileChange, FileRead, Message, ModelRef, Part, Prompt,
-    Tokens,
+    CommandSetup, Delivery, Effect, EventKind, FileChange, FileRead, Message, ModelRef, Part,
+    Prompt, Rule, Tokens,
 };
 use support::{Sandbox, WAIT, wait_for, wait_idle};
 
@@ -242,24 +242,37 @@ async fn commands_say_how_they_run() {
     assert!(!other.commands.contains_key("plan-it"));
 }
 
-/// Handing work to a subagent: the call names the child session, the child
-/// is listed under its parent, and its report comes back live and in history.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_subagent_runs_in_a_child_session_and_reports_back() {
+/// The IDs of a subagent's report.
+struct Reported {
+    /// While it waited for the parent.
+    waited_as: String,
+    /// In the parent's history.
+    kept_as: String,
+}
+
+/// Has a session ask a subagent and go on with `then`; checks the child
+/// session, and that its report reaches the parent.
+async fn asks_a_subagent(then: &str) -> Reported {
     let sandbox = Sandbox::start().await;
     let client = sandbox.client();
     let parent = client
         .create_session(&sandbox.project_str())
         .await
         .expect("session");
-    let mut events = client.events().await.expect("events");
-    let script = r#"tool subagent {"agent":"explore","description":"Find the docs","prompt":"say Found them."} ;; say Asked Explore."#;
     client
-        .prompt(&parent.id, &Prompt::new(script, Delivery::Steer))
+        .set_permissions(&parent.id, &[Rule::any("shell", Effect::Allow)])
+        .await
+        .expect("rules");
+    let mut events = client.events().await.expect("events");
+    let script = format!(
+        r#"tool subagent {{"agent":"explore","description":"Find the docs","prompt":"say Found them."}} ;; {then}"#
+    );
+    client
+        .prompt(&parent.id, &Prompt::new(&script, Delivery::Steer))
         .await
         .expect("prompt");
-    let (child, (report_id, report)) = tokio::time::timeout(WAIT, async {
-        let (mut child, mut report) = (None, None);
+    let (child, report, waited_as, kept_as) = tokio::time::timeout(WAIT, async {
+        let (mut child, mut report, mut kept) = (None, None, None);
         while let Some(event) = events.next().await {
             match event.expect("event").kind {
                 EventKind::ToolEnded {
@@ -274,16 +287,24 @@ async fn a_subagent_runs_in_a_child_session_and_reports_back() {
                 } if session_id == parent.id => {
                     report = Some((id, r));
                 }
+                EventKind::InboxRemoved {
+                    item_id,
+                    delivered: true,
+                    message_id,
+                    ..
+                } if report.as_ref().is_some_and(|(id, _)| *id == item_id) => {
+                    kept = Some(message_id.unwrap_or(item_id));
+                }
                 _ => {}
             }
-            if let (Some(child), Some(report)) = (&child, &report) {
-                return (child.clone(), report.clone());
+            if let (Some(child), Some((id, report)), Some(kept)) = (&child, &report, &kept) {
+                return (child.clone(), report.clone(), id.clone(), kept.clone());
             }
         }
         panic!("event stream ended");
     })
     .await
-    .expect("the subagent started and reported");
+    .expect("the subagent started, and its report reached the parent");
     assert_eq!(report.child, child);
     assert_eq!(report.agent, "Explore");
     assert_eq!(report.task, "Find the docs");
@@ -302,16 +323,13 @@ async fn a_subagent_runs_in_a_child_session_and_reports_back() {
         "children aren't roots"
     );
 
-    // The parent may be done before it gets to the report, which waits in its
-    // inbox and wakes it again.
-    let history = wait_for("the report, by the same ID, in the parent's history", || async {
-        let history = client.messages(&parent.id).await.ok()?;
-        history
-            .iter()
-            .any(|m| matches!(m, Message::Report { id, report: r } if r.child == child && *id == report_id))
-            .then_some(history)
-    })
-    .await;
+    let history = client.messages(&parent.id).await.expect("history");
+    assert!(
+        history.iter().any(
+            |m| matches!(m, Message::Report { id, report: r } if r.child == child && *id == kept_as)
+        ),
+        "the report is in the parent's history, by the ID it was delivered under"
+    );
     let called = history.iter().find_map(|m| match m {
         Message::Assistant { parts, .. } => parts.iter().find_map(|p| match p {
             Part::Tool(call) if call.name == "subagent" => call.child.clone(),
@@ -320,6 +338,27 @@ async fn a_subagent_runs_in_a_child_session_and_reports_back() {
         _ => None,
     });
     assert_eq!(called.as_deref(), Some(child.as_str()));
+    Reported { waited_as, kept_as }
+}
+
+/// A subagent works in a session of its own, listed under its parent's, and
+/// its report joins the parent's history.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_runs_in_a_child_session_and_reports_back() {
+    asks_a_subagent("say Asked Explore.").await;
+}
+
+/// A report that comes while the parent still works waits for that turn, and
+/// then goes after it, under an ID that sorts there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_goes_after_the_turn_it_waited_for() {
+    let report = asks_a_subagent(r#"tool shell {"command":"sleep 2"} ;; say Slept."#).await;
+    assert!(
+        report.kept_as > report.waited_as,
+        "{} then {}",
+        report.waited_as,
+        report.kept_as
+    );
 }
 
 /// Files through the server: a folder's children, reading and writing a
