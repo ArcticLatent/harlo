@@ -2760,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "harlo"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "alacritty_terminal",
  "arboard",
@@ -2819,7 +2819,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-apns"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "base64 0.23.1",
  "reqwest",
@@ -2830,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-browser"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "ash",
  "harlo-browser-wire",
@@ -2846,7 +2846,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-browser-read"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "serde_json",
  "url",
@@ -2854,7 +2854,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-browser-wire"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "mach2",
  "objc2-core-foundation",
@@ -2866,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-client"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -2889,7 +2889,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-core"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2933,7 +2933,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-desktop"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -2956,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-desktop-wire"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -2964,7 +2964,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-engine"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
@@ -3009,7 +3009,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-git"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "tempfile",
  "tokio",
@@ -3017,7 +3017,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-manifest-signer"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3030,7 +3030,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-relay"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3044,7 +3044,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-server"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "async-trait",
  "axum",
@@ -3091,7 +3091,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-update-signing"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -3099,7 +3099,7 @@ dependencies = [
 
 [[package]]
 name = "harlo-video"
-version = "2.3.7"
+version = "2.3.8"
 dependencies = [
  "gstreamer",
  "gstreamer-app",

@@ -4,6 +4,44 @@ What's new in each Harlo release, newest first. `packaging/release.sh`
 releases the version at the top: each section starts with `## <version>`,
 and its text becomes the release's notes.
 
+## 2.3.8
+
+- New: agents can use the other apps on your desktop. Turn it on in
+  Settings → Desktop control. They read an app's window, press its buttons
+  and fill in its fields. On X11, KDE Plasma, Hyprland, Sway and Umbriel
+  they also see the window and use the mouse and keys in it. The chat asks
+  about each app, Stop ends it, and password fields stay out of it. GNOME
+  and niri don't say enough about where windows are for the mouse and keys.
+- New: a hidden desktop, also in Settings → Desktop control. An agent opens
+  the app it's working on there and tries it, while your screen, mouse and
+  keyboard stay yours.
+- Work costs less. On one measured task, GPT 6.2 Sol went from $0.93 to
+  about $0.20, and Claude sessions open with 30% less text.
+- Keys and passwords in files and command output stay out of what models
+  see, while the work goes on as before. Settings → Agents → Hide secrets
+  turns that off.
+- Settings → Agents → Spending limit: a session asks you before it costs
+  more than the amount you set. It's off until you turn it on.
+- Sessions can run Unattended, without asking for approvals. Schedules
+  start from recipes and link each run's result. A Telegram bot, set up in
+  Settings → Messaging, can chat with Harlo and tell you how scheduled runs
+  went.
+- A reply that breaks off is asked for again instead of ending the turn. A
+  long command output keeps the lines around its failures.
+- An unsent message comes back after a restart, and so do line comments
+  and commit messages. An approval shows all of a long command.
+- Agents keep closer to what you allowed: subagents follow the rules of the
+  session that started them, and a project can't undo something you denied.
+  Agents get no picture of a page with a password or card field in it, also
+  when another site's frame holds the field.
+- Phones that dropped off the network get their notifications, and several
+  photos can go with one message.
+- Line breaks in answers show as written, answers line up with the message
+  box, and the scroll bar keeps one size.
+
+After updating, press Settings → General → Restart server once no agent is
+working: most of this comes with the new server.
+
 ## 2.3.7
 
 - New on the Mac: the browser beside the chat. Turn it on in Settings →
