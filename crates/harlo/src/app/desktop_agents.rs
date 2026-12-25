@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
@@ -220,9 +220,10 @@ impl Shared {
             slot.take();
             let mut command = own_program()?;
             command.arg(DESKTOP_HELPER);
-            // Real input and pictures through X11 only: on Wayland, xa11y
+            // xa11y's own input and pictures through X11 only: on Wayland it
             // would send input through /dev/uinput, which reaches every app
-            // and the person's own session. Without an X display these fail.
+            // and the person's own session. Without an X display these fail;
+            // the helper goes through the compositor there instead.
             command.env("XA11Y_LINUX_INPUT_BACKEND", "x11");
             command.env("XA11Y_LINUX_SCREENSHOT_BACKEND", "x11");
             let helper = Helper::spawn(command)
@@ -550,7 +551,7 @@ struct Tools {
 
 impl ToolHost for Tools {
     fn tools(&self) -> Vec<ToolSpec> {
-        specs(on_x11())
+        specs(sees())
     }
 
     fn call(&self, name: String, input: Value, session: Option<String>, person: Person) -> ToolRun {
@@ -655,7 +656,7 @@ async fn allowed(
 fn question(app: &AppInfo) -> String {
     let name = &app.name;
     match app.kind {
-        AppKind::Ordinary if on_x11() => format!(
+        AppKind::Ordinary if sees() => format!(
             "Let the agent use {name} on your desktop? It can read and see its windows, bring \
              them to the front, click and type in them. It never sees passwords."
         ),
@@ -806,21 +807,22 @@ const ACTIONS: [&str; 10] = [
     "decrement",
 ];
 
-/// Whether the desktop is X11, where pictures, clicks and keys work.
+/// Whether pictures, clicks and keys work on this desktop, looked up once.
 #[must_use]
-pub fn on_x11() -> bool {
-    match std::env::var("XDG_SESSION_TYPE").as_deref() {
-        Ok("x11") => true,
-        Ok(_) => false,
-        Err(_) => {
-            std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_some()
-        }
+pub fn sees() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static SEES: LazyLock<bool> = LazyLock::new(harlo_desktop::sees);
+        *SEES
     }
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
-/// The tools as agents see them, with pictures, clicks and keys on X11.
-/// Every session on the server pays for these words, so they're few.
-fn specs(x11: bool) -> Vec<ToolSpec> {
+/// The tools as agents see them, with pictures, clicks and keys where the
+/// desktop `sees`. Every session on the server pays for these words, so
+/// they're few.
+fn specs(sees: bool) -> Vec<ToolSpec> {
     let app = json!({ "type": "string", "description": "The app's name, as apps gives it" });
     let reference = json!({ "type": "integer", "description": "The number in [ ] from read" });
     let spec = |name: &str, description: &str, properties: Value, required: &[&str]| ToolSpec {
@@ -855,11 +857,11 @@ fn specs(x11: bool) -> Vec<ToolSpec> {
             &["app", "ref", "action"],
         ),
     ];
-    if x11 {
+    if sees {
         tools.extend([
             spec(
                 "picture",
-                "See an app's window, brought to the front. read costs less, when words are enough.",
+                "See an app's window. read costs less, when words are enough.",
                 json!({ "app": app }),
                 &["app"],
             ),
@@ -1066,7 +1068,8 @@ mod tests {
 
     #[test]
     fn every_tool_is_listed_with_its_words() {
-        let names = |x11| -> Vec<String> { specs(x11).into_iter().map(|spec| spec.name).collect() };
+        let names =
+            |sees| -> Vec<String> { specs(sees).into_iter().map(|spec| spec.name).collect() };
         assert_eq!(names(false), ["apps", "read", "act"]);
         assert_eq!(
             names(true),

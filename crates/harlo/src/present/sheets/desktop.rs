@@ -7,7 +7,7 @@
 use super::{heading, note, pair, switch};
 use harlo_desktop::Access;
 
-use crate::app::desktop_agents::{SUPPORTED, on_x11};
+use crate::app::desktop_agents::{SUPPORTED, sees};
 use crate::app::{App, Load, Setting};
 use crate::ui::SheetRow;
 use crate::window::TURN_ON_ACCESSIBILITY;
@@ -38,12 +38,12 @@ pub(super) fn desktop_rows(app: &App) -> Vec<SheetRow> {
     rows.push(heading("This desktop"));
     rows.push(pair("Session", session_kind(), 3));
     access_rows(app, &mut rows);
-    rows.push(note(if on_x11() {
+    rows.push(note(if sees() {
         "Agents can also see an app's window, click and press keys in it. Its window comes to \
          the front first, and keys never go into password fields."
     } else {
-        "Agents read apps and use their controls. Pictures, clicks and keys work on X11 only, \
-         so far."
+        "Agents read apps and use their controls. Pictures, clicks and keys don't work on this \
+         desktop yet: they do on X11 and Umbriel."
     }));
     hidden_rows(app, &mut rows);
     rows

@@ -137,7 +137,7 @@ def spawn(argv, env, log):
 
 
 def x_env(state):
-    env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY",)}
+    env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "UMBRIEL_SOCKET")}
     env["DISPLAY"] = state["display"]
     # A headless Wayland compositor's display, to measure the window as a
     # Wayland session draws it (with HARLO_GUI_DISPLAY for its X side).

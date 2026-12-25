@@ -13,9 +13,11 @@ import subprocess
 import tempfile
 import time
 
+# (The list of shortcuts it opens with would swallow the first click.)
 CONFIG = """
 [general]
 xwayland = false
+show_cheatsheet = false
 
 [output.HEADLESS-1]
 mode = "{width}x{height}@60"

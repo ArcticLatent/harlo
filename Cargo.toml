@@ -78,6 +78,14 @@ xa11y = { version = "=0.16.4", default-features = false }
 # The X11 desktop's windows for crates/harlo-desktop: which is in front, and
 # raising one (MIT or Apache-2.0). The version xa11y itself uses.
 x11rb = { version = "0.14.0", default-features = false, features = ["res"] }
+# A Wayland desktop's pictures, clicks and keys for crates/harlo-desktop, by
+# the compositor's own protocols (all MIT): the client, the protocols, and the
+# keyboard layout keys are looked up in. The versions xa11y and winit use.
+wayland-client = { version = "0.31.15", default-features = false }
+wayland-protocols = { version = "0.32.13", default-features = false }
+wayland-protocols-misc = { version = "0.3.12", default-features = false }
+wayland-protocols-wlr = { version = "0.3.12", default-features = false }
+xkbcommon = { version = "0.9.0", default-features = false }
 # Our crates.
 harlo-client = { path = "crates/harlo-client" }
 harlo-core = { path = "crates/harlo-core" }

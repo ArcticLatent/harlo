@@ -2942,8 +2942,13 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-misc",
+ "wayland-protocols-wlr",
  "x11rb 0.14.0",
  "xa11y",
+ "xkbcommon",
  "zbus 6.5.0",
 ]
 

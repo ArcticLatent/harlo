@@ -432,7 +432,7 @@
 
 <h3 id="your-desktop">Your desktop</h3>
 <p>Agents can use the other apps on your desktop: read their windows, press their buttons, fill in their fields and pick from their lists. On Linux so far; the Mac comes later.</p>
-<p>Turn on <span class="ui">Settings → Desktop control → Agents use desktop apps</span>. It’s off until you do, works for agents of this computer’s server, and costs more tokens. Agents then have the tools <code>apps</code>, <code>read</code> and <code>act</code>, and on X11 also <code>picture</code>, <code>click</code> and <code>keys</code>.</p>
+<p>Turn on <span class="ui">Settings → Desktop control → Agents use desktop apps</span>. It’s off until you do, works for agents of this computer’s server, and costs more tokens. Agents then have the tools <code>apps</code>, <code>read</code> and <code>act</code>, and on X11 and Umbriel also <code>picture</code>, <code>click</code> and <code>keys</code>.</p>
 <ul>
   <li>The chat asks you about each app, once per chat: <span class="ui">Allow for this chat</span> or <span class="ui">Don’t allow</span>. For a terminal, the question says that what the agent puts there can run as commands.</li>
   <li>While an agent uses an app, a <span class="ui">Desktop</span> line above the message box says which. <span class="ui">Stop</span> ends what the agent is doing there, and the chat is asked again before it uses any app. Deleting or archiving the chat, or turning the setting off, does the same.</li>
@@ -443,13 +443,14 @@
 <h3 id="desktop-sessions">X11 and Wayland</h3>
 <div class="scroll">
 <table>
-  <tr><th></th><th>X11</th><th>Wayland</th></tr>
-  <tr><td>Read apps and use their controls</td><td>Yes</td><td>Yes</td></tr>
-  <tr><td>A picture of an app’s window</td><td>Yes</td><td>Not yet</td></tr>
-  <tr><td>Real clicks and key presses</td><td>Yes</td><td>No</td></tr>
+  <tr><th></th><th>X11</th><th>Umbriel</th><th>Other Wayland desktops</th></tr>
+  <tr><td>Read apps and use their controls</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>A picture of an app’s window</td><td>Yes</td><td>Yes</td><td>Not yet</td></tr>
+  <tr><td>Real clicks and key presses</td><td>Yes</td><td>Yes</td><td>Not yet</td></tr>
 </table>
 </div>
-<p>On X11, a picture, a click or keys first bring the app’s window to the front. If another window still covers it, or takes the keyboard meanwhile, nothing more is done. Keys never go into a password field. On Wayland, real clicks and keys would need a virtual input device, which reaches every app and your own typing, so Harlo doesn’t use one.</p>
+<p>A click or keys first bring the app’s window to the front. If something still covers it or takes the keyboard meanwhile, or the screen is locked, nothing more is done. Keys never go into a password field. A picture brings the window to the front on X11; on Umbriel it’s taken where the window is, even on another workspace.</p>
+<p>Wayland itself doesn’t tell an app which window is where, so a click could land in the wrong one. <a href="https://github.com/noctalia-dev/umbriel">Umbriel</a> does tell, and takes the clicks and keys itself. Shortcuts with <kbd>Super</kbd> stay the desktop’s own there: agents can’t press them.</p>
 
 <h3 id="desktop-accessibility">Accessibility</h3>
 <p>Apps show their controls through the desktop’s accessibility service. <span class="ui">Settings → Desktop control</span> says whether it runs:</p>

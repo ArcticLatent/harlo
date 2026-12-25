@@ -14,8 +14,7 @@ It runs inside bwrap with no /dev/input, so nothing it starts could send
 input to the real desktop, and refuses to run if /dev/uinput is reachable.
 
 With --umbriel, Harlo and the test app are Wayland windows on a headless
-Umbriel (tools/desktop/umbriel.py) instead, where agents get no pictures,
-clicks or keys.
+Umbriel (tools/desktop/umbriel.py) instead.
 
 It needs the window built with Slint's MCP server:
 SLINT_EMIT_DEBUG_INFO=1 cargo build -p harlo --features slint/mcp
@@ -276,23 +275,19 @@ def run(h, out):
     must(nothing, "No control has that number")
     ok("a password field can't be acted on, nor a number read never gave")
 
+    picture = agent.call("picture", app=APP)
+    must(picture, "window as it shows", "pixels")
+    h.settle(0.5)
+    h.shot("picture")
+    read = agent.call("read", app=APP)
+    must(agent.call("click", app=APP, ref=ref(read, '"Press me"')), "Clicked 2 times")
+    agent.call("click", app=APP, ref=ref(read, 'text_field "Name"'))
+    must(agent.call("keys", app=APP, keys="ctrl+a b y e"), "Typed: bye")
+    agent.call("keys", app=APP, keys="tab")
+    must(agent.call("keys", app=APP, keys="x"), "password field")
     if isinstance(h, WaylandHarlo):
-        for tool in ("picture", "click", "keys"):
-            mustnt(agent.call(tool, app=APP, ref=press, keys="x"), "pixels", "Clicked 2 times", "Typed: x")
-        must(agent.call("read", app=APP), "Clicked 1 times", "Typed: hello")
-        ok("on Wayland the agent has no pictures, clicks or keys, and nothing reached the app")
-    else:
-        picture = agent.call("picture", app=APP)
-        must(picture, "window as it shows", "pixels")
-        h.settle(0.5)
-        h.shot("picture")
-        read = agent.call("read", app=APP)
-        must(agent.call("click", app=APP, ref=ref(read, '"Press me"')), "Clicked 2 times")
-        agent.call("click", app=APP, ref=ref(read, 'text_field "Name"'))
-        must(agent.call("keys", app=APP, keys="ctrl+a b y e"), "Typed: bye")
-        agent.call("keys", app=APP, keys="tab")
-        must(agent.call("keys", app=APP, keys="x"), "password field")
-        ok("on X11 the agent sees the window, clicks and types, never into the password")
+        must(agent.call("keys", app=APP, keys="super+q"), "the desktop's own")
+    ok("the agent sees the window, clicks and types, never into the password")
 
     # What the helper costs: its memory after all that, and its processor
     # time while nobody asks it anything.

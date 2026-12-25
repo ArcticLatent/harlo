@@ -8,7 +8,9 @@
 # monitor; umbriel is a headless Umbriel, a wlroots compositor. Either way
 # the desktop has its own session bus, accessibility bus
 # and scratch HOME, and the command sees PROBE_PID, the probe app's process.
-# On x11, HARLO_DESKTOP_WM names a window manager command to run too.
+# On x11, HARLO_DESKTOP_WM names a window manager command to run too; on
+# umbriel, HARLO_DESKTOP_RULES holds lines to add to its config, and
+# HARLO_DESKTOP_SCREENS how many screens it has.
 #
 # Everything runs in a sandbox with no input devices: a virtual keyboard or
 # mouse made through /dev/uinput would reach the user's real desktop, not
@@ -25,7 +27,10 @@ if [ -z "${HARLO_DESKTOP_SANDBOX:-}" ]; then
   for device in /dev/nvidia*; do
     [ -e "$device" ] && GPU+=(--dev-bind "$device" "$device")
   done
+  # A folder of its own for X11 sockets: the shared one is root's, which no X
+  # server started in here takes for safe.
   exec bwrap --dev-bind / / --dev /dev "${GPU[@]}" --tmpfs /dev/input \
+    --perms 1777 --tmpfs /tmp/.X11-unix \
     --setenv HARLO_DESKTOP_SANDBOX 1 bash "$0" "$MODE" "$@"
 fi
 if [ -e /dev/uinput ]; then
@@ -57,7 +62,7 @@ case "$MODE" in
     ;;
   umbriel)
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=umbriel DESKTOP_SESSION=umbriel \
-      WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
+      WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS="${HARLO_DESKTOP_SCREENS:-1}"
     ;;
   *)
     echo "private.sh: x11, wayland or umbriel, not $MODE" >&2
@@ -84,8 +89,9 @@ dbus-run-session -- bash -c '
       sleep 1
     fi
   elif [ "$MODE" = umbriel ]; then
-    # A config of its own: a real one would start programs.
-    : >"$HOME/umbriel.toml"
+    # A config of its own: a real one would start programs. The list of
+    # shortcuts it opens with would swallow the first click.
+    printf "[general]\nshow_cheatsheet = false\n%s\n" "${HARLO_DESKTOP_RULES:-}" >"$HOME/umbriel.toml"
     umbriel -c "$HOME/umbriel.toml" >"$HOME/shell.log" 2>&1 &
     for _ in $(seq 1 50); do
       SOCKET=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name "wayland-*" -printf "%f\n" | head -1)
@@ -99,6 +105,9 @@ dbus-run-session -- bash -c '
     fi
     export WAYLAND_DISPLAY=$SOCKET UMBRIEL_SOCKET=$XDG_RUNTIME_DIR/umbriel-$SOCKET.sock GDK_BACKEND=wayland
     sleep 1
+    # Its XWayland, the only X server whose socket is in this sandbox.
+    DISPLAY=$(find /tmp/.X11-unix -type s -name "X*" -printf ":%f\n" | tr -d X | head -1)
+    export DISPLAY
   else
     gnome-shell --headless --wayland --no-x11 --wayland-display=wl-hd \
       --virtual-monitor 1280x800 >"$HOME/shell.log" 2>&1 &

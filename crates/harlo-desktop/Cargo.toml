@@ -10,7 +10,6 @@ publish.workspace = true
 
 [dependencies]
 harlo-desktop-wire = { workspace = true }
-serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std"] }
 
 # Only Linux reads other apps so far; the messages and the helper's handle
@@ -23,7 +22,15 @@ base64 = { workspace = true, features = ["std"] }
 zbus = { workspace = true }
 # A hidden desktop: its cookie, and its process group ended.
 getrandom = { workspace = true, features = ["std"] }
-rustix = { workspace = true, features = ["std", "process"] }
+rustix = { workspace = true, features = ["std", "process", "event", "fs"] }
+# A Wayland desktop's pictures, clicks and keys, and what its compositor says
+# of its windows.
+wayland-client = { workspace = true }
+wayland-protocols = { workspace = true, features = ["client", "staging"] }
+wayland-protocols-misc = { workspace = true, features = ["client"] }
+wayland-protocols-wlr = { workspace = true, features = ["client"] }
+xkbcommon = { workspace = true }
+serde = { workspace = true, features = ["std", "derive"] }
 
 [lints]
 workspace = true

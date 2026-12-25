@@ -13,9 +13,13 @@ use xa11y::{
     Rect, Role,
 };
 
+use crate::extents::Address;
+use crate::front::{self, Front, Target};
 use crate::outline::{self, Control};
 use crate::rules;
-use crate::screen::{self, Screen};
+use crate::screen::{self, Combo, Screen};
+use crate::umbriel::Umbriel;
+use crate::wayland::Wayland;
 
 /// How long an app has after an action before it is read again. Read at
 /// once, an app often still shows how it was.
@@ -33,6 +37,10 @@ const LISTINGS: usize = 5;
 
 /// How long after such a listing the next one is.
 const LIST_AGAIN: Duration = Duration::from_millis(50);
+
+/// How long an app has to move the keyboard to another field after a key
+/// that may do so.
+const FOCUS: Duration = Duration::from_millis(60);
 
 /// The most controls read of one app.
 const MOST_CONTROLS: usize = 1500;
@@ -60,6 +68,43 @@ struct Found {
 /// An app's window as accessibility tells of it.
 struct Window {
     title: Option<String>,
+    address: Option<Address>,
+    /// What is directly in it.
+    parts: Vec<Address>,
+}
+
+/// How this desktop's screen, pointer and keyboard are reached.
+enum Way {
+    X11,
+    Wayland(Umbriel),
+}
+
+/// The way of the desktop this process is on, if there is one that reaches
+/// no other app than the one meant.
+fn way() -> Option<Way> {
+    if screen::here() {
+        return Some(Way::X11);
+    }
+    wayland().map(Way::Wayland)
+}
+
+/// The compositor of a Wayland desktop that offers pictures, clicks and
+/// keys and tells which window is where.
+fn wayland() -> Option<Umbriel> {
+    if screen::x11() {
+        return None;
+    }
+    Umbriel::here().filter(|_| Wayland::connect().is_ok_and(|wayland| wayland.able()))
+}
+
+/// Whether agents can see and click in apps on the desktop this process is
+/// on, beyond reading them.
+///
+/// Asks a Wayland compositor, which answers within a few milliseconds; the
+/// answer stays the same for as long as the session lasts.
+#[must_use]
+pub fn sees() -> bool {
+    screen::x11() || wayland().is_some()
 }
 
 /// Other apps on this desktop, as the helper reads them and acts on them.
@@ -317,29 +362,41 @@ impl Desktop {
         Ok(found)
     }
 
-    /// A picture of `app`'s window, brought to the front first.
+    /// How this desktop is reached; a hidden one only as the X11 it is.
+    fn way(&self) -> Option<Way> {
+        if self.hidden {
+            screen::here().then_some(Way::X11)
+        } else {
+            way()
+        }
+    }
+
+    /// A picture of `app`'s window. On X11 it is brought to the front first.
     fn picture(&self, app: &str, allowed: &[String]) -> Tell {
         if let Some(refusal) = self.gate(app, allowed) {
             return refused(refusal);
         }
-        if !screen::here() {
-            return refused(Refusal::NotHere);
-        }
-        let (screen, pid, place) = match self.front(app, None) {
-            Ok(front) => front,
-            Err(tell) => return tell,
+        let shown = match self.way() {
+            Some(Way::X11) => self.picture_in_front(app),
+            Some(Way::Wayland(umbriel)) => self.pids(app).and_then(|pids| {
+                screen::pictured(&front::picture(umbriel, &pids)?)
+                    .map_err(|message| Tell::Failed { message })
+            }),
+            None => Err(refused(Refusal::NotHere)),
         };
+        shown.unwrap_or_else(|tell| tell)
+    }
+
+    /// A picture of what shows where `app`'s window is, once that is in
+    /// front.
+    fn picture_in_front(&self, app: &str) -> Result<Tell, Tell> {
+        let (screen, pid, place) = self.front(app, None)?;
         // Only what shows on the screen can be seen.
-        let Some(place) = screen.on_screen(place) else {
-            return refused(Refusal::Covered);
-        };
-        if !screen.on_top(pid, place) {
-            return refused(Refusal::Covered);
-        }
-        match screen::picture(place) {
-            Ok((png, width, height)) => Tell::Picture { png, width, height },
-            Err(message) => Tell::Failed { message },
-        }
+        let place = screen
+            .on_screen(place)
+            .filter(|&place| screen.on_top(pid, place))
+            .ok_or_else(|| refused(Refusal::Covered))?;
+        screen::picture(place).map_err(|message| Tell::Failed { message })
     }
 
     /// A real click on control `number` of the last outline of `app` that
@@ -348,24 +405,48 @@ impl Desktop {
         if let Some(refusal) = self.gate(app, allowed) {
             return refused(refusal);
         }
-        if !screen::here() {
+        let Some(way) = self.way() else {
             return refused(Refusal::NotHere);
-        }
-        let found = match self.control(chat, app, allowed, number) {
-            Ok(found) => found,
-            Err(tell) => return tell,
         };
-        let clicked = match self.aim(app, &found) {
-            Ok(point) => xa11y::input_sim().and_then(|input| input.mouse().click(point)),
-            // Out of sight, or its place isn't told: pressed all the same.
-            Err(_) if self.hidden => found.element.press(),
-            Err(tell) => return tell,
-        };
-        if let Err(error) = clicked {
-            return failed(&error);
+        let clicked = self
+            .control(chat, app, allowed, number)
+            .and_then(|found| match way {
+                Way::X11 => self.click_at(app, &found),
+                Way::Wayland(umbriel) => self.click_in(umbriel, app, &found),
+            });
+        if let Err(tell) = clicked {
+            return tell;
         }
         thread::sleep(SETTLE);
         self.read(chat, app, allowed)
+    }
+
+    /// A real click on `found`, a control of `app`, on X11.
+    fn click_at(&self, app: &str, found: &Found) -> Result<(), Tell> {
+        match self.aim(app, found) {
+            Ok(point) => xa11y::input_sim().and_then(|input| input.mouse().click(point)),
+            // Out of sight, or its place isn't told: pressed all the same.
+            Err(_) if self.hidden => found.element.press(),
+            Err(tell) => return Err(tell),
+        }
+        .map_err(|error| failed(&error))
+    }
+
+    /// A real click on `found`, a control of `app`, on Wayland.
+    fn click_in(&self, umbriel: Umbriel, app: &str, found: &Found) -> Result<(), Tell> {
+        let (Some(control), Some(window)) =
+            (Address::of(found.element.data()), &found.window.address)
+        else {
+            return Err(Tell::Failed {
+                message: "The app doesn't say where that control is: use act instead.".to_owned(),
+            });
+        };
+        let title = found.window.title.as_deref().unwrap_or_default();
+        Front::bring(umbriel, &self.pids(app)?, Some(title))?.click(&Target {
+            control: &control,
+            window,
+            parts: &found.window.parts,
+        })
     }
 
     /// Turns the mouse wheel over a part of `app`, `up` or down.
@@ -426,49 +507,118 @@ impl Desktop {
         if let Some(refusal) = self.gate(app, allowed) {
             return refused(refusal);
         }
-        if !screen::here() {
+        let Some(way) = self.way() else {
             return refused(Refusal::NotHere);
-        }
+        };
         let combos = match screen::combos(keys) {
             Ok(combos) => combos,
             Err(message) => return Tell::Failed { message },
         };
-        let (screen, pid, _) = match self.front(app, None) {
-            Ok(front) => front,
-            Err(tell) => return tell,
+        let typed = match way {
+            Way::X11 => self.keys_at(app, &combos),
+            Way::Wayland(umbriel) => self.keys_in(umbriel, app, &combos),
         };
-        if screen.focused() != Some(pid) {
-            return refused(Refusal::Covered);
-        }
-        // Keys typed into a password field would fill in a password.
-        match self.typing_secret(app) {
-            Ok(secret) if !secret || self.hidden => {}
-            Ok(_) => return refused(Refusal::Secret),
-            Err(tell) => return tell,
-        }
-        let input = match xa11y::input_sim() {
-            Ok(input) => input,
-            Err(error) => return failed(&error),
-        };
-        let keyboard = input.keyboard();
-        let total = combos.len();
-        for (done, combo) in combos.into_iter().enumerate() {
-            // Another window may take the keyboard meanwhile: what is left
-            // would go there, so nothing more is pressed.
-            if done > 0 && screen.focused() != Some(pid) {
-                return Tell::Failed {
-                    message: format!(
-                        "Another window took the keyboard after {done} of {total} keys, so the \
-                         rest weren't pressed. Read the app to see where it stands."
-                    ),
-                };
-            }
-            if let Err(error) = strike(&keyboard, combo) {
-                return failed(&error);
-            }
+        if let Err(tell) = typed {
+            return tell;
         }
         thread::sleep(SETTLE);
         self.read(chat, app, allowed)
+    }
+
+    /// Presses `combos` in `app`'s window on X11.
+    fn keys_at(&self, app: &str, combos: &[Combo]) -> Result<(), Tell> {
+        let (screen, pid, _) = self.front(app, None)?;
+        let input = xa11y::input_sim().map_err(|error| failed(&error))?;
+        self.strike_all(
+            app,
+            combos,
+            || screen.focused() == Some(pid),
+            |combo| strike(&input.keyboard(), combo).map_err(|error| failed(&error)),
+        )
+    }
+
+    /// Presses `combos` in `app`'s window on Wayland.
+    fn keys_in(&self, umbriel: Umbriel, app: &str, combos: &[Combo]) -> Result<(), Tell> {
+        let say = |message| Tell::Failed { message };
+        // A compositor keeps these for itself: they'd close windows, start
+        // programs or end the session, whichever app is in front.
+        if combos.iter().any(|combo| combo.held.contains(&Key::Meta)) {
+            return Err(say(
+                "Shortcuts with super are the desktop's own, not the app's, so no key was \
+                 pressed."
+                    .to_owned(),
+            ));
+        }
+        let pids = self.pids(app)?;
+        let front = Front::bring(umbriel, &pids, None)?;
+        let mut keyboard = Wayland::connect()
+            .and_then(Wayland::keyboard)
+            .map_err(say)?;
+        keyboard.has(combos).map_err(say)?;
+        self.strike_all(
+            app,
+            combos,
+            || front.has_keyboard(&pids),
+            |combo| keyboard.strike(combo).map_err(say),
+        )
+    }
+
+    /// Presses `combos` in `app`, by `strike`, for as long as it `has_keyboard`
+    /// and no password field would take them.
+    fn strike_all(
+        &self,
+        app: &str,
+        combos: &[Combo],
+        has_keyboard: impl Fn() -> bool,
+        mut strike: impl FnMut(&Combo) -> Result<(), Tell>,
+    ) -> Result<(), Tell> {
+        let total = combos.len();
+        // Whether the keyboard may be in another field than it was.
+        let mut moved = true;
+        for (done, combo) in combos.iter().enumerate() {
+            // Another window may take the keyboard meanwhile: what is left
+            // would go there, so nothing more is pressed.
+            if !has_keyboard() {
+                return Err(if done == 0 {
+                    refused(Refusal::Covered)
+                } else {
+                    Tell::Failed {
+                        message: format!(
+                            "Another window took the keyboard after {done} of {total} keys, so \
+                             the rest weren't pressed. Read the app to see where it stands."
+                        ),
+                    }
+                });
+            }
+            // Keys typed into a password field would fill in a password.
+            if moved && !self.hidden && self.typing_secret(app)? {
+                return Err(if done == 0 {
+                    refused(Refusal::Secret)
+                } else {
+                    Tell::Failed {
+                        message: format!(
+                            "After {done} of {total} keys a password field had the keyboard, so \
+                             the rest weren't pressed: agents never fill in passwords."
+                        ),
+                    }
+                });
+            }
+            strike(combo)?;
+            moved = !combo.held.is_empty() || !matches!(combo.key, Key::Char(_));
+            if moved && done + 1 < total {
+                thread::sleep(FOCUS);
+            }
+        }
+        Ok(())
+    }
+
+    /// The processes `app` runs as.
+    fn pids(&self, app: &str) -> Result<Vec<u32>, Tell> {
+        Ok(self
+            .running(app)?
+            .iter()
+            .filter_map(|app| app.pid)
+            .collect())
     }
 
     /// Brings `app`'s window to the front: the screen, the app's process and
@@ -476,7 +626,7 @@ impl Desktop {
     fn front(&self, app: &str, title: Option<&str>) -> Result<(Screen, u32, Rect), Tell> {
         let screen = Screen::connect().map_err(|message| Tell::Failed { message })?;
         let mut last = None;
-        let mut pids: Vec<u32> = self.running(app)?.iter().filter_map(|a| a.pid).collect();
+        let mut pids = self.pids(app)?;
         // (Two programs of one name are one app here: the one whose window
         // it is comes first, and else the one highest up.)
         pids.sort_by_key(|&pid| screen.height_of(pid, title));
@@ -529,10 +679,17 @@ impl Desktop {
                     top = parent;
                 }
                 let window = top.data();
+                let parts = capture
+                    .nodes
+                    .iter()
+                    .filter(|node| node.parent == Some(top.index))
+                    .filter_map(|node| Address::of(node.data()));
                 return Ok(Found {
                     element: node.element.clone(),
                     window: Window {
                         title: window.name.clone(),
+                        address: Address::of(window),
+                        parts: parts.collect(),
                     },
                 });
             }
@@ -618,10 +775,9 @@ fn whole() -> Tell {
             .whole()
             .ok_or_else(|| "The X server has no screen.".to_owned())
     });
-    match place.and_then(screen::picture) {
-        Ok((png, width, height)) => Tell::Picture { png, width, height },
-        Err(message) => Tell::Failed { message },
-    }
+    place
+        .and_then(screen::picture)
+        .unwrap_or_else(|message| Tell::Failed { message })
 }
 
 /// A real click at `point`, on the window there.
@@ -641,7 +797,7 @@ fn point(point: Point) -> Tell {
 /// Real key presses into the window that has the keyboard.
 fn press(keys: &str) -> Tell {
     typed(|input| {
-        for combo in screen::combos(keys)? {
+        for combo in &screen::combos(keys)? {
             strike(&input.keyboard(), combo).map_err(|error| error.to_string())?;
         }
         Ok(())
@@ -687,11 +843,11 @@ fn settled(done: Result<Tell, String>) -> Tell {
 }
 
 /// Presses `combo` once.
-fn strike(keyboard: &xa11y::Keyboard<'_>, combo: screen::Combo) -> xa11y::Result<()> {
+fn strike(keyboard: &xa11y::Keyboard<'_>, combo: &Combo) -> xa11y::Result<()> {
     if combo.held.is_empty() {
-        keyboard.press(combo.key)
+        keyboard.press(combo.key.clone())
     } else {
-        keyboard.chord(combo.key, &combo.held)
+        keyboard.chord(combo.key.clone(), &combo.held)
     }
 }
 

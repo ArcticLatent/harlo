@@ -2,10 +2,11 @@
 //! what is on top at a point and what has the keyboard, pictures, and real
 //! clicks and keys through `XTest`.
 //!
-//! Only X11 so far. On Wayland, real input would need `/dev/uinput`, which
-//! reaches every app on the machine and the user's own session, so it is
-//! never used: the window starts the helper with xa11y's backends set to
-//! X11, and this module checks that before anything moves.
+//! xa11y could also press keys through `/dev/uinput`, which reaches every
+//! app on the machine and the user's own session, so it is never used: the
+//! window starts the helper with xa11y's backends set to X11, and this
+//! module checks that before anything moves. A Wayland desktop has a way of
+//! its own.
 
 // Rust guideline compliant 2026-10-09
 
@@ -13,6 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use base64::Engine as _;
+use harlo_desktop_wire::Tell;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
 use x11rb::protocol::xproto::{
@@ -20,7 +22,7 @@ use x11rb::protocol::xproto::{
     MapState, StackMode, Window,
 };
 use x11rb::rust_connection::RustConnection;
-use xa11y::{Key, Point, Rect};
+use xa11y::{Key, Point, Rect, Screenshot};
 
 /// How long a window manager has to bring a window to the front.
 const RAISE: Duration = Duration::from_millis(300);
@@ -36,20 +38,22 @@ const MOST_KEYS: usize = 20;
 const INPUT_ROUTE: &str = "XA11Y_LINUX_INPUT_BACKEND";
 const PICTURE_ROUTE: &str = "XA11Y_LINUX_SCREENSHOT_BACKEND";
 
+/// Whether this is an X11 desktop.
+pub(crate) fn x11() -> bool {
+    let session = match std::env::var("XDG_SESSION_TYPE").as_deref() {
+        Ok("x11") => true,
+        Ok(_) => false,
+        Err(_) => std::env::var_os("WAYLAND_DISPLAY").is_none(),
+    };
+    session && std::env::var_os("DISPLAY").is_some()
+}
+
 /// Whether this is an X11 desktop with xa11y's routes set to X11, so a
 /// click or a key can only go through `XTest` and never through
 /// `/dev/uinput`.
 pub(crate) fn here() -> bool {
-    let var = |name: &str| std::env::var(name).ok();
-    let x11_session = match var("XDG_SESSION_TYPE").as_deref() {
-        Some("x11") => true,
-        Some(_) => false,
-        None => var("WAYLAND_DISPLAY").is_none(),
-    };
-    x11_session
-        && var("DISPLAY").is_some()
-        && var(INPUT_ROUTE).as_deref() == Some("x11")
-        && var(PICTURE_ROUTE).as_deref() == Some("x11")
+    let set = |name: &str| std::env::var(name).as_deref() == Ok("x11");
+    x11() && set(INPUT_ROUTE) && set(PICTURE_ROUTE)
 }
 
 /// A connection to the X server, to find and raise windows.
@@ -600,15 +604,20 @@ fn setting_int(block: &[u8], name: &str) -> Option<i32> {
     None
 }
 
-/// A picture of `rect` on the screen: a PNG in base64, its width and height.
-pub(crate) fn picture(rect: Rect) -> Result<(String, u32, u32), String> {
+/// A picture of `rect` on the screen.
+pub(crate) fn picture(rect: Rect) -> Result<Tell, String> {
     let shot = xa11y::screenshot_region(rect).map_err(|error| error.to_string())?;
+    pictured(&shot)
+}
+
+/// The reply that shows `shot`: a PNG in base64, its width and height.
+pub(crate) fn pictured(shot: &Screenshot) -> Result<Tell, String> {
     let png = shot.to_png().map_err(|error| error.to_string())?;
-    Ok((
-        base64::engine::general_purpose::STANDARD.encode(png),
-        shot.width,
-        shot.height,
-    ))
+    Ok(Tell::Picture {
+        png: base64::engine::general_purpose::STANDARD.encode(png),
+        width: shot.width,
+        height: shot.height,
+    })
 }
 
 /// A combination of keys: those held, and the one pressed.

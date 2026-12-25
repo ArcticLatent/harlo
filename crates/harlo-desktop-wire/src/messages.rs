@@ -39,8 +39,8 @@ pub enum Ask {
         /// What to do to it.
         action: Action,
     },
-    /// A picture of the app's window in front, brought to the front first.
-    /// On X11 only, so far.
+    /// A picture of the app's window. X11 shows only what is in front, so
+    /// it is brought there first.
     Picture {
         /// The app's name, as [`AppInfo::name`] gives it.
         app: String,
@@ -48,7 +48,7 @@ pub enum Ask {
         allowed: Vec<String>,
     },
     /// A real click, with the pointer, on a control numbered in the app's
-    /// last outline, its window brought to the front first. On X11 only.
+    /// last outline, its window brought to the front first.
     Click {
         /// The chat that asks: the numbers of an outline are its own.
         chat: String,
@@ -60,7 +60,6 @@ pub enum Ask {
         control: u32,
     },
     /// Real key presses into the app's window, brought to the front first.
-    /// On X11 only.
     Keys {
         /// The chat that asks: the numbers of an outline are its own.
         chat: String,
@@ -247,8 +246,8 @@ pub enum Refusal {
     Stale,
     /// No control has that number in the app's last outline.
     NoSuchControl,
-    /// Pictures, clicks and keys aren't available on this desktop: they
-    /// work on X11 only, so far.
+    /// Pictures, clicks and keys aren't available on this desktop: it is a
+    /// Wayland one that doesn't say which window is where.
     NotHere,
     /// Another window covers the app's, even after it was brought to the
     /// front, or the app's window doesn't have the keyboard.

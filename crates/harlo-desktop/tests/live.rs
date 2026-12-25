@@ -119,7 +119,7 @@ fn reads_acts_and_refuses_on_a_private_desktop() {
         }
     );
 
-    // Pictures, real clicks and real keys: on X11 only.
+    // Pictures, real clicks and real keys, where the desktop has them.
     pictures_clicks_and_keys(&mut link);
 
     // Harlo's own processes are never read.
@@ -136,10 +136,14 @@ fn reads_acts_and_refuses_on_a_private_desktop() {
     );
 }
 
-/// Pictures, real clicks and real keys on X11; refused as not there on
-/// Wayland.
+/// Pictures, real clicks and real keys on X11 and on a compositor that has
+/// them; refused as not there on one that hasn't.
 fn pictures_clicks_and_keys(link: &mut Link) {
-    let x11 = std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("x11");
+    let sees = harlo_desktop::sees();
+    assert_eq!(
+        sees,
+        ["x11", "umbriel"].contains(&std::env::var("MODE").expect("private.sh sets it").as_str())
+    );
     let picture = link.ask(&Ask::Picture {
         app: PROBE.to_owned(),
         allowed: allowed(),
@@ -161,7 +165,7 @@ fn pictures_clicks_and_keys(link: &mut Link) {
     let not_here = Tell::Refused {
         refusal: Refusal::NotHere,
     };
-    if x11 {
+    if sees {
         match picture {
             Tell::Picture { png, width, height } => {
                 assert!(width >= 200 && height >= 100, "{width}x{height}");
